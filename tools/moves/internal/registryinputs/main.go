@@ -1,7 +1,7 @@
 // Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
 // adds it reads only the fields that name what lies outside the entry's two trees: patches_base,
-// a commit the test reads, and a module_merge map's sources, whose go mod tidy reads module
-// versions that their go.sum files, the root go.work.sum and the head's root go.sum name.
+// a commit of main that the test reads, and a module_merge map's sources, whose go mod tidy reads
+// module versions that their go.sum files, the root go.work.sum and the head's root go.sum name.
 package main
 
 import (
@@ -94,6 +94,14 @@ func (r gitRepo) command(args ...string) *exec.Cmd {
 	return cmd
 }
 
+// fetching is command for a read that fetches the objects a blobless checkout lacks. Of a
+// variable Env names twice, exec passes the last value.
+func (r gitRepo) fetching(args ...string) *exec.Cmd {
+	cmd := r.command(args...)
+	cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=0")
+	return cmd
+}
+
 func gitError(args []string, err error) error {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) != 0 {
@@ -131,9 +139,7 @@ func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	args := []string{"cat-file", "blob", rev + ":" + path}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
-	out, err := cmd.Output()
+	out, err := r.fetching(args...).Output()
 	if err != nil {
 		return nil, false, gitError(args, err)
 	}
@@ -155,6 +161,64 @@ func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, erro
 		}
 	}
 	return out, nil
+}
+
+// patchesBase is m's patches_base where it is a commit that main reaches, and empty otherwise. The
+// pack then lacks it, and the test refuses the map: a patches_base that is no commit, a tag of one
+// included, or a commit of the move's own branch, which passes the branch's test and is gone from
+// main once a squash merge lands it.
+func (r gitRepo) patchesBase(m addedMap, main string) (string, error) {
+	if !oid.MatchString(m.PatchesBase) {
+		return "", nil
+	}
+	if found, err := r.commit(m.PatchesBase); err != nil || found != m.PatchesBase {
+		return "", nil
+	}
+	_, err := r.read("merge-base", "--is-ancestor", m.PatchesBase, main)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return m.PatchesBase, nil
+}
+
+type fileAt struct{ rev, path string }
+
+// moduleMergeSums adds to sums, by the SHA-256 of its bytes, each go.sum and go.work.sum that names
+// module versions the go mod tidy of the module_merge map m can read. The test folds the sources on
+// the entry's base and, for a patch's preimages, on patchesBase where it is set. Each tidy starts
+// from what those sources require, so it reads versions that their go.sum files name and, where the
+// sources share a workspace, versions that the root go.work.sum names; the base's tidy ends at what
+// the head's root go.sum names.
+func (r gitRepo) moduleMergeSums(m addedMap, span endpoints, patchesBase string, sums map[string][]byte) error {
+	files := []fileAt{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
+	if patchesBase != "" {
+		files = append(files, fileAt{patchesBase, "go.work.sum"})
+	}
+	for _, source := range m.Sources {
+		files = append(files, fileAt{span.before, path.Join(source, "go.sum")})
+		if patchesBase != "" {
+			files = append(files, fileAt{patchesBase, path.Join(source, "go.sum")})
+		}
+	}
+	for _, f := range files {
+		raw, present, err := r.file(f.rev, f.path)
+		if err != nil {
+			return err
+		}
+		// The downloader reads the files one after another, so each ends its last line.
+		if present && len(raw) > 0 {
+			if raw[len(raw)-1] != '\n' {
+				raw = append(raw, '\n')
+			}
+			key := sha256.Sum256(raw)
+			sums[hex.EncodeToString(key[:])] = raw
+		}
+	}
+	return nil
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -396,43 +460,16 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			for _, m := range read {
-				// A patches_base that is no commit here, a tag of one included, is left to the
-				// test, which refuses it.
-				patchesBase := ""
-				if oid.MatchString(m.PatchesBase) {
-					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
-						commits[found], patchesBase = true, found
-					}
+				patchesBase, err := r.patchesBase(m, span.main)
+				if err != nil {
+					return data, err
 				}
-				if m.Kind != "module_merge" {
-					continue
-				}
-				// The test folds the sources on the entry's base and, for a patch's preimages, on
-				// patches_base. Each tidy starts from what those sources require, so it reads versions
-				// that their go.sum files name and, where the sources share a workspace, versions that
-				// the root go.work.sum names; the base's tidy ends at what the head's root go.sum names.
-				reads := [][2]string{{span.after, "go.sum"}, {span.before, "go.work.sum"}}
 				if patchesBase != "" {
-					reads = append(reads, [2]string{patchesBase, "go.work.sum"})
+					commits[patchesBase] = true
 				}
-				for _, source := range m.Sources {
-					reads = append(reads, [2]string{span.before, path.Join(source, "go.sum")})
-					if patchesBase != "" {
-						reads = append(reads, [2]string{patchesBase, path.Join(source, "go.sum")})
-					}
-				}
-				for _, at := range reads {
-					raw, present, err := r.file(at[0], at[1])
-					if err != nil {
+				if m.Kind == "module_merge" {
+					if err := r.moduleMergeSums(m, span, patchesBase, sums); err != nil {
 						return data, err
-					}
-					// The downloader reads the files one after another, so each ends its last line.
-					if present && len(raw) > 0 {
-						if raw[len(raw)-1] != '\n' {
-							raw = append(raw, '\n')
-						}
-						key := sha256.Sum256(raw)
-						sums[hex.EncodeToString(key[:])] = raw
 					}
 				}
 			}
@@ -460,8 +497,7 @@ func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error 
 		ids = append(ids, "--shallow "+commit, commit)
 	}
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
-	cmd := r.command(args...)
-	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	cmd := r.fetching(args...)
 	cmd.Stdin = strings.NewReader(strings.Join(ids, "\n") + "\n")
 	cmd.Stdout, cmd.Stderr = out, os.Stderr
 	if err := cmd.Run(); err != nil {

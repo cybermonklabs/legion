@@ -1,18 +1,12 @@
 """The registry test's comparison inputs, keyed on CI's selection, not the checkout tree."""
 
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 
 _VARIABLES = ["LEGION_BASE_SHA", "CI_COMPARISON_KIND", "REGISTRY_MODE", "REGISTRY_HEAD_SHA"]
 
 _BUILD = """\
 exports_files(["comparison.json", "trees.pack", "unused"])
 """
-
-def registry_modules(name, srcs, **kwargs):
-    """The module tree a module_merge map's go mod tidy reads in the registry test: every module
-    version the srcs name: the go.sum and go.work.sum contents that registryinputs writes."""
-    go_module_proxy(name = name, srcs = srcs, mode = "sums", **kwargs)
 
 def _registry_inputs_impl(rctx):
     environment = {}
@@ -41,8 +35,8 @@ def _registry_inputs_impl(rctx):
         build.append('alias(name = "%s", actual = "%s", visibility = ["//visibility:public"])' % (name, str(tool) if has_moves else ":unused"))
 
     if rctx.path("modules").exists:
-        build.insert(0, 'load("@@//tools/moves/registry:inputs.bzl", "registry_modules")')
-        build.append('registry_modules(name = "modules", srcs = glob(["modules/*/go.sum"]), visibility = ["//visibility:public"])')
+        build.insert(0, 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")')
+        build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.sum"]), mode = "sums", visibility = ["//visibility:public"])')
     else:
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)

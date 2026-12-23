@@ -463,6 +463,7 @@ Any kind may add these fields:
 
 `patches` lists clean paths relative to the map's registry directory, in application order.
 `patches_base` is the full commit ID of the main-branch tree against whose kind-transformed tree the diffs were made.
+It must be a commit of `main`: the map test refuses a `patches_base` that `main` does not reach, such as a commit of the move's own branch, which a squash merge leaves out of `main`, and the carry refuses one that its target does not reach.
 Neither a missing base nor a base with no patch files is accepted.
 Each diff section must have exactly one full `index` line, including full zero IDs for new or deleted files.
 The carry reads the files from the target's immutable registry tree, never from the carried branch's replacement files.
@@ -719,7 +720,7 @@ That base must be on the tested commit's first-parent history.
 The registry test checks each registry-changing commit against its own first parent.
 A map `main` has merged is never edited: fix one with a new move.
 Bazel uses the Go software development kit selected by `go.work` to collect the range's registry facts and complete base and head trees for new maps.
-For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that names no commit the checkout holds is left out, and the test refuses the map.
+For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach is left out, and the test refuses the map because its `patches_base` is not a commit of `main`.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
 The test reads these declared inputs in the sandbox, not the live Git checkout.

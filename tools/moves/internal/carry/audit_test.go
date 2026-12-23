@@ -166,7 +166,7 @@ func TestTransformedBaseCarryDeclarationAudit(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
 	h := newExtract(t, nil, nodeBranch())
-	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream)
+	loaded, err := manifest.Enumerate(ctx, h.repo, h.base, h.upstream, h.upstream)
 	if err != nil || len(loaded) != 1 {
 		t.Fatalf("Enumerate = %v, %v; want the anchor map", loaded, err)
 	}

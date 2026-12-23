@@ -2,6 +2,7 @@ package check_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,6 +35,57 @@ func TestHeadReadsTheCheckoutsHead(t *testing.T) {
 	}
 	if report.Head != move || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
 		t.Fatalf("Head = head %s, moves %v, problems %v; want the workspace's head %s with move %s and no problem", report.Head, report.Moves, report.Problems, move, moveID)
+	}
+}
+
+// A map's patches_base is a commit of main. A commit of the move's own branch, here the one that
+// holds its kind-only map, is gone from main once a squash merge lands the branch, so Head refuses
+// the map and says so; the same map with patches_base on main passes.
+func TestHeadRefusesAPatchesBaseOffMain(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	x := newRepo(t)
+	registry := manifest.RegistryDir + "/" + moveID
+	mapFile := func(m manifest.Manifest) string {
+		t.Helper()
+		data, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	kindOnly := commitOn(t, x, edit(t, x, x.main+"^{tree}", map[string]string{registry + "/manifest.json": mapFile(asksMap())}), x.main)
+	kindTree := testrepo.MoveTree(t, x.r, kindOnly+"^{tree}", asksMap())
+	patched := edit(t, x, kindTree, map[string]string{"api/api.go": strings.Replace(testrepo.Show(t, x.dir, kindTree, "api/api.go")+"\n", "var N", "// Patched.\nvar N", 1)})
+	diff := testrepo.Git(t, x.dir, "diff", "--full-index", "--no-ext-diff", kindTree, patched, "--", "api/api.go") + "\n"
+
+	for _, tc := range []struct {
+		name, patchesBase string
+		refused           bool
+	}{
+		{"a commit of main", x.main, false},
+		{"the commit of the branch's kind-only map", kindOnly, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := asksMap()
+			m.Patches, m.PatchesBase = []string{"diffs/api.diff"}, tc.patchesBase
+			mapAlone := commitOn(t, x, edit(t, x, kindOnly+"^{tree}", map[string]string{registry + "/manifest.json": mapFile(m), registry + "/diffs/api.diff": diff}), kindOnly)
+			m.Registry = testrepo.Git(t, x.dir, "rev-parse", mapAlone+":"+registry)
+			head := testrepo.MoveCommit(t, x.r, mapAlone, m)
+			testrepo.Git(t, x.dir, "checkout", "-q", "--detach", head)
+
+			report, err := check.Head(ctx, x.dir, x.main)
+			if !tc.refused {
+				if err != nil || !slices.Equal(report.Moves, []string{moveID}) || len(report.Problems) != 0 {
+					t.Fatalf("Head = %+v, %v; want %s checked with no problem", report, err, moveID)
+				}
+				return
+			}
+			var refusal *refuse.Refusal
+			if !errors.As(err, &refusal) || refusal.Kind != "bad-move-map" || !strings.Contains(refusal.Reason, "patches_base "+kindOnly+" is not a commit of main") {
+				t.Fatalf("Head = %+v, %v; want a bad-move-map refusal saying patches_base %s is not a commit of main", report, err, kindOnly)
+			}
+		})
 	}
 }
 

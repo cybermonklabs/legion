@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,19 +19,32 @@ import (
 )
 
 // foldTestdata holds the files the projector writes for the fold fixture, from which the fixture's
-// declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules): go.sum, the
-// head's root go.sum; base/go.sum, the folded module's at the entry's base, which also names a
-// go.mod that no requirement of the fold reaches; patches-base/go.sum, the folded module's at
-// patches_base; and workspace/go.work.sum and patches-base/go.work.sum, the root go.work.sum at the
-// entry's base and at patches_base. The two go.work.sum files name go.mod lines alone.
+// declared module tree is made (//tools/moves/internal/registryinputs:fixture_modules). The two
+// go.work.sum files name go.mod lines alone.
 var foldTestdata = filepath.Join("..", "internal", "registryinputs", "testdata", "fold")
 
-var foldSums = []string{
-	"go.sum",
-	filepath.Join("base", "go.sum"),
-	filepath.Join("patches-base", "go.sum"),
-	filepath.Join("workspace", "go.work.sum"),
-	filepath.Join("patches-base", "go.work.sum"),
+var (
+	// foldHeadSum is the head's root go.sum.
+	foldHeadSum = "go.sum"
+	// foldBaseSum is the folded module's go.sum at the entry's base, which also names a go.mod that
+	// no requirement of the fold reaches.
+	foldBaseSum = filepath.Join("base", "go.sum")
+	// foldPatchesBaseSum is the folded module's go.sum at patches_base.
+	foldPatchesBaseSum = filepath.Join("patches-base", "go.sum")
+	// foldBaseWorkSum and foldPatchesBaseWorkSum are the root go.work.sum at the entry's base and
+	// at patches_base.
+	foldBaseWorkSum        = filepath.Join("workspace", "go.work.sum")
+	foldPatchesBaseWorkSum = filepath.Join("patches-base", "go.work.sum")
+)
+
+// foldSum returns the content of the sums file at name under foldTestdata.
+func foldSum(t *testing.T, name string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(foldTestdata, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
 }
 
 const foldID = "20261222120000-fold"
@@ -92,6 +104,64 @@ func TestDeclaredRegistryReadsPatchesBaseFromThePack(t *testing.T) {
 	}
 }
 
+// A map's patches_base is a commit of main. A commit of the move's own branch, here the one that
+// holds its kind-only map, is gone from main once a squash merge lands the branch: the projector
+// packs no patches_base that the comparison's main does not reach, and the declared comparison
+// refuses the map and says so. The same map with patches_base on main passes.
+func TestDeclaredRegistryRefusesAPatchesBaseOffMain(t *testing.T) {
+	testrepo.Isolate(t)
+	projector := fixtureProjector(t)
+	ctx := context.Background()
+	fixtureGo(t, "")
+	dir := testrepo.Init(t, map[string]string{
+		"go.mod":                "module example.com/m\n\ngo 1.27\n",
+		"internal/asks/asks.go": "package asks\n\nfunc Followers() int { return 1 }\n",
+		"api/api.go":            "package api\n\nimport \"example.com/m/internal/asks\"\n\nvar N = asks.Followers()\n",
+	})
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainTip := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	m := asksMove()
+	text, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "--detach")
+	kindOnly := testrepo.Commit(t, dir, map[string]string{manifest.RegistryDir + "/" + m.ID + "/manifest.json": string(text) + "\n"}, nil, "the kind-only map")
+	testrepo.Git(t, dir, "checkout", "-q", "--detach", testrepo.MoveCommit(t, r, kindOnly, m))
+	testrepo.Write(t, dir, map[string]string{"api/api.go": strings.Replace(testrepo.Read(t, dir, "api/api.go"), "var N", "// Patched.\nvar N", 1)})
+	diff := testrepo.Git(t, dir, "diff", "--full-index", "--no-ext-diff", "--", "api/api.go") + "\n"
+
+	for _, tc := range []struct {
+		name, patchesBase string
+		refused           bool
+	}{
+		{"a commit of main", mainTip, false},
+		{"the commit of the branch's kind-only map", kindOnly, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testrepo.Git(t, dir, "checkout", "-q", "--force", "--detach", kindOnly)
+			patched := m
+			patched.Patches, patched.PatchesBase = []string{"diffs/api.diff"}, tc.patchesBase
+			head := mapAndMove(t, r, dir, patched, map[string]string{"diffs/api.diff": diff})
+
+			report, err := projectFixture(t, projector, dir, "head", mainTip, head)
+			if !tc.refused {
+				if err != nil || len(report.Problems) != 0 || !slices.Equal(report.Moves, []string{asksMoveID}) {
+					t.Fatalf("declared comparison = %+v, %v; want %s regenerated", report, err, asksMoveID)
+				}
+				return
+			}
+			var refusal *refuse.Refusal
+			if !errors.As(err, &refusal) || refusal.Kind != "bad-move-map" || !strings.Contains(refusal.Reason, "patches_base "+kindOnly+" is not a commit of main") {
+				t.Fatalf("declared comparison = %+v, %v; want a bad-move-map refusal saying patches_base %s is not a commit of main", report, err, kindOnly)
+			}
+		})
+	}
+}
+
 // A module_merge fold of a module that requires golang.org/x/tools, whose tests import
 // github.com/google/go-cmp: the fold's go mod tidy reads go-cmp, which the head's go.sum names and
 // the fold's root go.mod does not require. The map also patches the fold, against its transform of
@@ -107,21 +177,13 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	ctx := context.Background()
 	modules := fixtureModules(t)
 	fixtureGo(t, modules)
-	sums := map[string]string{}
-	for _, name := range foldSums {
-		raw, err := os.ReadFile(filepath.Join(foldTestdata, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		sums[name] = string(raw)
-	}
 	dir := testrepo.Init(t, map[string]string{
 		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/mod v0.40.0\n",
-		"a/go.sum":    sums[foldSums[2]],
+		"a/go.sum":    foldSum(t, foldPatchesBaseSum),
 		"a/a.go":      "package a\n\nimport \"golang.org/x/mod/semver\"\n\nvar Valid = semver.IsValid(\"v1.0.0\")\n",
 		"a/doc.txt":   "the folded module\n",
 		"go.work":     "go 1.27\n\nuse ./a\n",
-		"go.work.sum": sums[foldSums[4]],
+		"go.work.sum": foldSum(t, foldPatchesBaseWorkSum),
 	})
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
@@ -130,10 +192,10 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 	patchesBase := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	mainTip := testrepo.Commit(t, dir, map[string]string{
 		"a/go.mod":    "module example.com/a\n\ngo 1.27\n\nrequire golang.org/x/tools v0.52.0\n\nrequire (\n\tgolang.org/x/mod v0.42.0 // indirect\n\tgolang.org/x/sync v0.24.0 // indirect\n)\n",
-		"a/go.sum":    sums[foldSums[1]],
+		"a/go.sum":    foldSum(t, foldBaseSum),
 		"a/a.go":      "package a\n\nimport \"golang.org/x/tools/go/packages\"\n\nvar Mode = packages.NeedName\n",
 		"go.work":     "go 1.27\n\nuse ./a\n",
-		"go.work.sum": sums[foldSums[3]],
+		"go.work.sum": foldSum(t, foldBaseWorkSum),
 	}, nil, "the folded module requires golang.org/x/tools, in a workspace")
 	m := manifest.Manifest{ID: foldID, Kind: manifest.ModuleMerge, Sources: []string{"a"}, Module: "example.com/fold", Writes: []string{"a", "go.mod", "go.sum", "go.work", "go.work.sum"}}
 	testrepo.Git(t, dir, "checkout", "-q", "--detach", testrepo.MoveCommit(t, r, patchesBase, m))
@@ -159,7 +221,11 @@ func TestDeclaredRegistryTidiesAFoldFromTheDeclaredModules(t *testing.T) {
 		}
 		got = append(got, string(raw))
 	}
-	if want := slices.Sorted(maps.Values(sums)); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+	var want []string
+	for _, name := range []string{foldHeadSum, foldBaseSum, foldPatchesBaseSum, foldBaseWorkSum, foldPatchesBaseWorkSum} {
+		want = append(want, foldSum(t, name))
+	}
+	if slices.Sort(want); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Fatalf("the projector wrote the go.sum files\n%q\nwant those the fixture's module tree is made from,\n%q", got, want)
 	}
 	// golang.org/x/text is named by go.mod lines alone, in base/go.sum and the two go.work.sum files.
@@ -294,19 +360,11 @@ func fixtureModules(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, out := t.TempDir(), filepath.Join(t.TempDir(), "modules")
-	for _, name := range foldSums {
-		raw, err := os.ReadFile(filepath.Join(foldTestdata, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(tree, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(tree, name), raw, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	tree, err := filepath.Abs(foldTestdata)
+	if err != nil {
+		t.Fatal(err)
 	}
+	out := filepath.Join(t.TempDir(), "modules")
 	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "bazel", "go", "module-proxy.sh"),
 		filepath.Join(runtime.GOROOT(), "bin", "go"), filepath.Join(root, "bazel", "tools", "go-module-pinned.sh"),
 		tree, out, "registry_test", "sums")

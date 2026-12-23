@@ -129,7 +129,7 @@ func holdTo(ctx context.Context, r *gitx.Repo, head, main string) (Report, error
 		return report, err
 	}
 	report.Base = base
-	moves, err := manifest.Enumerate(ctx, r, report.Base, head)
+	moves, err := manifest.Enumerate(ctx, r, report.Base, head, main)
 	if err != nil {
 		return report, fmt.Errorf("cannot read the move maps the head adds over %s: %w", report.Base, err)
 	}

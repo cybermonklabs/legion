@@ -157,7 +157,8 @@ func setupMoveTools(t *testing.T, modules string) {
 // since the downloader held the tree's bytes to the go.sum files that name them), with a module
 // cache of its own that holds the modules of the GOPROXY tree at modules (bazel/go/module_proxy.bzl),
 // or none where modules is empty or a file: the source of every module a module_merge map's go mod
-// tidy reads.
+// tidy reads. It clears the variables that send go past GOPROXY for the modules they name, as
+// bazel/tools/with-tools.sh does, so a developer's own settings cannot.
 func declaredGo(t *testing.T, modules string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -169,6 +170,9 @@ func declaredGo(t *testing.T, modules string) {
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOSUMDB", "off")
+	for _, name := range []string{"GONOPROXY", "GOPRIVATE", "GONOSUMDB", "GOINSECURE"} {
+		t.Setenv(name, "")
+	}
 	if err := seedModules(cache, modules); err != nil {
 		t.Fatal(err)
 	}
