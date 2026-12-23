@@ -50,8 +50,9 @@ const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 // a database migrated through the migration before graph_tuples_current_in's marked build, on which
 // an INVALID index of that name stands, as a build cancelled in mid-build leaves one, and no
 // transaction is open, envoy-dispatch backfill-block-ids, which opens through openMigrated and
-// writes nothing there, exits 0 with that build's version and every later one recorded, the
-// leftover still standing and not valid, and the leftover's own line in its output. The command
+// writes nothing there, exits 0 with that build's version and every later required one recorded
+// (store.CheckRequiredVersions: the optional indexes stay to a serving process), the leftover still
+// standing and not valid, and the leftover's own line in its output. The command
 // runs as a child process of the built binary, which keeps the block schema it installs for its
 // whole process out of this one. The control is the command's open without the budget, which drops
 // the leftover and builds the index in the step, so the index is valid.
@@ -88,12 +89,12 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("backfill-block-ids exited %d, want 0", code)
 	}
-	check, err := store.CheckVersions(ctx, databaseURL)
+	check, err := store.CheckRequiredVersions(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("read the versions the database has still to apply after the command: %v", err)
+		t.Fatalf("read the required versions the database has still to apply after the command: %v", err)
 	}
 	if len(check.Pending) != 0 {
-		t.Errorf("after backfill-block-ids the database has %v still to apply, want %d and every later version recorded", check.Pending, graphTuplesCurrentInVersion)
+		t.Errorf("after backfill-block-ids the database has %v still to apply, want %d and every later required version recorded", check.Pending, graphTuplesCurrentInVersion)
 	}
 	var oid uint32
 	var valid bool

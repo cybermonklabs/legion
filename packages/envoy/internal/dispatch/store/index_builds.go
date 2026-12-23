@@ -449,9 +449,10 @@ func (s *Store) closeRunKey(ctx context.Context, conn *pgx.Conn) {
 // Every other reads its table's size (tableBytes) on conn under the run's Timeout: above the store's
 // bound (LargeTableBytes) it is recorded as owed with no statement run; at or below it, it is built
 // under the step's budget where the run has one (buildUnderBudget), and in the step otherwise
-// (buildInStep). A read that waits past the Timeout is a lock timeout of the migration, which the
-// run's retries try again (stepReadError).
-func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex) error {
+// (buildInStep), where waits, an optional index's build (deferredIndexVersion), waits for its locks
+// with no lock timeout. A read that waits past the Timeout is a lock timeout of the migration,
+// which the run's retries try again (stepReadError).
+func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration, index OwableIndex, waits bool) error {
 	if step := indexBuildStepOf(ctx); step != nil {
 		step.readAhead.Do(func() { readIndexesAfter(migrations, migration) })
 	}
@@ -461,7 +462,7 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 		return err
 	}
 	if exception {
-		return s.buildInStep(ctx, locking, conn, migration, index, declare)
+		return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
 	}
 	bytes, err := tableBytes(ctx, conn, pgx.Identifier{index.Schema, index.Table}.Sanitize())
 	if err != nil {
@@ -478,7 +479,7 @@ func (s *Store) applyMarkedBuild(ctx context.Context, locking pgmigrate.Locking,
 	if step := indexBuildStepOf(ctx); step != nil && step.budget > 0 {
 		return s.buildUnderBudget(ctx, locking, step, conn, migration, index, declare)
 	}
-	return s.buildInStep(ctx, locking, conn, migration, index, declare)
+	return s.buildInStep(ctx, locking, conn, migration, index, declare, waits)
 }
 
 // declares says whether migrations, the set a run applies, owes migration's build (owableAt, with
@@ -513,11 +514,16 @@ func stepReadError(locking pgmigrate.Locking, migration pgmigrate.Migration, err
 
 // buildInStep builds index as the runner builds a marked build with no budget: under locking,
 // within RetryLockTimeouts' retries of the migration (applyMigrationWith), each lock wait under its
-// IndexBuildTimeout, an INVALID leftover of the index's own name dropped first. It then records the
-// version, declaring the build where declare, and logs the built line.
-func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare bool) error {
+// IndexBuildTimeout, an INVALID leftover of the index's own name dropped first; where waits, the
+// build itself waits with no lock timeout (pgmigrate.Locking.ExecNonTransactionalWaiting). It then
+// records the version, declaring the build where declare, and logs the built line.
+func (s *Store) buildInStep(ctx context.Context, locking pgmigrate.Locking, conn *pgx.Conn, migration pgmigrate.Migration, index OwableIndex, declare, waits bool) error {
+	exec := locking.ExecNonTransactional
+	if waits {
+		exec = locking.ExecNonTransactionalWaiting
+	}
 	started := s.clk().Now()
-	if err := locking.ExecNonTransactional(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
+	if err := exec(ctx, conn, migration, s.Pool.Config().BeforeConnect); err != nil {
 		return err
 	}
 	took := s.clk().Now().Sub(started)
