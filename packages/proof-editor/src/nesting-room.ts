@@ -1,48 +1,13 @@
-/**
- * The room each level of a document's nesting keeps for its text (`./nesting-room.css`): a list's
- * item, a quote and a typed block indent their content while the box that holds them leaves room
- * for that indent and twenty zeros of the widest font a text block inside them is drawn in, the
- * blocks of the levels they hold included. A heading at the bottom of a deep list needs that room
- * in its own font at every level above it, which a level's own `20ch` does not leave it.
- *
- * CSS has no length that is twenty characters of another element's font, so this plugin reads
- * the fonts off the drawing and gives each level the width as the custom property
- * `--proof-nesting-room`, in a node decoration: a host writes nothing into the editor's own
- * nodes, and a decoration is in no saved document. A level whose widest text is in its own font
- * is given nothing, so its gate reads `20ch` as it did before this plugin. A custom property is
- * inherited, so a level is given a width only where it differs from the one the level around it
- * has, and `20ch` where its widest text is in its own font inside a level that keeps more.
- *
- * A level is the element a gate is on: an `li`, a `blockquote` and a typed block's `section`
- * (`data-proof-block-type`). A text block is a `p`, a heading or a `pre` at any depth inside it,
- * an empty one too, since the reader types into it next. Neither is read inside what a node view
- * or a widget draws that is not the document (`contenteditable="false"`). Twenty zeros are drawn
- * in each font in a probe on the page's body, outside the editor's DOM, and taken out again in
- * the same frame.
- *
- * Text and inline changes inside text blocks schedule nothing. A text block's wrapper can also
- * be replaced just to synchronize its derived id. That replacement needs no font read only when
- * the applicable stylesheets prove ids irrelevant; otherwise attribute and element changes
- * refresh the whole drawing because contextual selectors can affect fonts outside their subtree.
- * The observer stays connected during decoration writes: it ignores only style changes confined
- * to the room this plugin last assigned, not other changes made in the same update. A missing
- * room is read again because document replacement can drop decorations while retaining DOM.
- * New host props, loaded faces and editor width changes also refresh the drawing. Reads wait
- * out composition, and late decoration writes first synchronize the caret with the page.
- */
 import { type EditorState, Plugin, PluginKey, type PluginView } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { afterTheComposition, canReadTheCaret, readThePage } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 
-/** The custom property a level's gate reads its room from (`./nesting-room.css`). */
 const ROOM = "--proof-nesting-room";
 
-/** The room of a level whose widest text is in its own font, which its gate reads without one. */
 const OWN_FONT = "20ch";
 
-/** The elements the document's text is drawn in: a paragraph, a heading and a code block. */
 const TEXT_BLOCKS: Readonly<Record<string, true>> = {
   H1: true,
   H2: true,
@@ -54,10 +19,8 @@ const TEXT_BLOCKS: Readonly<Record<string, true>> = {
   PRE: true,
 };
 
-/** The elements of a list's item and a quote; a typed block's `section` is named by its type. */
 const LEVELS: Readonly<Record<string, true>> = { BLOCKQUOTE: true, LI: true };
 
-/** The computed properties that decide how wide a run of zeros is drawn. */
 const FONT_PROPERTIES = [
   "font-family",
   "font-feature-settings",
@@ -75,9 +38,6 @@ const FONT_PROPERTIES = [
 
 const key = new PluginKey<DecorationSet>("nesting-room");
 
-/** One level of the drawing: its element, the level that holds it, its own font and the fonts of
- *  the text blocks it holds outside the levels it holds; once their widths are read, the widest
- *  twenty zeros of all the text it holds, and the room it keeps. */
 interface Level {
   readonly element: Element;
   readonly holder: Level | undefined;
@@ -87,8 +47,6 @@ interface Level {
   room: string;
 }
 
-/** The levels drawn under `root`, each before the levels it holds, with the fonts `fontOf` reads.
- *  A text block no level holds is read for no font. */
 function readLevels(root: Element, fontOf: (element: Element) => string): Level[] {
   const levels: Level[] = [];
   const walk = (element: Element, holder: Level | undefined): void => {
@@ -116,8 +74,6 @@ function readLevels(root: Element, fontOf: (element: Element) => string): Level[
   return levels;
 }
 
-/** The width of twenty zeros in each of `fonts`, drawn in probes on `document`'s body and read in
- *  one layout. */
 function twentyZeros(document: Document, fonts: readonly string[]): number[] {
   const probes = fonts.map((font) => {
     const probe = document.createElement("span");
@@ -139,8 +95,6 @@ function twentyZeros(document: Document, fonts: readonly string[]): number[] {
   return widths;
 }
 
-/** The decoration that gives `room` to the node `element` draws, or to the node whose drawing
- *  wraps it (a block a thread is anchored to), from which `element` inherits it. */
 function roomOf(view: EditorView, element: Element, room: string): Decoration | undefined {
   const $inside = view.state.doc.resolve(view.posAtDOM(element, 0));
   for (let depth = $inside.depth; depth > 0; depth -= 1) {
@@ -169,30 +123,18 @@ interface StyleIdCache {
 const MAX_STYLE_SNAPSHOT_ENTRIES = 1024;
 const MAX_STYLE_SNAPSHOT_CHARACTERS = 1_048_576;
 
-/** What one top-level rule tells `idsUsedByStyles`: whether it and every rule nested in it leave
- *  ids irrelevant to fonts, and the ids its selectors name. */
 interface RuleVerdict {
   readonly safe: boolean;
   readonly ids: readonly string[];
 }
 
-/** Each top-level rule's verdict by its kind and its text, which hold all the verdict reads: a
- *  grouping rule's text holds its nested rules' selectors and declarations. A page reads its sheets
- *  again at every change of any of them (a code-split chunk's sheet arriving, a host taking out a
- *  rule and putting it back), so a rule read before is not read again. Shared by every editor of
- *  this realm, as a verdict depends on nothing else. Its keys hold at most four snapshots' worth
- *  of text; past that it starts again empty. */
 const ruleVerdicts = new Map<string, RuleVerdict>();
 const MAX_RULE_VERDICT_CHARACTERS = 4 * MAX_STYLE_SNAPSHOT_CHARACTERS;
 let ruleVerdictCharacters = 0;
 
-/** Whether `rule`, and each rule nested in it, leaves ids irrelevant to fonts. The ids its
- *  selectors name are added to `ids`. */
 function ruleIsSafe(rule: CSSRule, ids: Set<string>): boolean {
   const styled = rule as CSSStyleRule;
   if (rule.type === 1) {
-    // A hash escaped inside a utility class is not an id selector. Escapes elsewhere
-    // remain uncertain, including escaped attribute names and pseudo-classes.
     const selector = styled.selectorText
       .replace(/\.(?:\\(?:[0-9a-f]{1,6}\s?|[^\r\n\f])|[-\w\u0080-\uffff])+/gi, "")
       .replace(/#([-\w\u0080-\uffff]+)/g, (_, id: string) => {
@@ -235,7 +177,6 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
     return undefined;
   }
   const snapshot: string[] = [];
-  // Each top-level rule with its text, the snapshot's entry for it.
   const rules: { readonly rule: CSSRule; readonly text: string }[] = [];
   let cacheable = true;
   try {
@@ -253,8 +194,6 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
       }
       snapshot.push(context);
       for (const rule of sheet.cssRules) {
-        // A grouping rule's serialization includes its nested selectors and declarations.
-        // An import serializes only its URL, not the imported sheet's changing contents.
         if (rule.type === 3) {
           cacheable = false;
           break;
@@ -307,15 +246,12 @@ function idsUsedByStyles(root: Element, cache: StyleIdCache): ReadonlySet<string
         ruleVerdictCharacters += key.length;
       }
       if (!verdict.safe) {
-        // The same sheets give the same verdict, so they are kept, with no ids, and read again
-        // only once they change.
         cache.snapshot = snapshot;
         return undefined;
       }
       for (const id of verdict.ids) ids.add(id);
     }
   } catch {
-    // An opaque sheet can contain contextual selectors just as a readable one can.
     return undefined;
   }
   cache.snapshot = snapshot;
@@ -372,8 +308,6 @@ function replacedTextBlock(
   ) {
     return undefined;
   }
-  // The later removal places the new wrapper immediately before the old one. Any other move
-  // of either wrapper invalidates that positional proof, even if the final siblings agree.
   let children = 0;
   for (const candidate of records) {
     if (candidate.type !== "childList") continue;
@@ -496,8 +430,6 @@ class NestingRoom implements PluginView {
           continue;
         }
       }
-      // readLevels reads neither inside text blocks (a typed mark wraps inline content there) nor
-      // in slots and widgets. Attributes start at the parent so the target's own changes count.
       let at = record.type === "attributes" ? target.parentElement : target;
       while (at !== null && at !== this.view.dom) {
         if (TEXT_BLOCKS[at.tagName] === true || at.getAttribute("contenteditable") === "false") {
@@ -522,7 +454,6 @@ class NestingRoom implements PluginView {
     return scratch.cssText === before && room === (this.given.get(element) ?? "");
   }
 
-  /** A change of the editor's width, not of its height, which the rooms themselves change. */
   private resized(): void {
     const width = this.view.dom.clientWidth;
     if (width === this.width) return;
@@ -556,7 +487,6 @@ class NestingRoom implements PluginView {
       this.afterComposition();
       return;
     }
-    // A changed stylesheet invalidates rooms even when its new selectors no longer use the id.
     idsUsedByStyles(view.dom, this.styles);
     const used = new Set<string>();
     const fontOf = (element: Element): string => {
@@ -597,8 +527,6 @@ class NestingRoom implements PluginView {
     const same = roomsOf(current.find()) === roomsOf(decorations);
     const { doc } = view.state;
     if (!same) {
-      // The dispatch writes the editor's selection over the page's, so first read any caret move
-      // the page holds unread. A flushed edit invalidates the positions measured above.
       if (canReadTheCaret(view)) readThePage(view);
       if (view.state.doc !== doc) {
         this.schedule();
@@ -619,8 +547,6 @@ class NestingRoom implements PluginView {
   }
 }
 
-/** Gives each list item, quote and typed block the room its widest text needs, for the gates of
- *  `./nesting-room.css` and the host's own. */
 export function nestingRoom(): Plugin<DecorationSet> {
   return new Plugin<DecorationSet>({
     key,

@@ -10,30 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The room the listener's checks reserve for a frame's headers (bus.RelayFrameHeaderBytes) is 264
-// bytes and the subject's length, the relay's headers counted by hand from the protocol below, and
-// it is the relay's largest header block exactly: the gap with the longest reason the relay can
-// write, over every bus.RelayGapReason below bus.RelayGapReasonCount, which are all
-// bus.RelayFrameHeader takes; the highest stream sequence and delivery count a uint64 holds; a
-// stream identity of the width the bus writes (bus.StreamIDBytes); and a stored time in RFC 3339
-// with nanoseconds, whose longest is 30 bytes. The bus counts the reserve from that writer itself,
-// so the hand count is what holds the writer to the protocol: a header the relay adds, stops
-// writing, or writes longer or shorter moves the block, and the reserve with it, off the hand count
-// and fails this row. So does a reserve the bus counts from other values than the relay's largest:
-// smaller ones would store messages no session can be handed whole, and larger ones would refuse
-// messages every session could be handed whole. So does a gap reason with no name.
-//
-// The hand count is the block's first line, "NATS/1.0" and CRLF (10), its closing CRLF (2), and
-// each header's line, its name, ": ", its value and CRLF: Envoy-Subject without its subject (17),
-// Envoy-Stream-Seq (20) and Envoy-Delivered (19) beside 20 digits each, a uint64's most,
-// Envoy-Stream-Id (19) beside the 32 of a stream identity, Envoy-Stored-At (19) beside 30,
-// Envoy-Gap (13) beside "true", and Envoy-Gap-Reason (20) beside its longest value,
-// repository_withheld (19): 264 bytes, the reserve docs/architecture.md names.
-//
-// The control is each value the row passes at its largest given at its smallest instead: the block
-// must shrink by exactly the bytes that value loses in the header it is written to, so the row's
-// largest values are what the relay writes into the block. A header the relay writes from anything
-// but the value it is handed, or stops writing, fails it.
 func TestTheRelayFrameHeaderBoundIsTheRelaysLargestHeader(t *testing.T) {
 	t.Parallel()
 	longest := bus.RelayGapRetention

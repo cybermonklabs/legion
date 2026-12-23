@@ -1,4 +1,3 @@
-// Package runtimetest checks the process contract shared by Legion's runtimes.
 package runtimetest
 
 import (
@@ -18,18 +17,10 @@ type Fixture struct {
 	Runtime      runtime.Runtime
 	Spec         func(role claim.Role, generation uint64) runtime.SpawnSpec
 	AwaitStarted func(runtime.SpawnSpec, runtime.Locator)
-	// CheckFrozen reads whether the place is frozen independently of the
-	// Freeze and Thaw replies. It is required when Runtime implements Freezer.
-	CheckFrozen func(context.Context, runtime.Locator, bool) error
-	// StopGrace is how long the runtime may take to end a process after a call
-	// returns. The suite watches the live locators that long after a stale stop
-	// and after a thaw. A runtime whose calls end processes before returning
-	// can leave it zero.
-	StopGrace time.Duration
+	CheckFrozen  func(context.Context, runtime.Locator, bool) error
+	StopGrace    time.Duration
 }
 
-// Run checks the tmux and worker-launcher contract without interpreting a
-// backend's private locator fields. The factory owns setup and cleanup.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	t.Helper()
 	fault := *suiteFault
@@ -67,7 +58,6 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 				t.Fatalf("replacement = %s/%s, want claim %s with a new incarnation (old %s)", next.Claim, next.Incarnation, first.Claim, first.Incarnation)
 			}
 			awaitStopped(t, ctx, f.Runtime, first)
-			// A delayed stop for the old process must leave its replacement and the other role alive.
 			stop(t, ctx, f.Runtime, first)
 			holdAlive(t, ctx, f.Runtime, f.StopGrace, "a stop of the replaced incarnation", next, peer)
 			observeLive(t, ctx, f.Runtime, next, peer)
@@ -165,8 +155,6 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, locators
 		}
 	}
 	cancel()
-	// Some runtimes permit only one observer, so wait for the channel to close
-	// before the next sweep can start.
 	for {
 		select {
 		case <-ctx.Done():

@@ -41,8 +41,6 @@ func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
 
-// awaitingWords is the awaiting-children notice of LEG-7 holding the start of held for cause, with
-// its open children named, the cycles among them, and where the return takes the start.
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
@@ -53,8 +51,6 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 		" A child you released and a child you did not release leave by the same status write. " + record.EndChildRule
 }
 
-// heldNoticeWords is the retro-held notice of LEG-7 held while holding, with what the owner does
-// about it, and the rules for ending a child where they follow.
 func heldNoticeWords(holding, todo string, childRules bool) string {
 	words := "LEG-7 passed its last step, and Legion holds it before its retro while " + holding + ". " + todo + " " + intake.HeldParentRetroStarts
 	if childRules {
@@ -63,7 +59,6 @@ func heldNoticeWords(holding, todo string, childRules bool) string {
 	return words
 }
 
-// waited is s once its wait on LEG-7's open children began at at: every run it holds started before.
 func waited(s *State, start Phase, reason string, at core.Time, children ...string) {
 	for i := range s.Runs {
 		s.Runs[i].BeforeWait = true
@@ -131,8 +126,6 @@ func treeSequences() []sequence {
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
 
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
-	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
-	// merge at place 5.
 	besideMerge := with(approvedBeneath, func(s *State) {
 		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
 	})
