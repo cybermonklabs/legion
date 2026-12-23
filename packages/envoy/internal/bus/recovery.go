@@ -25,10 +25,7 @@ func (c *Client) callbacks() connectCallbacks {
 	}
 }
 
-// hooks took - 12 s of a failing hook's requests, where cmd/listener's delivery lease releases
-// the machine's record after 3 s of its receive signal reading down. The flag is still moved on
-// that goroutine alone (noteConnection), so a set and the clear of a later disconnect keep
-// nats.go's own order, and this callback returns before the event's work begins.
+// Report the reconnect before running hooks: their requests can outlast a listener's lease-loss deadline.
 func (c *Client) queueReconnect(nc *nats.Conn) {
 	c.connectionChanged()
 	c.countConnectionEvent(nc)

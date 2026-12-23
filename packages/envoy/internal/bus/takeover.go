@@ -1,9 +1,3 @@
-// carries its prefix (listenerOwnStreamLanes, streamCarriedSubjects) where no filter built from the
-// stream's subjects takes it (StreamSubjects), the listener's durable acknowledges a record under it
-// undelivered (cmd/listener's durableNeedsDelivery), no session may register a topic reaching it
-// (ReachesPrivateStreamSubject, privateStreamSubjects) and the publish route refuses a topic under
-// it, and a record is no envelope at all. The listener alone writes it and reads it.
-
 package bus
 
 import (

@@ -431,8 +431,6 @@ func waitWhileConnecting(ctx context.Context, conn *nats.Conn) error {
 	return nil
 }
 
-//   - SubOKForTest, CoreSubOK and a recovery's subscriptionsHealthy, which hold no lock of the
-//     client's across the read (connOpen). Connected reads no state of nats.go's at all
 func readWithin[T any](ctx context.Context, read func() T) (value T, answered bool) {
 	if ctx.Done() == nil {
 		return read(), true
