@@ -845,9 +845,9 @@ async function main(argv: readonly string[]): Promise<number> {
   const tools = dirname(new URL(import.meta.url).pathname);
   const script = join(tools, "browser-job.sh");
   const gitName = option("git") ?? "git";
-  // Absolute, since gitIn runs git in the worktree, where a relative --git names another file;
-  // checked here, so a missing one refuses the command line before the fill, whose deadline is
-  // hours.
+  // Absolute, since gitIn runs git in the worktree, where a relative --git names another file and
+  // would fail only at the controls, after the fill's hours; a missing one is refused by name here
+  // rather than by the rev-parse below.
   const gitProgram = gitName.includes("/") ? resolvePath(gitName) : Bun.which(gitName);
   if (gitProgram === null || !existsSync(gitProgram))
     return refuse(`--git ${gitName}: no such program`);
