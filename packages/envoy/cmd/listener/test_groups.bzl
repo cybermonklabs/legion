@@ -383,6 +383,7 @@ GROUPS = [
         "TestHealthzStillReportsALostDurableWhileTheRoleClaimViewIsIncomplete",
         "TestHealthz_Starting_Returns200WithJSON",
         "TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny",
+        "TestHostWakeStartupSuppressesProjectReports",
         "TestIdempotencyKey_BackwardsCompat",
         "TestIdempotencyKey_Send",
         "TestInterestSubscribeLeavesAControllerEveryPrivateSubjectButItsOwnLane",

@@ -57,12 +57,8 @@ export function legionControllerNoticeSubject<Project extends string>(
 export type LegionWakeSubject<Token extends string = string> =
   `${typeof LEGION_NOTICE_TOPIC_PREFIX}${Token}.wake`;
 
-/** The wake lane of the Legion deployment whose project token is `token`
- * (`legionProjectToken`), beside its controller lane: the role, agent and followed-topic wakes the
- * listener reports for a released issue pod of that deployment. The listener stores each wake of a
- * known project here and on the shared `notifications.legion.wake` (`bus.LegionWakeTopic`), one
- * envelope but for its topic, which names the subject that stores it; a wake of no known project,
- * and `listener_ready`, go on the shared subject alone. */
+/** The project copy's wake subject for the Legion deployment named by `token`
+ * (`legionProjectToken`). A host listener does not publish to this subject. */
 export function legionWakeSubject<Token extends string>(token: Token): LegionWakeSubject<Token> {
   return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.wake`;
 }

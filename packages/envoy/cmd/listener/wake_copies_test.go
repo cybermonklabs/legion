@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -780,7 +781,10 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			read := legionEntryRead{made: true, entry: &legionagents.Entry{LegionProject: "acme"}}
 			const delay = time.Millisecond
 			met := metrics.New()
-			store := wakeStore{sharedOnly: row.host}
+			var store wakeStore
+			if row.host {
+				store.hostDropped = met.NewCounter("test_host_wakes_dropped", "Host reports not stored")
+			}
 			cfg := listenerDeliveryHandlerConfig{
 				client: client, logger: logging.NewWithWriter("test", &lockedBuffer{}),
 				wakeStore: store, deferredUnplaceable: newUnplaceableDeferrals(delay),
@@ -815,9 +819,12 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				}
 				reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: repeated, metadata: second}, item, target, read)
 			}
-			copies := storedWakeCopies(t, client, wakeKindAgent, target)
-			if len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
-				t.Fatalf("wakes = %v, want exactly one shared copy", copies)
+			wantCopies := 1
+			if row.host {
+				wantCopies = 0
+			}
+			if copies := storedWakeCopies(t, client, wakeKindAgent, target); len(copies) != wantCopies || len(copies[bus.LegionWakeTopic]) != wantCopies {
+				t.Fatalf("wakes = %v, want %d shared copies", copies, wantCopies)
 			}
 
 			const role = "legion-acme-acme-1-reviewer"
@@ -825,16 +832,116 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 			reporter := newWakeReporter(ctx, client)
 			reporter.store = store
 			reportRoleWake(&listenerDeps{wakes: reporter}, logging.NewWithWriter("test", logs), role, false)
-			want := "legion wake report not published"
 			if row.host {
-				want = "legion wake report published"
+				body := registryBody(t, met)
+				for _, kind := range []string{"agent_message", "role_message"} {
+					if !strings.Contains(body, `test_host_wakes_dropped{kind="`+kind+`"} 1`) {
+						t.Errorf("missing counted host drop for %s", kind)
+					}
+				}
+				if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 0 {
+					t.Fatalf("host stored role wakes: %v", copies)
+				}
+				return
 			}
 			testwait.Eventually(t, "the route reports the wake outcome under the same policy", func() bool {
-				return strings.Contains(logs.String(), want)
+				return strings.Contains(logs.String(), "legion wake report not published")
 			})
 			if copies := storedWakeCopies(t, client, wakeKindRole, role); len(copies) != 1 || len(copies[bus.LegionWakeTopic]) != 1 {
 				t.Fatalf("route wakes = %v, want one shared copy", copies)
 			}
+		})
+	}
+}
+
+func TestHostWakeStartupSuppressesProjectReports(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                      string
+		host, private, unresolved bool
+	}{
+		{name: "host_private", host: true, private: true},
+		{name: "host_public", host: true},
+		{name: "host_unresolved", host: true, unresolved: true},
+		{name: "non_host_public"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var denies []string
+			if row.host {
+				denies = []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"}
+			}
+			_, uri := testnats.StartConfig(t, listenerGrant(denies...), []string{"-js"}, false)
+			uri = asListenerUser(t, uri)
+			bustest.ProvisionURL(t, uri, 1)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("host-wake-observer"), bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly("")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			if row.private {
+				bucket := createSyncedBucket(t, client.JS())
+				if _, err := bucket.Put("INFRA", []byte("private")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const target = "ses_host_wake_startup"
+			if !row.unresolved {
+				putLegionAgent(t, agents, legionAgentEntry(target, "INFRA-204", "implementer"))
+			}
+
+			acks := watchAcks(t, uri)
+			const machine = "host-wake-startup"
+			env := []string{"ENVOY_UNPLACEABLE_RETRY_WINDOW=100ms"}
+			if row.host {
+				env = append(env, "ENVOY_LISTENER_ROLE=host")
+			}
+			listener := startListenerProcessAsIs(t, aloneListenerBinary(t), uri, machine, env...)
+			t.Cleanup(func() {
+				if t.Failed() {
+					t.Log(listener.Output.String())
+				}
+			})
+			listener.waitHealthy(t)
+			rig := processRig{publisher: client}
+			_, seq := rig.store(t, target)
+			durable := bus.ListenerDurable(machine)
+			if first := acks.answer(t, durable, seq, 1); !first.waited(100 * time.Millisecond) {
+				t.Fatalf("initial missing-session wait: %s", first)
+			}
+			second := acks.answer(t, durable, seq, 2)
+			copies := storedWakeCopies(t, client, wakeKindAgent, target)
+			want := 2
+			if row.host {
+				want = 0
+			}
+			if row.host && len(copies) != 0 || !row.host && (len(copies) != 2 || len(copies[bus.LegionWakeTopic]) != 1 || len(copies[contracts.LegionWakeSubject("infra")]) != 1) {
+				t.Fatalf("wake copies = %v, want %d; ack outcome %s", copies, want, second)
+			}
+			if !second.acknowledged() {
+				t.Fatalf("host listener did not acknowledge the original: %s", second)
+			}
+			testwait.Eventually(t, "JetStream settles the original without a wake retry", func() bool {
+				info, err := client.JS().ConsumerInfo(bus.Stream, durable)
+				return err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0
+			})
+			if row.host {
+				status, body := callListener(t, listener.port, http.MethodGet, "/metrics", "")
+				if status != http.StatusOK || !slices.ContainsFunc(strings.Split(body, "\n"), func(line string) bool {
+					return strings.HasPrefix(line, "envoy_listener_host_wakes_dropped_total{") &&
+						strings.Contains(line, `kind="agent_message"`) && strings.HasSuffix(line, "} 1")
+				}) {
+					t.Fatalf("host listener did not count the dropped wake; metrics status %d", status)
+				}
+			}
+			testwait.Eventually(t, "the listener stores readiness on the shared subject", func() bool {
+				copies := storedWakeCopies(t, client, wakeKindReady, "")
+				return len(copies) == 1 && len(copies[bus.LegionWakeTopic]) == 1
+			})
 		})
 	}
 }

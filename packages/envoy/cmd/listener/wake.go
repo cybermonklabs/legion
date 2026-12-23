@@ -270,7 +270,7 @@ var wakesWithoutProjectSeries = []struct{ kind, cause string }{
 // appearing at its first wake (metrics.Counter.Declare).
 func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 	counter := met.NewCounter(wakesWithoutProjectMetric,
-		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode); reports go on notifications.legion.wake alone")
+		"Wake decisions for which this listener knew no project, by kind and cause: not_a_legion_role, no_entry, or unread (a registry read that failed or ran past its bound, a registry not open, an entry that does not decode)")
 	for _, series := range wakesWithoutProjectSeries {
 		counter.Declare([2]string{"kind", series.kind}, [2]string{"cause", series.cause})
 	}
@@ -290,11 +290,19 @@ type wakeProject struct {
 }
 
 type wakeStore struct {
-	sharedOnly bool
+	hostDropped *metrics.Counter
+}
+
+func (s wakeStore) drop(kind string) bool {
+	if s.hostDropped == nil || kind == wakeKindReady {
+		return false
+	}
+	s.hostDropped.Inc([2]string{"kind", kind})
+	return true
 }
 
 func (s wakeStore) projectSubject(project wakeProject) string {
-	if project.token == "" || s.sharedOnly {
+	if project.token == "" {
 		return ""
 	}
 	return contracts.LegionWakeSubject(project.token)
@@ -459,7 +467,7 @@ func (s wakeStore) storeWakeCopies(ctx context.Context, clk clock.Clock, client 
 // stored (logStoredWake). A wake the daemon has taken already is taken no second time: its mark's
 // key is the report's event id, which both copies carry.
 func (s wakeStore) publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if client == nil {
+	if client == nil || s.drop(report.Kind) {
 		return
 	}
 	report.At = contracts.NowMillis()
@@ -599,6 +607,9 @@ var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 // envelope (keyedEventID). The two success lines
 // distinguish a new report from one JetStream already holds (logStoredWake).
 func (s wakeStore) storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
+	if s.drop(report.Kind) {
+		return nil
+	}
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
@@ -658,7 +669,7 @@ func (r *wakeReporter) clk() clock.Clock {
 // common case where no daemon holds a released claim of that role at all — so publishing it
 // inline would put the report's retries in front of each of those 404s.
 func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) {
-	if r == nil || r.client == nil {
+	if r == nil || r.client == nil || r.store.drop(report.Kind) {
 		return
 	}
 	select {

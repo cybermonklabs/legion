@@ -1047,12 +1047,10 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 // raised it; one whose probe met no responders raises none, as a lingering entry never did, and
 // nor does a no_receiver target, which runs. The route publishes that report off its answer, and
 // again until the stream acknowledges it, the grant refuses it, wakeReportBudget ends or the
-// listener stops (reportAgentWake, publishWakeReport). The report is stored on the shared wake
-// subject and on the wake subject of the project the target's Legion agent registry entry names:
-// the entry the route's hand-off read, or, where the hand-off made no read, one read the report
-// makes off the route's answer, within legionRegistryReadBound, so the read delays no answer; a
-// target with no entry, or one the listener could not read, is reported on the shared subject
-// alone and counted (wakesWithoutProjectMetric). When wakeReportsInFlight reports are already
+// listener stops (reportAgentWake, publishWakeReport). The wake store applies the listener's policy
+// to the target's project. It uses the agent registry entry from the route's hand-off, or reads it
+// within legionRegistryReadBound off the route's answer. A report with no known project is counted
+// by wakesWithoutProjectMetric. When wakeReportsInFlight reports are already
 // retrying, the listener drops the report and logs `legion wake report dropped`
 // (wakeReporter.report). The report is keyed on the request envelope's dedupe key (agentWakeID),
 // which contracts.AgentSendEnvelope builds before any answer, and which the copy this send stores,
