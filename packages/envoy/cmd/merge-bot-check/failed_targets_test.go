@@ -408,6 +408,61 @@ func TestFailedTargetsLimitedKeepsTheSmallestEntriesStrictlyBelowTheLimit(t *tes
 	}
 }
 
+func TestFailedTargetsLimitedDiscardsRecordsBeforeTargets(t *testing.T) {
+	t.Parallel()
+	noLegDefects := []string{}
+	file := mergebot.FailedTargetsFile{
+		Version: 2, Complete: true, BazelOptions: []string{"--cpu=k8"}, LegDefects: &noLegDefects,
+		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a", "b", "c", "d"},
+	}
+	for _, pkg := range []string{"a", "b", "c", "d"} {
+		file.Targets = append(file.Targets, mergebot.FailedTarget{
+			Label: "//" + pkg + ":test", Status: "FAILED", Inputs: []string{pkg + "/BUILD.bazel"}, WholeTree: true,
+		})
+	}
+	want, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Four logs at the handoff limit fill the entire reader budget before the JSON and inputs.
+	log := strings.Repeat("x", 8<<20)
+	for i := range file.Targets {
+		file.Targets[i].Records = []string{log}
+		file.Targets[i].NamedPaths = file.Targets[i].Inputs
+	}
+	data, got, err := limited(file, mergebotgithub.FailedTargetsLimit)
+	if err != nil || len(data)+1 > mergebotgithub.FailedTargetsLimit || !bytes.Equal(data, want) {
+		t.Fatalf("optional evidence displaced original target fields: complete %t, %d targets, reason %q, %d bytes, error %v", got.Complete, len(got.Targets), got.Reason, len(data), err)
+	}
+	if len(file.Targets[0].Records) != 1 || len(file.Targets[0].NamedPaths) != 1 {
+		t.Fatal("limiting the written file changed its input")
+	}
+}
+
+func TestFailedTargetsLimitedKeepsTargetsWhenNewMetadataDoesNotFit(t *testing.T) {
+	t.Parallel()
+	old := mergebot.FailedTargetsFile{
+		Version: 2, Complete: false, Reason: "//a:test can read a state no input shows (external)",
+		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a"},
+		Targets: []mergebot.FailedTarget{{Label: "//a:test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel"}}},
+	}
+	want, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := old
+	file.Targets = slices.Clone(old.Targets)
+	noLegDefects := []string{}
+	file.LegDefects = &noLegDefects
+	file.BazelOptions = []string{"--cpu=k8"}
+	file.Targets[0].WholeTree = true
+	file.Targets[0].Defects = []string{"external"}
+	data, got, err := limited(file, len(want)+1)
+	if err != nil || !bytes.Equal(data, want) {
+		t.Fatalf("the version-2 file without optional evidence would fit: got %d targets, complete %t, reason %q, error %v", len(got.Targets), got.Complete, got.Reason, err)
+	}
+}
+
 // The reader refuses a file past mergebotgithub.FailedTargetsLimit and holds the run as a read error
 // it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
 // fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.

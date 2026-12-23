@@ -64,10 +64,10 @@ func TestNativeVerdictNamesTheStatusAndTheDeletedPackages(t *testing.T) {
 		}
 		return true
 	})
-	if got, out := runNativeVerdict(t, deleting, "//:fail_test\n"); !slices.Equal(got.DeletedPackages, []string{"tools/a", "tools/b", "tools/c"}) {
+	got, out := runNativeVerdict(t, deleting, "//:fail_test\n")
+	if !slices.Equal(got.DeletedPackages, []string{"tools/a", "tools/b", "tools/c"}) {
 		t.Errorf("deleted packages %q, want every --deleted_packages in order: %s", got.DeletedPackages, out)
 	}
-	_, out := runNativeVerdict(t, deleting, "//:fail_test\n")
 	var options struct {
 		Options []string `json:"options"`
 	}
@@ -83,10 +83,10 @@ func TestNativeVerdictNamesTheStatusAndTheDeletedPackages(t *testing.T) {
 		id := nativeID(e, "structuredCommandLine")
 		return id == nil || id["commandLineLabel"] != "canonical"
 	})
-	if got, out := runNativeVerdict(t, silent, "//:fail_test\n"); got.DeletedPackages != nil || !strings.Contains(out, `"deleted_packages":null`) {
+	got, out = runNativeVerdict(t, silent, "//:fail_test\n")
+	if got.DeletedPackages != nil || !strings.Contains(out, `"deleted_packages":null`) {
 		t.Errorf("no canonical command line reads %s, want deleted_packages null", out)
 	}
-	_, out = runNativeVerdict(t, silent, "//:fail_test\n")
 	if !strings.Contains(out, `"options":null`) {
 		t.Errorf("no canonical command line reads %s, want options null", out)
 	}

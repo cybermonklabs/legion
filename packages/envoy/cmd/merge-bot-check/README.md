@@ -542,6 +542,9 @@ on `//:tree`. `--outputs DIR` reads each target's `test.log`: `<n>.label` identi
 part per Gazelle diff hunk, Biome diagnostic or failed Go test case, and one part for the
 whole output of other targets. A missing or cut log, or a line the parser cannot place, yields
 no records. Named paths come only from Gazelle or Biome records of a marked target.
+To fit the reader's size limit, the writer drops records and named paths before it drops
+any target. If needed, it also drops the other optional version-2 evidence. Without
+`leg_defects`, the reader uses the file's `complete` value as written.
 
 `untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
 

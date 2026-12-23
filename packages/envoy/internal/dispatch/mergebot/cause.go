@@ -99,6 +99,9 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     workspace, that holds its BUILD or BUILD.bazel file; "" is the root package. A directory the
 //     command's --deleted_packages names is no package (its files are plain files of the package
 //     above it), so it is left out.
+//   - bazel_options: the leg's canonical Bazel command options, omitted when unknown.
+//   - leg_defects: reasons the leg's evidence is incomplete, excluding a target's own defects.
+//     An empty list says there are no leg defects. Without the list, use complete as written.
 //   - targets: each failed target whose inputs the producer read whole (the reader removes a
 //     member that a target names alone, so a target with part of its inputs is left out, and
 //     complete is then false), and only a target that failed: one that never ran or passed is
@@ -120,6 +123,9 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     FAILED_TO_BUILD target that is infrastructure, whose exit is 128 or more (a signal ended
 //     the spawn), or that has no class or no log: its cause is unknown. A file of a writer before
 //     these fields has none, so the same holds of it.
+//     Whole-tree targets, marked whole_tree, depend on //:tree. A target's records are normalized
+//     parts of its own failure log, and named_paths are paths Gazelle or Biome names for a
+//     whole-tree failure. Its defects list tells why the target alone can make the file incomplete.
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`

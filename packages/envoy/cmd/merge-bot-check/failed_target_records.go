@@ -65,10 +65,14 @@ func indexFailedTargetOutputs(dir string) map[string]string {
 	return byLabel
 }
 
+// Do not let a path prefix cross a delimiter into the next absolute path in
+// a PATH list, error message or source line.
+const runnerPathChar = `[^/:=,;|&(){}\[\]<>[:space:]"']`
+
 var (
 	// Preserve the path within the checkout or execution root, not the local disk layout.
-	executionRoot = regexp.MustCompile(`/(?:[^/[:space:]"'<>]+/)*execroot/(?:_main|legion)/`)
-	runnerRoot    = regexp.MustCompile(`/home/runner[^/[:space:]"'<>]*/work/(?:_temp/|[^/[:space:]"'<>]+/[^/[:space:]"'<>]+/)`)
+	executionRoot = regexp.MustCompile(`/(?:` + runnerPathChar + `+/)*execroot/(?:_main|legion)/`)
+	runnerRoot    = regexp.MustCompile(`/home/runner` + runnerPathChar + `*/work/(?:_temp/|` + runnerPathChar + `+/` + runnerPathChar + `+/)`)
 )
 
 func readFailureRecords(stem, workspace, label, class string) (records, paths []string) {
@@ -102,10 +106,11 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 		records, paths = gazelleFailureRecords(lines)
 	case label == "//.github/scripts:check_biome_tree":
 		records, paths = biomeFailureRecords(lines)
-	case class == "go_test":
-		records = goFailureRecords(lines)
 	default:
-		if body := strings.TrimSpace(strings.Join(lines, "\n")); body != "" {
+		marked := hasGoTestFrame(lines)
+		if class == "go_test" || marked {
+			records = goFailureRecords(lines, marked)
+		} else if body := strings.TrimSuffix(strings.Join(lines, "\n"), "\n"); strings.TrimSpace(body) != "" {
 			records = []string{body}
 		}
 	}
@@ -117,27 +122,42 @@ func readFailureRecords(stem, workspace, label, class string) (records, paths []
 func unframeBazelLog(label string, lines []string) []string {
 	const pager = `exec ${PAGER:-/usr/bin/less} "$0" || exit 1`
 	const rule = "-----------------------------------------------------------------------------"
-	for {
+	const console = "==================== Test output for "
+	const end = "================================================================================"
+	for len(lines) > 0 {
 		switch {
-		case len(lines) >= 3 && lines[0] == pager && lines[1] == "Executing tests from "+label && lines[2] == rule:
+		case lines[0] == pager:
+			if len(lines) < 3 || lines[2] != rule {
+				return nil
+			}
+			target, ok := strings.CutPrefix(lines[1], "Executing tests from ")
+			if !ok || ruleLabel(target) != label {
+				return nil
+			}
 			lines = lines[3:]
-		case len(lines) > 0 && lines[0] == "==================== Test output for "+label+":":
+		case strings.HasPrefix(lines[0], console):
+			if lines[0] != console+label+":" {
+				return nil
+			}
 			lines = lines[1:]
 			for len(lines) > 0 && lines[len(lines)-1] == "" {
 				lines = lines[:len(lines)-1]
 			}
-			if len(lines) > 0 && lines[len(lines)-1] == "================================================================================" {
-				lines = lines[:len(lines)-1]
+			if len(lines) == 0 || lines[len(lines)-1] != end {
+				return nil
 			}
+			lines = lines[:len(lines)-1]
 		default:
 			return lines
 		}
 	}
+	return nil
 }
 
 func namedFailurePath(name string) bool {
 	return name != "" && name != "." && name != ".." && !path.IsAbs(name) && path.Clean(name) == name &&
-		!strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\x00\r\n\t\\")
+		!strings.HasPrefix(name, "../") && !strings.ContainsAny(name, "\x00\r\n\t\\") &&
+		!strings.Contains(name, "<workspace>/") && !strings.Contains(name, "<execroot>/") && !strings.Contains(name, "<runner>/")
 }
 
 var gazelleHunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@(?: .*)?$`)
@@ -158,10 +178,10 @@ func gazelleFailureRecords(lines []string) (records, paths []string) {
 			old, _, _ := strings.Cut(line[4:], "\t")
 			newHeader, ok := strings.CutPrefix(lines[i+1], "+++ ")
 			newName, _, _ := strings.Cut(newHeader, "\t")
-			if !ok || old != newName || !namedFailurePath(old) {
+			if !ok || (old != newName && old != "/dev/null") || !namedFailurePath(newName) {
 				return nil, nil
 			}
-			file, fileHadHunk = old, false
+			file, fileHadHunk = newName, false
 			i += 2
 		case file != "" && strings.HasPrefix(line, "@@ "):
 			end, ok := gazelleHunkEnd(lines, i)
@@ -230,43 +250,77 @@ var (
 	biomeHeading  = regexp.MustCompile(`^(.+?)[[:blank:]]+━+[[:blank:]]*$`)
 	biomeLocation = regexp.MustCompile(`^(.+?):[0-9]+:[0-9]+[[:blank:]]+[^[:blank:]]+(?:[[:blank:]]+FIXABLE)?$`)
 	biomeFile     = regexp.MustCompile(`^(.+?)[[:blank:]]+(?:format|check|parse|lint/[^[:blank:]]+|assist/[^[:blank:]]+)(?:[[:blank:]]+FIXABLE)?$`)
-	biomeSummary  = regexp.MustCompile(`^(?:Checked [0-9]+ files? in [0-9.]+(?:ns|µs|ms|s|m)\.(?: No fixes applied\.| Fixed [0-9]+ files?\.)?|Found [0-9]+ (?:errors?|warnings?|infos?)\.)$`)
+	biomeChecked  = regexp.MustCompile(`^Checked [0-9]+ files? in [0-9.]+(?:ns|µs|ms|s|m)\.(?: No fixes applied\.| Fixed [0-9]+ files?\.)?$`)
+	biomeFound    = regexp.MustCompile(`^Found ([0-9]+) (errors?|warnings?|infos?)\.$`)
+	biomeMessage  = regexp.MustCompile(`^  [i!×] \S`)
+	biomeGutter   = regexp.MustCompile(`^ {2,}(?:> +)?(?:(?:[0-9]+ +){0,2}|·+ +)│(?:[[:blank:]].*)?$`)
 )
 
 func biomeFailureRecords(lines []string) (records, paths []string) {
-	start, footer := -1, false
-	finish := func(end int) {
+	const footerMessage = "  × Some errors were emitted while running checks."
+	start, total := -1, 0
+	var header string
+	var message, checked, footer, footerDone bool
+	counts := make(map[string]bool)
+	finish := func(end int) bool {
 		if start < 0 {
-			return
+			return true
 		}
-		// Leave the divider, padding and blank lines between diagnostics out of each record.
-		header := biomeHeading.FindStringSubmatch(lines[start])[1]
-		body := strings.TrimRight(strings.Join(lines[start+1:end], "\n"), "\n \t")
-		records = append(records, header+"\n"+body)
-		start = -1
+		if !message {
+			return false
+		}
+		for end > start+1 && strings.TrimSpace(lines[end-1]) == "" {
+			end--
+		}
+		records = append(records, header+"\n"+strings.Join(lines[start+1:end], "\n"))
+		start, message = -1, false
+		return true
 	}
 	for i, line := range lines {
 		switch {
-		case line == "" || strings.TrimSpace(line) == "":
-		case biomeSummary.MatchString(line):
-			finish(i)
+		case strings.TrimSpace(line) == "":
 		case strings.HasPrefix(line, "  "):
-			if start < 0 && (!footer || strings.TrimSpace(line) != "× Some errors were emitted while running checks.") {
+			switch {
+			case footer && !footerDone && line == footerMessage:
+				footerDone = true
+			case start >= 0 && biomeMessage.MatchString(line):
+				message = true
+			case start >= 0 && message && biomeGutter.MatchString(line):
+			default:
 				return nil, nil
 			}
+		case !finish(i):
+			return nil, nil
+		case biomeChecked.MatchString(line):
+			if checked {
+				return nil, nil
+			}
+			checked = true
+		case strings.HasPrefix(line, "Found "):
+			fields := biomeFound.FindStringSubmatch(line)
+			if fields == nil {
+				return nil, nil
+			}
+			kind := strings.TrimSuffix(fields[2], "s")
+			count, err := strconv.Atoi(fields[1])
+			if err != nil || count > len(lines)-total || counts[kind] {
+				return nil, nil
+			}
+			counts[kind] = true
+			total += count
 		default:
-			finish(i)
-			header := biomeHeading.FindStringSubmatch(line)
-			if header == nil {
+			match := biomeHeading.FindStringSubmatch(line)
+			if match == nil || footer {
 				return nil, nil
 			}
-			footer = header[1] == "check"
-			if footer {
+			header = match[1]
+			if header == "check" {
+				footer = true
 				continue
 			}
-			loc := biomeLocation.FindStringSubmatch(header[1])
+			loc := biomeLocation.FindStringSubmatch(header)
 			if loc == nil {
-				loc = biomeFile.FindStringSubmatch(header[1])
+				loc = biomeFile.FindStringSubmatch(header)
 			}
 			if loc == nil || !namedFailurePath(loc[1]) {
 				return nil, nil
@@ -275,26 +329,32 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			start = i
 		}
 	}
-	finish(len(lines))
+	if !finish(len(lines)) || !checked || (footer && !footerDone) || total != len(records) {
+		return nil, nil
+	}
 	return records, paths
 }
 
 var (
-	goProgress = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME)[[:blank:]]+(\S*)[[:blank:]]*$`)
-	goResult   = regexp.MustCompile(`^[[:blank:]]*--- (PASS|FAIL|SKIP): (\S+) \([0-9.]+s\)$`)
+	goProgress       = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME)[[:blank:]]+(\S*)[[:blank:]]*$`)
+	goResult         = regexp.MustCompile(`^[[:blank:]]*--- (PASS|FAIL|SKIP): (\S+) \([0-9.]+s\)$`)
+	goPackageSummary = regexp.MustCompile(`^FAIL\t[-._/[:alnum:]]+\t[0-9]+(?:\.[0-9]+)?s$`)
 )
 
-func goFailureRecords(lines []string) (records []string) {
-	logs := make(map[string][]string)
-	active, failed := "", false
-	marked := false
+// Legion wraps some Go tests in a shell or service rule. The Go runtime's
+// test2json frame identifies their output even when the rule class is not go_test.
+func hasGoTestFrame(lines []string) bool {
 	for _, line := range lines {
 		if strings.TrimSpace(line) != "" {
-			marked = strings.HasPrefix(line, "\x16")
-			break
+			return strings.HasPrefix(line, "\x16=== ")
 		}
 	}
-	inError := false
+	return false
+}
+
+func goFailureRecords(lines []string, marked bool) (records []string) {
+	logs := make(map[string][]string)
+	active, failed, inError, summary := "", false, false, false
 	for _, line := range lines {
 		frame := !marked
 		if marked {
@@ -322,10 +382,11 @@ func goFailureRecords(lines []string) (records []string) {
 		}
 		switch {
 		case strings.TrimSpace(line) == "":
-		case frame && line == "FAIL":
+		case frame && !failed && line == "FAIL":
 			failed = true
-		case failed && strings.HasPrefix(line, "FAIL\t"):
-			// The go test driver can append a package-level summary after the test binary's FAIL.
+		case failed && !summary && goPackageSummary.MatchString(line):
+			// The go test driver can append its package summary after the test binary's FAIL.
+			summary = true
 		case frame && strings.HasPrefix(line, "=== ") && !failed:
 			m := goProgress.FindStringSubmatch(line)
 			if m == nil {

@@ -2,4 +2,4 @@ kind: Changed
 body: Failed-target files can record the leg's Bazel options, failure output split into comparable records, and the paths that Gazelle and Biome name for whole-tree targets.
 time: 2026-12-23T12:53:18Z
 custom:
-    Issue: INFRA-7964
+    Issue: pr12781

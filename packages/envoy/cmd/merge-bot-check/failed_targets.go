@@ -382,6 +382,41 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
 	}
+	// Extra evidence must not displace targets or change completeness. Try
+	// dropping the verbose output first, then fall back to the original
+	// version-2 fields before the existing target-size rule runs.
+	copied := false
+	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
+		return len(t.Records) != 0 || len(t.NamedPaths) != 0
+	}) {
+		file.Targets = slices.Clone(file.Targets)
+		copied = true
+		for i := range file.Targets {
+			file.Targets[i].Records, file.Targets[i].NamedPaths = nil, nil
+		}
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
+	}
+	hasTargetMetadata := slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
+		return t.WholeTree || len(t.Defects) != 0
+	})
+	if hasTargetMetadata || file.LegDefects != nil || len(file.BazelOptions) != 0 {
+		if hasTargetMetadata {
+			if !copied {
+				file.Targets = slices.Clone(file.Targets)
+			}
+			for i := range file.Targets {
+				file.Targets[i].WholeTree, file.Targets[i].Defects = false, nil
+			}
+		}
+		file.LegDefects, file.BazelOptions = nil, nil
+		data, err = json.Marshal(file)
+		if err != nil || len(data)+len("\n") <= limit {
+			return data, file, err
+		}
+	}
 	sizes := make([]int, len(file.Targets))
 	smallest := make([]int, len(file.Targets))
 	for i, target := range file.Targets {
@@ -396,8 +431,6 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	for keep := all - 1; keep >= 0; keep-- {
 		cut := file
 		cut.Complete, cut.Targets = false, []mergebot.FailedTarget{}
-		// The list cannot attest to completeness once a target has been cut.
-		cut.LegDefects = nil
 		cut.Reason = fmt.Sprintf("%d of the leg's %d failed targets are left out, those whose entries are largest, so the file fits within the %d bytes the merge bot reads", all-keep, all, limit)
 		if file.Reason != "" {
 			cut.Reason = file.Reason + "; " + cut.Reason
