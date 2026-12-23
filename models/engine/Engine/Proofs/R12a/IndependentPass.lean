@@ -30,6 +30,8 @@ private theorem finalizationEdge {s t : RuleRunner.State} {p label}
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact Or.inr rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     exact Or.inr rfl
+  case releaseEndInput =>
+    exact Or.inr (by unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl)
   case trainInput =>
     rcases (show NativeFinalization.Intake _ _ _ _ _ _ from by assumption).effectOrUnchanged with actual | same
     · exact Or.inl ⟨_, _, actual⟩

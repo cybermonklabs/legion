@@ -1,0 +1,147 @@
+import Engine.Proofs.R12a.CounterexampleEffects
+
+namespace Engine.V7.Contracts.Proofs.R12a
+
+open Engine.V6
+open TimedFleet
+
+private def actor : ReleaseActor := .operator 7
+private def noEnds : Table Nat Unit := fun _ => none
+private def endOne := put noEnds 1 (some ())
+private def endBoth := put endOne 2 (some ())
+
+private def snapshot (release : Fleet.Release) (who : Option ReleaseActor)
+    (ends : Table Nat Unit) (now : Nat) : RuleRunner.State :=
+  { fleet := { fleet := { engine := { world := {} }, release }, releaseActor := who, now }
+    merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+    mode := OpaqueModeDrain.initial .a2
+    native := { limits := some {}, releaseEnds := ends } }
+
+private inductive Quiet : TimedFleet.Event → Prop where
+  | tick : Quiet .tick
+  | begin (episode : Nat) : Quiet (.beginRelease episode)
+  | finish (episode : Nat) : Quiet (.finishRelease episode)
+
+private theorem quietQueue {before after : TimedFleet.State} {event} (quiet : Quiet event)
+    (drain : NativeDrain.State) (i : IssueId) (address : NativeDrain.Addr) :
+    NativeDrain.captureQueue drain before after event i address = none := by
+  obtain ⟨kind, id⟩ := address
+  cases quiet <;> cases kind <;> rfl
+
+private theorem quietReceipt {before after : TimedFleet.State} {event} (quiet : Quiet event)
+    (i : IssueId) (address : NativeDrain.Addr) : NativeDrain.captureCommit before after event i address = false := by
+  obtain ⟨kind, id⟩ := address
+  cases quiet <;> cases kind <;> rfl
+
+private theorem quietDrain {before after : TimedFleet.State} {event} (quiet : Quiet event)
+    (d : NativeDrain.State) : d.afterFleet before event after = d := by
+  cases d
+  unfold NativeDrain.State.afterFleet
+  congr 1
+  funext i
+  congr 1 <;> funext address <;> simp [quietQueue quiet, quietReceipt quiet]
+
+private theorem snapshotMove {rules : Rules} {release nextRelease who nextWho ends now nextNow e}
+    (quiet : Quiet e)
+    (move : TimedFleet.Audit.MoveWith rules.fleet (snapshot release who ends now).fleet .daemon e
+      (snapshot nextRelease nextWho ends nextNow).fleet)
+    (allowed : rules.permitsNativeFleet (snapshot release who ends now) e (snapshot nextRelease nextWho ends nextNow).fleet) :
+    RuleRunner.Step rules (snapshot release who ends now) .daemon (.fleet e)
+      (snapshot nextRelease nextWho ends nextNow) := by
+  let s := snapshot release who ends now
+  let t := snapshot nextRelease nextWho ends nextNow
+  have permits : rules.permitsDrainFleet s e t.fleet :=
+    NativeDrain.State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (quietQueue quiet _)
+      (fun _ _ impossible => by cases impossible)
+  have actual : RuleRunner.Step rules s .daemon (.fleet e) { s with fleet := t.fleet,
+      native := s.native.captureFleet s.fleet e t.fleet } :=
+    .fleet _ move (by simp [RuleRunner.State.keepsMode, s, snapshot]) rfl
+      (by cases quiet <;> trivial)
+      (Or.inr (by cases quiet <;> simp [TimedFleet.ParentCapacityControls.removedRule])) allowed permits
+  have same : s.native.captureFleet s.fleet e t.fleet = t.native := by
+    have frame := quietDrain (before := s.fleet) (after := t.fleet) quiet s.native.drain
+    have configured : s.native.limits.isSome = true := rfl
+    simp only [RuleRunner.NativeState.captureFleet, configured, ite_true, frame]
+    cases quiet <;> rfl
+  simpa only [same] using actual
+
+private def selectedRules (bad : Bool) : Rules :=
+  { fleet := if bad then .staleReleaseCompletion else .original }
+
+private def staleState (bad : Bool) : Nat → RuleRunner.State
+  | 0 => snapshot (.ready 0) none noEnds 0
+  | 1 => snapshot (.active 1) (some actor) noEnds 0
+  | 2 => snapshot (.active 1) (some actor) endOne 0
+  | 3 => snapshot (.ready 1) none endOne 0
+  | 4 => snapshot (.active 2) (some actor) endOne 0
+  | 5 | 6 => snapshot (.active 2) (some actor) endBoth 0
+  | 7 => if bad then snapshot (.ready 1) none endBoth 0 else snapshot (.active 2) (some actor) endBoth 1
+  | n + 8 => snapshot (.ready (if bad then 1 else 2)) none endBoth (n + 1)
+
+private def staleEvent (bad : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet (.beginRelease 1)
+  | 1 => .releaseEndInput 1
+  | 2 => .fleet (.finishRelease 1)
+  | 3 => .fleet (.beginRelease 2)
+  | 4 => .releaseEndInput 2
+  | 5 => .releaseEndInput 1
+  | 6 => .fleet (if bad then .finishRelease 1 else .tick)
+  | 7 => .fleet (if bad then .tick else .finishRelease 2)
+  | _ => .fleet .tick
+
+private theorem staleStep (bad : Bool) (n : Nat) :
+    RuleRunner.Step (selectedRules bad) (staleState bad n) .daemon (staleEvent bad n) (staleState bad (n + 1)) := by
+  rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))))
+  · exact snapshotMove (.begin 1)
+      (.native (.beginRelease _ 1 actor _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))))
+      ⟨trivial, .inl ⟨rfl, .inl (by cases bad <;> decide)⟩⟩
+  · exact .releaseEndInput _ 1
+  · exact snapshotMove (.finish 1) (.native (.finishRelease _ 1 actor _ rfl (.releaseFinished _ 1 rfl))) ⟨trivial, rfl⟩
+  · exact snapshotMove (.begin 2)
+      (.native (.beginRelease _ 2 actor _ (Or.inr (Or.inr (by
+        rintro (⟨id, ticket, missing, _⟩ | ⟨key, ⟨x, res, absent, _⟩, _⟩ |
+          ⟨key, _, _, ⟨x, missing, _⟩, _⟩)
+        · cases missing.1
+        · exact List.not_mem_nil absent
+        · cases missing)))
+        (.releaseBegan _ 1 2 rfl (by decide))))
+      ⟨trivial, .inl ⟨rfl, .inl (by cases bad <;> decide)⟩⟩
+  · exact .releaseEndInput _ 2
+  · exact .releaseEndInput _ 1
+  · cases bad
+    · exact snapshotMove .tick (.native (.tick _)) ⟨trivial, trivial⟩
+    · exact snapshotMove (.finish 1) (.staleReleaseCompletion _ 1 2 actor rfl rfl rfl (by decide)) ⟨trivial, rfl⟩
+  · cases bad
+    · exact snapshotMove (.finish 2) (.native (.finishRelease _ 2 actor _ rfl (.releaseFinished _ 2 rfl))) ⟨trivial, rfl⟩
+    · exact snapshotMove .tick (.native (.tick _)) ⟨trivial, trivial⟩
+  · exact snapshotMove .tick (.native (.tick _)) ⟨trivial, trivial⟩
+
+private def staleRun (bad : Bool) : Runner (selectedRules bad) where
+  state := staleState bad
+  owner _ := .daemon
+  event := staleEvent bad
+  sender _ := {}
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, if_false]
+    exact ⟨staleStep bad n, rfl, Or.inr (Or.inl trivial)⟩
+
+private theorem staleBoot (bad : Bool) : Boots (staleRun bad) := by
+  exact ⟨⟨_, _, _, rfl⟩, ⟨_, rfl⟩, fun _ h => by cases h, fun _ h => by cases h, rfl, rfl⟩
+
+/-- Begin and finish episode 1, begin episode 2, then replay the old end.
+Both runners saw the exact same raw replay. Only the selected mutant reopens. -/
+theorem staleCompletionBreaksReleaseSafety :
+    ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }),
+      Boots good ∧ Boots bad ∧ (∀ n ≤ 6, good.state n = bad.state n) ∧
+      good.event 5 = .releaseEndInput 1 ∧ bad.event 5 = .releaseEndInput 1 ∧
+      (fleet (good.state 7)).release = .active 2 ∧ (fleet (bad.state 7)).release = .ready 1 ∧
+      ¬ ReleaseSafe bad := by
+  refine ⟨staleRun false, staleRun true, staleBoot false, staleBoot true, ?_, rfl, rfl, rfl, rfl, ?_⟩
+  · intro n bound
+    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))) <;> first | rfl | omega
+  · exact staleEpisodeBreaksReleaseSafety (r := staleRun true) (n := 6) rfl (by decide : 1 < 2) rfl
+
+#print axioms staleCompletionBreaksReleaseSafety
+
+end Engine.V7.Contracts.Proofs.R12a
