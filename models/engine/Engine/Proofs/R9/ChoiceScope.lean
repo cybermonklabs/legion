@@ -122,6 +122,7 @@ private theorem unobservedTimingFrame {s t : TimedFleet.State} {p event}
   case base =>
     expose_names
     cases e <;> try solve | cases unobserved | cases allowed
+    case clock => cases move; exact ⟨fun _ => Iff.rfl, fun _ h => h⟩
     case engine e =>
       cases e <;> try solve | cases unobserved
       case engine e =>
@@ -198,6 +199,7 @@ private theorem openingTracksIdle {s : NativeChoice.State} {f : TimedFleet.State
       · subst id
         have absent : ¬ NativeDuties.Open f other (.work owed) := by
           rintro ⟨_, old, _, _⟩
+          change (NativeDrain.world f).dispatch.obligations owed = some _ at old
           rw [empty] at old
           cases old
         have thisOnly : ¬ NativeDuties.Open t other (.work owed) := by
@@ -233,7 +235,7 @@ private theorem fleetTracksIdle {s : RuleRunner.NativeState} {f t : TimedFleet.S
   change ChoiceTracksIdle (if s.limits.isSome && NativeChoice.observesFleet event then s.choice.capture f t else s.choice) t
   cases observes : NativeChoice.observesFleet event with
   | false =>
-    simp only [observes, Bool.and_false, Bool.false_eq_true, if_false]
+    simp only [Bool.and_false, Bool.false_eq_true, ite_false]
     obtain ⟨idle, back⟩ := unobservedTimingFrame move observes
     exact unchangedTracksIdle previous idle back
   | true =>
@@ -264,8 +266,8 @@ private theorem gapTracksIdle {s : RuleRunner.NativeState} {f t : GapControls.St
 
 private theorem applyStopTracksIdle (s : NativeChoice.State) (f : TimedFleet.State) (stop : StopReceipt)
     (previous : ChoiceTracksIdle s f) : ChoiceTracksIdle s (NativeTiming.applyStop f stop) := by
-  apply unchangedTracksIdle previous (fun _ => Iff.rfl)
-  apply readyBackOfReader (fun _ => Iff.rfl)
+  apply unchangedTracksIdle (t := NativeTiming.applyStop f stop) previous (fun _ => Iff.rfl)
+  apply readyBackOfReader (t := NativeTiming.applyStop f stop) (fun _ => Iff.rfl)
   intro key attempt ⟨authority, running⟩
   cases found : (NativeDrain.world f).daemon.attempts attempt with
   | none =>
@@ -273,6 +275,7 @@ private theorem applyStopTracksIdle (s : NativeChoice.State) (f : TimedFleet.Sta
     rw [found] at running
     cases running
   | some row =>
+    change (NativeTiming.applyStop f stop).fleet.engine.world.daemon.attempts attempt = _ at running
     rw [NativeTiming.applyStopExactly f stop attempt row found] at running
     split at running
     · cases congrArg Attempt.phase (Option.some.inj running)
@@ -329,14 +332,14 @@ private theorem finalizationTracksIdle {flag s t f g p e}
   all_goals expose_names; exact metadataTracksIdle native f _ x _ found rfl previous
 
 private theorem nativeDrainTracksIdle {s t : NativeDrain.State} {f g p e bound}
-    (step : NativeDrain.Step s f p e t g) (scoped : e.cutoverIssue = some bound)
+    (step : NativeDrain.Step s f p e t g) (addressed : e.cutoverIssue = some bound)
     (native : RuleRunner.NativeState) {limits : Limits} (config : native.limits = some limits)
     (previous : ChoiceTracksIdle native.choice f) :
     ChoiceTracksIdle (match e with
       | .transfer .. | .cancelWorkerReservation .. => native.captureChoice f g
       | _ => native.choice) g := by
   cases step <;> try exact previous
-  case fleet => cases scoped
+  case fleet => cases addressed
   case fence | finishSwitch | abortSwitch =>
     exact nativeReflectTracksIdle native.choice f _ _ _ _ (by assumption) previous
   case transfer | cancelWorkerReservation =>
@@ -347,6 +350,7 @@ private theorem nativeDrainTracksIdle {s t : NativeDrain.State} {f g p e bound}
     exact unchangedTracksIdle previous (fun _ => Iff.rfl)
       (readyBackOfReader (fun _ => Iff.rfl) (readerBeforeNonRunningWrite rfl rfl (by intro h; cases h)))
 
+set_option maxHeartbeats 1000000 in
 private theorem originalChoiceTracksIdle {s t : RuleRunner.State} {p event limits}
     (step : RuleRunner.Step Original s p event t) (config : s.native.limits = some limits)
     (prior : ChoiceTracksIdle s.native.choice s.fleet) : ChoiceTracksIdle t.native.choice t.fleet := by

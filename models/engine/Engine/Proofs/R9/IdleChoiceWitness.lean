@@ -39,7 +39,7 @@ theorem bootToIdleChoiceOpening (merge : OpaqueMerge.State) :
     fleet := NativeChoice.openOwed s.fleet key 4 since (({} : Limits).choice key.issue)
     native := { s.native with choice := s.native.choice.openChoice key 4 } }
   exact ⟨s, t, since, bootPath 8 (by decide), idle, candidate,
-    .openChoice s key 4 since {} rfl candidate idle ⟨rfl, rfl⟩ rfl,
+    .openChoice s key 4 since {} rfl candidate idle.1 ⟨rfl, rfl⟩ rfl,
     rfl, NativeChoice.openOwedRecordsChoice s.fleet key 4 since (({} : Limits).choice key.issue)⟩
 
 #print axioms bootToIdleChoiceOpening
