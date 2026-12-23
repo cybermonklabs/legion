@@ -2054,11 +2054,14 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 			if err := requestKey(storedRow("alice", sent), storedRow("bob", sent)); err == nil || !strings.Contains(err.Error(), "B stored 2 request_keys rows") {
 				t.Errorf("a second row under the request's key must fail naming it, got %v", err)
 			}
-			// The keyed only form: B stores its 400 ACTOR_KIND under the request's key, and WB-11b's
-			// own rule holds that row to the answer B sent.
+			// The keyed only form: B stores its 400 ACTOR_KIND under the request's key, with WB-4a's
+			// headers of a v1 refusal, and WB-11b's own rule holds that row to the answer B sent.
 			actorKindBody := `{"code":"ACTOR_KIND","error":"` + wtobActorKindText + `"}` + "\n"
 			onlyKey := func(body string) error {
-				row := wtobTestKeyRow("k-o", map[string]any{"status": json.Number("400"), "response": map[string]any{"raw": []byte(body)}})
+				row := wtobTestKeyRow("k-o", map[string]any{"status": json.Number("400"), "response": map[string]any{"raw": []byte(body)},
+					"headers": map[string]any{"Idempotency-Key": wtobTestLines("k-o"), "X-Content-Type-Options": wtobTestLines("nosniff"),
+						"Vary": wtobTestLines(strings.Split(wtobFxVaryTwoLines, "\x00")...), "Link": wtobTestLines(`</api/v2>; rel="successor-version"`),
+						"Deprecation": wtobTestLines("@1795824000"), "Content-Type": wtobTestLines("application/json")}})
 				row.Key = "login=agent-token,idempotency_key=k-o"
 				c := refused(keyedOnly, http.StatusBadRequest, actorKindBody, merged, map[string][]r4TableRow{"request_keys": {row}}, nil)
 				c.W.RequestEffects = wtobTestDelta(0, nil, nil)
