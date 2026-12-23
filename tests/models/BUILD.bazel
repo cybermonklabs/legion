@@ -10,24 +10,6 @@ ci_tools_excerpt(
     rows = ["quint"],
 )
 
-ci_tools_excerpt(
-    name = "model_tools_rows",
-    ci_tools = "//:.github/ci-tools.yaml",
-    registry = True,
-    rows = [
-        "quint",
-        "quint-aarch64",
-        "quint-evaluator",
-        "quint-evaluator-aarch64",
-        "apalache",
-        "temurin-jre",
-        "temurin-jre-aarch64",
-    ],
-    visibility = [
-        "//packages/envoy/modelreplay/roleepoch:__pkg__",
-    ],
-)
-
 # Inputs read by manifest validation and test selection.
 _MANIFEST_READS = [
     ":manifest_paths",
@@ -60,6 +42,17 @@ filegroup(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/modelreplay/roleepoch:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
 )
 
 with_tools_test(
