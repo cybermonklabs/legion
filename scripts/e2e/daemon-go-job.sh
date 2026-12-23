@@ -53,7 +53,9 @@ root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    scripts/e2e/lib/daemon-go-job-cli.py scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
+    .github/scripts/ci-targets/targets.py \
+    scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 daemon_go_pg_stat_tests() {
   python3 -c 'import ast, re, sys
@@ -560,13 +562,22 @@ while IFS= read -r step; do
     fi
   done <<<"$skip_details"
 done <<<"$check_steps"
+jq -r '.fixture_notice // empty' "$out/run.json"
+jq -r '
+  (.ci_only // [])[] |
+  ([.targets[].requires[]] | unique |
+    map(if . == "requires-docker" then "Docker" else "an unprivileged user namespace" end) | join(" and ")) as $need |
+  "CI only, not run here: \(.test) in \(.package) needs \($need)."
+' "$out/run.json"
+ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
-  case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
+  case "$job_verdict" in PASS|FAIL|SKIP|MISSING|NOT_RUN) ;; *) exit 3 ;; esac
   subtest_key=$number:$name
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
+    NOT_RUN) [ "$result" != 0 ] || result=4 ;;
     SKIP)
       if [[ ${checked_envoy_steps[$number]:-} ]]; then
         [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
@@ -576,7 +587,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$ci_only_count" -gt 0 ]; }; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |
   if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
@@ -591,7 +602,10 @@ printf '%s\n' "$cache_report"
 mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
-  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  4)
+    printf 'VERDICT skip tests=%s' "$(IFS=,; echo "${skipped[*]}")"
+    if [ "$ci_only_count" -gt 0 ]; then printf ' not_run=%s' "$ci_only_count"; fi
+    printf '\n' ;;
   *) echo 'VERDICT fail' ;;
 esac
 finished=true

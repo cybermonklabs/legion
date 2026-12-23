@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "workspace",
@@ -67,6 +67,8 @@ go_library(
     ],
 )
 
+_USERNS_TESTS = ["TestVirtualWorkspaceOf"]
+
 go_test(
     name = "workspace_test",
     size = "large",  # keep
@@ -130,6 +132,10 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_USERNS_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
@@ -139,6 +145,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":workspace"],
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],
     # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
     # refuses their --no-lazy-fetch (exit 129).
@@ -169,6 +176,22 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# keep
+go_test_part(
+    name = "workspace_userns_test",
+    of = "workspace_test",
+    args = [
+        "-test.run",
+        anchored(_USERNS_TESTS),
+    ],
+    shared = True,
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["git"],
 )
 
 # The note src/git-lock.test.ts of //packages/pi-shared holds git-lock.ts's copy to.

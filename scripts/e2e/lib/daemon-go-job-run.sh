@@ -4,7 +4,9 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3 package=${4:-} count_skips=${5:-true}
+  local ci_only=${6:-'{}'}
   jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" --arg package "$package" \
+    --slurpfile ci_only <(printf '%s' "$ci_only") \
     --argjson count_skips "$count_skips" '
     $names[0] as $names |
     INDEX($names[]; .) as $wanted |
@@ -33,9 +35,11 @@ daemon_go_results() {
       end)) as $out |
     $names[] as $name |
     ($out.results[$name] // {}) as $packages |
-    ([$packages[]] | max // 0) as $rank |
-    ($packages | keys | map(package_name) | sort | if length == 0 then "none" else join(",") end) as $where |
-    [$name, (["MISSING", "PASS", "SKIP", "FAIL"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
+    ($ci_only[0][$name] // [] | map(.package)) as $blocked |
+    ([$packages[]] | max // (if $blocked == [] then 0 else 4 end)) as $rank |
+    ($packages | keys | map(package_name)) as $ran |
+    (if $rank == 4 then $blocked elif $ran == [] then ["none"] else $ran end | sort | join(",")) as $where |
+    [$name, (["MISSING", "PASS", "SKIP", "FAIL", "NOT_RUN"][$rank]), $where, ($out.skipped[$name] // 0)] | @tsv
   ' "$log"
 }
 
@@ -169,27 +173,32 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
-daemon_go_cli_fixtures() {
-  env -u OUTPUT -u INPUT python3 "$(dirname "${BASH_SOURCE[0]}")/scripts/e2e/lib/daemon-go-job-cli.py" "$1"
+daemon_go_fixtures() {
+  local directory=$1 config=$2
+  mkdir -p "$directory" || return
+  if ! env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    "$directory" "$config" >"$directory/stderr" 2>&1; then
+    printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
+    : >"$directory/setup_failed"
+  fi
+  cat "$directory/notice" >>"$directory/stderr"
 }
 
-daemon_go_runs_cli() {
-  local dir=$1 pkg cli=$PWD/packages/daemon/cmd/legion
-  shift
-  for pkg; do
-    case $pkg in
-      .|..|./*|../*) [[ $(realpath -m -- "$dir/$pkg") != "$cli" ]] || return 0 ;;
-      */cmd/legion) [[ $(go -C "$dir" list -find -f '{{.Dir}}' "$pkg" 2>/dev/null) != "$cli" ]] || return 0 ;;
-    esac
-  done
-  return 1
+daemon_go_select_tests() {
+  local routes=$1 names=$2 step=$3 errors=$4
+  if [ -f "$routes" ] && env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    --select "$routes" <<<"$names" 2>>"$errors"; then
+    return 0
+  fi
+  jq -c --slurpfile names <(printf '%s' "$names") \
+    '{groups: [{packages: .packages, tests: $names[0]}], ci_only: {}}' <<<"$step"
 }
 
 daemon_go_main() {
-  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
+  local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
-  local cli_fixtures_ready=false cli_fixtures_dir=$scratch/cli-fixtures
-  local -a cli_fixture_env=()
+  local fixtures_dir=$scratch/fixtures
+  local -a fixture_env=()
   local database_checks=$scratch/database-skip-checks.ndjson
   # shellcheck disable=SC1091
   source "$(dirname "$0")/report-port.sh"
@@ -263,11 +272,14 @@ daemon_go_main() {
     fi
   fi
   local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
+  local actual_ci_only=$scratch/ci-only.ndjson
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
   : >"$actual_steps"
   : >"$actual_skips"
   : >"$database_checks"
+  : >"$actual_ci_only"
+  daemon_go_fixtures "$fixtures_dir" "$config" || true
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -275,20 +287,18 @@ daemon_go_main() {
     local module names pattern logged errors pg_names pg_pattern listing inventory import_path='' step_status count_skips=true check_mode=named
     module=$(go -C "$dir" mod edit -json | jq -er '.Module.Path')
     go_test=(go -C "$dir" test)
-    if daemon_go_runs_cli "$dir" "${packages[@]}"; then
-      if [ "$cli_fixtures_ready" = false ]; then
-        if mkdir -p "$cli_fixtures_dir" && daemon_go_cli_fixtures "$cli_fixtures_dir" >"$cli_fixtures_dir/env"; then
-          mapfile -d '' -t cli_fixture_env <"$cli_fixtures_dir/env"
-        else
-          echo 'CLI fixture setup failed. See the preceding error. CLI tests run without the fixtures.' >&2
-        fi
-        cli_fixtures_ready=true
-      fi
-      go_test=(env "${cli_fixture_env[@]}" "${go_test[@]}")
-    fi
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
+    local selection ci_only runnable_names group skip_pattern
+    local -a group_packages=()
     : >"$errors"
+    if [ -f "$fixtures_dir/$n.env" ]; then
+      mapfile -d '' -t fixture_env <"$fixtures_dir/$n.env"
+      go_test=(env "${fixture_env[@]}" "${go_test[@]}")
+      cat "$fixtures_dir/stderr" >>"$errors"
+    elif [ -f "$fixtures_dir/setup_failed" ]; then
+      cat "$fixtures_dir/stderr" >>"$errors"
+    fi
     names=$(jq -c '.tests' <<<"$step")
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
@@ -315,12 +325,19 @@ daemon_go_main() {
       fi
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
-      pg_names=$(jq -c --slurpfile names <(printf '%s' "$names") '
+    fi
+    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors") || return 3
+    ci_only=$(jq -c '.ci_only' <<<"$selection")
+    printf '%s\n' "$ci_only" >>"$actual_ci_only"
+    runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")
+    if [ "$whole" = true ]; then
+      pg_names=$(jq -c --slurpfile names <(printf '%s' "$runnable_names") '
         [.pg_stat_tests[] | select(. as $name | $names[0] | index($name) != null)] | unique' <<<"$step")
       pg_pattern=$(jq -r 'join("|")' <<<"$pg_names")
-      if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$names")" ]; then
+      if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$runnable_names")" ]; then
         local -a skip=()
-        [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
+        skip_pattern=$(jq -r --slurpfile ci_only <(printf '%s' "$ci_only") '. + ($ci_only[0] | keys) | join("|")' <<<"$pg_names")
+        [ -z "$skip_pattern" ] || skip=(-skip "^($skip_pattern)\$")
         daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
           "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
@@ -332,24 +349,27 @@ daemon_go_main() {
         [ "$status" -eq 0 ] || step_status=$status
       fi
     else
-      mapfile -t tests < <(jq -r '.tests[]' <<<"$step")
-      pattern=$(IFS='|'; echo "${tests[*]}")
       database=()
       case $(jq -r '.database // "postgres"' <<<"$step") in
         postgres) ;;
         pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
         *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
       esac
-      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
-      step_status=$status
+      while IFS= read -r group; do
+        pattern=$(jq -r '.tests | join("|")' <<<"$group")
+        [ -n "$pattern" ] || continue
+        mapfile -t group_packages < <(jq -r '.packages[]' <<<"$group")
+        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+          "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${group_packages[@]}" || return 3
+        [ "$status" -eq 0 ] || step_status=$status
+      done < <(jq -c '.groups[]' <<<"$selection")
     fi
     if [[ $dir == packages/envoy &&
       ( -e packages/envoy/scripts/database-skips.sh || -L packages/envoy/scripts/database-skips.sh ) ]]; then
       count_skips=false
       if [ "$whole" = true ]; then check_mode=whole; fi
       python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-envoy.py" "$logged" "$module" "$check_mode" \
-        <<<"$names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+        <<<"$runnable_names" >>"$database_checks" 2>>"$errors" || { cat "$errors" >&2; return 3; }
     else
       echo null >>"$database_checks"
     fi
@@ -357,7 +377,7 @@ daemon_go_main() {
     step_codes+=("$step_status")
     gcloud storage cp "$logged" "$destination/step-$n.log"
     gcloud storage cp "$errors" "$destination/step-$n.stderr.log"
-    daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" > "$out/step-$n.verdict" || return 3
+    daemon_go_results "$logged" "$names" "$module" "$import_path" "$count_skips" "$ci_only" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where subtest_count; do
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
@@ -367,14 +387,20 @@ daemon_go_main() {
     done < "$out/step-$n.verdict"
   done < <(jq -c '.steps[]' "$config")
   [ -z "$nats_pid" ] || kill "$nats_pid" 2>/dev/null || true
-  local status_json
+  local status_json fixture_notice=''
   status_json=$(printf '%s\n' "${step_codes[@]}" | jq -s '.')
+  [ ! -f "$fixtures_dir/notice" ] || fixture_notice=$(<"$fixtures_dir/notice")
   jq --arg job "${JOB_NAME:-}" --argjson postgresql "$postgresql" --argjson statuses "$status_json" \
+    --arg fixture_notice "$fixture_notice" \
     --slurpfile checks "$database_checks" \
-    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" '
+    --slurpfile steps "$actual_steps" --rawfile skips "$actual_skips" \
+    --slurpfile ci_only "$actual_ci_only" '
       del(.go_module_cache_misses, .go_module_cache_miss_count) |
       .job = $job | .steps = $steps | .step_exit_codes = $statuses | .postgresql = $postgresql |
       .database_skip_checks = $checks |
+      .ci_only = [$ci_only | to_entries[] | .key as $index | .value | to_entries[] | .key as $test | .value[] |
+        {step:($index + 1), test:$test, package, targets}] |
+      (if $fixture_notice == "" then . else .fixture_notice = $fixture_notice end) |
       .skipped_subtests = (
         [$skips | splits("\n") | select(length > 0) | split("\t") |
           {step:(.[0] | tonumber), test:.[1], count:(.[2] | tonumber)}] +
