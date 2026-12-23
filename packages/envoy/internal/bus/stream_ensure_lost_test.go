@@ -17,7 +17,7 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	client, err := ConnectOwningStream([]string{relay.URL()},
-		answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithRequestWait(untilGiveUp(t)))...)
+		answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), requestsUntilGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -90,4 +90,13 @@ func TestAStreamEnsureWhoseReadTheDropLostFinishesOnceTheConnectionIsBack(t *tes
 	})
 	hooked, _ := firstHookRunAfter(cut)
 	t.Logf("the hook after the ensure ran %s after the second cut", hooked.Sub(cut).Round(time.Millisecond))
+}
+
+// requestsUntilGiveUp is the client's request wait ending at the test's give-up
+// (WithRequestWaitUntil), and untilGiveUp's day under -timeout 0, where answered sets none.
+func requestsUntilGiveUp(t *testing.T) ConnectOption {
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		return WithRequestWaitUntil(end)
+	}
+	return WithRequestWait(untilGiveUp(t))
 }

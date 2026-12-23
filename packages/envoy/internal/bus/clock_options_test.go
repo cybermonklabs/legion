@@ -37,10 +37,10 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 			var (
 				conn *nats.Conn
 				js   nats.JetStreamContext
-				want time.Duration
+				wait func() time.Duration
 			)
 			if row.unowned {
-				want = RequestTimeout
+				wait = func() time.Duration { return RequestTimeout }
 				conn = testnats.Connect(t, uri)
 				t.Cleanup(conn.Close)
 				var err error
@@ -54,18 +54,21 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				}
 				t.Cleanup(func() { closeClient(t, client) })
 				conn, js = client.Connection(), client.JS()
-				want = client.jetStreamWait()
+				wait = client.jetStreamWait
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
+			// answered's request wait ends at the give-up, so the handle takes what is left as it opens.
+			before := wait()
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+			after := wait()
 			if err != nil {
 				t.Fatalf("open the bucket: %v", err)
 			}
-			if want == natsGosDefaultTimeout {
+			if before == natsGosDefaultTimeout {
 				t.Fatalf("control: the row's expected bound is nats.go's own %s, which the bus no longer leaves on a handle", natsGosDefaultTimeout)
 			}
-			if got := kv.Streams().Options().DefaultTimeout; got != want {
-				t.Fatalf("the handle's jetstream default timeout = %s, want %s", got, want)
+			if got := kv.Streams().Options().DefaultTimeout; got > before || got < after {
+				t.Fatalf("the handle's jetstream default timeout = %s, want the client's request wait as the handle opened: %s read before the open, %s after it", got, before, after)
 			}
 		})
 	}
@@ -548,8 +551,7 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	if !bounded {
 		return options
 	}
-	left := time.Until(end)
-	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left), WithStartDeadline(end)}, options...)
+	return append([]ConnectOption{WithStartHangGuardUntil(end), WithRequestWaitUntil(end), WithStartDeadline(end)}, options...)
 }
 
 // startDeadline is WithStartDeadline at the test's give-up (testwait.GiveUpAt), the start deadline
@@ -562,8 +564,8 @@ func startDeadline(t testing.TB) DialOption {
 }
 
 // answeredOnTheWallClock is answered with the bound the bus arms itself, on the client's clock, for
-// each bucket read on the client's connection whose caller holds no deadline of its own
-// (WithBucketReadTimeout) the time left to the test's give-up too, put first, as
+// each bucket read on the client's connection whose caller holds no deadline of its own ending at
+// the test's give-up too (WithBucketReadTimeoutUntil), put first, as
 // bustest.AnsweredOnTheWallClock gives it outside the package: a client that keeps the real clock
 // would otherwise end such a read at RequestTimeout's ten seconds, a margin a loaded runner can
 // pass. Under -timeout 0 it is answered's.
@@ -572,7 +574,7 @@ func answeredOnTheWallClock(t *testing.T, options ...ConnectOption) []ConnectOpt
 	if !bounded {
 		return answered(t, options...)
 	}
-	return answered(t, append([]ConnectOption{WithBucketReadTimeout(time.Until(end))}, options...)...)
+	return answered(t, append([]ConnectOption{WithBucketReadTimeoutUntil(end)}, options...)...)
 }
 
 // acknowledgementsUntilTheGiveUp is the client's acknowledgement clock
@@ -739,3 +741,13 @@ type namedBucket struct {
 }
 
 func (b namedBucket) Bucket() string { return b.name }
+
+// readsUntilTheGiveUp is ctx with a run of reads (withReadLimit) whose read limits run on a fake
+// that nothing moves before the test's give-up (movedAtTheGiveUp), for a row that holds a read's
+// reply until the drop of the connection reaches the client. On the wall clock, once a read of the
+// run is answered, each later read's limit is at most RequestTimeout's ten seconds
+// (readLimit.answered), whatever first limit the row gave (firstReadLimitKey), so a held read
+// would end there, before the drop it waits for. Under -timeout 0 nothing moves the fake.
+func readsUntilTheGiveUp(t testing.TB, ctx context.Context) context.Context {
+	return startReads(ctx, movedAtTheGiveUp(t, clocktest.New(time.Now())))
+}

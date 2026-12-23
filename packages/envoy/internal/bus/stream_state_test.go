@@ -58,7 +58,7 @@ func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, 
 	}
 	t.Cleanup(consumers.Close)
 
-	relay.Arm(1)
+	relay.ArmOwnInbox(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	answered := make(chan error, 1)

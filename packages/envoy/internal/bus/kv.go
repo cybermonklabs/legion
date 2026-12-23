@@ -130,10 +130,20 @@ const RequestTimeout = 10 * time.Second
 // cmd/listener's main sets it only from its test-build variable (storeRequestWaitBuild), which is
 // empty in every deployed build. A test's own client holds that bound on its clock instead
 // (WithClock), and one that must keep the real clock, as a client whose server the row stops and
-// starts must, sets the time left to its give-up here.
+// starts must, sets its give-up through WithBucketReadTimeoutUntil.
 // No deployment sets it, and production keeps RequestTimeout's 10 s.
 func WithBucketReadTimeout(d time.Duration) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{span: d} })
+}
+
+// WithBucketReadTimeoutUntil is WithBucketReadTimeout with the bound ending at end: each read that
+// arms it takes the time left to end as it is sent, so a read sent after the options were read
+// still ends at end, and one sent at end or later ends at once. A zero end sets nothing. A test's
+// client that keeps the real clock and whose bucket reads the row needs answered sets the test's
+// give-up (testwait.GiveUpAt) here; no deployment sets it. Of it and WithBucketReadTimeout, the
+// later wins.
+func WithBucketReadTimeoutUntil(end time.Time) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = setWait{end: end} })
 }
 
 // WithJetStreamDefaultTimeout has every jetstream handle the bus opens on the client's connection,
