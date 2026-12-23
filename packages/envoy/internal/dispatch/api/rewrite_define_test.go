@@ -2188,7 +2188,9 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	successor := register(mux, t.Context(), rig.served.deps)
+	deps := rig.served.deps
+	deps.Notices = nil
+	successor := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, successor) })
 	resent := keyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
 	if resent.Code != http.StatusCreated || !replayed(resent) || decodeBody[definitionRead](t, resent).ID != id {

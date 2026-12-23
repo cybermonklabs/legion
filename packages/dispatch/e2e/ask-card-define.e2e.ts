@@ -466,8 +466,10 @@ test.describe("blank Define replies", () => {
       expect(posted.words).toEqual([WORDS]);
       expect(posted.state).toBe("defining");
       expect(posted.calls).toEqual([]);
-      expect(saved.failure).toEqual(expect.any(String));
-      expect(saved.failure?.trim().length).toBeGreaterThan(0);
+      const failure = saved.failure;
+      if (failure === undefined || failure.trim() === "") {
+        throw new Error("the saved Define has no failure text");
+      }
       expect(saved.definitions).toEqual([]);
       expect(saved.calls).toEqual([
         expect.objectContaining({
@@ -483,7 +485,7 @@ test.describe("blank Define replies", () => {
       await expect(panel).toBeVisible();
       await expect(panel).toHaveAccessibleName(`What “${WORDS}” means`);
       await expect(panel).toContainText("Dispatch could not define these words.");
-      await expect(panel.getByText(posted.failure ?? "", { exact: true })).toBeVisible();
+      await expect(panel.getByText(failure, { exact: true })).toBeVisible();
       await expect(panel.getByRole("status")).toHaveCount(0);
       await expect(hand.question).toContainText(WORDS);
       const answerAfterMs = Date.now() - pressedAt;
