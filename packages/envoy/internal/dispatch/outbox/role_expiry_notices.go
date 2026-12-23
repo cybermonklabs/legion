@@ -390,10 +390,11 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // settleKeptDelivery records, in tx, that the copy notice names ended, and settles the attempts of
 // post that the copy carried and that nobody answered, as undelivered: the copy the listener's
 // publish route kept for the role's first holder (Dispatch's publishForRole,
-// internal/dispatch/api) ended with no session taking it - its hour ended, or the role's live
-// holder does not take its delivery mode. It reports false, and writes nothing, for a post the
-// store holds no delivery of to the role (keptDeliveryAttemptsOf): another role's attempt is never
-// settled, nor recorded as ended, by a notice stored for this one. The post's owner is locked
+// internal/dispatch/api) ended with no session taking it - its hour ended, its key met a terminal
+// key conflict (it names another role's withdrawn forward), or the role's live holder does not take
+// its delivery mode. It reports false, and writes nothing, for a post the store holds no delivery
+// of to the role (keptDeliveryAttemptsOf): another role's attempt is never settled, nor recorded
+// as ended, by a notice stored for this one. The post's owner is locked
 // first (events.Broker.LockOwners), then the end is recorded and the attempts are updated, the
 // order every writer of these rows that appends a receipt takes (settleAbandoned in mentions.go;
 // settleRelayIntent and settleDeliveryAttempt in internal/dispatch/api).
