@@ -119,30 +119,34 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(members)[0], eventstore.KeeperWaitCommand(members)[1:]...)
 	out, err := wait.CombinedOutput()
 	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
-	var replicas []*server
-	for i := range 2 {
-		replicas = append(replicas, startServer(t, binary, serverFiles{
-			name: fmt.Sprintf("replica-%d", i), replica: fmt.Sprintf("replica-%d", i), offset: i,
+	startReplica := func(i int) *server {
+		name := fmt.Sprintf("replica-%d", i)
+		r := startServer(t, binary, serverFiles{
+			name: name, replica: name, offset: i,
 			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
 			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
-		}))
-	}
-	for _, r := range replicas {
+		})
 		r.exec(t, "default", "", createDatabase)
+		return r
 	}
-	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(replicas[1].url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
+	writer := startReplica(1)
+	applied, err = telemetry.Migrate(t.Context(), telemetry.NewClient(writer.url, telemetry.Login{User: eventstore.SchemaUser, Password: passwords.Schema}),
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	require.NoError(t, err)
+
+	// A joining replica loads the final schema from Keeper rather than running every migration's DDL in lockstep.
+	restorer := startReplica(0)
+	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
 	const later = 5
-	replicas[1].exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
+	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
 
 	newest := endpoint + strings.TrimPrefix(names[2], backupPrefix)
-	replicas[0].exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
+	restorer.exec(t, "default", "", eventstore.RestoreStatement(newest), "s3_allow_server_credentials_in_user_queries", "1")
 	held := maps.Clone(want)
 	held["events.bus"] += later
 	delete(held, "events.legion_schema_versions")
-	for _, r := range replicas {
+	for _, r := range []*server{restorer, writer} {
 		for _, table := range strings.Fields(r.query(t, "default", "", "SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE 'Replicated%'")) {
 			r.exec(t, "default", "", "SYSTEM SYNC REPLICA events.`"+table+"`")
 		}

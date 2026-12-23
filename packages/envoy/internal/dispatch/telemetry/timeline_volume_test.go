@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -14,22 +15,27 @@ import (
 
 func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	options := telemetrytest.EnvOptions()
-	options.ClickHouseMemory = volumeClickHouseMemory
+	options.ClickHouseMemory = 4 << 30
 	store := fixtureStoreWith(t, options)
 	admin := store.Client(telemetrytest.Admin)
-	for _, statement := range timelineVolume {
+	fillStarted := time.Now()
+	for i, statement := range timelineVolume {
 		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("fill the store: %v", err)
+			firstLine, _, _ := strings.Cut(statement, "\n")
+			t.Fatalf("fill the store: statement %d of %d (%s): %v", i+1, len(timelineVolume), firstLine, err)
 		}
 	}
+	t.Logf("inserting the volume fixture took %s", time.Since(fillStarted))
 	if got := count(t, store, "SELECT count() FROM events.dispatch_events"); got < 3_000_000 {
 		t.Fatalf("events.dispatch_events holds %d rows, want at least 3,000,000", got)
 	}
 
+	mergesStarted := time.Now()
 	testwait.Until(t, "the fill's merges to end", func() (int, bool) {
 		merges := count(t, store, "SELECT count() FROM system.merges")
 		return merges, merges == 0
 	})
+	t.Logf("waiting for the fill's remaining merges took %s", time.Since(mergesStarted))
 	t.Run("IssueRoots", func(t *testing.T) {
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
@@ -60,17 +66,19 @@ FROM numbers(33)`); err != nil {
 		}
 	})
 	refreshReads(t, store)
+	refreshStarted := time.Now()
 	refreshes := refreshUntilStored(t, store)
+	refreshElapsed := time.Since(refreshStarted)
 	peak := refreshPeak(t, store)
 	fill := refreshReads(t, store)
-	t.Logf("the stored rows filled in %d refreshes, which read %d rows; a refresh's peak memory was %d bytes", refreshes, fill, peak)
+	t.Logf("the stored rows filled in %d refreshes in %s, which read %d rows; a refresh's peak memory was %d bytes", refreshes, refreshElapsed, fill, peak)
 	if refreshes < 2 {
 		t.Errorf("the stored rows of %d changed issues filled in %d refresh, want a refresh per 2,000",
 			count(t, store, "SELECT uniqExact(project, issue_key) FROM events.timeline_changes"), refreshes)
 	}
 	const refreshPeakBound = volumeClickHouseMemory * 4 / 5 * 2 / 5
 	if peak > refreshPeakBound {
-		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d (40%% of the server's cap)", peak, refreshPeakBound)
+		t.Errorf("a refresh of the fill used %d bytes at its peak, want at most %d", peak, refreshPeakBound)
 	}
 
 	quietBound := func() int {
@@ -156,14 +164,17 @@ FROM numbers(33)`); err != nil {
 	}
 
 	const window = "issues = 'TL-%', since = '2026-11-20 00:00:00', until = '2026-12-20 00:00:00'"
-	for _, view := range []string{"issues_finished", "stage_stats", "issue_type_summaries"} {
+	readWindow := func(view string) read {
 		read := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events."+view+"("+window+")")
 		t.Logf("events.%s over TL's 30 days: median %d ms, %d bytes read", view, read.median, read.bytes)
 		if read.median >= 10_000 {
 			t.Errorf("events.%s over TL's 30 days: median %d ms, want under 10,000 ms", view, read.median)
 		}
+		return read
 	}
-	stored := timedRead(t, store, telemetrytest.DispatchReader, "SELECT * FROM events.stage_stats("+window+")")
+	readWindow("issues_finished")
+	stored := readWindow("stage_stats")
+	readWindow("issue_type_summaries")
 	live := timedRead(t, store, telemetrytest.Admin, "SELECT kind, segment, sum(minutes) FROM events.issue_intervals WHERE project = 'TL' GROUP BY kind, segment")
 	t.Logf("control: TL's time by segment from the live view read %d bytes, events.stage_stats %d", live.bytes, stored.bytes)
 	if stored.bytes*10 >= live.bytes {
