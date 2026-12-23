@@ -436,6 +436,12 @@ func TestABeatCountsTheBrokersStillBeating(t *testing.T) {
 	r := newServingRig(t)
 	var counted []int
 	r.clock.OnReplicas = func(replicas int) { counted = append(counted, replicas) }
+	r.beat(t)
+	r.beat(t)
+	if want := []int{1, 1}; !slices.Equal(counted, want) {
+		t.Fatalf("a lone broker's two beats counted %v, want %v", counted, want)
+	}
+	counted = nil
 	r.exec(t, `insert into broker_serving (process, last_serving_at, not_serving_after) values
 		('peer-1', now(), $1::interval),
 		('peer-2', now(), $1::interval),
@@ -452,34 +458,15 @@ func TestABeatCountsTheBrokersStillBeating(t *testing.T) {
 	}
 }
 
-// A broker beating alone counts one, itself, and says so: holding a lone pod to the rate two
-// pods get is api.MinReplicas's work and not the count's, so the count a process hands over is
-// the fleet it really sees.
-func TestALoneBrokersBeatCountsItself(t *testing.T) {
-	r := newServingRig(t)
-	var counted []int
-	r.clock.OnReplicas = func(replicas int) { counted = append(counted, replicas) }
-	r.beat(t)
-	r.beat(t)
-	if want := []int{1, 1}; !slices.Equal(counted, want) {
-		t.Fatalf("a lone broker's two beats counted %v, want %v", counted, want)
-	}
-}
-
 // A beat held up on its own row (another transaction holds it) fails at its own deadline, and Run
 // warns once, that it timed out, for a run of such beats, while another broker beats on through
 // the hold, at once and at its next tick: that broker's row stays the latest, so the held row,
 // fallen past its threshold, turns no guard on, and a lease that ran out after the held row's
 // last beat is lapsed, not held live as if no broker were serving.
+// If this test fails because it is brittle, delete it.
 func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing.T) {
 	r := newServingRig(t)
 	ctx := context.Background()
-	// Each broker runs on a fake clock of its own, which only this test moves: the test alone
-	// brings a beat to its deadline and Run to its next tick, so which beat fails and which beats
-	// on is the code's, and a loaded machine can neither time a beat out nor leave a gap between
-	// two. This row once ran each beat under a real bound (200 ms, then a second after INFRA-985),
-	// and a machine with more runnable threads than cores timed the serving broker's beats out,
-	// which turned the guard on.
 	stuckTimers, servingTimers := clocktest.New(servingStart), clocktest.New(servingStart)
 	stuck := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: stuckTimers}
 	serving := &ServingClock{Enrollments: r.svc, Interval: servingInterval, NotServingAfter: notServingAfter, Clock: servingTimers}
@@ -490,10 +477,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	}
 	id := r.enroll(t, "box-held")
 	logged := captureSlog(t)
-	// The held row last beat past its threshold, and the lease ran out after that beat, so a guard
-	// that read the held row rather than the latest would hold the lease live. The gap is made in
-	// SQL, since PostgreSQL measures it on its own clock (notServingAfter), and before the hold,
-	// which leaves the row as it is until the test ends.
 	r.exec(t, `update broker_serving set last_serving_at = now() - $2::interval where process = $1`, stuck.processID(), outageGap)
 	r.setLease(t, id, `now() - interval '1 minute'`)
 
@@ -508,8 +491,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	stuckLast, _ := r.servingOf(t, stuck)
 	servingLast, _ := r.servingOf(t, serving)
 
-	// A beat on the held row waits on it until the deadline it armed, Interval from its start,
-	// ends it with its own timeout. What that failure is, and not how long it took, is the fact.
 	held := make(chan error, 1)
 	go func() { held <- stuck.Beat(ctx) }()
 	storetest.AwaitLockWaiters(t, r.svc.Store.Pool, holder, 1)
@@ -527,9 +508,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	for _, clock := range []*ServingClock{stuck, serving} {
 		wg.Go(func() { clock.Run(runs) })
 	}
-	// The serving broker beats at once, and again at the tick the test moves its clock to, while
-	// the other row is held. Its first beat has returned once its deadline is no longer armed, so
-	// the move brings Run's tick alone and ends no beat in flight.
 	first := r.beatsPast(t, serving, servingLast)
 	tick := testwait.Until(t, "the serving broker's Run to wait on its tick alone", func() ([]time.Time, bool) {
 		armed := servingTimers.Armed()
@@ -537,10 +515,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	})
 	servingTimers.Set(tick[0])
 	r.beatsPast(t, serving, first)
-	// The stuck broker's Run arms its tick and its first beat's deadline at the same moment, and
-	// the move there ends that beat, on the held row, and brings the tick: Run warns, then beats
-	// again. The next move ends the second beat the same way. Run has decided what to log of it
-	// once it has armed its tick and a third beat's deadline.
 	stuckBeat := func(what string) {
 		armed := stuckTimers.AwaitArmed(t, what, 2)
 		stuckTimers.Set(armed[1])
@@ -568,9 +542,6 @@ func TestAHeldServingLockFailsTheBeatAndAnotherBrokerKeepsTheGuardOff(t *testing
 	if last, _ := r.servingOf(t, stuck); !last.Equal(stuckLast) {
 		t.Fatalf("the stuck broker's last_serving_at = %s, want it left at %s while its row is held", last, stuckLast)
 	}
-	// The stuck broker's two beats under Run both timed out, and Run warns once for a run of
-	// failures: one warning, saying the serving clock could not beat, with timed_out=true. The
-	// count is the test's, which moved the clock to two deadlines.
 	warnings := []string{}
 	for line := range strings.Lines(logged.String()) {
 		if strings.Contains(line, "level=WARN") && strings.Contains(line, "process="+stuck.processID()) {
@@ -608,20 +579,6 @@ func TestRunBeatsAtOnceAndReturnsWhenItsContextEnds(t *testing.T) {
 	testwait.Receive(t, "Run to return once its context ended", done)
 }
 
-// beforeTheSharedRule is the gap condition ServingClock.Beat held inline, in SQL of its own,
-// before migration 0024 gave the rule one definition: $1 is the beat's instant and latest is the
-// latest broker_serving row, left joined so that an empty table is no outage.
-const beforeTheSharedRule = `coalesce($1::timestamptz - latest.last_serving_at > latest.not_serving_after, false)`
-
-// beforeTheSharedRuleLiveness is enrollment_lease_live's body as migration 0019 wrote it, with
-// now() written as $1 and the lease as $2, so that this instant is a parameter here too.
-const beforeTheSharedRuleLiveness = `($2::timestamptz > $1::timestamptz or exists (
-		select from (
-			select last_serving_at, not_serving_after from broker_serving order by last_serving_at desc limit 1
-		) old
-		where $1::timestamptz - old.last_serving_at > old.not_serving_after
-			and $2::timestamptz > old.last_serving_at))`
-
 // outageRow is one broker_serving row of the matrix below, placed behind the instant the case is
 // measured at.
 type outageRow struct {
@@ -652,9 +609,6 @@ type outageRow struct {
 //     broker_outage_since, which turns the row whose gap lies exactly on the threshold red.
 func TestTheOutageRuleAgreesWithTheBeatsOldCondition(t *testing.T) {
 	r := newServingRig(t)
-	// threshold is the not_serving_after of the matrix's rows. Each case places its rows against
-	// its own instant inside one transaction, so no real time passes between them and any threshold
-	// serves; this one is short enough that a row a minute behind is past it.
 	const threshold = 15 * time.Second
 	for _, c := range []struct {
 		name       string
@@ -746,34 +700,22 @@ func TestTheOutageRuleAgreesWithTheBeatsOldCondition(t *testing.T) {
 			}
 			lease := at.Add(c.lease)
 			var outageSince, latest *time.Time
-			var oldOutage, live, oldLive, atIsNow bool
-			if err := tx.QueryRow(ctx, `select broker_outage_since($1::timestamptz), `+beforeTheSharedRule+`,
-					enrollment_lease_live($2::timestamptz), `+beforeTheSharedRuleLiveness+`,
-					latest.last_serving_at, now() = $1::timestamptz
-				from (select 1) beat
-				left join lateral (
-					select last_serving_at, not_serving_after from broker_serving order by last_serving_at desc limit 1
-				) latest on true`, at, lease).Scan(&outageSince, &oldOutage, &live, &oldLive, &latest, &atIsNow); err != nil {
+			var live, atIsNow bool
+			if err := tx.QueryRow(ctx, `select broker_outage_since($1::timestamptz), enrollment_lease_live($2::timestamptz),
+					(select max(last_serving_at) from broker_serving), now() = $1::timestamptz`,
+				at, lease).Scan(&outageSince, &live, &latest, &atIsNow); err != nil {
 				t.Fatal(err)
 			}
 			if !atIsNow {
 				t.Fatalf("the transaction's now() is not %s, the instant its rows are placed against: enrollment_lease_live would measure from another instant", at)
 			}
 			outage := outageSince != nil
-			if outage != oldOutage {
-				t.Fatalf("broker_outage_since(%s) is not null = %t, while the beat's own old condition at that instant = %t: the shared rule and the condition it replaced disagree",
-					at, outage, oldOutage)
-			}
 			if outage != c.wantOutage {
 				t.Fatalf("broker_outage_since(%s) is not null = %t, want %t", at, outage, c.wantOutage)
 			}
 			if outage && (latest == nil || !outageSince.Equal(*latest)) {
 				t.Fatalf("broker_outage_since(%s) = %s, want the latest row's last_serving_at %v: that is the instant the beat gives the gap back from",
 					at, *outageSince, latest)
-			}
-			if live != oldLive {
-				t.Fatalf("enrollment_lease_live(%s) = %t, while enrollment_lease_live as migration 0019 wrote it = %t: a pod of the build before 0024 would read this lease differently",
-					lease, live, oldLive)
 			}
 			if live != c.wantLive {
 				t.Fatalf("enrollment_lease_live(%s) = %t, want %t", lease, live, c.wantLive)

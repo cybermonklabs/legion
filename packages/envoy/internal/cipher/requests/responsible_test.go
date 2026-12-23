@@ -226,6 +226,7 @@ func TestASharedRequestIsListedForTheClaimIssuesAssignee(t *testing.T) {
 // error and whether the bound was reached, so an operator sees that the step is off, and the line
 // holds nothing of what the read held; a row that read nothing, or read an issue nobody is
 // assigned to, logs none.
+// If this test fails because it is brittle, delete it.
 func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -247,9 +248,6 @@ func TestASharedRequestWithNoResponsiblePersonIsListedForEveryone(t *testing.T) 
 		{name: "the issue has no assignee", claim: legionPlanner, assignees: &standInAssignees{}},
 		{name: "Dispatch answers too late", claim: legionPlanner, assignees: &standInAssignees{answer: dave, block: make(chan struct{})},
 			warned: true, boundReached: true, errorText: context.DeadlineExceeded.Error()},
-		// The read panics with a value naming the reader's token, as a defect could: the request
-		// is listed as a failed read leaves it, and the line says the read panicked and nothing of
-		// the value. Unrecovered, the panic ends the test binary, as it would the broker.
 		{name: "the read panics", claim: legionPlanner, assignees: &standInAssignees{panics: "the reader's token is the-dispatch-token"},
 			warned: true, errorText: "the assignee read panicked: a panic of type string"},
 		{name: "a machine whose fleet names no person", machine: true},

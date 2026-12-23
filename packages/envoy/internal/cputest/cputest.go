@@ -33,17 +33,12 @@ func OnThread(op func()) time.Duration {
 	return thread() - start
 }
 
-// threadResolution is the smallest step the thread clock moves in on this machine, measured
-// once (smallestStep). A Linux kernel moves it in steps far under a millisecond; gVisor moves
-// it in whole ticks of 10 ms, so a call shorter than 10 ms reads as 0 or 10 ms there.
 var threadResolution = sync.OnceValue(func() time.Duration {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	return smallestStep()
 })
 
-// smallestStep is the fewest nanoseconds between two readings of the thread clock that differ,
-// over resolutionSamples spins, on the thread its caller locks the calling goroutine to.
 func smallestStep() time.Duration {
 	var step time.Duration
 	for range resolutionSamples {
@@ -59,14 +54,8 @@ func smallestStep() time.Duration {
 	return step
 }
 
-// resolutionSamples is how many changes of the thread clock smallestStep waits for. A sample whose
-// thread is charged for more than one step between its two readings reads a larger step, never a
-// smaller one, so the smallest of a few is the clock's own step.
 const resolutionSamples = 5
 
-// windowSteps is how many steps of the thread clock's resolution a timed window must last before
-// MeasureThread divides it by its runs. A reading is off by up to one step at each end, so this
-// keeps that error near 4% of the reading, where a call shorter than a step reads as 0 or one step.
 const windowSteps = 50
 
 // MeasureThread returns the CPU time one run of an operation takes on the thread clock
@@ -84,8 +73,6 @@ func MeasureThread(prepare func(runs int) (window func())) time.Duration {
 			runs *= 10
 			continue
 		}
-		// Aim a quarter past the window, so a run that takes a little longer than this one's
-		// average still lands the next window past it.
 		runs = max(runs*2, int(int64(runs)*int64(want)*5/(int64(took)*4))+1)
 	}
 }

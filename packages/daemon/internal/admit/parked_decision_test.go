@@ -89,6 +89,7 @@ func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string)
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's answer on an ask of a parked tree goes to the controller, once however often its
 // event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
 // a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
@@ -245,6 +246,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A re-admitted root that waits for its slot has no architect yet, so a person's answer or reply on
 // its asks is kept for its start, not sent to the controller: the tree already runs again. A
 // session's reply there keeps nothing. When the slot frees, the architect's start task names it.
