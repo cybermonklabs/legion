@@ -148,7 +148,9 @@ func namesAStoredObject(route apiRoute, wildcard string) bool {
 		return false
 	case wildcard == "id" && route.Method == http.MethodPut && strings.HasSuffix(route.Pattern, "/plans/{id}"):
 		return false
-	case wildcard != "key" && route.Method == http.MethodPut && strings.Contains(route.Pattern, "/attestations/{generation}/"):
+	case wildcard != "key" && route.Method == http.MethodPut &&
+		(strings.Contains(route.Pattern, "/attestations/{generation}/") ||
+			strings.Contains(route.Pattern, "/pull-request-attestations/{generation}/")):
 		return false
 	case wildcard == "kind" && strings.Contains(route.Pattern, "/marks/{kind}/{id}"):
 		return false

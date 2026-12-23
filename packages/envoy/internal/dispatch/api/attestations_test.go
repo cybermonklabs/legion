@@ -194,6 +194,22 @@ func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
 	}
 	write(firstC, "pass", oldStep, 4)
 	visible(newStep)
+
+	namedStep := uuid.NewString()
+	body := attestationBody(actor, namedStep, "pass")
+	body["task_block_id"], body["attester_block_id"] = a, secondC
+	named := requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "AcMe/WidGets/12", body))
+	if named.TaskBlockID != a || named.AttesterBlockID != secondC || named.Repo == nil || *named.Repo != "acme/widgets" ||
+		named.PullRequest == nil || *named.PullRequest != 12 || named.Step != namedStep || named.Verdict != "pass" {
+		t.Fatalf("named write did not retain both identities: %s", asJSON(t, named))
+	}
+	stale := attestationBody(actor, uuid.NewString(), "fail")
+	stale["task_block_id"], stale["attester_block_id"], stale["attempt"] = a, firstC, 9
+	requireAttestationResponse(t, namedAttestation(t, handler, "/api/v2", issue, "acme/widgets/13", stale))
+	rows := listedAttestations(t, handler, "/api/v2", issue)
+	if len(rows) != 2 || rows[0].Step != newStep || rows[0].PullRequest != nil || rows[1].Step != namedStep || rows[1].Verdict != "pass" {
+		t.Fatalf("a stale block's fail changed the visible records: %s", asJSON(t, rows))
+	}
 }
 
 func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {

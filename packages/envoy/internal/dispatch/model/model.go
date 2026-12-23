@@ -4692,16 +4692,9 @@ type StepPlanDocument struct {
 	Version    int    `json:"version"`
 }
 
-// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
-// or review step of the Legion daemon gave on the work of one task (PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). The key names the issue and the plan's generation, the attested
-// and attesting task slugs, and the place of the attesting step in its task. The optional
-// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
-// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
-// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
-// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
-// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+// AttestationRecord keeps the task block identities and source pull request, even when another
+// source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
+// an unnamed record. Report is null when the run named no handoff.
 type AttestationRecord struct {
 	Issue           string    `json:"issue"`
 	Generation      int64     `json:"generation"`
@@ -4710,6 +4703,8 @@ type AttestationRecord struct {
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
 	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
 	Step            string    `json:"step"`
 	Entry           int64     `json:"entry"`
 	Attempt         int64     `json:"attempt"`
@@ -4721,11 +4716,9 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
-// verdicts by generation, attested task, attesting task and place. If the latest plan of a
-// generation gives any task a block ID, a verdict needs both block IDs and both must match.
-// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
-// An issue with no matching evidence answers [].
+// IssueAttestations orders visible verdicts by generation, attested task, attesting task,
+// place, repository and pull request number, unnamed first. The latest plan of each generation
+// selects which task block identities are visible.
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`

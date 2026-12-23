@@ -71,19 +71,17 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	}, nil
 }
 
-// putIssueAttestation answers PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-// on /api/v1 and /api/v2. It checks that the issue exists (404 ISSUE_NOT_FOUND), admits the
-// writers requireIssueDaemon allows (403 STEP_WRITER for another writer), and holds the issue
-// lock through the store write (lockRecordedIssue). Invalid input is 400 STEP_INPUT, as for a
-// step record. The reply is the held attestation, even if the submitted attempt and entry are
-// stale (workflowstore.PutAttestation).
-//
-// An issue's attestations are the verdicts its Legion daemon's testing and review steps gave on
-// the work of each task. Dispatch serves this evidence to the Legion pull request check so it
-// can tell whether the pull request contains a commit at which each task it carries was attested.
-// A write appends no issue event and does not require the issue to be open. The daemon can still
-// report the task's evidence after its merge closes the issue.
+// Named writes use a separate route: an older Dispatch would ignore a new body member
+// and store the verdict without a pull request.
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
+	s.recordIssueAttestation(w, r, false)
+}
+
+func (s *server) putIssuePullRequestAttestation(w http.ResponseWriter, r *http.Request) {
+	s.recordIssueAttestation(w, r, true)
+}
+
+func (s *server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, named bool) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
@@ -96,6 +94,14 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, r, apicode.StepInput, err.Error())
 		return
+	}
+	if named {
+		number, err := strconv.Atoi(r.PathValue("number"))
+		if err != nil {
+			writeError(w, r, apicode.StepInput, "pull_request must be a whole number from 1")
+			return
+		}
+		write.PullRequest = &workflowstore.StepPullRequest{Repo: r.PathValue("owner") + "/" + r.PathValue("repo"), Number: number}
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {

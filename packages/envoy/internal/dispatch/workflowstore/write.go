@@ -619,7 +619,7 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.pullRequest()
+	pulled, err := write.PullRequest.attributes(ErrStepInput)
 	if err != nil {
 		return "", nil, err
 	}
@@ -716,27 +716,22 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	}, nil
 }
 
-// pullRequest checks the pull request a write states, and answers its two attributes, the
-// repository and the number, or none where the write states no pull request. Both are stated, the
-// number counts from 1, and the repository is an owner/name GitHub allows, by the one rule the
-// server holds a repository to (refs.SplitGitHubRepo). The repository is kept as written.
-func (write StepWrite) pullRequest() ([]attribute, error) {
-	if write.PullRequest == nil {
+func (pull *StepPullRequest) attributes(sentinel error) ([]attribute, error) {
+	if pull == nil {
 		return nil, nil
 	}
-	repo, number := write.PullRequest.Repo, write.PullRequest.Number
-	if number < 0 {
-		return nil, refusal(ErrStepInput, "pull_request %d is no pull request: a pull request's number counts from 1", number)
+	if pull.Number < 0 {
+		return nil, refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if repo == "" || number == 0 {
-		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
+	if pull.Repo == "" || pull.Number == 0 {
+		return nil, refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
-	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
+	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
+		return nil, refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
 	}
 	return []attribute{
-		{AttributeRepo, repo, repo},
-		{AttributePullRequest, int64(number), strconv.Itoa(number)},
+		{AttributeRepo, pull.Repo, pull.Repo},
+		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
 	}, nil
 }
 

@@ -18,16 +18,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"source_head the head of {task} the step read and read_head the head it read it at (each " + commitid.Words +
 			"), verdict pass, fail or read (a reviewer's completed read, no approval), and report the " +
 			"handoff the attesting completion named (a uuid; left out, null or empty for none). The Legion daemon writes " +
-			"each attestation under its key, including the optional block IDs of {task} and {attester}. Within that key, " +
-			"a write with the same or a higher attempt and entry, compared in that order, replaces the fact whole. " +
-			"A lower pair or a repeat of the held fact changes nothing. The actor must be session " +
+			"each under its key, including the optional block IDs. This route names no pull request: repo and pull_request " +
+			"are null. To name one, use the pull-request-attestations route. A write at an earlier attempt and entry " +
+			"keeps the current fact but still records the run. A fail or read revokes other sources' evidence at " +
+			"equal or earlier attempts and entries for the same key. The actor must be session " +
 			"legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another project's daemon " +
 			"whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise); a " +
 			"credential that acts for a person is 403 STEP_WRITER whatever session it names. A closed issue takes it " +
 			"too, and no write appends an issue event. Answers 200 the attestation as it stands after the write: " +
-			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, step, entry, attempt, " +
-			"source_head, read_head, verdict, report, writer, written_at}, report null for none and writer and " +
-			"written_at those of the write that last set it. " +
+			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +
+			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it, " +
 			"and an issue that does not exist 404 ISSUE_NOT_FOUND.",
 		Handler:  s.putIssueAttestation,

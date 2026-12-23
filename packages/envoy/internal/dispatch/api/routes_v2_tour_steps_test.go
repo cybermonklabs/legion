@@ -116,6 +116,15 @@ func stepsTourSteps() []tourStep {
 			Missing: []tourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				request := attestationWriteOf(tour.issue(t))
+				request.Path["owner"], request.Path["repo"], request.Path["number"] = "acme", "widgets", "12"
+				return request
+			},
+			Missing: []tourMissing{issueMissing},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
