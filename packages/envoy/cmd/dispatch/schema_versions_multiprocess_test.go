@@ -44,10 +44,28 @@ const (
 // plan_task's issue at schema 17.
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
+// taskWorkspaceWriter is the writer of the type migration that adds plan_task's workspace at
+// schema 22, moves every block type to 22, and moves pull_request's creation to 23 and
+// attests' and needs' issue-tree creation to 24.
+const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-workspace"}`
+
 const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
+const taskNeedsWriter = `{"kind": "system", "id": "block-schema-plan-task-needs"}`
+
+func removeTaskNeedsSchema(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, taskNeedsWriter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update graph_nodes set attributes = attributes - 'issue_tree_creatable_since'
+		where kind = 'attribute' and id = 'plan_task/needs'`); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // removeTaskPullRequestSchema leaves the store with schema 19's versions, positions and tuples,
-// and no pull_request or attests nodes, so the earlier process can boot at 19.
+// and no pull_request, attests or workspace nodes, so the earlier process can boot at 19.
 func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -55,7 +73,8 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	removeSchemaWriters(t, ctx, tx, taskPullRequestWriter, schemaVersion19Writer)
+	removeTaskNeedsSchema(t, ctx, tx)
+	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
@@ -184,13 +203,14 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 }
 
 // schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
-// It removes the tuples and added nodes of the task metadata, issue, check branches, size
-// creatability, schema 19 and pull-request migrations. An element these migrations add has a
-// since above 15, which a manifest of version 15 refuses. It restores plan_task's attribute
-// positions and replays versionFifteenTypeMigration and askWaitsOnPersonMigration, which write
-// back the version 15 attributes of the nodes those migrations moved. That models processes that
-// have not installed a committed type migration yet. It leaves the migration ledger at this
-// build's version so neither server reapplies a recorded migration at boot.
+// It removes the needs migration's tuples and property, and the tuples and added nodes of the
+// task metadata, issue, check branches, size creatability, schema 19, pull-request and
+// workspace migrations. An element these migrations add has a since above 15, which a manifest
+// of version 15 refuses. It restores plan_task's attribute positions and replays
+// versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back the version 15
+// attributes of the nodes those migrations moved. That models processes that have not installed
+// a committed type migration yet. It leaves the migration ledger at this build's version so
+// neither server reapplies a recorded migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -199,7 +219,8 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter)
+	removeTaskNeedsSchema(t, ctx, tx)
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {

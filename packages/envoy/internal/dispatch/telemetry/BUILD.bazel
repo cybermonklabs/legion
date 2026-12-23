@@ -113,6 +113,7 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_9_test": [
         "TestEachVisitNamesItsWorkflowVersion",
+        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
@@ -236,13 +237,15 @@ go_test(
 )
 
 # The cases' recorded events, for the tests of the routes that publish them (cmd/dispatch's boot
-# test and cmd/listener's route test).
+# test and cmd/listener's route test), and the github_rate example the event store's backup test
+# stores (infra/eventstore's clickhouselive test).
 filegroup(
     name = "testdata",
     srcs = glob(["testdata/**"]),
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/infra/eventstore:__pkg__",
     ],
 )
 
