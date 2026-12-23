@@ -488,9 +488,11 @@ func (m *sessionDelivery) close() {
 }
 
 // clk is the clock this delivery's own consumer calls are bounded on (the clock field says which):
-// the one a test gave m, and clock.Real otherwise, which every production listener is.
+// the one a test gave m, and clock.Real otherwise, which every production listener is. A nil m,
+// which a test's deps built without a delivery hand the leader reads of a known-session record
+// write (writeFollowedTopics), reads clock.Real too.
 func (m *sessionDelivery) clk() clock.Clock {
-	if m.clock == nil {
+	if m == nil || m.clock == nil {
 		return clock.Real()
 	}
 	return m.clock
@@ -1987,10 +1989,11 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // failure of the write, a lock that was not free and an update the server refused among them, is
 // its error (strictFilterWrite), and the route answers the retryable 503 for each but a hold, so
 // the client's next registration repairs the filter. A pass held over a missing row
-// (holdForMissingRow) is errFilterHeld: the consumer keeps its filter and the relay withholds the
-// private project's frames whatever that filter holds (privateWithholds), so the route answers
-// the 403. A listener that holds no session consumers has no filter to repair. Every other caller
-// keeps refollow, which leaves such a failure to the session's next heartbeat.
+// (holdForMissingRow) is errFilterHeld: the consumer keeps its filter, and the relay withholds the
+// private project's frames that filter still matches by the broker token's projects the refusal
+// narrowed the session's entry to (dropRefusedStored, privateWithholds), so the route answers the
+// 403. A listener that holds no session consumers has no filter to repair. Every other caller keeps
+// refollow, which leaves such a failure to the session's next heartbeat.
 func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, sessionID string) error {
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil || entry.Delivery != session.DeliveryConsumer {
@@ -2014,13 +2017,15 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 // is kept as the registration wrote it, since this write carries none
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
-// whose known-session bucket is not open writes nothing either. A row storedTopics finds missing
-// (errInterestRowMissing) is a read that failed: the record keeps the topics it names, as the
+// whose known-session bucket is not open writes nothing either. A row the direct get finds missing
+// is judged from the leaders (judgeMissingRow), since a copy one write behind the interest bucket's
+// leader can miss a row the leader holds: the leader's row is written as any row is, a gone
+// session writes nothing, as one with no entry does, and a row missing while the session is not
+// gone (errInterestRowMissing) is a read that failed: the record keeps the topics it names, as the
 // consumer keeps its filter (holdForMissingRow), since a removal that empties a row stores it with
 // no topics. A failed read or write is this WARN and nothing else: the route answers whatever the
 // write did; a route that must answer the failure calls writeFollowedTopics. sent is the caller's
-// series, which the record's write is passed
-// (session.KnownSessions.RecordWithin), nil for none.
+// series, which the record's write is passed (session.KnownSessions.RecordWithin), nil for none.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
 	if err := writeFollowedTopics(ctx, d, sessionID, sent); err != nil {
 		logger.Warn("known-session record not written after an interest change",
@@ -2036,6 +2041,19 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 		return nil
 	}
 	topics, _, err := storedTopics(ctx, d.registry, sessionID)
+	if errors.Is(err, errInterestRowMissing) {
+		var read rebuildRead
+		var cause string
+		topics, _, read, cause, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		switch {
+		case read == rebuildSessionGone:
+			return nil
+		case read == rebuildHeld && cause == rowUndecodable:
+			err = errInterestRowUndecodable
+		case read == rebuildHeld:
+			err = errInterestRowAbsent
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("read the session's interests: %w", err)
 	}

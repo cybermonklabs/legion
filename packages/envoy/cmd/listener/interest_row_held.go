@@ -161,12 +161,8 @@ func (m *sessionDelivery) leaderRow(registry *store.Registry, sessions *session.
 // which held a rebuild already, and a filter built from it would keep the agent subject alone and
 // move the consumer past every message of the topics the session follows.
 //
-// It reads the session as the reapers read it (liveSessionEntry with notGone, the leader of the
-// session bucket answering where the cache holds no record that is not gone), then the row
-// from the interest bucket's leader, so a copy behind either leader decides nothing: a
-// registration stores its row before its record (registerPass), so a row still missing after a
-// session that is not gone is a row lost. It answers rebuildSessionGone for a gone session, and
-// rebuildStored with the row's topics and revision where the leader holds a row. Otherwise it
+// It judges the row as judgeMissingRow does. It answers rebuildSessionGone for a gone session,
+// and rebuildStored with the row's topics and revision where the leader holds a row. Otherwise it
 // holds: it logs interestRowHeldLine at ERROR, counts the hold, puts the session in the set the
 // re-check reads (recheckHeldRows) under a new generation of its hold (interestRowsHeld.add), and
 // answers rebuildHeld, on which the caller sends no consumer call and starts no pull, so the
@@ -177,23 +173,40 @@ func (m *sessionDelivery) leaderRow(registry *store.Registry, sessions *session.
 // the listener that answers the session runs, its next registration writes the row again. A read
 // that did not answer is rebuildUnread beside its error.
 func (m *sessionDelivery) holdForMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID, writer string) ([]string, uint64, rebuildRead, error) {
-	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil {
-		return nil, 0, rebuildUnread, fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
-	} else if gone {
-		return nil, 0, rebuildSessionGone, nil
-	}
-	topics, revision, cause, err := missingRowFromLeader(ctx, registry, sessionID)
-	switch {
-	case err != nil:
-		return nil, 0, rebuildUnread, err
-	case cause == "":
-		return topics, revision, rebuildStored, nil
+	topics, revision, read, cause, err := m.judgeMissingRow(ctx, registry, sessions, sessionID)
+	if read != rebuildHeld {
+		return topics, revision, read, err
 	}
 	m.logger.Error(interestRowHeldLine, slog.String("session_id", sessionID), slog.String("writer", writer), slog.String("cause", cause))
 	m.interestRowHeld.Inc([2]string{"writer", writer}, [2]string{"cause", cause})
 	m.rowsHeld.add(sessionID, writer, cause)
 	m.filterUnconfirmed(sessionID)
 	return nil, 0, rebuildHeld, nil
+}
+
+// judgeMissingRow judges sessionID's interest row from the leaders and changes nothing: it reads
+// the session as the reapers read it (liveSessionEntry with notGone, the leader of the session
+// bucket answering where the cache holds no record that is not gone), then the row from the
+// interest bucket's leader, so a copy behind either leader decides nothing: a registration stores
+// its row before its record (registerPass), so a row still missing after a session that is not
+// gone is a row lost. It answers rebuildSessionGone for a gone session, rebuildStored with the
+// row's topics and revision where the leader holds a row, and rebuildHeld with the cause a hold
+// names (missingRowFromLeader) where the row is missing while the session is not gone; a read that
+// did not answer is rebuildUnread beside its error.
+func (m *sessionDelivery) judgeMissingRow(ctx context.Context, registry *store.Registry, sessions *session.SessionRegistry, sessionID string) ([]string, uint64, rebuildRead, string, error) {
+	if gone, err := m.sessionGone(ctx, sessions, sessionID); err != nil {
+		return nil, 0, rebuildUnread, "", fmt.Errorf("read the record of %s, whose interest row is missing: %w", sessionID, err)
+	} else if gone {
+		return nil, 0, rebuildSessionGone, "", nil
+	}
+	topics, revision, cause, err := missingRowFromLeader(ctx, registry, sessionID)
+	switch {
+	case err != nil:
+		return nil, 0, rebuildUnread, "", err
+	case cause == "":
+		return topics, revision, rebuildStored, "", nil
+	}
+	return nil, 0, rebuildHeld, cause, nil
 }
 
 // sessionGone reports whether sessionID is gone (session.Gone), read as the reapers read it

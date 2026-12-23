@@ -5024,18 +5024,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if topicRefusal != nil {
 			line := "edge listener refused a registration"
+			attrs := []slog.Attr{slog.String("session_id", body.SessionID), slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused)}
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
 				// The session's stored topics and role claims are held to the rule at every
 				// registration, a refused one included, so a client that drops the refused topics
 				// and never registers again holds none of them (dropRefusedStored).
-				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
+				narrowing, refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger)
+				if refusal != nil {
 					refusal(w)
 					return
 				}
+				if narrowing.made {
+					attrs = append(attrs, slog.Any("narrowed_projects", narrowing.projects))
+				}
 			}
-			logger.Warn(line, slog.String("session_id", body.SessionID),
-				slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused))
+			logger.Warn(line, attrs...)
 			topicRefusal.write(w)
 			return
 		}

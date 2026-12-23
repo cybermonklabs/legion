@@ -36,6 +36,7 @@ const (
 	termCleanStop               = "clean stop (the entry delete alone)"
 	termRecordWrites            = "record writes (envoy_listener_record_writes_total)"
 	termRoleClaim               = "role claim, with and without a takeover (the entry write alone)"
+	termRefusedRegistration     = "registration refused for a private project's topic (the entry write alone)"
 	termSessionReap             = "session reap"
 	termReapKnownWrite          = "reap known write (envoy_known_session_reap_writes_total)"
 	termConsumerRepairRewrite   = "consumer repair rewrite (envoy_session_consumer_repair_rewrites_total)"
@@ -109,6 +110,7 @@ var bucketWriterTerms = []bucketWriterTerm{
 	{member: "store.Registry.UpsertWithin", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.Upsert", caller: writerOnlyMembersCall, term: termRecordWrites},
 	{member: "store.Registry.restoreClaimTopic", caller: writerOnlyMembersCall, term: termRecordWrites},
+	{member: "session.SessionRegistry.NarrowCredentialWithin", caller: "main.dropRefusedStored", term: termRefusedRegistration},
 	{member: "store.Registry.Remove", caller: "main.dropRefusedStored", term: termRecordWrites, series: `RecordWrites{term="registration_refused"}`},
 	{member: "main.writeFollowedTopics", caller: "main.dropRefusedStored", term: termRecordWrites, series: `RecordWrites{term="registration_refused"}`},
 	{member: "session.KnownSessions.RecordWithin", caller: writerOnlyMembersCall, term: termRecordWrites},

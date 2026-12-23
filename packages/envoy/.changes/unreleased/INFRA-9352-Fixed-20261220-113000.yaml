@@ -18,7 +18,20 @@ body: |-
   bucket's leader, logging the line again each minute meanwhile; a held relay restart retries until
   the session's next registration writes the row. A hold sends the session's next registration to
   the full path, which writes the row, on whichever listener the hold arose. A rebuild over a gone
-  session's missing row sends nothing. A role claim that names a replaced session with no
+  session's missing row sends nothing. A known-session record write after an interest change (an
+  unsubscribe, an administrator's removal, the edge's prune, a role claim's narrowing of the former
+  holder, a registration refused for a private project's topic) writes the topics of the row the
+  interest bucket's leader holds where only a copy misses it, and keeps the record's topics where
+  the leader confirms the row missing while the session is not gone. A registration refused for a
+  private project's topic over a row the leader confirms missing also narrows, before it answers,
+  the projects the session's registration entry records to those its token names, writing no
+  other field but the credential's mark where it leaves none and only while the entry carries the
+  credential it read, and its log line names the narrowed projects (`narrowed_projects`), so every
+  listener's relay withholds a private project that token does not name while the hold keeps that
+  project's topic in the session's filter; an entry left with none of its projects reads as one
+  whose scope nothing recorded, whose private frames are given back until a registration, or a
+  role claim that lands with a broker token, records a scope. A refusal over a stored row leaves
+  the entry as before. A role claim that names a replaced session with no
   known-session record no longer refuses the handover: it writes the handover record and answers
   that the handover is pending, and the record's passes copy nothing until a record shows that both
   sessions register as one principal. The first such pass sends the session that replaced it one
