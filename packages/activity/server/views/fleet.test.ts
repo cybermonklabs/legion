@@ -13,7 +13,6 @@ const sessions = [
 
 test("trees include non-running ancestors and siblings and total the window spend once", () => {
   const { trees } = buildFleet({
-    to,
     quietMs: hour,
     roster: [{ id: "grandchild", title: "", host: "box", kind: "box" }],
     sessions,
@@ -32,7 +31,6 @@ test("trees include non-running ancestors and siblings and total the window spen
 
 test("a missing parent stays a parent; only known historical activity is flagged", () => {
   const { rows, quietCount } = buildFleet({
-    to,
     quietMs: hour,
     roster: [
       { id: "child", title: "", host: "box", kind: "box" },
@@ -42,6 +40,7 @@ test("a missing parent stays a parent; only known historical activity is flagged
     ],
     sessions: [{ id: "child", parentId: "missing", title: "Child" }],
     people: new Set(["child", "fan"]),
+    imports: new Map([["box", { at: to, covered: new Set(["child", "exactly"]) }]]),
     activity: new Map([
       ["child", { at: to - hour - 1, label: "Model response" }],
       ["exactly", { at: to - hour, label: "Model response" }],
@@ -52,5 +51,41 @@ test("a missing parent stays a parent; only known historical activity is flagged
   expect(get("no-record")?.quiet).toBe(false);
   expect(get("exactly")?.quiet).toBe(false);
   expect(get("fan")?.starter).toEqual({ kind: "unknown" });
+  expect(quietCount).toBe(1);
+});
+
+test("silence is measured before the host frontier only for sessions covered by its import", () => {
+  const frontier = 8 * hour;
+  const { rows, quietCount } = buildFleet({
+    quietMs: hour,
+    roster: [
+      { id: "at-frontier", title: "", host: "box", kind: "box" },
+      { id: "old-copy", title: "", host: "box", kind: "box" },
+      { id: "recorded-gap", title: "", host: "box", kind: "box" },
+      { id: "newer-local", title: "", host: "box", kind: "box" },
+      { id: "other-host", title: "", host: "pod", kind: "pod" },
+    ],
+    sessions: [],
+    people: new Set(["at-frontier"]),
+    activity: new Map([
+      ["at-frontier", { at: frontier - 1, label: "Model response" }],
+      ["old-copy", { at: frontier - 2 * hour, label: "Model response" }],
+      ["recorded-gap", { at: frontier - 2 * hour, label: "Model response" }],
+      ["newer-local", { at: frontier - 2 * hour, label: "Model response" }],
+      ["other-host", { at: frontier - 2 * hour, label: "Model response" }],
+    ]),
+    imports: new Map([
+      ["box", { at: frontier, covered: new Set(["at-frontier", "recorded-gap", "newer-local"]) }],
+    ]),
+    newerLocalFiles: new Set(["newer-local"]),
+  });
+  expect(rows.map(({ quiet, activityCoverage }) => [quiet, activityCoverage])).toEqual([
+    [false, "current"],
+    [false, "unknown"],
+    [true, "quiet"],
+    [false, "unimported"],
+    [false, "unknown"],
+  ]);
+  expect(rows[0]?.starter).toEqual({ kind: "typed" });
   expect(quietCount).toBe(1);
 });

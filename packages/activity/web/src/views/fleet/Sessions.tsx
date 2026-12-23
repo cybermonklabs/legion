@@ -33,8 +33,8 @@ const sortKeys = ["title", "host", "starter", "issues", "activity"];
 
 function starterName(row: FleetRow) {
   switch (row.starter.kind) {
-    case "human":
-      return "Sami";
+    case "typed":
+      return "Typed first message, no parent recorded";
     case "parent":
       return row.starter.title || `Session ${row.starter.id.slice(0, 6)}`;
     case "unknown":
@@ -106,7 +106,7 @@ export function Sessions({
           title={
             row.starter.kind === "parent" ? `${starterName(row)} (${row.starter.id})` : undefined
           }
-          className="block truncate"
+          className="line-clamp-2 break-words"
         >
           {starterName(row)}
         </span>
@@ -160,6 +160,12 @@ export function Sessions({
             >
               {date.format(row.lastActivity.at)}
             </time>
+            {row.activityCoverage === "current" && (
+              <span className="block text-xs">Up to date to the last import</span>
+            )}
+            {row.activityCoverage === "unimported" && (
+              <span className="block text-xs">Newer local transcript not yet imported</span>
+            )}
           </div>
         ) : (
           notRecorded
