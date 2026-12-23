@@ -307,6 +307,7 @@ func (s *server) createArtifactVersionReview(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, versioned bool) {
+	time.Sleep(20 * time.Millisecond)
 	var input createArtifactReviewInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
