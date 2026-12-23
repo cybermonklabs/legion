@@ -104,6 +104,8 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"attempt 0", 3, "is not the staging's run 201 completed at attempt 1"}},
 		{"an evidence run at another commit", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.HeadSHA = "other-c" },
 			fixtureCase{"another commit", 3, "its staging run 201 ran at other-c, not at the staging's commit staged-c"}},
+		{"a pull request run is not staging evidence", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Event = "pull_request" },
+			fixtureCase{"pull request run", 3, `its staging run 201 has event "pull_request", not push`}},
 		{"a last commit whose tree is not the run's", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].EvidenceTree = "tree-other" },
 			fixtureCase{"tree differs", 3, `its last commit landed-c has tree "tree-c", and its staging run's tree is "tree-other"`}},
 		{"a tree that is not the staging's", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Tree = "tree-other" },

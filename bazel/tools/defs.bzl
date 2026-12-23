@@ -127,6 +127,21 @@ TOOLS = {
         data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
+    # A real browser shard runs all three engines. Its launcher links their revision directories
+    # into one Playwright cache directory while each browser keeps its own libraries and fonts.
+    "playwright_all": struct(
+        dirs = {
+            "PLAYWRIGHT_CHROMIUM_DIR": "@playwright_chromium_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_FIREFOX_DIR": "@playwright_firefox_linux_amd64//:fonts.conf",
+            "PLAYWRIGHT_WEBKIT_DIR": "@playwright_webkit_linux_amd64//:fonts.conf",
+        },
+        data = [
+            "@playwright_chromium_linux_amd64//:browsers",
+            "@playwright_firefox_linux_amd64//:browsers",
+            "@playwright_webkit_linux_amd64//:browsers",
+        ],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
     "postgresql_server": struct(
         path = ["//bazel/postgres:bin_postgres"],
@@ -171,6 +186,14 @@ TOOLS = {
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    # SeaweedFS 3.97's weed, the release archive MODULE.bazel pins for each CPU type
+    # (//bazel/seaweedfs:weed, the binary the Go tests' file store runs): on PATH, for a script that
+    # starts its own `weed server` and drives it with `weed shell`.
+    "weed": struct(path = ["//bazel/seaweedfs:weed"]),
+    # Ubuntu 24.04's wget with the libpsl, libidn2, libunistring, libpcre2 and OpenSSL it links
+    # (bazel/deb, the wget package): its wrapper's directory first on PATH, for
+    # packages/envoy/internal/tests3/one-collection.sh, which asks a SeaweedFS master with it.
+    "wget": struct(path = ["@wget//:wget"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
@@ -279,7 +302,11 @@ def race_memory_attributes(limit_kb):
         },
     )
 
-_TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
+# The script that starts the Docker a requires-docker test gets and closes the network around it
+# (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
+# so a change to the rules or to the daemon's settings reruns every such test, the canary of that
+# contract among them.
+_TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
     """The env, inherited variables, data and tags with which with-tools.sh loads images, the

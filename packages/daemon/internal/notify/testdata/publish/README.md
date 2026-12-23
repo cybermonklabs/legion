@@ -168,11 +168,10 @@ and in the same worktree that commit's `fixturebuckets` where its tree holds one
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires, and, at the
 checkout's own commit, the capture program and notify package's test binary (`go test -c`); it
 fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
-`.github/scripts/fetch-ci-tool.sh`.
-Every listener and NATS server it starts listens on
-loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
-own and the settings the script gives it. The capture program reads each bearer from a file in
-`CAPTURE_WORK` (`-token-file`).
+`scripts/fetch-ci-tool.sh`.
+Every listener and NATS server it starts listens on loopback alone.
+Each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its own and the settings the script gives it.
+The capture program reads each bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 A listener of a commit whose tree holds `packages/envoy/internal/testnats/cmd/fixturebuckets`
 creates none of the key-value buckets it copies, and keeps its `/v1` shut until its NATS server

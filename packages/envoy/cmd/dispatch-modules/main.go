@@ -13,7 +13,7 @@
 // cmd/dispatch-modules/baseline.txt with its lines sorted. It writes no byte of
 // .golangci-boundaries.yml.
 //
-// lint is the Dispatch lint itself, as //.github/scripts:dispatch_boundary runs it and as a local
+// lint is the Dispatch lint itself, as the Dispatch module boundary check runs it and as a local
 // run should, so that the local run sees what CI sees. It runs check (check --exact with --exact),
 // then writes .golangci-boundaries.yml to a temporary file with the depguard rules that the module
 // notes and the source tree make, and an exclusion for each line of the baseline, printed between
@@ -45,13 +45,13 @@
 // loads, runs golangci-lint's depguard over each tree's fixture packages, and fails where the
 // report and a row's expected set differ, or where a named row's literal, Rules and write's rules,
 // or a planted file disagree. It takes golangci-lint from PATH, or the executable that
-// --golangci-lint names (the golangci-lint //.github/scripts:dispatch_boundary installs), and
+// --golangci-lint names (the golangci-lint the Dispatch module boundary check installs), and
 // refuses one whose release is not GolangciVersion of tools/quality/internal/tools/golangci.go,
 // whether that executable is the stock build or a custom build of that release. prove --rows
 // prints the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
 //
 // build-golangci-lint builds golangci-lint from tools/pinned/golangci-lint at the path it names,
-// outside the repository's Go workspace: the build that //.github/scripts:dispatch_boundary passes
+// outside the repository's Go workspace: the build that the Dispatch module boundary check passes
 // to lint and prove. Before it builds, it refuses a tools/pinned/golangci-lint/go.mod that requires
 // another release than GolangciVersion, and after, an executable whose release is not that one.
 package main

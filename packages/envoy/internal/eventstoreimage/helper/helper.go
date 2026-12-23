@@ -7,9 +7,9 @@
 //
 // containerhelper says how a start, an action, a stop and the end of the process's input remove
 // what each start ran. Neither package imports testcontainers, so the test binaries that call the
-// command through Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest) link
-// none (.github/scripts/testcontainers_links.py); the command gives RunActing the Starter that
-// runs the containers and the Actor that stops, kills and starts them again.
+// command through Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest) do
+// not link testcontainers. The command supplies RunActing with the Starter that runs the
+// containers and the Actor that stops, kills and starts them again.
 package helper
 
 import "github.com/sjawhar/envoy/internal/containerhelper"

@@ -9,12 +9,6 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   bash scripts/e2e/missed-turn-end.sh     # → "missed turn end e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-Its row in `.github/e2e-scripts.json` is `dispatch_only`, so the nightly run skips it, and this starts one run at a branch's head on a GitHub-hosted runner:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=missed-turn-end
-```
-
 The proof uses a scripted model, a GitHub stand-in and local worker processes, not Kubernetes issue pods.
 Set `MISSED_TURN_END_EVIDENCE_DIR` to keep the transcript.
 Other inputs, the five checks of the run and teardown follow [lib/live-rig.sh](lib/live-rig.md).

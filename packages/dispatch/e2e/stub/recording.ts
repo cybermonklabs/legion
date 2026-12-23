@@ -3,9 +3,8 @@
  *  A HAR Playwright writes is never the same twice: it carries the moment of each request, every
  *  timing, the frame and page it came from, the connection's own details, the sizes the transport
  *  made and the `Date` the server stamped. None of that is the contract between the dashboard and
- *  its server, and all of it would make the re-record job
- *  (.github/workflows/dispatch-browser-nightly.yaml) red every night. So a recording is
- *  **normalised as it is written**, and the job compares normalised recordings.
+ *  its server. Normalize each recording as it is written so those values cannot change the
+ *  recorded comparison.
  *
  *  Two forms, and the difference between them is the point:
  *

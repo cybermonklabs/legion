@@ -24,8 +24,6 @@ exports_files(
 exports_files(
     ["gofmt-check.sh"],
     visibility = [
-        "//.github/actions:__pkg__",
-        "//.github/actions/setup-bazel:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy/checks/gofmt:__pkg__",
         "//packages/envoy/infra/scripts:__pkg__",
@@ -35,11 +33,30 @@ exports_files(
     ],
 )
 
-# The macros go-build-tags.test.sh reads, which holds the go_vet_darwin and go_code_rules_vet
-# steps to the build tags go_build_tags.py prints.
+# Programs used by the Go vet rules.
 exports_files(
-    ["defs.bzl"],
-    visibility = ["//.github/scripts:__pkg__"],
+    [
+        "go-vet-tool.sh",
+        "go_build_tags.py",
+        "go_name_lists.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# keep
+tool_harness_test(
+    name = "go_name_lists_test",
+    size = "small",
+    src = "go-name-lists.test.sh",
+    data = [
+        "go_build_tags.py",
+        "go_name_lists.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    parts = "--parts",
+    shard_count = 6,
+    tools = ["go"],
 )
 
 alias(
@@ -174,14 +191,11 @@ harness_test(
 
 # The Go SDK's test2json, built from that SDK's source (sdk_command.bzl): the checks of
 # packages/envoy/scripts (database_skips_check, backend_count_check and require_one_go_test_pass)
-# hold it in their data and convert a Go test's log with it, so none runs a go command; a test
-# leg's prepare step builds it for the evidence step (.github/scripts/ci-leg.sh), whose test holds
-# it too (//.github/scripts:leg_evidence_test).
+# hold it in their data and convert a Go test's log with it without running Go.
 go_sdk_command(
     name = "test2json",
     command = "cmd/test2json",
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/envoy/scripts:__pkg__",
     ],
 )

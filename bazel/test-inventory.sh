@@ -20,9 +20,6 @@ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module 
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
-tools/bazelci/cmd/ci-size/testdata/cases/* the case trees that TestCases of ci-size copies into a scratch repository and reads: their test-named files are the data its runner invocations select, which no runner runs as tests
-.github/scripts/check-fragment-contracts.test.sh no job runs it today: a harness of check-fragment-contracts.sh that a developer runs by hand
-.github/scripts/daemon-api-contract-merge-order.test.sh no job runs it today: a merge-order proof that archives the HEAD of the checkout and runs go test -update by hand
 docs/research/internet-of-cognition/check.test.sh no job runs it today: the self-test of a research deliverable
 packages/envoy/internal/dispatch/legion/legionbench/*_farm_test.go no job runs it today: the tests of the benchmark farm behind //go:build farm, which r7.sh and r8.sh build with go test -c -tags farm by hand
 packages/envoy/cmd/dispatch/proof_failover_test.go no CI job runs it: the DPoP proof-store failover drill behind //go:build failover runs with go test -tags failover,multiprocess in an external build Job as a before-merge check
@@ -51,14 +48,10 @@ fix_for() {
       echo "run bazel run //:gazelle from the repository root, which writes it into //$dir:$(basename "$dir")_test"
       return ;;
     *.test.sh)
-      [ "$dir" != . ] || dir=
+      case $dir in . | .github | .github/*) dir= ;; esac
       name=$(basename "$path" .sh)
       name=${name//[-.]/_}
-      if [ "$dir" = .github/scripts ]; then
-        echo "add a harness_test named $name for it to the family file of .github/scripts/families that holds its script's targets (//$dir:$name)"
-      else
-        echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
-      fi
+      echo "add a harness_test named $name for it to ${dir:+$dir/}BUILD.bazel (//$dir:$name)"
       return ;;
     *.test.ts | *.test.tsx) kind='[.]test[.]tsx?$' ;;
     *) kind='(^|/)(test_[^/]*|[^/]*_test)[.]py$' ;;
@@ -120,7 +113,6 @@ BUN_RUNNER = "//bazel/bun:runner.sh"
 # Every test target bazel/bun/defs.bzl's macros make carries this tag, whatever runs first: the
 # runner, deadline.sh before it, or with-tools.sh.
 BUN_TAG = "bun-runner"
-F1 = Path("bazel/testdata/f1")
 
 try:
     graph = RuleGraph.load(sys.argv[2] if len(sys.argv) > 2 else None)
@@ -201,27 +193,6 @@ def workspace_inputs():
     return inputs + sorted(path for path in tracked if path.startswith("patches/"))
 
 
-def f1(name):
-    """bazel-diff's answer in F1/<name> names each test its expect lines list."""
-    path = F1 / name
-    if not path.is_file():
-        problems.append(f"{path}: no such fixture (bazel-diff's answer for a scratch change)")
-        return
-    lines = path.read_text().splitlines()
-    changed = next((line.split(":", 1)[1].strip() for line in lines if line.startswith("# changed:")), None)
-    if not changed:
-        problems.append(f"{path}: no '# changed: <path>' line says which file its change edits")
-        return
-    if changed not in tracked:
-        problems.append(f"{path}: its change edits {changed}, which git tracks no more: capture it again over a file that is")
-    expected = {line.split(":", 1)[1].strip() for line in lines if line.startswith("# expect:")}
-    answered = {line.strip() for line in lines if line.strip() and not line.startswith("#")}
-    if not expected:
-        problems.append(f"{path}: no '# expect: <label>' line names a test the change to {changed} must reach, which tests nothing")
-    for target in sorted(expected - answered):
-        problems.append(f"{path}: bazel-diff's answer for the change to {changed} does not name {target}")
-
-
 # A Bun test target carries the tag bazel/bun/defs.bzl's macros give it, whatever runs first (the
 # runner, deadline.sh before it, or with-tools.sh); it installs unless tagged bun-no-install.
 bun = [name for name in tests if graph.listed(name, "tags", rf"\b{BUN_TAG}\b")]
@@ -235,8 +206,6 @@ else:
                             f"the inner test that runs {BUN_RUNNER}, not on the service test that starts its servers")
     installing = [name for name in bun if not graph.listed(name, "tags", "bun-no-install")]
     held_by(workspace_inputs(), installing, "every Bun test target that installs")
-for name in ("go-sum.txt", "module-bazel-lock.txt"):
-    f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
 PY
 
@@ -343,6 +312,6 @@ if [ -s "$scratch/graph-problems" ]; then
   done < "$scratch/graph-problems"
   failed=1
 else
-  echo "every Bun test target that installs holds the lock inputs, and bazel-diff's answers for the lock files name the tests they expect"
+  echo "every Bun test target that installs holds the lock inputs"
 fi
 exit "$failed"

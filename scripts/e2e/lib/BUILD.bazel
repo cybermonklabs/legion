@@ -169,15 +169,6 @@ exports_files(
     ],
 )
 
-exports_files(
-    [
-        "daemon-go-job-envoy.py",
-        "daemon-go-job-run.sh",
-        "daemon-go-skip-report.jq",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 all_files()
 
 # keep
@@ -195,10 +186,4 @@ exports_files(
 exports_files(
     ["process-tree.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
-)
-
-# keep
-exports_files(
-    ["kind-sandbox.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
 )

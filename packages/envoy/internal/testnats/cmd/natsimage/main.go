@@ -1,8 +1,7 @@
 // Command natsimage runs nats-server containers of the published releases for one test binary of
 // the daemon module, through the Testcontainers NATS module, and removes them when that binary is
 // done with them. The daemon's test binaries start themselves again (internal/daemon's idle rig),
-// so they link no testcontainers-go, whose package init each start would pay
-// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// so this command pays the package initialization cost of testcontainers-go instead,
 // and a test binary starts it at most once, on its first container, and keeps it until the binary
 // ends (packages/daemon/internal/testnats, container.go).
 //

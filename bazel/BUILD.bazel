@@ -3,8 +3,9 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 exports_files(
     [
         "bazel_patterns.py",
-        "cache-fill.sh",
         "ci-tools-excerpt.sh",
+        "edited-migrations-base.sh",
+        "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
 )

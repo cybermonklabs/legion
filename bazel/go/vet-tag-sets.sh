@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The program of a go_vet's <name>_tag_sets (bazel/go/vet.bzl), run from the module's directory of
-# its declared tree: the tag sets .github/scripts/go_build_tags.py derives from the module's files
+# its declared tree: the tag sets go_build_tags.py derives from the module's files
 # for a platform, which must be the vet's sets for that platform, in its order. Both sides keep the
 # helper's -tags= spelling, so an empty set is a line of its own and cannot drop off the end.
 #
@@ -13,7 +13,7 @@ shift 3
 if [ "$goarch" = host ]; then
   goarch=$(go env GOARCH)
 fi
-actual=$(python3 "$(dirname "$0")/../../.github/scripts/go_build_tags.py" . "$goos" "$goarch")
+actual=$(python3 "$(dirname "$0")/go_build_tags.py" . "$goos" "$goarch")
 expected=$(printf -- '-tags=%s\n' "$@")
 if [ "$actual" != "$expected" ]; then
   {

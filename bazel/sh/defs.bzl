@@ -2,9 +2,8 @@
 
 harness_test: one shell harness (a *.test.sh) as a test target. The target is named after the
 harness's file, with each - and . as _ (check-workflow-files.test.sh is check_workflow_files_test),
-in the package of the harness's own directory: its BUILD.bazel, or, for .github/scripts, the file of
-.github/scripts/families that holds its script's family. It holds //:bazel_pins in its data, as
-every test target does; data holds the scripts and fixtures the harness reads.
+in the BUILD.bazel of the package that owns the harness. The root package owns the harnesses
+under .github. The target holds //:bazel_pins and the scripts and fixtures the harness reads.
 
 The harness runs through a runner of this package, with the harness itself in data:
 - harness.sh, by default: it copies the runfiles tree into real files under $TEST_TMPDIR and runs
@@ -42,16 +41,16 @@ reaches neither). It names the images it starts in `images`: a digest-pinned pul
 Bazel-built OCI image, through its registered loader (bazel/images). with-tools.sh loads
 those images before the test, and their bytes are inputs of its cache key. It starts each by
 the tag bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
-the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
+the rest of the contract (bazel/tools/test-docker.sh): a Docker of its own that
 cannot pull and whose containers reach no address outside its own networks, and, for the test and
 every process it starts, no route but to that Docker's networks, where every container of the
 job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
 Docker publishes them and where any other loopback listener of that range answers too
 (test-docker.sh names them). A Go test (bazel/go/defs.bzl), its service owners and their shared
-parts among them, a bun_test (bazel/bun/defs.bzl) and a tool_harness_test (bazel/tools/defs.bzl)
-take images; a service owner among them runs in the runner's network namespace too, not under
-block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says what such a test
-cannot also be.
+parts among them, a bun_test or bun_script_test (bazel/bun/defs.bzl), and a tool_harness_test
+(bazel/tools/defs.bzl) take images. A service owner runs in the runner's network namespace,
+not under block-network (bazel/go/services.bzl's service_test_tags). docker_refusal says
+what such a test cannot also be.
 
 requires-docker and requires-userns tests run where the CI job itself runs, never on a remote
 executor, which has no Docker and gives no unprivileged user namespace: test_tags adds
@@ -90,12 +89,12 @@ def docker_refusal(tags, images = [], env = {}):
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; each of its images is a registered loader of bazel/images/tags.bzl: a
-    digest-pinned OCI pull or a locally built OCI image. No value of its env is the tag of a
-    loader its images do not name, since the requires-docker tests of a job share one image
-    store. A service owner may be one: it runs under requires-network rather than block-network
-    (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
-    this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
+    no-sandbox. Each absolute image label names a registered loader in bazel/images/tags.bzl:
+    a digest-pinned OCI pull or a locally built OCI image. No environment value names a loader's
+    tag unless the test declares that loader, because the Docker tests of one job share an image
+    store. A service owner may start containers: its tags allow network access
+    (bazel/go/services.bzl's service_test_tags). The macros fail with this reason.
+    """
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
     if docker != bool(images):

@@ -54,16 +54,33 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
-// The merge bot's staging push starts ci.yaml's push run on the bot's branch. This fixture is
-// merge-bot-check's own --record of a real such run, 49673787694: a push of this pull request's
-// head bcc5aa37 to a bot branch, with its attempt-1 jobs and every test leg's bazel-bep artifact,
-// unchanged. That run failed on tests later commits of this pull request fix, so the checker must
-// fail it on the run's and ci-ok's conclusions, and on who pushed it: sjawhar-agent[bot]
-// (329211056), not the bot, is its actor and attempt 1's triggering actor, as GitHub's
-// attempts/1 answers for that run. Every job name, ref, event and cache artifact the checker
-// requires is one ci.yaml makes on that push. A check that required a job or artifact ci.yaml does
-// not make there would add a failure or an UNKNOWN line.
-// If this test fails because it is brittle, delete it.
+func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
+	t.Parallel()
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	r.Repo = "cybermonklabs/legion"
+	verdict := r.Jobs[slices.IndexFunc(r.Jobs, func(j job) bool { return j.Name == "ci-ok" })]
+	verdict.Name = "ci"
+	r.Jobs = []job{verdict}
+	cache := r.Caches["bazel-bep-test-arm64-1"]
+	cache.Invocations[0].BEPComplete = true
+	r.Caches = map[string]stagingCache{"bazel-bep": cache}
+	for _, event := range []string{"push", "pull_request"} {
+		t.Run(event, func(t *testing.T) {
+			r.Run.Event = event
+			out := checkStaging(&r, options{})
+			var want []string
+			if event == "pull_request" {
+				want = []string{`run 101 event is "pull_request", not push`}
+			}
+			if !slices.Equal(out.failures, want) || len(out.unknown) != 0 {
+				t.Fatalf("failures %q, unknown %q; want failures %q and no unknowns", out.failures, out.unknown, want)
+			}
+		})
+	}
+}
+
+// A genuine split-workflow record retains ci-ok. Its failed verdict and unexpected actor still
+// fail the audit.
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)

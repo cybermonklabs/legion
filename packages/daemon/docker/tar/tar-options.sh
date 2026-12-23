@@ -124,7 +124,7 @@ t -xzf z.tgz -C zout || fail "tar -xzf exited $?"
 same_tree src zout || fail "the tree extracted from z.tgz differs from src"
 pass "a round trip through the image's gzip gives the same tree"
 
-# --use-compress-program='gzip -1': .github/scripts/ci-tools-proof.sh.
+# Verify that tar can use an explicit gzip command.
 option '--use-compress-program'
 t --use-compress-program='gzip -1' -cf u.tgz -C src . || fail "tar --use-compress-program='gzip -1' -cf exited $?"
 [ "$(magic u.tgz 2)" = 1f8b ] || fail "u.tgz starts with $(magic u.tgz 2), not gzip's 1f8b"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The preview's build, which build-job.yaml runs from a checkout of the commit at /work/legion
 # (README.md, "Build"): the tools the commit pins, the dependencies, the contracts, the dashboard
-# and the server, as .github/workflows/dispatch-browser.yaml builds them, then the tree as one
+# and the server, then the tree as one
 # zstd tar in the build bucket. serve-job.yaml restores it in the same image and builds nothing.
 # The last line is `PREVIEW-BUILT <receipt JSON>`, which serve.sh reads.
 set -euo pipefail

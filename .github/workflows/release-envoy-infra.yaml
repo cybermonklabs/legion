@@ -31,7 +31,6 @@ on:
         type: string
         required: true
     # required: GitHub refuses a call that does not pass it, at startup.
-    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
     secrets:
       DEPLOY_KEY:
         description: The release Environment's deploy key, which publish's tag push uses
@@ -88,8 +87,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-envoy-infra, restored and never saved: .github/workflows/ci-caches.yaml
-      # fills that family on a push to main.
+      # Restore any prior infra cache without saving one from this job.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

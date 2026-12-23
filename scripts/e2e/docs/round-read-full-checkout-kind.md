@@ -54,12 +54,10 @@ The same script and driver run at three commits, each on the worker image of its
 
 - `main`: the run must pass.
 
-Dispatch `fbb92462`'s arm first and record its verdict before either other arm is dispatched.
-Each arm runs at a branch whose head is that commit with this proof's commits on it, so its row and the worker image of its head exist:
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=round-read-full-checkout-kind
-```
+Run `fbb92462`'s arm first and record its verdict before running either other arm.
+For each arm, check out the commit with this proof's changes and make that checkout's worker image available by digest.
+If the image tag does not exist, use `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <branch>` on a branch at that checkout's commit.
+Then run the script as shown below, following the [on-demand proof guide](running-proofs.md).
 
 ## What is not claimed
 

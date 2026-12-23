@@ -102,16 +102,8 @@ function thirdPartyNotices() {
   };
 }
 
-// Built by //docs/site:build, in a test-x86_64 leg of .github/workflows/ci.yaml, on the pull
-// requests and merge groups whose change reaches it, and built and published to GitHub Pages by
-// .github/workflows/docs-pages.yaml on a push to main, at the address .github/scripts/repo-paths.sh
-// derives from the repository the build runs in - https://cybermonklabs.github.io/legion/ today
-// (repo-paths.ts).
-// Astro's and Vite's caches go under .astro/ (git-ignored, out of the build target's data), not
-// their default node_modules/.astro and node_modules/.vite: docs/site/node_modules is a tree of the
-// declared Bun install (bazel/tools/repositories.bzl), and bazel/tools/bun-checkout.sh refuses an
-// install with an entry the archive does not hold, so a cache there would stop every later test
-// that declares bun_checkout in the checkout.
+// //docs/site:build builds the site. docs-pages.yaml publishes it on main.
+// Keep Astro and Vite caches out of the declared Bun install in node_modules.
 export default defineConfig({
   site: repoPaths.docs_site,
   base: repoPaths.docs_base,

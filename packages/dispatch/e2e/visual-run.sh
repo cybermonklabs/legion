@@ -29,9 +29,8 @@
 # a store or web build outside the root at its own path. Use TEST_TMPDIR for the shared files
 # when set, since the Docker daemon might not see the script's /tmp.
 #
-# The digest must be literal so .github/scripts/check-ci-images.sh can match it to the registry.
 # A manual run may use a loaded copy via LEGION_TEST_PLAYWRIGHT_IMAGE. The tag must end in the
-# first eight hex digits of that digest.
+# first eight hex digits of the pinned digest.
 set -eu
 
 # CDPATH is emptied for each `cd` so a value in the caller's environment cannot land this

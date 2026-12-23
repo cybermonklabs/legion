@@ -185,7 +185,7 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
-// .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
+// bazel/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
 // between that base and the group's head. On the bypass check's run at main's tip
@@ -194,7 +194,7 @@
 // fails the check; on a dispatch of another branch that names none, the base is the branch's merge
 // base with main.
 //
-// CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
+// CI also runs packages/envoy/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,
 // not existing edits or .down.sql files. It selects the transaction mode from the
 // first-line marker and refuses control characters in added file names before invoking

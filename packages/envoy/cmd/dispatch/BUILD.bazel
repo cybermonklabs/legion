@@ -909,13 +909,13 @@ go_test_part(
     data = [
         ":checkout_builds",
         ":commands_go_srcs",
-        "//:.github/workflows/ci.yaml",
         "//packages/cipher-client:tree",
         "//packages/contracts:srcs",
         "//packages/envoy-client:tree",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
+        "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50503770135/ci.yaml",
         "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
     ],
     deadline = 600,
@@ -1319,18 +1319,6 @@ dispatch_build_test(
         "cpu:2",
         "resources:memory:3700",
         "x86_64",
-    ],
-)
-
-# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
-# ci.yaml's job names.
-# keep
-exports_files(
-    [
-        "testdata/merge-bot-runtime/jobs.json",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 

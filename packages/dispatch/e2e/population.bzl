@@ -8,8 +8,8 @@ fails. It writes `e2e_population.json`:
     {"targets": [{"label", "tags", "stack", "projects", "specs"}],
      "specs":   [{"spec", "targets", "reason"}]}
 
-`tags` are the identity tags alone (`e2e-lane:`, `e2e-shard:`, `e2e-project:`), the identity
-`.github/scripts/ci-targets/targets.py` reads; `stack` is `real` or `stub`; `projects` are the
+`tags` are the identity tags alone (`e2e-lane:`, `e2e-shard:`, `e2e-project:`).
+`stack` is `real` or `stub`; `projects` are the
 Playwright projects the target's command selects; `specs` and `spec` are paths under this package.
 A spec file no CI target runs carries the reason it does not, and no target.
 """
@@ -35,7 +35,7 @@ _IDENTITY_TAGS = [
     "e2e-shard:",
 ]
 
-# The projects each lane runs, by stack, as .github/scripts/dispatch-browser-shard-suite.sh
+# The projects each lane runs, by stack, as packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh
 # selects them: its one `projects=` list, the full lane's, split by the rule that a
 # `--project=stub*` is the stub stack's and every other project the real stack's.
 # e2e/population.test.ts holds this table to that script, so the two cannot drift.
@@ -123,7 +123,7 @@ def _projects_of(name, tags, words):
     its entry in _STEP_PROJECTS. A target whose projects none of these gives fails loading, since an
     index that guessed them would be read as measured. The lane comes from the tag, not from a word
     of the command: the suite runner takes the stack alone now that it runs the one lane
-    (.github/scripts/dispatch-browser-shard-suite.sh)."""
+    (packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh)."""
     for tag in tags:
         if tag.startswith("e2e-project:"):
             return [tag[len("e2e-project:"):]]

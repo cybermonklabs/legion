@@ -438,6 +438,22 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The command metadata and help read by docs/site/generators/dispatch-tools.ts.
+filegroup(
+    name = "docs_reference_inputs",
+    srcs = [
+        "src/dispatch-command-help.ts",
+        "src/dispatch-command.ts",
+        "src/dispatch-envoy-credential-command.ts",
+        "src/dispatch-file-text.ts",
+        "src/dispatch-login-command.ts",
+        "src/dispatch-proxy-command.ts",
+        "src/errors.ts",
+        "src/go-space.ts",
+    ],
+    visibility = ["//docs/site:__pkg__"],
+)
+
 filegroup(
     name = "test_support",
     srcs = glob(
@@ -498,7 +514,7 @@ exports_files(
 # keep
 exports_files(
     ["test/nats-server.ts"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 filegroup(
@@ -507,7 +523,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 all_files(include_sleep_rule = False)
