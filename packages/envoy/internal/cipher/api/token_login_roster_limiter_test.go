@@ -14,32 +14,18 @@ import (
 )
 
 const (
-	// rosterPodAccount is the one account every person's pod of the role namespace engineering
-	// runs as, which no setting of the test server names: such a pod logs in as
-	// podperson.LoginService, as the person its owner label names.
 	rosterPodAccount = "system:serviceaccount:engineering:agent-session"
 	rosterGroup      = "engineering@example.com"
-	// rosterListed is the person the roster group lists, and rosterDropped one it does not, each
-	// the owner of a pod of their own below.
-	rosterListed  = "ada@example.com"
-	rosterDropped = "zoe@example.com"
+	rosterListed     = "ada@example.com"
+	rosterDropped    = "zoe@example.com"
 )
 
-// rosterLimiterGroups is the broker's group reader with one group, the engineering roster, which
-// lists rosterListed alone. fresh is whether its last read is two hours old or newer: false is a
-// group with no fresh read, which admits nobody and says nothing about any person, and a test
-// turns it on to answer as a group the reader has just read.
 type rosterLimiterGroups struct{ fresh atomic.Bool }
 
 func (g *rosterLimiterGroups) Membership(group, login string) (listed, fresh bool) {
 	return group == rosterGroup && login == rosterListed, g.fresh.Load()
 }
 
-// newRosterLimiterServer is the test server with the role namespace engineering rostered to
-// rosterLimiterGroups, a cluster stand-in holding one pod of rosterListed and one of
-// rosterDropped, and a per-address bucket of two requests an hour — the bucket this file measures
-// — beside a per-account bucket wide enough that no row here reaches it. It answers each pod's
-// own projected token, which the cluster accepts as that pod's.
 func newRosterLimiterServer(t *testing.T) (ts *testServer, groups *rosterLimiterGroups, listedPod, droppedPod string) {
 	t.Helper()
 	groups = &rosterLimiterGroups{}
@@ -65,25 +51,11 @@ func newRosterLimiterServer(t *testing.T) (ts *testServer, groups *rosterLimiter
 	return ts, groups, pod("ada", "ada-agent-0", "pod-uid-ada"), pod("zoe", "zoe-agent-0", "pod-uid-zoe")
 }
 
-// rosterPodLogin posts a person's pod's token to POST /v1/launcher-credentials/token under a fresh
-// key, with the request object such a pod signs: one launcher_credential detail naming the person
-// login service, the service the broker resolves a person's pod's account to, on a host of the
-// pod's own (a launcher_credential identifier is a hostname, so it is not the account's
-// <namespace>/<name>, which the broker takes from the token itself).
 func (ts *testServer) rosterPodLogin(t *testing.T, token string) (int, []byte) {
 	t.Helper()
 	return ts.tokenLogin(t, token, signMachineLoginRequest(t, newSigningKey(t), ts.URL, "", "engineering-agent-session", podperson.LoginService))
 }
 
-// TestAPersonsPodLoginWhoseRosterIsStaleSpendsNoAddressBucket: a person's pod whose namespace's
-// roster group has no fresh read is answered 503 ROSTER_UNAVAILABLE, which decides nothing about
-// the person and which the pod sends again. Such an answer must give back the pod's source
-// address's request: the pod retries through the outage, and were those retries spent, the
-// address's bucket would be empty a few retries in and the pod's first login once the roster is
-// read again would be refused 429 — the outage would outlive itself. So four logins from one
-// address with a bucket of two are each answered 503, none 429, and once the group is read the
-// bucket is still whole: the pod logs in twice and is refused the third time, which is the
-// control that the bucket is still a bucket.
 func TestAPersonsPodLoginWhoseRosterIsStaleSpendsNoAddressBucket(t *testing.T) {
 	t.Parallel()
 	ts, groups, ada, _ := newRosterLimiterServer(t)
@@ -102,12 +74,6 @@ func TestAPersonsPodLoginWhoseRosterIsStaleSpendsNoAddressBucket(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodLoginRefusedOnAFreshRosterSpendsItsAddressBucket is the other half of the rule,
-// and the control that the request given back above is the unavailable answer's alone: a login a
-// fresh read refuses is final, and keeps what it spent, as every refusal does. A fresh read that
-// does not list the pod's owner is 403 PERSON_NOT_ENTITLED, and a token the issuer never signed
-// is 401 TOKEN_INVALID; from one address with a bucket of two, each is refused twice and the
-// third login is 429.
 func TestAPersonsPodLoginRefusedOnAFreshRosterSpendsItsAddressBucket(t *testing.T) {
 	t.Parallel()
 	t.Run("a person the roster does not list", func(t *testing.T) {

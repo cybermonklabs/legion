@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
 
-// colorRunner runs every command through runner under a jj user configuration that colors all
-// output, as an operator's `ui.color = "always"` does.
 type colorRunner struct {
 	Runner
 	config string
@@ -33,10 +31,6 @@ func (r *colorRunner) Run(ctx context.Context, command Command) (Result, error) 
 	return r.Runner.Run(ctx, command)
 }
 
-// Every jj read provisioning and removal parse runs uncolored, whatever the jj configuration
-// asks: a commit id wrapped in color codes is not a commit id. Under `ui.color = "always"` the
-// issue's workspace is provisioned, removed, and provisioned again at its bookmark, and the second
-// provisioning writes no jj setting the first one already wrote.
 func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	t.Parallel()
 	local := newLocalRunner(t)
@@ -66,8 +60,6 @@ func TestProvisioningParsesUncoloredReadsUnderColorAlways(t *testing.T) {
 	}
 }
 
-// pendingRunner changes a file in the shared clone's own working copy before every command once
-// the clone exists, so any command that snapshots that working copy records an operation.
 type pendingRunner struct {
 	*recordingRunner
 	clone string
@@ -84,10 +76,6 @@ func (r *pendingRunner) Run(ctx context.Context, command Command) (Result, error
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// Nothing provisioning or removal runs on the shared clone snapshots its working copy but `jj
-// workspace add`, which jj refuses --ignore-working-copy on: over a provision, remove and
-// provision again, with a change pending in the clone before every command, the clone's log holds
-// exactly one snapshot per add.
 func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
 	t.Parallel()
 	req := provisionRequest(t)
@@ -120,10 +108,6 @@ func TestProvisioningSnapshotsTheSharedCloneOnlyInWorkspaceAdd(t *testing.T) {
 	}
 }
 
-// Provisioning marks origin as GitHub's default repository in the shared clone
-// (configureCloneDefaultRepository) and turns git's ambiguous-ref warning off there
-// (configureCloneReads): the clone and the issue's workspace each read one gh-resolved line,
-// `remote.origin.gh-resolved base`, and core.warnAmbiguousRefs as false.
 func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -145,8 +129,6 @@ func TestProvisionMarksOriginAndTurnsOffTheAmbiguousRefWarning(t *testing.T) {
 	}
 }
 
-// Tmux provisioning leaves the shared clone's automatic maintenance settings alone, both on a
-// fresh clone and when provisioning it again. Every role, the reviewer included, reads them.
 func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -180,9 +162,6 @@ func TestProvisionKeepsTmuxCloneMaintenance(t *testing.T) {
 	read()
 }
 
-// packWindows are the four pack settings every git of an issue pod is to read, written out here
-// rather than read from packWindowConfig, so that a key taken out of that list, or a value changed
-// in it, fails each test that holds a git to them.
 var packWindows = [][2]string{
 	{"core.packedGitWindowSize", "32m"},
 	{"core.packedGitLimit", "256m"},
@@ -190,14 +169,6 @@ var packWindows = [][2]string{
 	{"core.deltaBaseCacheLimit", "64m"},
 }
 
-// The shared clone's own configuration carries the four pack settings, for the one git of a pod
-// that reads nothing else: the shared public leak check's, which every push runs with every
-// GIT_CONFIG variable removed and GIT_CONFIG_NOSYSTEM set. After `workspace-init provision` fills a
-// pod's clone directly, a git in the issue's workspace under such an environment (the fixtures': no
-// GIT_CONFIG variable, GIT_CONFIG_NOSYSTEM=1, GIT_CONFIG_GLOBAL=/dev/null) reads each of them from
-// the local scope, the clone's own file. A value a role changed there is set back at the next
-// provision. The repository cache holds none of them: Fetch rebuilds a cache whose configuration
-// does (cacheConfigKeys).
 func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -223,8 +194,6 @@ func TestTheSharedCloneMapsPacksInSmallWindows(t *testing.T) {
 	readsAll(t, again)
 }
 
-// gitConfigRead runs `git <args>` in dir under the fixtures' environment and returns what it
-// printed and its exit code. A git that could not run fails the test.
 func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	t.Helper()
 	output, err := fixturegit.Runner{TB: t, Env: setupEnvironment()}.Try(dir, append([]string{"git"}, args...)...)
@@ -238,15 +207,6 @@ func gitConfigRead(t *testing.T, dir string, args ...string) (string, int) {
 	return output, 0
 }
 
-// Every provision marks origin as gh's default repository in the shared clone
-// (configureCloneDefaultRepository). The issue pod's directly filled clone gets the same marker,
-// as TestWorkspaceInitProvisionsTheIssueWorkspace in cmd/legion/workspace_init_test.go proves. A
-// clone that already holds a marker, here the one `gh repo fork --remote` leaves on the remote it
-// renames origin to, keeps it at its next provision and gets no origin line beside it: the clone
-// and the issue's workspace each read one gh-resolved line, `remote.upstream.gh-resolved base`.
-// Each is read with `git config --get-regexp '^remote\..*\.gh-resolved$'`, the read gh makes of
-// every remote's default marker (cli/cli git/client.go, populateResolvedRemotes); git exits 1,
-// printing nothing, where no key matches.
 func TestProvisionMarksOriginAsGhsDefaultRepository(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)

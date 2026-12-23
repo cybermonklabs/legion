@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The daemon starts a P0 issue outside the cap: the rule it is built with (MainRule), and the zero
-// rule that names none, start one there. before-p0 starts none (StartsNow off), so a P0 issue
-// under it waits for a slot of the cap as any issue does.
 func TestTheDaemonStartsAP0OutsideTheCapAndBeforeP0DoesNot(t *testing.T) {
 	urgent := Issue{Key: "ACME-1", Priority: P0}
 	if !MainRule.StartsNow || !MainRule.StartsOutsideCap(urgent) || !(SlotRule{}).StartsOutsideCap(urgent) {
@@ -20,10 +17,6 @@ func TestTheDaemonStartsAP0OutsideTheCapAndBeforeP0DoesNot(t *testing.T) {
 	}
 }
 
-// The daemon's own rule keeps a slot in accepting, retro and merging only with a live binding of
-// the effective review approval of the issue's head, and a bound parent gives its slot back while
-// held before its retro (BindsPastReview). A rule with that choice off decides by the phase alone,
-// so its list (KeepsSlotIn) is its whole answer there.
 func TestTheDaemonsRuleKeepsASlotPastTheReviewOnlyWithABinding(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Key: "ACME-1", Tree: "ACME-1", Generation: 1, Phase: phase.Accepting}

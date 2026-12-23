@@ -1,11 +1,5 @@
 //go:build twobuild
 
-// The transition half of the two-build suite: what this tree's page admission does while a
-// process of an earlier build is live beside this tree's, and what it does once that process has
-// left the registry. Its rows run the previous release, which a roll replaces
-// (twobuild_harness_test.go holds the harness the builds start with, and
-// twobuild_documents_test.go the page parameters and the socket a page opens).
-
 package main
 
 import (
@@ -26,30 +20,17 @@ import (
 // window.
 const fleetDepartureSlack = 5 * time.Second
 
-// readOnlyEditSettle is how long an edit sent through a read-only socket is given to appear
-// anywhere before the row reads the document again: past the document service's own settle delay
-// (two seconds), so an edit the server took would be in the text by then.
 const readOnlyEditSettle = 4 * time.Second
 
-// admissionRecheck is how long a writable socket is held open while the previous build is live
-// before the row asks whether it is still open: a live window, which is how often each process
-// checks its writable sockets against the fleet again and closes each one the fleet no longer
-// admits (docs.Service.RunSchemaAdmission), and the slack above.
 func admissionRecheck() time.Duration {
 	return processes.LiveWindow + fleetDepartureSlack
 }
 
-// transitionSeed is the document the row seeds, one paragraph a replacement is made over
-// (replaceText), and transitionRender what a build renders it as.
 const (
 	transitionSeed   = "before"
 	transitionRender = transitionSeed + "\n"
 )
 
-// openPageEditor connects an editor to artifactID's room on server with page's parameters - the
-// query a dashboard of that build opens its document socket with, schema_creatable included - and
-// returns once the editor's copy renders want. It is dispatchProcess.openEditor
-// (shutdown_test.go) for a page whose numbers are not the answering process's own.
 func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, page pageParameters, want string) *docstest.Peer {
 	t.Helper()
 	address := "ws://127.0.0.1:" + strconv.Itoa(server.port) + "/ws/doc/" + artifactID + "?" + page.query.Encode()
@@ -63,11 +44,6 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 	return editor
 }
 
-// waitForThePreviousBuildToLeaveTheFleet reads the registry, through the shared wait, until the
-// current build's process is the only live row, and returns how long that took. It counts rows
-// rather than reading their numbers, since a previous build that registers this build's own
-// numbers leaves the fleet's numbers as they were. A registry with no live row fails the test at
-// once (failOnAnswer).
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
 	t.Helper()
 	started := time.Now()
@@ -83,8 +59,6 @@ func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) tim
 	return time.Since(started)
 }
 
-// requireDocumentUnchanged fails unless both builds still render the document as want, and names
-// what landed where they do not.
 func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want, when string) {
 	t.Helper()
 	for _, side := range []*dispatchProcess{builds.current(), builds.previous()} {
@@ -94,8 +68,6 @@ func requireDocumentUnchanged(t *testing.T, builds *twoBuilds, artifactID, want,
 	}
 }
 
-// requireEditLands waits, through the shared wait, until server renders the document as want, and
-// its give-up names what it renders instead and when the edit was made.
 func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, when string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
@@ -109,17 +81,6 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	})
 }
 
-// requirePageAcrossTheDeparture drives the transition a rolling release makes, with a process of
-// each build started. While both are live, a document socket of this tree's own page on this
-// tree's server is admitted as whileLive: an edit through a read-only socket lands nowhere, and an
-// edit through a writable one lands, and that socket is still open after the fleet has been
-// checked against it again. Once the previous build's process has stopped and its row has left
-// the registry, the socket a reload opens - the same page, the same numbers - is admitted
-// writable, and an edit through it lands on this build's server.
-//
-// The wait for the row to leave is the shared wait: a process stopped as a deploy stops it deletes
-// its row at the end of its HTTP drain, so it leaves at once, and only a process killed without
-// deregistering stays live for a live window after its last heartbeat.
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
 	t.Helper()
 	current := builds.current()
@@ -144,9 +105,6 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 		text = "typed while the previous build was live"
 		replaceText(t, editor, transitionSeed, text)
 		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		// A window that wrongly closes shows as this socket's close: each process checks its
-		// writable sockets against the fleet once a live window and closes each one it no longer
-		// admits.
 		time.Sleep(admissionRecheck())
 	}
 	if socket.closed() {
@@ -177,15 +135,6 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 	}
 }
 
-// The previous release, the build a roll replaces, is admitted by the numbers it registers. When
-// they are this tree's own - every roll that leaves the document schema manifest as it was - the
-// live fleet reads as this tree alone, so this tree's page is writable from its first socket, an
-// edit through it lands while both builds are live, and the socket stays open through a check of
-// the fleet and through the previous build's departure: a roll that changes no schema opens no
-// read-only window. A previous release with other numbers opens the window the admission rule
-// states (admittedScope, twobuild_documents_test.go) while it lives, and the page is writable once it has
-// left (requirePageAcrossTheDeparture). The row runs whichever the previous release is and skips
-// neither case, since a skip would hide a window that wrongly opens or wrongly stays shut.
 func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)

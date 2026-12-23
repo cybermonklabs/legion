@@ -1,13 +1,3 @@
-// The block-index pass's lease, which a test takes to hold the pass off: the memory harness
-// (memory_harness_test.go, under the `memory` tag) for each window it measures, and the cost
-// measurements and the stale-lens roll (graph_cost_test.go and stale_lens_test.go, under the
-// `basebuild` tag) for theirs. A tag adds its own files to the package, so the one helper both
-// take is in this file, which carries no tag: every build of the package's tests compiles it, the
-// untagged one with no caller. A constraint naming both tags would keep it out of that build, but
-// the tagged-tests wrapper's tag filter (TaggedFilter in tools/bazelci/cmd/tagged-tests), which lists
-// the tests each tag adds, takes a tag only in its bare form and refuses a file whose constraint
-// names it any other way.
-
 package main
 
 import (
@@ -22,25 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockIndexLeaseNamespace is the first key every loop lease is taken under - duty's
-// leaseNamespace, which stays unexported - the four bytes of "LOOP". The second key is the
-// lease's own name, which Postgres hashes with hashtext.
 const blockIndexLeaseNamespace int32 = 0x4C4F4F50
 
-// holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) on a
-// connection of leases, one of the test's own pools of connections to the database the server
-// serves, and answers the call that gives it back. duty.Exclusive takes that lease before every
-// pass and skips the pass where another session holds it, so no block-index pass runs while the
-// test holds it: what the test writes meanwhile is indexed by a tick after the lease is given
-// back.
-//
-// The lock belongs to the session that took it, so one connection takes it, holds it until the
-// call and gives it back (duty.FreeSessionLock, which destroys rather than returns a connection
-// whose unlock failed, since what such a session holds is unknown).
-//
-// name is what every failure is about. wait bounds taking the lease, a hang guard on a wait
-// nothing healthy reaches; past it the test fails with the server's output (output). It is
-// tryHoldBlockIndexLease for a caller on the test's goroutine, which ends the test on a failure.
 func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
@@ -60,18 +33,11 @@ func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait tim
 	}
 }
 
-// tryHoldBlockIndexLease is holdBlockIndexLease for a caller that cannot end its test, such as a
-// memory window that holds the lease on a goroutine of its own (memoryServer.holdBlockIndexLease):
-// it answers an error in place of failing a test, and the call that gives the lease back answers
-// one too. The wait for the lease has no bound of its own: ctx and the shared wait's give-up
-// (waitForMemory) end it, and an error of that wait holds what output answered then.
 func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, output func() string) (func() error, error) {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("take a connection for the block-index lease: %w", err)
 	}
-	// pg_try_advisory_lock answers false rather than queueing behind the holder, so a pass
-	// running at this moment is waited out here: it gives the lease back when it ends.
 	err = waitForMemory(ctx, testName, "the block-index lease", func() (string, bool, error) {
 		var held bool
 		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
@@ -93,10 +59,6 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 	}, nil
 }
 
-// waitForMemory keeps the shared polling bound and returns the last reading or a terminal error
-// to a caller that cannot end the test. It is in this file, which every build of the package's
-// tests compiles, rather than with the memory harness that calls it most, because the lease wait
-// above (tryHoldBlockIndexLease) uses it as well.
 func waitForMemory(ctx context.Context, testName, what string, read func() (string, bool, error)) error {
 	var last string
 	var readErr error
