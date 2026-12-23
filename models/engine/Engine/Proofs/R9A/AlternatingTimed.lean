@@ -51,6 +51,8 @@ private theorem onlyTimedGap {s t : RuleRunner.State} {part label event}
       (have absent : s.gap = none := by assumption
        cases found.symm.trans absent)
   · cases move
+    case gapDropChildFailureDuty =>
+      cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
     cases ‹GapControls.Step _ _ _ _ _›
     assumption
 
