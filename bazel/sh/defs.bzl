@@ -61,7 +61,7 @@ no-remote-exec to each, so a new one cannot forget it, and to no other test.
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "go_program_inherit", "service_data", "service_env", "service_test_tags", "with_job_urls", "without")
 load("//bazel/images:tags.bzl", "BUILT_IMAGE_LOADERS", "BUILT_IMAGE_REPOSITORY", "IMAGE_TAGS", "built_image_tag")
 
 _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
@@ -465,7 +465,7 @@ def step_args(command, directory = "."):
     """checkout.sh's args for a step: command run from directory, each word quoted (step_test)."""
     return ["--in", directory, "--"] + [shell.quote(word) for word in command]
 
-def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], deadline = None, cacheable = False, go_program = False, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -481,10 +481,12 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
       tags: the target's tags; no-sandbox among them.
       deadline: the hard outer deadline of the step, in seconds (deadline_test).
       cacheable: opt out of automatic external tagging for this target only.
+      go_program: the command runs Go test cases, so it inherits no job service variables.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
+    env_inherit = kwargs.pop("env_inherit", None) or []
     deadline_test(
         name = name,
         src = "//bazel/sh:checkout.sh",
@@ -492,7 +494,7 @@ def step_test(name, command, directory = ".", data = [], tags = [], deadline = N
         data = data + ["//:bazel_pins"],
         args = step_args(command, directory),
         env = kwargs.pop("env", {}),
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        env_inherit = go_program_inherit(name, env_inherit) if go_program else job_url_inherit(env_inherit, test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
         **kwargs
