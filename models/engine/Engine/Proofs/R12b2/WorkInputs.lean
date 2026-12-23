@@ -1,6 +1,7 @@
 import Engine.Proofs.R12b2.WorkTail
 import Engine.Proofs.R12b2.WorkerActionOrigin
 import Engine.Proofs.R12b2.Heartbeat
+import Engine.Proofs.R12b2.Violations
 
 namespace Engine.V7.Proofs.R12b2.WorkTail
 
@@ -135,27 +136,22 @@ theorem prefixWorkLabels (kind : Case) (fault : Bool) (merge : OpaqueMerge.State
   split_work_sample n <;> cases kind <;> cases fault <;>
     first | exact ⟨rfl, rfl, rfl⟩ | (simp only [Case.cut] at early; omega)
 
-/-- Samples after the finite settlement have no external arrivals. Every
-ready, stop-feed and sender arrival names the actual earlier production. -/
-theorem workInputsFit {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
+private theorem workNativeFit {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
+    (events : ∀ n, r.event n = workEvent kind fault n) : NativeInputsFit r (workScript kind) := by
+  constructor
+  · intro n entry found
+    rw [events] at found
+    split_work_sample n <;> cases kind <;> cases fault <;> cases found <;> rfl
+  · intro n entry typed found
+    rw [events]
+    split_work_sample n <;> cases kind <;> cases fault <;> cases found <;> first | rfl | cases typed
+
+private theorem workScriptFits {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
     (events : ∀ n, r.event n = workEvent kind fault n) (owners : ∀ n, r.owner n = workOwner kind n)
     (senders : ∀ n, r.senderEvent n = workSender kind n)
-    (configured : (r.state 0).native.limits = some kind.limits)
-    (architect : StartSent r 5 3 key) (worker : StartSent r 13 7 key)
-    (stopped : NewStop r (kind.exitAt + 1) WorkStop.stop)
-    (grant : RuleRunner.DurableReply (r.state 4) grantRef ≠ none)
-    (terminal : RuleRunner.DurableReply (r.state (kind.exitAt + 2)) terminalRef ≠ none) :
-    CausalInputs r (workScript kind) := by
-  have nativeFit : NativeInputsFit r (workScript kind) := by
-    constructor
-    · intro n entry found
-      rw [events] at found
-      split_work_sample n <;> cases kind <;> cases fault <;> cases found <;> rfl
-    · intro n entry typed found
-      rw [events]
-      split_work_sample n <;> cases kind <;> cases fault <;> cases found <;> first | rfl | cases typed
-  refine ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
-    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩, ?_, ?_, ?_⟩
+    (configured : (r.state 0).native.limits = some kind.limits) : FitsInputs r (workScript kind) := by
+  refine ⟨workNativeFit r kind fault events, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩
   · intro n id
     rw [events]
     split_work_sample n <;> cases kind <;> cases fault <;> constructor <;> intro h <;> cases h <;> rfl
@@ -208,17 +204,44 @@ theorem workInputsFit {rules : Rules} (r : Runner rules) (kind : Case) (fault : 
     rw [events] at seen
     split_work_sample n <;> cases kind <;> cases fault <;>
       try cases dispatch <;> cases seen <;> first | rfl | cases command
-  · intro n id inbound
-    rw [events] at inbound
-    split_work_sample n <;> cases kind <;> cases fault <;> cases inbound <;>
-      first | exact ⟨5, by decide, _, architect⟩ | exact ⟨13, by decide, _, worker⟩
-  · intro n stop inbound
-    rw [events] at inbound
-    split_work_sample n <;> cases kind <;> cases fault <;> cases inbound <;>
-      exact ⟨_, by decide, stopped⟩
-  · intro n req arrived
-    split_work_sample n <;> cases kind <;> cases arrived <;>
-      first | exact ⟨4, by decide, grant⟩ | exact ⟨_, by decide, terminal⟩
+private theorem workReadyArrivals {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
+    (events : ∀ n, r.event n = workEvent kind fault n)
+    (architect : StartSent r 5 3 key) (worker : StartSent r 13 7 key) :
+    ∀ n id, r.event n = .ingress (.ready id) → ∃ m < n, ∃ k, StartSent r m id k := by
+  intro n id inbound
+  rw [events] at inbound
+  split_work_sample n <;> cases kind <;> cases fault <;> cases inbound <;>
+    first | exact ⟨5, by decide, _, architect⟩ | exact ⟨13, by decide, _, worker⟩
+
+private theorem workStopArrivals {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
+    (events : ∀ n, r.event n = workEvent kind fault n) (stopped : NewStop r (kind.exitAt + 1) WorkStop.stop) :
+    ∀ n stop, r.event n = .ingress (.stopFeed stop) → ∃ m < n, NewStop r m stop := by
+  intro n stop inbound
+  rw [events] at inbound
+  split_work_sample n <;> cases kind <;> cases fault <;> cases inbound <;>
+    exact ⟨_, by decide, stopped⟩
+
+private theorem workReplyArrivals {rules : Rules} (r : Runner rules) (kind : Case)
+    (grant : RuleRunner.DurableReply (r.state 4) grantRef ≠ none)
+    (terminal : RuleRunner.DurableReply (r.state (kind.exitAt + 2)) terminalRef ≠ none) :
+    ∀ n req, (workScript kind).at n = some (.senderAccepted req) →
+      ∃ m ≤ n, RuleRunner.DurableReply (r.state m) req ≠ none := by
+  intro n req arrived
+  split_work_sample n <;> cases kind <;> cases arrived <;>
+    first | exact ⟨4, by decide, grant⟩ | exact ⟨_, by decide, terminal⟩
+
+/-- Every ready, stop-feed and sender arrival names the actual earlier production. -/
+theorem workInputsFit {rules : Rules} (r : Runner rules) (kind : Case) (fault : Bool)
+    (events : ∀ n, r.event n = workEvent kind fault n) (owners : ∀ n, r.owner n = workOwner kind n)
+    (senders : ∀ n, r.senderEvent n = workSender kind n)
+    (configured : (r.state 0).native.limits = some kind.limits)
+    (architect : StartSent r 5 3 key) (worker : StartSent r 13 7 key)
+    (stopped : NewStop r (kind.exitAt + 1) WorkStop.stop)
+    (grant : RuleRunner.DurableReply (r.state 4) grantRef ≠ none)
+    (terminal : RuleRunner.DurableReply (r.state (kind.exitAt + 2)) terminalRef ≠ none) :
+    CausalInputs r (workScript kind) :=
+  ⟨workScriptFits r kind fault events owners senders configured, workReadyArrivals r kind fault events architect worker,
+    workStopArrivals r kind fault events stopped, workReplyArrivals r kind grant terminal⟩
 
 private theorem releaseCarry (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) :
     (tracePrefix kind fault merge).ReleaseCarry := by
@@ -499,8 +522,7 @@ private theorem retentionFromLabels {rules : Rules} (r : Runner rules) (fault : 
   have before := states 21 (by decide)
   have after := states 22 (by decide)
   refine ⟨RetainedHistory.retained, ?_, rfl, rfl, (by decide), ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simp only [project, events 21]
-    rfl
+  · simp only [project, events 21] <;> rfl
   · rw [before]; cases fault <;> exact ⟨rfl, rfl⟩
   · rw [before]; cases fault <;> rfl
   · rw [before]; cases fault <;> rfl
@@ -511,7 +533,7 @@ private theorem retentionFromLabels {rules : Rules} (r : Runner rules) (fault : 
     cases fault <;> rfl
   · change (r.state 21).native.spent 7 < r.limits.workerBudget 0
     rw [before, limits]
-    cases fault <;> decide
+    cases fault <;> exact (show 2 < 4 from by decide)
   · rw [after]; cases fault <;> rfl
   · rw [after]; cases fault <;> rfl
   · rw [before, after]; cases fault <;> rfl
@@ -527,23 +549,20 @@ theorem matchedRetentionNudge (merge : OpaqueMerge.State) :
       (world (pair.bad.state 23)).dispatch.obligations 10 = some RetainedHistory.owed ∧
       ¬ Deadlines pair.bad (project pair.bad (workScript .retention)) := by
   obtain ⟨pair⟩ := matchedWorkPair .retention merge
-  have repeat : Nudged pair.bad 23 10 := by unfold Nudged Seen; rw [(pair.labels 23).2.1]; rfl
+  have renudged : Nudged pair.bad 23 10 := by unfold Nudged Seen; rw [(pair.labels 23).2.1]; rfl
   have same : (world (pair.bad.state 23)).dispatch.obligations 10 = some RetainedHistory.owed := by
     rw [(pair.states 23 (by decide)).2.1]; rfl
   refine ⟨pair, retentionFromLabels pair.good false merge (fun n le => (pair.states n le).1)
     (fun n => (pair.labels n).1), retentionFromLabels pair.bad true merge (fun n le => (pair.states n le).2.1)
-    (fun n => (pair.labels n).2.1), ?_, repeat, same, ?_⟩
+    (fun n => (pair.labels n).2.1), ?_, renudged, same, ?_⟩
   · intro m later
     unfold Nudged Seen
     simp only [project, (pair.labels m).1]
     split_work_sample m <;> first | omega | exact ⟨(by intro h; cases h), rfl⟩
-  · intro deadlines
-    have earlier : Nudged pair.bad 20 10 := by unfold Nudged Seen; rw [(pair.labels 20).2.1]; rfl
+  · have earlier : Nudged pair.bad 20 10 := by unfold Nudged Seen; rw [(pair.labels 20).2.1]; rfl
     have owed : (world (pair.bad.state 20)).dispatch.obligations 10 = some RetainedHistory.owed := by
       rw [(pair.states 20 (by decide)).2.1]; rfl
-    have impossible : (20 : Nat) = 23 :=
-      deadlines.2.1.2.2.2.2.2 _ _ _ _ _ owed same rfl earlier repeat
-    omega
+    exact Engine.V7.Proofs.R12b2.repeatedNudgeRefutesDeadlines (by decide : 20 < 23) owed same earlier renudged
 
 #print axioms matchedRetentionNudge
 

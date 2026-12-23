@@ -193,7 +193,7 @@ private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {e
           cases committed
       subst request
       have idSeven : id = 7 := by cases fault <;> cases committed <;> exact attemptId.symm
-      subst id
+      rw [idSeven] at fresh
       cases fault <;> cases fresh
   · exact launch
   · exact launch
@@ -229,7 +229,16 @@ private theorem clock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     by_cases arch : id = 3
     · simp [arch, architect]
     · by_cases work : id = 7
-      · cases fault <;> simp [arch, work, worker] <;> omega
+      · subst id
+        cases fault
+        · rfl
+        · change b.native.spent 7 + (b.fleet.now + n - b.fleet.now) +
+            (b.fleet.now + n + 1 - (b.fleet.now + n)) =
+            b.native.spent 7 + (b.fleet.now + (n + 1) - b.fleet.now)
+          have elapsed : b.fleet.now + n - b.fleet.now = n := by omega
+          have one : b.fleet.now + n + 1 - (b.fleet.now + n) = 1 := by omega
+          have nextElapsed : b.fleet.now + (n + 1) - b.fleet.now = n + 1 := by omega
+          rw [elapsed, one, nextElapsed, Nat.add_assoc]
       · simp [arch, work]
   change s.native.captureFleet s.fleet .tick f = _ at frame
   rw [frame, meter] at edge
@@ -245,14 +254,15 @@ private theorem noAuthoredOpen (fault : Bool) (merge : OpaqueMerge.State) (n id 
       change put (fun _ => none) 9 (some decision) id = some d at authored <;>
       simp [put, nine] at authored
 
-private theorem noIdleScope (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey)
-    (current : (view fault merge n).state.fleet.current k)
-    (openFree : ¬ NativeDuties.Open (view fault merge n).state.fleet k (.work 10)) : False := by
-  obtain ⟨x, found, same, _⟩ := current
-  obtain ⟨onRoot, rfl⟩ := foundRoot fault merge n _ _ found
+private theorem noIdleAtNudge (merge : OpaqueMerge.State) (k : EscalationKey) :
+    ¬ NativeChoice.idleScope ((retentionCutPrefix merge).state 21).fleet k := by
+  intro idle
+  obtain ⟨x, found, same, _⟩ := idle.1
+  have atRoot := foundRoot false merge 0 k.issue x (show _ from found)
+  obtain ⟨onRoot, rfl⟩ := atRoot
   have keyEq : k = key := same.trans (by rcases k; cases onRoot; rfl)
   subst k
-  exact openFree ⟨owed, (by cases fault <;> rfl), rfl, (by cases fault <;> rfl)⟩
+  exact idle.2.2.2.2 (.work 10) ⟨owed, rfl, rfl, rfl⟩
 
 private theorem noChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) (since : Nat) :
     ¬ (view fault merge n).state.native.choice.candidate k since := by
@@ -261,8 +271,7 @@ private theorem noChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k
   have capture : (view fault merge n).state.native.choice = prior.native.choice.capture prior.fleet nudged.fleet := by
     cases fault <;> rfl
   rw [capture]
-  rintro (⟨_, idle⟩ | ⟨⟨idle, _⟩, _⟩) <;>
-    exact noIdleScope fault merge n k idle.1 (idle.2.2.2.2 (.work 10))
+  rintro (⟨_, idle⟩ | ⟨⟨idle, _⟩, _⟩) <;> exact noIdleAtNudge merge k idle
 
 private theorem noProcessPause (fault : Bool) (merge : OpaqueMerge.State) (n i : Nat) :
     let s := (view fault merge n).state

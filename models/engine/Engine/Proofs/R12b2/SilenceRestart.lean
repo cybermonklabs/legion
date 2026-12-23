@@ -134,7 +134,7 @@ private theorem sendsReplacement (merge : OpaqueMerge.State) :
       subst effect
       exact ⟨row, rfl, Or.inl ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), rfl, rfl, rfl, rfl⟩,
         rfl, rfl, rfl⟩
-  exact .fleet s (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl) native drain
+  exact .fleet s (.native actual) (by intro _ h; cases h) rfl (Or.inl rfl) (Or.inl rfl) native drain
 
 private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := resent merge
@@ -226,7 +226,7 @@ theorem mutantRejectsReplacementStop (merge : OpaqueMerge.State) (n : Nat) :
   have missing : (none : Option Attempt) = some ⟨key, .architect, .running⟩ := (authority 0 rfl).2
   cases missing
 
-def originalView (merge : OpaqueMerge.State) (n : Nat) : Cut :=
+noncomputable def originalView (merge : OpaqueMerge.State) (n : Nat) : Cut :=
   let p := silenceOriginalSettledPrefix merge
   let s := p.state 30
   ⟨{ s with fleet := { s.fleet with now := s.fleet.now + n } }, p.sender 30⟩
@@ -286,7 +286,8 @@ private theorem originalTables (merge : OpaqueMerge.State) (n : Nat) : NoQueuedN
       | commit id d => obtain ⟨_, _, _, _, _, _, authored, _⟩ := ready; cases authored
     case noCandidate =>
       intro i x route candidate
-      have found := candidate.1.1
+      have found : (world s).dispatch.issues i = some x := candidate.1.1
+      change (world (originalView merge n).state).dispatch.issues i = some x at found
       rw [stoppedRoot] at found
       unfold put at found
       split at found <;> cases found
@@ -346,7 +347,7 @@ theorem silentOriginalTail (merge : OpaqueMerge.State) : SettledCuts Original (o
     · intro req
       change put (put (put (put (fun _ => none) (.grant 3) (some ())) (.grant 3) none)
         (.terminal 21) (some ())) (.terminal 21) none req = none
-      simp [put]
+      by_cases g : req = .grant 3 <;> by_cases t : req = .terminal 21 <;> simp [put, g, t]
     · intro req sent blank
       cases req with
       | grant id =>
