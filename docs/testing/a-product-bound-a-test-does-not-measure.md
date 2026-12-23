@@ -8,15 +8,22 @@ Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each 
 The claim lease on a delivery attempt (`model.DeliveryClaimLapse`, a minute) rests on that window: nothing renews a claim while its one try is held, and once the claim has lapsed the delivery sweep sends the attempt again.
 A test that measures an issuer's or a broker's answer, not these bounds, must not mistake a slow local issuer or stub broker for an outage.
 
-- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewVerifierSet`, `NewKeys`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
+- Give `oidc.WithWaitArm(testwait.BoundArm(t))` to `NewCodeFlow`, `NewCodeFlowOn`, `NewLazyVerifier`, `NewVerifierSet`, `NewKeys`, `NewKeysAt`, `NewIssuerSet` and `CheckClient` when they read the test's own issuer.
   The arm replaces each IO bound with the test's absolute wall-clock give-up (`testwait.GiveUpAt`).
-  An armed token client has no competing `Client.Timeout`; its arm stays active through response-body reads and is released on failure or body close.
-  A transport that records a form or response wraps the client's inherited transport, not `http.DefaultTransport`, so it keeps that arm.
+  Build an armed client on `oidc.NewArmedTransport`, whose doc says how long the arm holds.
+  A transport that records a form or response wraps that armed transport, so it keeps the arm.
 
 - `DiscoveredVerifier` takes the same option for the listener's outer identity budget (`LazyVerifier.WaitWithin`), but does not change separately constructed keys.
   Arm those keys with `NewKeys` too.
   Eager discovery uses `testwait.Context(t)` when the test does not measure caller-context behavior.
   A verifier that needs a fake token-expiry clock uses `NewWithKeysOn` with these armed keys; `NewOn` has no wait-arm option.
+  `New` has no wait-arm option either: build with `NewKeys` and `NewWithKeys`.
+  The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
+
+- The broker's Kubernetes identity provider reads its clusters' issuers itself, through an `oidc.NewIssuerSet` of its own, and never reads through the key source its boot hands it.
+  Give the test's arm to `kubernetes.Config.WaitArm` where a test builds the provider with `kubernetes.New`, and to `boot.Settings.WithWaitArm` on the settings `boot.Load` answered where it builds the provider through `boot.Open`.
+  The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
+  `ciphertest.NewRig`'s doc names each bound it moves to the test's give-up.
 
 - Give `ciphertoken.Options.WaitArm` `testwait.BoundArm(t)` when the verifier asks the test's own stub broker (`ciphertokentest.StubBroker`), as `internal/dispatch/api`'s `stubBrokerTokens` does.
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
@@ -40,6 +47,9 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   Where an earlier product parent also bounds IO, give that parent the shared adapter `clocktest.TimeoutsAtGiveUp(t, c)`.
   It delegates `WithTimeout` to `testwait.BoundArm` while preserving every other operation of `c`.
   The sign-in membership fixtures use it because `Membership.Confirm` otherwise ends refresh at its own 15 s bound before the armed flow can read the answer.
+  A broker test that does not measure those IO bounds gives it to the API server as `api.Deps.Clock` too, which replaces every `WithTimeout` on that clock, not only the route bounds.
+  The identity keys deadline is the request's deadline less a reserve, so it follows the armed route bound.
+  The exchange's keys deadline is 3 s on the wall clock, which an armed request deadline does not extend, so such a test also sets `oauth.ExchangeConfig.KeysWaitArm` to the test's arm.
 
 - A test that publishes the events a process consumes, as the listener publishes them, does not measure the bus's publish bound either.
   `bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` and `bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))` hold each publish's bound (`publishBound`, 5 s on the wall clock) to the give-up: `Publish` and a core publish arm it on the client's clock, and a stored publish on the acknowledgement clock.
@@ -50,5 +60,11 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   Under `-timeout 0`, the arm adds no deadline; the supplied context can still end the call.
   An unset or nil arm leaves production bounds unchanged.
 
-- A test of a bound itself passes no arm and moves a fake clock where the product uses one.
+- A test of a bound itself leaves that bound unarmed and moves a fake clock where the product uses one.
   Keep the unarmed refresh-body tests and the listener's silent-issuer and silent-key-set tests: they check that these production limits remain effective.
+  A broker test of a route bound, the identity or exchange keys deadline, the member-kind read or the edge health ping keeps the server clock it measures unwrapped and the arm of the bound it measures unset.
+  An issuer read the test does not measure can stay armed beside it.
+
+- A test that runs the real `cipherd` binary cannot set these Go-only arms through its environment.
+  An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
+  Keep the distinction even when that test lives in `cmd/cipherd`.
