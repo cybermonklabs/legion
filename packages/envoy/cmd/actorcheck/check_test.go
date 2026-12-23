@@ -261,7 +261,7 @@ func TestDelegationRefusesRedirectWithoutSendingCredentials(t *testing.T) {
 	target := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Store(true) }))
 	defer target.Close()
 	redirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+		http.Redirect(w, r, target.URL, http.StatusSeeOther)
 	}))
 	defer redirect.Close()
 	s.http = noRedirects(redirect.Client())
