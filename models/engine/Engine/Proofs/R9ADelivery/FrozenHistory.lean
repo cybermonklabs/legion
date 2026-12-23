@@ -25,9 +25,9 @@ theorem typedSnapshotStaysInBoundedDrain (r : Runner Original) {limits : Limits}
     | succ off ih =>
       let k := first + off
       have previous := ih (by omega)
+      change (r.state (k + 1)).native.dutyDrain.snapshots _ = _
       cases sender : r.senderEvent k with
       | some action =>
-        change (r.state (k + 1)).native.dutyDrain.snapshots _ = _
         rw [((r.senderMoveAt k action).mp sender).2.1]
         exact previous
       | none =>
@@ -192,6 +192,26 @@ theorem sourceDebtStaysInsideDrain (r : Runner Original) (boot : Boots r) {limit
 
 #print axioms sourceDebtStaysInsideDrain
 
+/-- A covered conclusion cannot still be draining in its immediate
+poststate. This reads the exact issue's label, including the attached route. -/
+theorem drainingPoststateExcludesExit (r : Runner Original) {limits : Limits}
+    {k issue : Nat} {owner target : Mode} (configured : (r.state k).native.limits = some limits)
+    (stillDraining : IssueDrainPhase (r.state (k + 1)) issue owner target) :
+    ¬ Outbox.DrainExitLabel (r.state k) (r.event k) issue := by
+  intro exit
+  have label : ∃ gen, Ownership.Concludes (r.state k) (r.event k) issue gen := by
+    rcases exit with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩ | ⟨attached, route⟩
+    · exact ⟨epoch, Or.inl ⟨epoch, target, finish, rfl⟩⟩
+    · exact ⟨epoch + 1, Or.inr (Or.inl ⟨epoch, abort, rfl⟩)⟩
+    · rcases route with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩
+      · exact ⟨epoch, Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, finish, rfl⟩⟩)⟩
+      · exact ⟨epoch + 1, Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, abort, rfl⟩⟩)⟩
+  obtain ⟨gen, selected⟩ := label
+  obtain ⟨_, concluded⟩ := Ownership.certifiedConclusionAt r k issue gen configured selected
+  exact OpaqueModeDrain.Phase.noConfusion (stillDraining.symm.trans concluded.installed.1)
+
+#print axioms drainingPoststateExcludesExit
+
 /-- A switch for this issue cannot install a successor before a cut that
 still belongs to the same drain. Other issues' switches do not count. -/
 theorem freshFenceHasNoEarlySuccessor (r : Runner Original) (boot : Boots r) {limits : Limits}
@@ -203,19 +223,8 @@ theorem freshFenceHasNoEarlySuccessor (r : Runner Original) (boot : Boots r) {li
     (r.state last).native.dutyDrain.successors (issue, old, duty) = none := by
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
   obtain ⟨row, found, stamp⟩ := fenceReadsAlignedRow r (cfg fence) fenced
-  apply R9BSilent.freshFenceHasNoSuccessorBeforeConclusion r boot limits cfg fence last issue old duty row found stamp
-    (Nat.le_of_lt later)
-  intro k lower upper exit
-  have label : ∃ gen, Ownership.Concludes (r.state k) (r.event k) issue gen := by
-    rcases exit with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩ | ⟨attached, route⟩
-    · exact ⟨epoch, Or.inl ⟨epoch, target, finish, rfl⟩⟩
-    · exact ⟨epoch + 1, Or.inr (Or.inl ⟨epoch, abort, rfl⟩)⟩
-    · rcases route with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩
-      · exact ⟨epoch, Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, finish, rfl⟩⟩)⟩
-      · exact ⟨epoch + 1, Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, abort, rfl⟩⟩)⟩
-  obtain ⟨gen, selected⟩ := label
-  obtain ⟨_, concluded⟩ := Ownership.certifiedConclusionAt r k issue gen (cfg k) selected
-  exact OpaqueModeDrain.Phase.noConfusion ((draining (k + 1) (by omega) (by omega)).symm.trans concluded.installed.1)
+  exact R9BSilent.freshFenceHasNoSuccessorBeforeConclusion r boot limits cfg fence last issue old duty row found stamp
+    (Nat.le_of_lt later) (fun k lo hi => drainingPoststateExcludesExit r (cfg k) (draining (k + 1) (by omega) (by omega)))
 
 #print axioms freshFenceHasNoEarlySuccessor
 

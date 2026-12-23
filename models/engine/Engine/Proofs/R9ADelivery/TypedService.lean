@@ -184,8 +184,8 @@ theorem reverseCarryAtExactConclusion (r : Runner Original) (b : Boundary) (boot
     existingSourceKeepsNudge r (duty := duty) stored installedSource (by omega), ?_⟩
   cases abort with
   | false => exact native returned rfl installedSource
-  | true => exact cutoverInstallsLegacyImmediately r ((r.configurationIsImmutable settled).trans configured)
-      cutover rfl after
+  | true =>
+    exact cutoverInstallsLegacyImmediately r ((r.configurationIsImmutable settled).trans configured) cutover rfl after
 
 #print axioms reverseCarryAtExactConclusion
 
