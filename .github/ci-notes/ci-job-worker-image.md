@@ -103,7 +103,7 @@ The tag is a pointer, not a proof: the build still holds the image's label to th
 gh 2.98 refuses a certificate-identity mismatch and a self-hosted runner with only `verifying with issuer "sigstore.dev"`, which names no field, while it names a source-ref mismatch (`expected SourceRepositoryRef to be refs/heads/main, got <ref>`); so when `pin-built` refuses an attestation, it also names the signer workflow, source ref and runner of each attestation gh finds for the digest with `--repo` alone, a read that decides nothing.
 The browser and pgvector-textsearch rows accept any ref of this repository, so a pull request that changes their recipe pins its own dispatch's digest, and such a pin's provenance names the ref and commit that built it, which need not be on `main`.
 A push to `main` publishes only a changed recipe, so a dispatch of `image-publish.yaml` on `main` publishes the tar-build image whatever recipe its row's image carries: that is how a tar-build pin that `main` did not build gets a digest `main` built and attested.
-Rule 12 of the same check holds `tar` to the tar-build row's digest, requires `tar-checked` to build from `tar`, and requires the runtime stage to copy `/usr/bin/tar` from `tar-checked`.
+Rule 13 of the same check holds `tar` to the tar-build row's digest, requires `tar-checked` to build from `tar`, and requires the runtime stage to copy `/usr/bin/tar` from `tar-checked`.
 The recipe has a directory of its own: `ci_images.recipe_sha256` hashes every file of a recipe's directory, so a tar-build Dockerfile beside the browser's would move the browser image's recipe hash, and with it the browser digest every browser job pins.
 
 ## Why the workflow has build-only and attest-only calls
@@ -376,10 +376,13 @@ current build. A changed builder, source pin, compile command or bound patch fil
 forces the affected steps to run again. With no archive, the same build runs from
 source. The restored cache cannot supply the tar kernel and rename checks, the
 Debian tar negative control, the installed-tar gate, or any final-image layer.
+The rename stress check waits for the Debian package install and the Go build even on a
+tar cache hit. The Debian install and the Go build run in parallel with each other.
+The installed-tar gate checks the stress result before the remaining runtime layers are assembled.
 The scheduled daily pair still reads the cold path. For a warm CI measurement, use a merge
 group's ordinary Bazel attempt after the cache has been filled on `main`; record the restore
 step's time separately.
-The publishing workflow does not read this archive.
+The publishing workflow uses its final-image cache for this gate and does not read the tar archive.
 
 ## The image target beside the build
 

@@ -1,3 +1,5 @@
+# gazelle:exclude prepush_fixture.go
+
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 
 go_library(
@@ -16,11 +18,13 @@ go_library(
         "gh_deadline.go",
         "gh_gitconfig.go",
         "gh_help_keep.go",
+        "gh_private_names_alias.go",
         "gh_reads.go",
         "gh_relay.go",
         "gh_relay_cache.go",
         "gh_relay_dispatch.go",
         "gh_relay_keys.go",
+        "gh_relay_quota.go",
         "gh_relay_roots_darwin.go",
         "gh_relay_roots_linux.go",
         "gh_state.go",
@@ -65,14 +69,18 @@ go_library(
         "tree_waits.go",
         "worker_shim.go",
         "worker_shim_host.go",
+        "working_copy.go",
         "workspace_cache.go",
         "workspace_init.go",
         "workspace_process.go",
         "wrapper.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
-    # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    # The release link check and the CLI's stamped test fixtures embed this library.
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/api:__pkg__",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -88,6 +96,7 @@ go_library(
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ghroute",
@@ -124,15 +133,19 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/vwsclient",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/daemon/internal/xdgstate",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/consumernames",
+        "//packages/envoy/githubrate",
         "//packages/envoy/listenfd",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
+        "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_spf13_cobra//:cobra",
@@ -150,6 +163,53 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# Keep these test paths in sync with leakguardtest.NoCurl and leakguardtest.NoGitHub.
+_TEST_NO_NETWORK_X_DEFS = {
+    "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+    "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
+}
+
+# Keep the production entrypoint and link the same isolated paths as the
+# command test binary, without linking in the tests.
+# keep
+go_binary(
+    name = "legion_cli_fixture",
+    testonly = True,
+    srcs = ["testdata/cli-fixture.go"],
+    embed = [":legion_lib"],
+    x_defs = _TEST_NO_NETWORK_X_DEFS | {
+        "main.ghRoleStateBase": "/nonexistent/legion-test-names-no-role-state",
+        "main.prepushCheckPath": "/nonexistent/legion-test-names-no-prepush-check",
+        "main.prepushRepositoriesFile": "/nonexistent/legion-test-names-no-prepush-repositories.txt",
+        "main.tlsTimeoutCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.tlsTimeoutStampDir": "/nonexistent/legion-test-names-no-tls-timeout-stamps",
+        "testing.testBinary": "1",
+    },
+    deps = ["//packages/daemon/internal/programbound"],
+)
+
+# keep
+go_binary(
+    name = "git_host_fixture",
+    testonly = True,
+    srcs = ["testdata/git-host.go"],
+)
+
+# keep
+go_binary(
+    name = "git_closer_fixture",
+    testonly = True,
+    srcs = ["testdata/git-closer.go"],
+)
+
+# keep
+go_binary(
+    name = "git_descriptor_fixture",
+    testonly = True,
+    srcs = ["testdata/git-descriptor.go"],
+    basename = "git",
+)
+
 # The census of the module's test builds of legion: it is legion_builds_census_test's, whose data
 # is //packages/daemon:tree; legion_test skips it, so a change to the daemon outside legion_test's
 # data reaches that part alone.
@@ -157,6 +217,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 
 go_test(
     name = "legion_test",
+    size = "medium",  # keep
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",
@@ -190,6 +251,9 @@ go_test(
         "gh_notfound_test.go",
         "gh_pinned_check_test.go",
         "gh_printed_test.go",
+        "gh_private_names_alias_test.go",
+        "gh_private_names_history_test.go",
+        "gh_private_names_test.go",
         "gh_proxy_fixture_test.go",
         "gh_reads_test.go",
         "gh_relay_cache_allocation_test.go",
@@ -205,6 +269,7 @@ go_test(
         "gh_relay_keys_test.go",
         "gh_relay_lifecycle_test.go",
         "gh_relay_publication_test.go",
+        "gh_relay_quota_test.go",
         "gh_relay_test.go",
         "gh_shown_test.go",
         "gh_step_test.go",
@@ -255,6 +320,8 @@ go_test(
         "prepush_step_test.go",
         "probe_boot_test.go",
         "probe_image_test.go",
+        "probe_image_virtual_test.go",
+        "project_release_move_test.go",
         "project_test.go",
         "rank_readers_test.go",
         "release_list_test.go",
@@ -280,19 +347,23 @@ go_test(
         "worker_shim_host_test.go",
         "worker_shim_reap_test.go",
         "worker_shim_test.go",
+        "working_copy_test.go",
         "workspace_cache_test.go",
         "workspace_init_checkout_test.go",
         "workspace_init_packs_test.go",
         "workspace_init_pins_test.go",
         "workspace_init_steps_test.go",
         "workspace_init_test.go",
+        "workspace_init_virtual_test.go",
         "workspace_init_watchman_test.go",
     ],
     args = [
         "-test.skip",
         anchored(LEGION_BUILDS_CENSUS),
+        "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "troubleshooting_refusals_extract.txt",  # keep
         "//:.github/go-release-targets.json",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
@@ -304,14 +375,27 @@ go_test(
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
+        "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
+        "//packages/daemon/internal/api:legion_release_fixture",  # keep
+        ":git_closer_fixture",  # keep
+        ":git_descriptor_fixture",  # keep
+        ":git_host_fixture",  # keep
+        ":legion_cli_fixture",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # resources and cpu: what those builds hold, which Bazel would otherwise count as one test's
-    # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
-    # leg's `ci-leg: machine` line, 08:32:21Z), with margin; cpu:2 counts it as two of the leg's
-    # four CPUs.
+    env = {
+        "LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_CLOSER": "$(rlocationpath :git_closer_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR": "$(rlocationpath :git_descriptor_fixture)",
+        "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
+        "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
+        "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
+    },  # keep
+    # Let independent cases run in separate processes when they use process-wide settings.
+    # CI places the three shards on separate legs; they share one compiled test binary.
+    shards = 3,  # keep
+    # These tests run host Git, Jujutsu and tmux and use the job's PostgreSQL server.
     tags = [
         "cpu:2",
         "no-sandbox",
@@ -377,6 +461,7 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testfifo",
         "//packages/daemon/internal/testkernel",
         "//packages/daemon/internal/testlog",
@@ -387,15 +472,20 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/vwsclient/vwstest",
+        "//packages/daemon/internal/vwsclient/vwsv1",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
-        "//packages/envoy/testparallel",
+        "//packages/envoy/testgo",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -412,9 +502,8 @@ go_test(
 
 # The census walks every *_test.go of the daemon module in the tree of the files declared here
 # (source_tree, testcheckout): //packages/daemon:tree, every file under packages/daemon. It parses
-# them alone, running no go command and reaching no network, so it runs in the sandbox and its
-# passes are cached. Its own tags, not legion_test's: it runs none of the host go that takes
-# legion_test out of the sandbox, to the network and to x86_64's legs, so it runs in test-arm64.
+# them alone, with no Go command, network access, or command fixtures, so its
+# passes are cached and it can run on Arm.
 # keep
 go_test_part(
     name = "legion_builds_census_test",
@@ -424,6 +513,7 @@ go_test_part(
         anchored(LEGION_BUILDS_CENSUS),
     ],
     data = ["//packages/daemon:tree"],
+    env = {},
     tags = [],
     tools = ["source_tree"],
 )
@@ -447,7 +537,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/api:__pkg__",
-        "//packages/daemon/internal/workflow:__pkg__",
     ],
 )
 
@@ -502,20 +591,33 @@ filegroup(
     ],
 )
 
-# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
-# leakguardCurl is leakguardtest.NoCurl and leakguardLsRemoteOrigin is leakguardtest.NoGitHub
-# (internal/leakguard/leakguardtest/nocurl.go), which a go build links with
-# leakguardtest.NoNetworkLinked. Bazel cannot read a Go constant, so both values are written here
-# too, and NoCurl's doc names this target: change both together.
+# The daemon and the real-tmux tests take this network-disabled Legion binary as a runfile.
 # keep
 go_binary(
     name = "legion_test_nonetwork",
     basename = "legion",
     embed = [":legion_lib"],
     race = "off",
-    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
-    x_defs = {
-        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
-        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
-    },
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+    ],
+    x_defs = _TEST_NO_NETWORK_X_DEFS,
+)
+
+# Build the command, not its test binary: Git must never read Go test output as credentials.
+# keep
+go_binary(
+    name = "legion_prepush_fixture",
+    testonly = True,
+    srcs = ["prepush_fixture.go"],
+    embed = [":legion_lib"],
+    gotags = ["legion_prepush_fixture"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+    x_defs = _TEST_NO_NETWORK_X_DEFS,
+    deps = [
+        "//packages/daemon/internal/leakguard/leakguardtest",
+        "//packages/daemon/internal/programbound",
+    ],
 )

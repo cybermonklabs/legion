@@ -33,6 +33,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"PullRequestBranchReadDone": PullRequestBranchReadDone{Issue: issue},
 		"TestingHeadUnread":         TestingHeadUnread{Issue: issue},
 		"TestingWaitBound":          TestingWaitBound{Issue: issue},
+		"StackedCarryReadDone":      StackedCarryReadDone{Issue: issue},
 		"PullRequestMissing":        PullRequestMissing{Issue: issue},
 		"HandoffComplete":           HandoffComplete{Issue: issue},
 		"BackwardMove":              BackwardMove{Issue: issue},

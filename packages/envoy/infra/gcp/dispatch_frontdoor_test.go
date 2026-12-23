@@ -557,10 +557,18 @@ esac
 	}
 	stdout, err := os.Create(run.stdout)
 	require.NoError(t, err)
-	defer stdout.Close()
+	defer func() {
+		if err := stdout.Close(); err != nil {
+			t.Errorf("close cert-publish stdout: %v", err)
+		}
+	}()
 	stderr, err := os.Create(run.stderr)
 	require.NoError(t, err)
-	defer stderr.Close()
+	defer func() {
+		if err := stderr.Close(); err != nil {
+			t.Errorf("close cert-publish stderr: %v", err)
+		}
+	}()
 	cmd := shellCommandUntilTheTestDeadline(t, "-c", dispatchCertPublishScript(paths, frontDoorTestFQDN))
 	cmd.Env = append(os.Environ(), "PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"), "HOSTNAME="+frontDoorTestPod+"a")
 	cmd.Stdout, cmd.Stderr = stdout, stderr

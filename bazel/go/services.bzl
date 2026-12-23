@@ -13,8 +13,8 @@ load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
 # The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
-# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
+# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -82,11 +82,54 @@ SERVICES = {
         data = [],
     ),
     # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and eight run together, as
-    # daemon_test and its group parts run them (-test.parallel=8).
+    # servers at once: each test still holds one server alone, and as many run together as the
+    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
+        data = [],
+    ),
+    # The event-store fixture needs JetStream before migration, and takes the reader
+    # binary as data so the test can start and stop it after migration.
+    "nats_event_store": struct(
+        label = "//bazel/nats:server_event_store",
+        env = {
+            "TELEMETRY_NATS_URL": "nats://127.0.0.1:$${@@//bazel/nats:server_event_store.client}",
+            "TELEMETRY_READER_RUNFILE": "$(rlocationpath //bazel/redpanda:connect)",
+        },
+        data = ["//bazel/redpanda:connect"],
+    ),
+    "clickhouse": struct(
+        label = "//bazel/clickhouse:server",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_replicas": struct(
+        label = "//bazel/clickhouse:replicas",
+        env = {
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://[::1]:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_PORT": "$${@@//bazel/clickhouse:keeper.replicas_native}",
+        },
+        data = [],
+    ),
+    "clickhouse_volume": struct(
+        label = "//bazel/clickhouse:server_volume",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_claims": struct(
+        label = "//bazel/clickhouse:server_claims",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
+        },
         data = [],
     ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
@@ -102,18 +145,28 @@ SERVICES = {
             "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
+            "TESTS3_MASTER_GET": "$(rlocationpath //packages/envoy/internal/tests3/cmd/masterget)",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",
         },
-        data = ["//bazel/seaweedfs:weed"],
+        data = [
+            "//bazel/seaweedfs:weed",
+            "//packages/envoy/internal/tests3/cmd/masterget",
+        ],
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A service owner without
-# no-sandbox runs under block-network: linux-sandbox gives it a network namespace of its own, and its
-# servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
-# svcinit on Linux still holds each port it assigned until the server binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
+# The tags that take a test out of the sandbox or let it reach the network. A service owner runs
+# under block-network unless it is tagged no-sandbox or requires-docker (service_test_tags):
+# linux-sandbox gives it a network namespace of its own, and its servers answer on its own
+# loopback. Where no linux-sandbox runs (processwrapper-sandbox), and in the runner's namespace a
+# requires-docker owner shares, svcinit on Linux still holds each port it assigned until the server
+# binds it (bazel/patches' rules_itest-hold-service-ports.patch), so no other test's bind of port 0
+# or connect() gets it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
+
+# The tag of a test that starts containers (bazel/sh/defs.bzl's REQUIRES_DOCKER, which loads this
+# file, so it cannot be loaded from there).
+_REQUIRES_DOCKER = "requires-docker"
 
 def without(tags, dropped):
     """tags, each once, less those of dropped."""
@@ -140,6 +193,13 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
+
+def external_job_env_inherit(env_inherit, fixed_env):
+    """Job URLs fill only the variables the external test does not set itself."""
+    return with_job_urls(
+        [key for key in env_inherit if key not in fixed_env],
+        [key for key in JOB_URLS if key not in fixed_env],
+    )
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -171,9 +231,11 @@ def service_data(services, data):
         for label in SERVICES[service].data:
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
+                # An inherited data attribute from native.existing_rule is a tuple.
+                data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
-                data = data + [label]
+                data.append(label)
     return data
 
 def service_test_tags(tags):
@@ -185,7 +247,14 @@ def service_test_tags(tags):
     not stop such a read: the external test_tags gave the target for it stays. An owner runs under
     block-network, so its tests reach nothing but the servers it starts.
 
-    One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
+    Two exceptions. An owner tagged requires-docker (bazel/sh/defs.bzl) runs under the
+    requires-network test_tags gave it for that tag, in the runner's network namespace, where Docker
+    answers and publishes its containers' ports (in a namespace of its own neither does), and stays
+    cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
+    closes every route of its test but to that Docker's networks and to loopback's local port range
+    (.github/actions/setup-bazel/test-docker.sh), where svcinit's ports for its servers are.
+
+    An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
     assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
     servers on the host's loopback collide with no other test's. It is for a test whose servers
@@ -195,4 +264,6 @@ def service_test_tags(tags):
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
+    if _REQUIRES_DOCKER in tags:
+        return kept + ["requires-network"]
     return kept + ["block-network"]

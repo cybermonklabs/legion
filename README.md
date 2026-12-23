@@ -193,24 +193,18 @@ heavy runs to the deployment repository's `legion/remote-test/legion-remote-test
 commit (its guide is beside it). These whole runs leave the
 pod, and CI runs each of them in the merge group or train, before the change merges, and also on
 a pull request whose change reaches it, where its timeout is short or moderate and it is not
-tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a draft. CI runs the harness lane of
-`packages/dispatch`'s `test` script as `//packages/dispatch:bun_test_harness_cached`, which starts
-its own Postgres (its `postgres_bun` service), so its cases that need a server run there and fail
-without one, as the comment above that target in its `BUILD.bazel` says. A
-role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
-as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
-`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
-name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
-and the vet out too, those instructions win.
+tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a
+draft. Where the project's deployment instructions name another place for a heavy run, or send a
+compile out of the pod, which takes the typecheck and the vet out too, those instructions win.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
-The stage scripts migrate the database `LEGION_E2E_PG_DSN` names.
-Give each run its own database.
+`stage1-skeleton.sh` creates and drops its own database on the server `LEGION_E2E_PG_DSN`
+names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+container tests in Envoy's `internal/dispatch/files` package.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
@@ -220,13 +214,11 @@ worker per CPU. On a 180-CPU machine whose user may run 4,096 tasks, that failed
 EAGAIN). The dispatch lanes and `test:e2e-lib` ran eight workers until INFRA-6469, and their Bazel
 targets asked for eight CPUs (`cpu:8`), which a 4-CPU test leg admits only when it runs nothing
 else: each waited up to 990 s for its leg to empty. With four workers each asks for four (`cpu:4`)
-and starts beside the leg's other tests. On a 4-CPU pod (x86, 2026-12-20, uncached, the harness
-lane without its database rows), four workers took 311 s and 370 s for
-`//packages/dispatch:bun_test` against eight's 411 s and 467 s, 134 s to 169 s in three runs for
-`//packages/dispatch:bun_test_harness_cached` against 138 s and 150 s, and 36 s to 55 s in three
-runs for `//scripts/e2e/lib:bun_test` against 47 s and 52 s. In pi-legion most tasks are
-the Oh My Pi processes its tests start, and Oh My Pi sizes each of its thread pools to the
-machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp-harness.ts`,
+and starts beside the leg's other tests. On a 4-CPU pod (x86, 2026-12-20, uncached), four workers
+took 311 s and 370 s for `//packages/dispatch:bun_test` against eight's 411 s and 467 s, and 36 s
+to 55 s in three runs for `//scripts/e2e/lib:bun_test` against 47 s and 52 s. In pi-legion most
+tasks are the Oh My Pi processes its tests start, and Oh My Pi sizes each of its thread pools to
+the machine's CPU count, so the harness that starts it (`packages/pi-shared/test/omp-harness.ts`,
 `ompEnv`) sets each pool to four, the size CI's runners give it: one such omp held 269 threads
 on a 64-CPU machine and holds 40 with the pools set.
 
@@ -263,10 +255,9 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
-(the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
-as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
-The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
+and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+(the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
+as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.
 That server must be 2.15.3 or later, and the daemon's `testnats` refuses an older one, naming the version its `/varz` reports:
 an older server's stream delete can start a cleanup of the account's directories after it answers,

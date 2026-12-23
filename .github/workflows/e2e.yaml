@@ -18,17 +18,17 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 #     or without the `.sh`. One proof runs, on the head of the branch the dispatch names (`--ref`).
 #   * `workflow_dispatch` with go_test and expected_sha: run only those named tests at the exact
 #     requested commit, with PostgreSQL and NATS JetStream only by request.
-#   * a nightly schedule, which runs every hosted proof. GitHub starts a scheduled run from the
-#     default branch alone, so the nightly is main's copy of this file, of the list beside it and
-#     of the scripts, never a pull request's.
+#   * a nightly schedule, which runs every hosted proof but the `dispatch_only` rows. GitHub starts
+#     a scheduled run from the default branch alone, so the nightly is main's copy of this file, of
+#     the list beside it and of the scripts, never a pull request's.
 #
 # A hosted row marked `dispatch_only` runs on a script dispatch alone, `gh workflow run e2e.yaml
 # --ref <branch> -f script=<name>`, whose checkout is that branch's head: the nightly checks out
-# main's head, whose image release.yaml builds only for a push whose paths call it, and maybe not
-# yet when the nightly starts; such a proof runs the image of its checkout's own commit
-# (shared-clone-kind.sh). A proof that holds the head's whole answer to a frozen baseline
-# commit's (results-many-heads.sh) is dispatch_only too: main's head after an intended change of
-# that answer would fail it for a change that is no defect.
+# main's head. release.yaml builds the worker image on every main push, but pushes its `sha-` tag
+# only for a tested tree. The tag may not exist when the nightly starts. A proof that uses its
+# checkout's own image (shared-clone-kind.sh) therefore needs a dispatch. A proof that holds
+# the head's whole answer to a frozen baseline commit's (results-many-heads.sh) also needs a
+# dispatch. An intended change of that answer on main is not a defect.
 # why: .github/ci-notes/ci-job-worker-image.md#why-a-kind-proof-dispatches-the-build-of-its-own-head-first
 #
 # No hosted proof here needs a secret, and none may: no API key goes into
@@ -177,7 +177,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -304,7 +304,7 @@ jobs:
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -365,6 +365,11 @@ jobs:
           cache: false
 
       - uses: ./.github/actions/install-jj
+
+      - uses: ./.github/actions/setup-bazel
+        if: steps.selection.outputs.module == 'packages/envoy'
+        with:
+          restore-cache: "false"
 
       - name: Record toolchain versions
         run: |

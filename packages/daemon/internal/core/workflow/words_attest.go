@@ -1,6 +1,9 @@
 package workflow
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	noInputsWords            = "this step attests no implementation inputs. Nothing was recorded."
@@ -8,12 +11,74 @@ const (
 	failedNeedRejectionWords = "an approval cannot report failed implementation inputs; nothing was recorded"
 	attestationWaitingWords  = "This step waits for its inputs or its gate. Nothing was recorded."
 	inputRunningWords        = "An implementation input has not passed at a recorded head. Nothing was recorded."
-	staleReadWords           = "the ancestry read belongs to another entry, attempt or source head; nothing was recorded"
-	rejoinReason             = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
+	staleReadRemedy          = "The ancestry read does not match the current step or its inputs. Legion did not complete the step. " +
+		"Call `legion` with `op: read_record`. Find your current step and task branch in `record.tasks`. " +
+		"If you still owe the step, use the current head of its task branch. " +
+		"If the branch was deleted after its pull request merged, use the recorded `pullRequest.head`. " +
+		"To retry the same completion, resend its original `report` unchanged if it had one. " +
+		"For a new completion that takes `report`, set `head` in that JSON to the full commit hash you checked. " +
+		"If the step takes no `report`, omit it. The tool uses the task workspace's `@-` for the commit. " +
+		"Then call `legion` with `op: handoff_complete`. " +
+		"This lets the daemon check ancestry for the current entry, attempt and submitted head."
+	rejoinReason = "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."
 )
 
 func failedTaskInvalidWords(id, task string) string {
 	return fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s. Nothing was recorded.", id, task)
+}
+
+// staleReadWords is the refusal of r, a report of t's step read against run, whose ancestry read is
+// not of what the step attests at r's commit (attestationOf): the first field that differs
+// (staleReadField), then what the worker does. Where r is of the run of another step than run's
+// (otherStepOfEntry: the step the route resolved for r, or a run in runs of r's claim and role at
+// r's entry), the route reads a retry against that step again while the claim serves its entry, so
+// the refusal ends the turn as rule 9a's refusal of a report of another step does
+// (NotCurrentStepInstruction); else it says how to retry the completion (staleReadRemedy).
+func staleReadWords(runs []Run, t Task, run Run, r Report, expected []Input) string {
+	field := staleReadField(runs, t, run, r, expected)
+	if _, _, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+		return field + ": " + NotCurrentStepInstruction
+	}
+	return field + ". " + staleReadRemedy
+}
+
+// staleReadField names the first field of what r read or serves that is not what t's step attests
+// at r's commit, r read against run: the read's task, its step, its entry, held to run's, then r's
+// own entry where it stands for no entry of run (entryStale, naming the run of another step that
+// raised it, where one did), the read's join attempt, its head, held to r's commit, and else the
+// input heads it compared, held to expected.
+func staleReadField(runs []Run, t Task, run Run, r Report, expected []Input) string {
+	read := r.Read
+	switch {
+	case read.Task != t.ID:
+		return fmt.Sprintf("the ancestry read is of task %s, and this completion is of task %s; nothing was recorded", read.Task, t.ID)
+	case read.Position != t.At:
+		return fmt.Sprintf("the ancestry read is of step %d of task %s, and the task stands at step %d; nothing was recorded", read.Position, t.ID, t.At)
+	case read.Entry != run.Entry:
+		return fmt.Sprintf("the ancestry read is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", read.Entry, t.At, t.ID, run.Entry)
+	case entryStale(runs, run, r):
+		if task, place, other := otherStepOfEntry(runs, r, r.Entry, run); other {
+			return fmt.Sprintf("this completion is of entry %d, the entry of the run of step %d of task %s, and step %d of task %s runs at entry %d; nothing was recorded",
+				r.Entry, place, task, t.At, t.ID, run.Entry)
+		}
+		return fmt.Sprintf("this completion is of entry %d, and step %d of task %s runs at entry %d; nothing was recorded", r.Entry, t.At, t.ID, run.Entry)
+	case read.Attempt != t.JoinAttempt:
+		return fmt.Sprintf("the ancestry read is of join attempt %d of task %s, and its join is at attempt %d now; nothing was recorded",
+			read.Attempt, t.ID, t.JoinAttempt)
+	case read.Head != r.Commit:
+		return fmt.Sprintf("the ancestry read is of head %s, and this completion is at commit %s; nothing was recorded", read.Head, r.Commit)
+	}
+	return fmt.Sprintf("the ancestry read compared the input heads %s, and step %d of task %s attests %s now; nothing was recorded",
+		inputHeads(read.Inputs), t.At, t.ID, inputHeads(expected))
+}
+
+// inputHeads is inputs as a refusal names them: each input's key at its head, in their order.
+func inputHeads(inputs []Input) string {
+	named := make([]string, len(inputs))
+	for i, in := range inputs {
+		named[i] = in.Key + " at " + in.Head
+	}
+	return "[" + strings.Join(named, ", ") + "]"
 }
 
 func failedTasksRequiredWords(task string, inputs []string) string {
@@ -95,9 +160,7 @@ func inputHeadWords(input, issue, verdict, head, source, task string) string {
 // report names that a merge forward replaced, "" where it names none; the head that merge left, or
 // the newest that landed; and the instruction, to wait for the landed message, to make the merge
 // where the reporting agent also works the asked role's step (own), or else to work at head now.
-// review is whether the reporting step, the step the task stands at, is of the type review: the
-// reviewer, or a role of type review the deployment or the plan defines, is told the review
-// role's restart (as the Lean copy's `mergedForward.review`).
+// review tells the reviewer or a plan review role to restart against the new head.
 type mergedForward struct {
 	issue    string
 	role     string

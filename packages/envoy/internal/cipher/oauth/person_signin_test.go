@@ -107,7 +107,7 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	googleKey := issuerOf.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
@@ -978,7 +978,7 @@ func TestAConfirmedSignInsTokenIsAdmittedByEveryVerifier(t *testing.T) {
 	}
 	caller = liveCaller(t, verifier, token)
 	if caller.Person != person || !caller.Approve || caller.ApproveOnly {
-		t.Errorf("Verifier.Live = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
+		t.Errorf("Verifier.LiveUntil = %+v, want a caller for %s with Approve true and ApproveOnly false", caller, person)
 	}
 }
 
@@ -1325,7 +1325,7 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	issuerOf.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}

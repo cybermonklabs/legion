@@ -36,15 +36,16 @@ type Engine interface {
 	// from where the work stands, handoff, the row of the report the step follows, and reason; the
 	// start names owed, the owe_task effect it carries out, or the start obligation of an await_agent,
 	// whose start keeps its wait from agentWaitSince, the moment that await holds it from (zero for
-	// an owe_task). It answers false where it started nothing: the deployment no longer defines the
-	// step's role or model, the refusal is recorded and told, and the obligation stays open.
+	// an owe_task), and starts a new session when fresh is set. If the deployment no longer
+	// lists the step's model, the engine records and sends the refusal, returns false and leaves
+	// the obligation open.
 	StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
+		fresh bool) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core
-	// named. It answers false where the move stands but the step started nothing: the deployment no
-	// longer defines its role or model.
+	// named. It returns false if the move stands but the deployment no longer lists the model.
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// CloseHeld says whether a merge GitHub already made waits in merging rather than closing at the
@@ -53,14 +54,29 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry.
+	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
+	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
+	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
-		owed record.ObligationRef, obligationGeneration uint64) error
+		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
+	// CarryReturn carries each open defect of the issue's generation that no change carries yet for
+	// task, which a move back out of its retro or its merge returns (the core's carry_defects): the
+	// start of the place it reaches names them.
+	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// HoldForSinks holds the issue for its plan's unrecorded needs, where its plan of two or more
+	// tasks records no needs, no one task merges and its change has not merged (record.SinksHold),
+	// and answers the hold's words and whether it is so held, telling its architect once and
+	// logging the hold's beginning once (record.HoldPlanSinks).
+	HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error)
+	// RefusedForSinks logs the one line of a completion of the issue refused for that hold, naming
+	// the issue and the version of its plan.
+	RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion)
 	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
-	// into or out of a verifying, with the status of the phase it entered.
-	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
+	// into or out of a verifying, with the status of the phase it entered. taskFinished marks a
+	// new pass of a task's last step, before any subsequent attestation.
+	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last
 	// step, a step of role.
@@ -71,7 +87,7 @@ type Engine interface {
 	// JudgeClose judges again the close of an issue in verifying.
 	JudgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	// NameStepEnd names how the run of the step at place ended, which the fact's settle writes.
-	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string) error
+	NameStepEnd(ctx context.Context, issue record.Issue, place record.StepPlace, result string, returnedTo *int, report, commit string, pull *record.StepPullRequest) error
 	// ReportEndedStep adds a completion's handoff record to the record of a run already ended.
 	ReportEndedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, ref record.StepRef, report string) error
 	// RateRetro writes the retro's rating of the plan onto the record of task's retro.
@@ -85,6 +101,9 @@ type Engine interface {
 	LeftBehind(issue *record.Issue, pr *record.PullRequest) bool
 	// PutLinkedDecision writes the review decision a linked pull request holds of its own.
 	PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, number int, decision *record.ReviewDecision) error
+	// DropDismissedDecisions clears each decision of task's review round whose review GitHub
+	// dismissed, once the task's step leaves the attestation wait that kept it.
+	DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// HeadChecks is the line of each check run GitHub reported on a pull request's head.
 	HeadChecks(pr record.PullRequest) string
 	// ProvenReview is the head a run proves a review read, "" for none.
@@ -100,24 +119,34 @@ type Engine interface {
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
+	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
+	// finds the stored row of an event's pull request (storedPullRequest) and the loader reads the
+	// check states Dispatch published at a tested head (State.Tested).
+	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	// QueueTestingWait queues a row a testing move asks for, as the engine dates it: the read of the
 	// pull request it waits on (record.TestingHeadRead) or the bound of its wait
 	// (record.TestingWaitBound).
 	QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
+	// open pull request at head to, whether only merges of main lead from from to it, unless the
+	// pull request already holds that observation (record.ForwardMergeRead.Carry).
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice; reason,
-	// where the core names one, is what the held start was for and the reason of that task.
+	// on its open children, with the task that start would have given, telling no notice; reason is
+	// the move's own reason, which that task names, and cause, where the core names one, what the
+	// held start was for.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason string) error
+		movedBack bool, reason, cause string) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
-	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait).
+	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait); fresh, the held start's
+	// Fresh, starts the claim in a session of its own.
 	StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
-		obligationGeneration uint64) error
+		obligationGeneration uint64, fresh bool) error
 	// StartHandedStep starts role's step of task, the start the engine handed the core (Events.Start)
 	// in the fact this apply settles, whole as the engine made it, with the marks of owed, the
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
@@ -139,11 +168,8 @@ type Engine interface {
 	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
 	// for a merge run while the tree lingers (State.MergeCannotLand).
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// TestingLeavesCI is the engine's Config.TestingLeavesCI (State.LeavesCI), and
-	// RepositoryRenames its repository equivalence, under whose key the loader reads the check
-	// states Dispatch published at a tested head (State.Tested).
+	// TestingLeavesCI is the engine's Config.TestingLeavesCI (State.LeavesCI).
 	TestingLeavesCI() bool
-	RepositoryRenames() ghrepo.Renames
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -166,6 +192,7 @@ func New(records record.Store, flow Engine) Core {
 // OpenFact opens the apply's queue of starts and, unless ctx carries a fact of the engine already
 // (an event a handler of that fact raised), one of the engine's facts, which SettleFact settles
 // (corerun.Core.OpenFact).
+// Every apply gets its own queue and phase rows, including an ApplyIn called by another apply.
 func (c Core) OpenFact(ctx context.Context) context.Context {
 	if c.flow.FactOpen(ctx) {
 		return withStarts(ctx, false)

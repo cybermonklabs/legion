@@ -5,24 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// unreachablePG is a Postgres URL that refuses every connect: each reader of the run's database is
-// tested against it to show that it reports the failure instead of an empty result that reads as
-// measured.
-const unreachablePG = "postgres://postgres@127.0.0.1:1/dispatch?sslmode=disable"
-
-// TestReadErrorsLogsTheFirstAndATotalPastThem: every failure counts; run.log gets one line for each
-// of the first pollErrorsLogged, then one line naming the probe and the total, only when more
-// failed.
+// Log the first three read errors and summarize further failures as a total.
 func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
-	for _, failures := range []int{1, pollErrorsLogged, pollErrorsLogged + 2} {
+	const limit = 3
+	for _, failures := range []int{1, limit, limit + 2} {
 		var buf logtest.Buffer
 		errs := readErrors{name: "probe", lg: log.New(&buf, "", 0)}
 		for i := range failures {
@@ -37,17 +33,17 @@ func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 			for _, l := range lines {
 				if strings.Contains(l, fmt.Sprintf("failure %d", i+1)) {
 					logged++
-					if i >= pollErrorsLogged {
-						t.Errorf("%d failures: failure %d is logged, past the first %d", failures, i+1, pollErrorsLogged)
+					if i >= limit {
+						t.Errorf("%d failures: failure %d is logged, past the first %d", failures, i+1, limit)
 					}
 				}
 			}
 		}
-		if logged != min(failures, pollErrorsLogged) {
-			t.Errorf("%d failures: %d logged, want %d", failures, logged, min(failures, pollErrorsLogged))
+		if logged != min(failures, limit) {
+			t.Errorf("%d failures: %d logged, want %d", failures, logged, min(failures, limit))
 		}
 		totals := len(lines) - logged
-		if failures <= pollErrorsLogged {
+		if failures <= limit {
 			if totals != 0 {
 				t.Errorf("%d failures: %d lines besides the failures, want no total:\n%s", failures, totals, buf.String())
 			}
@@ -61,51 +57,56 @@ func TestReadErrorsLogsTheFirstAndATotalPastThem(t *testing.T) {
 }
 
 func TestPollCountsEveryFailedRead(t *testing.T) {
-	var buf logtest.Buffer
-	lg := log.New(&buf, "", 0)
-	calls := 0
-	from := time.Now()
-	failed := poll(context.Background(), from, from.Add(30*time.Millisecond), time.Millisecond, "probe", lg, func(context.Context) error {
-		calls++
-		if calls%2 == 0 {
-			return nil
+	synctest.Test(t, func(t *testing.T) {
+		var buf logtest.Buffer
+		calls := 0
+		from := time.Now()
+		failed := poll(t.Context(), from, from.Add(30*time.Millisecond), time.Millisecond, "probe", log.New(&buf, "", 0), func(context.Context) error {
+			calls++
+			if calls%2 == 0 {
+				return nil
+			}
+			return errors.New("relation does not exist")
+		})
+		if calls != 31 || failed != 16 {
+			t.Fatalf("%d failed of %d reads, want 16 of 31", failed, calls)
 		}
-		return errors.New("relation does not exist")
+		if logged := strings.Count(buf.String(), "relation does not exist"); logged != 3 {
+			t.Fatalf("failure logged %d times, want 3", logged)
+		}
 	})
-	if calls == 0 || failed != (calls+1)/2 {
-		t.Fatalf("%d failed of %d reads, want every odd read counted", failed, calls)
-	}
-	if logged := strings.Count(buf.String(), "relation does not exist"); logged != min(failed, pollErrorsLogged) {
-		t.Fatalf("%d failures logged of %d, want the first %d:\n%s", logged, failed, pollErrorsLogged, buf.String())
-	}
 }
 
 func TestPollStopsUncountedWhenTheContextEnds(t *testing.T) {
-	var buf logtest.Buffer
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	calls := 0
-	from := time.Now()
-	failed := poll(ctx, from, from.Add(time.Hour), time.Millisecond, "probe", log.New(&buf, "", 0), func(context.Context) error {
-		calls++
-		cancel()
-		return context.Canceled
+	synctest.Test(t, func(t *testing.T) {
+		var buf logtest.Buffer
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		from := time.Now()
+		failed := poll(ctx, from, from.Add(time.Hour), time.Millisecond, "probe", log.New(&buf, "", 0), func(context.Context) error {
+			calls++
+			cancel()
+			return context.Canceled
+		})
+		if failed != 0 || calls != 1 || buf.Len() != 0 {
+			t.Fatalf("%d failed of %d reads, log %q: want one read, not counted, nothing logged", failed, calls, buf.String())
+		}
 	})
-	if failed != 0 || calls != 1 || buf.Len() != 0 {
-		t.Fatalf("%d failed of %d reads, log %q: want one read, not counted, nothing logged", failed, calls, buf.String())
-	}
 }
 
 func TestPollSkipsTheSlotsASlowReadOverran(t *testing.T) {
-	calls := 0
-	from := time.Now()
-	failed := poll(context.Background(), from, from.Add(60*time.Millisecond), 10*time.Millisecond, "probe", log.New(&logtest.Buffer{}, "", 0), func(context.Context) error {
-		calls++
-		time.Sleep(25 * time.Millisecond)
-		return nil
+	synctest.Test(t, func(t *testing.T) {
+		from := time.Now()
+		var arrivals []time.Duration
+		failed := poll(t.Context(), from, from.Add(60*time.Millisecond), 10*time.Millisecond, "probe", log.New(&logtest.Buffer{}, "", 0), func(context.Context) error {
+			arrivals = append(arrivals, time.Since(from))
+			time.Sleep(25 * time.Millisecond)
+			return nil
+		})
+		want := []time.Duration{0, 25 * time.Millisecond, 50 * time.Millisecond}
+		if failed != 0 || !slices.Equal(arrivals, want) {
+			t.Fatalf("arrivals %v (%d failed), want %v and none failed", arrivals, failed, want)
+		}
 	})
-	// 7 slots (0, 10, ..., 60 ms); each 25 ms read overruns the next slot, which is skipped.
-	if failed != 0 || calls == 0 || calls >= 7 {
-		t.Fatalf("%d reads (%d failed), want fewer than the 7 slots and none failed", calls, failed)
-	}
 }

@@ -357,7 +357,7 @@ func (d *dispatchWire) asked() []string {
 // The log holds the one write of that record, and no read of results, events or a check.
 func TestTheTesterMoveReadsNothingOfDispatchButTheHandoff(t *testing.T) {
 	wire := &dispatchWire{serial: 1}
-	h, _, workflow := statesHarness(t, func(o *Options) { o.Dispatch = dispatch.New("http://dispatch.test", wire) })
+	h, _, workflow := statesHarness(t, func(o *Options) { o.Dispatch = dispatch.New("http://dispatch.test", DaemonAPIVersion(), wire) })
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)

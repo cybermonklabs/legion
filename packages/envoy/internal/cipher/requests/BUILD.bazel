@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "airlock.go",
         "end_pending.go",
+        "event_subscriptions.go",
         "github_app.go",
         "hide.go",
         "kindreach.go",
@@ -61,7 +62,7 @@ go_library(
 
 go_test(
     name = "requests_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "airlock_access_test.go",
         "airlock_connection_test.go",
@@ -84,6 +85,7 @@ go_test(
         "dormant_approval_test.go",
         "edge_audience_test.go",
         "end_pending_test.go",
+        "event_subscriptions_test.go",
         "expired_listed_test.go",
         "export_give_back_test.go",
         "github_app_project_test.go",
@@ -136,9 +138,8 @@ go_test(
         "minted_installations_test.go",
         "moved_session_test.go",
         "one_decision_test.go",
-        "one_writer_test.go",
         "page_session_test.go",
-        "parallel_rule_test.go",
+        "pending_ask_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
@@ -200,21 +201,19 @@ go_test(
         "testmain_test.go",
         "trailing_line_ending_test.go",
         "unmapped_pod_grant_test.go",
+        "userdata_release_test.go",
         "withheld_race_test.go",
         "withheld_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]) + [
-        # one_writer_test.go scans every non-test .go file and every .sh file of packages/envoy
-        # for a write of the three record tables, and grant_end_fence_test.go parses this
-        # package's own non-test .go files.
-        "//packages/envoy:tree",  # keep
-    ],
-    deadline = 3600,  # keep
+    data = glob(["testdata/**"]),  # keep
+    deadline = 300,  # keep
     embed = [":requests"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # Run the request cases in two processes with separate PostgreSQL services.
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -258,7 +257,6 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

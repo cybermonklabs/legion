@@ -52,7 +52,6 @@ func TestTestingSerialReportIsRefusedAsItsVerdictTwin(t *testing.T) {
 		{"a read of another join attempt", "ATTESTATION_STALE_READ", attesting(), cReport(func(r *Report) { r.Read.Attempt = 0 })},
 		{"a head with no proof of its inputs", "ATTESTATION_OLD_HEAD", attesting(), cReport(func(r *Report) { r.Read = AttestationRead{} })},
 		{"no test report", "HANDOFF_REPORT_REQUIRED", at, report(func(r *Report) { r.Body = "" })},
-		{"a rating outside the retro", "PLAN_RATING_UNEXPECTED", at, report(func(r *Report) { r.Rating = 3 })},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

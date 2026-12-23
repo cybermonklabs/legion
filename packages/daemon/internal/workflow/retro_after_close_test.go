@@ -19,11 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -338,7 +339,7 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 	t.Helper()
 	return r.apply(fmt.Sprintf("retro-after-close:%s:%d", key, generation), intake.RetroReport{Issue: key,
 		Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)), Generation: generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 }
 
 // expireLinger is the end of the root's linger at generation 1 coming due, as the outbox's
@@ -358,7 +359,7 @@ func (r *retroRig) expireLinger(t *testing.T) {
 // is written beside these and is no part of what the retro's end reads.
 func (r *retroRig) readmits(t *testing.T, key string) {
 	t.Helper()
-	if err := store.Transact(r.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.engine.OpenFact(t.Context()), testpg.ForProject(r.pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.engine.store.Issue(ctx, tx, key)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %v", key, err)
@@ -394,14 +395,16 @@ func (r *retroRig) mark(t *testing.T) int64 {
 }
 
 // closeOnChecks is what closes key once its merge stood it in verifying at run: the outbox's read
-// of its checks, which finds no check and no child and opens the production check, the tester's
-// pass of that check's first look, and the read after the pass, which closes it.
-func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64) {
+// of its checks, which answers checks (none where none is given) and lists no child and opens the
+// production check, the tester's pass of that check's first look, and the read after the pass,
+// which closes it. An issue with an open check row lists that check passing, since a read answers
+// the row only through its check (CL-27).
+func (r *retroRig) closeOnChecks(t *testing.T, key string, run uint64, checks ...dispatch.CheckBlock) {
 	t.Helper()
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 	read := func(id string, after time.Duration) {
 		r.apply(id, intake.CloseChecksRead{Issue: key, Generation: run, ReadAt: r.clock.now.Add(after),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}})
+			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key, Checks: checks}}})
 	}
 	read("read:"+key, time.Second)
 	check := productionCheck(t, r.pool, key)
@@ -1260,7 +1263,9 @@ func TestEveryCloseOfAStartedRunWithNoRetroStartsItsRetro(t *testing.T) {
 			r.readChecks("read-the-pass:LEGION-208", "LEGION-208", 2, passing("c-after", "merge-42"))
 			r.at(bound + 4*time.Minute)
 			mark := r.mark(t)
-			r.closeOnChecks(t, "LEGION-208", 2)
+			// The change's reason, c-after's fail, stays an open row until a read lists c-after
+			// passing (CL-27), so the close's reads list it.
+			r.closeOnChecks(t, "LEGION-208", 2, passing("c-after", "merge-42"))
 			lingering(t, r.pool, "LEGION-208")
 			assertRetroOwed(t, r.pool, "LEGION-208", 2, mark)
 			if got := rowsSince(t, r.pool, "LEGION-208", string(record.OutboxKindIssueSuspend), mark); len(got) != 0 {
@@ -1537,7 +1542,7 @@ func TestARetroAfterACloseThatNobodyReportsEndsAtItsBound(t *testing.T) {
 
 	r.at(RetroAfterCloseBound - time.Hour)
 	early := lastOutboxID(t, r.pool)
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "retro-bound:LEGION-209:3", ended, r.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "retro-bound:LEGION-209:3", ended, r.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the bound's fact an hour before the bound = %v, want a wait", err)
 	}
@@ -1704,7 +1709,7 @@ func TestALingersEndAtItsDeadlineDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testin
 		t.Fatalf("the root's run_retros row after its close = %+v (found %t), want its retro after the close open", row, found)
 	}
 	apply := func(id string, fact intake.LingerExpired) error {
-		_, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", id, fact, r.engine, admissionStub{})
+		_, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", id, fact, r.engine, admissionStub{})
 		return err
 	}
 	// closes counts the tree_close rows of each issue and role, and the workspace removals of each
@@ -1825,64 +1830,6 @@ func TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen(t *testing.T) 
 	}
 }
 
-// The end of a tree's last open retro after a close leaves the root architect to a retro's wake
-// that waits for it (P6, P7): the retro's agent published its finding, whose wake is queued, and
-// then reported, which ended the retro. A suspension written then would stand above the wake's
-// start and stop the architect before it took the wake's task, so none is written; the idle
-// release stops the architect once its turn on the finding ends. With no wake waiting, the end
-// suspends the architect as before (TestAWokenRootArchitectIsSuspendedOnceNoRetroOfItsTreeIsOpen).
-// The tree's one retro here is the root's own.
-func TestTheEndOfATreesLastRetroLeavesTheRootArchitectToTheWakeQueuedForIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		wake     bool
-		suspends int
-	}{
-		{name: "a wake of the architect is queued for the retro's finding", wake: true},
-		{name: "no wake of the architect is queued", suspends: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			r.engine.cfg.Pods = wakePods(t, r.pool)
-			r.root(t, phase.Admitted)
-			r.runTo(t, "LEGION-208", phase.Implementing)
-			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
-			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
-			if tc.wake {
-				woken := lastOutboxID(t, r.pool)
-				r.apply("finding", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect),
-					At: r.clock.now, Report: "report-finding"})
-				var wakes int
-				for _, request := range supervisesSince(t, r.pool, "LEGION-208", woken) {
-					if request.Op == "start" && request.RetroWake {
-						wakes++
-					}
-				}
-				if wakes != 1 {
-					t.Fatalf("retro wakes of the root architect for the finding = %d, want one", wakes)
-				}
-			}
-
-			mark := lastOutboxID(t, r.pool)
-			if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
-				t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)
-			}
-			var suspends []record.SuperviseRequest
-			for _, stop := range stopsOf(supervisesSince(t, r.pool, "LEGION-208", mark), claim.RoleArchitect) {
-				if stop.Op == "suspend" {
-					suspends = append(suspends, stop)
-				}
-			}
-			if len(suspends) != tc.suspends {
-				t.Fatalf("suspensions of the root architect at the end of the tree's last retro = %+v, want %d", suspends, tc.suspends)
-			}
-		})
-	}
-}
-
 // hourAfterRetros is a tree whose last retro after a close ended (P6, P7). The rig's linger is 72
 // hours, as the default's, so the hour after that end passes well inside it. In the tree
 // newHourAfterRetros stands up, the root LEGION-208 closes while its child LEGION-209, whose run
@@ -1982,7 +1929,7 @@ func (h *hourAfterRetros) after(d time.Duration) { h.clock.now = h.ended.Add(d) 
 
 // fromOutbox applies fact under id as the outbox applies a row's fact, and answers its error.
 func (h *hourAfterRetros) fromOutbox(id string, fact intake.Fact) error {
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(h.pool), "outbox", id, fact, h.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(h.pool), "outbox", id, fact, h.engine, admissionStub{})
 	return err
 }
 

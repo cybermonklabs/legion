@@ -29,8 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -90,7 +92,7 @@ const (
 func preEntryStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_phase_entry_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_phase_entry_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before the phase entry: %v", err)
 	}
@@ -362,12 +364,15 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
 	// issues.priority (20261124060500), and the close wait's columns and tree_generation
 	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
-	// upgrade under test adds them.
+	// upgrade under test adds them. Its lifecycle row is literal SQL too: this release's
+	// treelifecycle takes the project barrier, whose functions the tree_locks migration above that
+	// release adds.
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putPreEntryIssue(ctx, tx, root); err != nil {
 			return err
 		}
-		if err := openTreeTx(ctx, tx, upgradeProject, root.Key); err != nil {
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`,
+			string(project), root.Key, string(treelifecycle.AuthorityWorkflow)); err != nil {
 			return err
 		}
 		for index, shape := range shapes {
@@ -560,7 +565,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
 	stop()
-	<-done
+	testwait.Receive(t, "the entry sweep's loop to end", done)
 	sweeps := swept()
 	for i := range 3 {
 		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
@@ -751,7 +756,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the start row %d %s still owed its tester: %v", owed, issue.Key, err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	if pending := machine.Claim().Pending; pending == nil || pending.Task != request.Task || pending.Entry != 1 {
 		t.Fatalf("the delivery the owed start made = %+v, want its own task at entry 1: the row carries the entry to the claim", pending)

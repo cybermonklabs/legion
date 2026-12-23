@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"math"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,22 +12,20 @@ import (
 	actionlint "github.com/sjawhar/legion/tools/bazelci/internal/actionlintexpr"
 )
 
-// The workflows' events and the values of their expressions, which the job count and the
-// condition trace read.
-
 const ciYAML = ".github/workflows/ci.yaml"
 
-// val is an expression's value where the text fixes it; truth is its truthiness, which an
-// unknown value can still fix (1 true, 0 false, -1 unknown).
 type val struct {
-	known bool
-	v     any
-	truth int
+	known    bool
+	v        any
+	truth    int
+	nonEmpty bool
 }
 
 func known(v any) val { return val{known: true, v: v, truth: truthy(v)} }
 
 var unknown = val{truth: -1}
+
+type someString struct{}
 
 func truthy(v any) int {
 	switch x := v.(type) {
@@ -103,18 +102,31 @@ func str(v any) string {
 	return string(out)
 }
 
-// eval reads an expression for one event and one combination of a dispatch's inputs.
+const refKey = "github.ref"
+
 func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 	if root, props, ok := chain(n); ok && root != "" {
 		switch {
 		case root == "github" && len(props) == 1 && props[0] == "event_name":
 			return known(event)
+		case root == "github" && len(props) == 1 && (props[0] == "ref" || props[0] == "ref_name"):
+			ref, has := inputs[refKey].(string)
+			if event != "workflow_dispatch" || !has {
+				return unknown
+			}
+			if props[0] == "ref_name" {
+				return known(strings.TrimPrefix(ref, "refs/heads/"))
+			}
+			return known(ref)
 		case root == "inputs" && len(props) == 1, root == "github" && len(props) == 3 && props[0] == "event" && props[1] == "inputs":
 			name := props[len(props)-1]
 			if event != "workflow_dispatch" {
 				return known(nil)
 			}
 			if v, ok := inputs[name]; ok {
+				if _, some := v.(someString); some {
+					return val{truth: 1, nonEmpty: true}
+				}
 				if root == "github" {
 					return known(str(v))
 				}
@@ -158,6 +170,10 @@ func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 		return unknown
 	case *actionlint.CompareOpNode:
 		l, r := eval(x.Left, event, inputs), eval(x.Right, event, inputs)
+		if (x.Kind == actionlint.CompareOpNodeKindEq || x.Kind == actionlint.CompareOpNodeKindNotEq) &&
+			(l.nonEmpty && r.known && r.v == "" || r.nonEmpty && l.known && l.v == "") {
+			return known(x.Kind == actionlint.CompareOpNodeKindNotEq)
+		}
 		if !l.known || !r.known {
 			return unknown
 		}
@@ -266,12 +282,79 @@ func eval(n actionlint.ExprNode, event string, inputs map[string]any) val {
 	return unknown
 }
 
-// eventsOf gives ci.yaml's events, in its on:'s order.
 func eventsOf(g *ciruns.Graph) []string {
 	if !g.Tracked[ciYAML] {
 		return nil
 	}
 	return g.Events(ciYAML)
+}
+
+type call struct {
+	file     string
+	inputs   map[string]string
+	untraced map[string][]string
+}
+
+func calledFile(job map[string]any) string {
+	u := ciruns.Str(job["uses"])
+	if !strings.HasPrefix(u, "./.github/workflows/") {
+		return ""
+	}
+	return strings.SplitN(u[2:], "@", 2)[0]
+}
+
+func callOf(g *ciruns.Graph, job map[string]any, sc scope) (cl call, ok bool) {
+	cl.file = calledFile(job)
+	if cl.file == "" {
+		return call{}, false
+	}
+	cl.inputs, cl.untraced = map[string]string{}, map[string][]string{}
+	for k, v := range ciruns.Map(ciruns.Map(ciruns.Map(g.Doc(cl.file)["on"])["workflow_call"])["inputs"]) {
+		cl.inputs[strings.ToLower(k)] = bare(ciruns.Map(v)["default"])
+	}
+	for k, v := range ciruns.Map(job["with"]) {
+		k = strings.ToLower(k)
+		n, ps, err := sc.trace(bare(v))
+		if err != nil {
+			cl.inputs[k] = bare(v)
+			continue
+		}
+		cl.inputs[k] = exprString(n)
+		cl.untraced[k] = dedupe(ps.untraced)
+	}
+	return cl, true
+}
+
+func walkJobs(g *ciruns.Graph, ids []string, visit func(cl call, id string, job map[string]any, where string) (scope, bool)) {
+	var walk func(cl call, ids []string, place string, seen map[string]bool)
+	walk = func(cl call, ids []string, place string, seen map[string]bool) {
+		if seen[cl.file] || !g.Tracked[cl.file] {
+			return
+		}
+		seen = copySet(seen, cl.file)
+		jobs := ciruns.Map(g.Doc(cl.file)["jobs"])
+		for _, id := range ids {
+			job := ciruns.Map(jobs[id])
+			if job == nil {
+				continue
+			}
+			where := place + path.Base(cl.file) + ":" + id
+			if sc, follow := visit(cl, id, job, where); follow {
+				if next, ok := callOf(g, job, sc); ok {
+					walk(next, sortedMap(ciruns.Map(g.Doc(next.file)["jobs"])), where+">", seen)
+				}
+			}
+		}
+	}
+	walk(call{file: ciYAML}, ids, "", map[string]bool{})
+}
+
+func copySet(m map[string]bool, add string) map[string]bool {
+	out := map[string]bool{add: true}
+	for k := range m {
+		out[k] = true
+	}
+	return out
 }
 
 func sortedMap[V any](m map[string]V) []string {

@@ -7,15 +7,16 @@
   In a Dispatch `web/src` test, a Testing Library `waitFor` or `findBy*` query that sets no `timeout` of its own is this path too, because `packages/dispatch/web/src/__tests__/setup.ts` takes its budget from `timeLeft()`; a Testing Library wait under fake timers is not.
   Outside `bun test`, a Bun driver takes its deadline from `LEGION_PROOF_DEADLINE_MS`, epoch milliseconds its script sets, and with neither a wait refuses to start.
 
-- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, a required CI check (`//.github/scripts:check_biome_sleeps`) reports each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
+- Outside `packages/dispatch/e2e` and `packages/dispatch/web/src`, the sleep rule's Bazel tests (the test `sleep_rule` of each package that holds such a file, which `packages/test-fixtures/sleep-rule/sleep_rule.bzl` declares, and `//packages/test-fixtures/sleep-rule:policy`) report each real-clock sleep in a `*.test.ts`, `*.test.tsx` or `*.e2e.ts` file, with its file and line:
   `Bun.sleep`, `Bun.sleepSync`, `realTime` of `@legion/test-fixtures/fake-clock`, `waitForTimeout`, and a promise that only waits for `setTimeout`.
   The rule reads the test file alone, so a sleep inside a helper of another module, such as `span` and `quiet` of `@legion/test-fixtures/wait`, is not reported where a test calls it.
-  `.github/ci-notes/ci-job-lint.md`, "The sleep rule of the TypeScript tests", gives each form, each check and each exit status.
+  The comments of `packages/test-fixtures/sleep-rule/no-test-sleep.grit` give each form, and the headers of `check-package.ts` and `check-policy.ts` beside it give each check and each exit status.
 
   Move a timer of the code under test to Bun's fake clock.
   Wait for a fact with `until` or `settled`, or with `turnsUntil` under fake timers.
-  A file that keeps a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
-  Only a path of the fixed boundary in `.github/scripts/check-biome-sleeps.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
+  A file that keeps a reported sleep needs an entry in `packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json`: an outside process or server, or a span of time that is the test's subject, and a reason of at least eight words.
+  Only a path of the fixed boundary in `packages/test-fixtures/sleep-rule/check-policy.ts` can have one, so a new test file converts its sleeps, and a removed entry cannot come back once the list at the base leaves it out.
+  Until `.github/biome` is deleted, `//.github/scripts:check_biome_sleeps` also runs, over `.github/biome/bun-sleep-allowlist.json` and the `!` entries of the plugin overrides of `biome.json`, `packages/claude-envoy/biome.json` and `packages/test-fixtures/biome.json`: a change of an entry changes that list and those `!` entries the same way.
 
 - Under `jest.useFakeTimers()`, wait for a fact in real time while fake time stays still.
   For one fact, use `turnsUntil(what, done, { state, each, turn })` (`@legion/test-fixtures/fake-clock`), which takes no duration.
@@ -31,7 +32,7 @@
   Keep the assertion on the result, or rethrow the original error.
   Under real timers, `settled` observes both outcomes and returns fulfilled values even when they are falsy.
 
-- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` scripts of `packages/test-fixtures` and `packages/cipher-client` do; `packages/envoy-client` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
+- A command whose rows wait through the shared wait or `turnsUntil` loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as the `test` script of `packages/cipher-client` does. `packages/envoy-client`, `packages/pi-envoy` and `packages/pi-legion` load it through their `bunfig.toml`, so a bare `bun test` there loads it too.
   The preload marks the start of each row, the end of each row's body, the end of each row and the start of a run, so each wait of a row ends before the row's guard, and so does a wait in a `beforeAll` or in a row's first `afterEach`.
   Without it a wait counts from its own start, and its failure says so.
   A hook that no mark directly precedes counts from an earlier mark, so its waits end earlier than its own clock would allow, never later (`packages/test-fixtures/src/row-deadline.ts`).
@@ -39,8 +40,7 @@
 
 - A command sets one guard, its `--timeout`.
   A row or a hook sets no timeout of its own by default, neither a third argument to `test` or `beforeAll` nor a `setDefaultTimeout`: a native override alone does not declare the shared wait's guard.
-  The exceptions are a row of `packages/dispatch/e2e/__tests__` that states its limit through `bounded-subprocess.ts`'s `rowLimit` or through `outside-path-reach-fixtures.ts`'s `row` and `probingRow`;
-  a row whose existing guard must be preserved, or whose work needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
+  The exceptions are a row whose existing guard must be preserved, or whose work needs more than the command's guard by design, such as one that starts a cold role pane (5-6 s, more than Bun's 5000 ms default), which calls `@legion/test-fixtures/deadline`'s `useRowGuard(ms)` for the shared wait's deadline and passes the same value as `test`'s third argument, which Bun honours as the row's kill under `bun test`, `--parallel` and `bun run test` alike, so the two agree in every mode (the guard is forgotten at the next mark, so it belongs to that one row);
   a row whose subject begins only after a setup it does not test, such as a cold pane's start, which bounds the setup with `useRowGuard` and, once the setup is done, calls `restartRowGuard(ms)`, so the subject's waits end by that call plus `ms` whatever the setup took, and passes the sum of both guards as `test`'s third argument (the stuck-tool row of `packages/pi-legion/extensions/controller-start-omp.test.ts`);
   and if that row's own cleanup runs past the command's guard in raw awaits (no shared wait), its `afterEach` passes the same value as its own hook timeout, which Bun arms a clock of its own for;
   and a hook or a row whose work is one measured download or one measured process run with no shared wait in it.

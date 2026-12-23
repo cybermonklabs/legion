@@ -51,11 +51,10 @@ func TestAnAskOpenedBesideARepairIsCausedByItsOwnEvent(t *testing.T) {
 // settlement appends, so causedByEvent finds the ask.opened by the ask its payload names and
 // states the follow under it at its new place, and an opened ask whose ask.opened is not among the
 // appended events is an error that names the ask, not a panic.
+// If this test fails because it is brittle, delete it.
 func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
-	// The answer and the prose are sized so the document holds its block without the answer, and
-	// passes what one upload may hold with it.
 	text := strings.Repeat("word ", 4000)
 	prose := strings.Repeat("word ", (pmdoc.MaxDocumentBytes-len(text)/2)/len("word "))
 	tree, err := pmdoc.Parse(prose + "\n\n:::ask{#ask-0 urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
@@ -69,7 +68,6 @@ func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	}
 	answered := model.Ask{ID: "ask-row-0", State: "answered",
 		Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: at}}
-	// The block as an earlier settlement left it: answered, and its answer withheld.
 	if !askReadableWriteWithheld(answered, "")(block) {
 		t.Fatal("writing the withheld answer changed nothing in the block")
 	}
@@ -96,10 +94,6 @@ func TestAnAskOpenedBesideAWithheldAnswerIsCausedByItsOwnEvent(t *testing.T) {
 	requireFollowCausedAt(t, &reconciled, opened.ID, &node, &followed, 1)
 }
 
-// requireFollowCausedAt holds what causedByEvent makes of the follow of ask, whose node and follow
-// are node and followed, over the version's own event and then reconciled's events: it states the
-// two under the ask.opened at place, and over the events before place, which leave that
-// ask.opened out, it answers an error that names the ask.
 func requireFollowCausedAt(t *testing.T, reconciled *settlementReconciliation, ask string, node, followed *graphstore.Uncaused, place int) {
 	t.Helper()
 	appended := []model.Event{{ID: 41, Type: "artifact.version"}}

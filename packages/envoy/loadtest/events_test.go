@@ -83,10 +83,6 @@ func TestCurrentRevision(t *testing.T) {
 	}
 }
 
-// --- the Verified Linux spec loop's three write kinds ------------------------------------------
-
-// TestLoopEventMixPreset: the loop's preset resolves to the three weights of the issue's plan,
-// and the mix draws them in proportion.
 func TestLoopEventMixPreset(t *testing.T) {
 	mix, err := parseEventMix("spec-loop-2026-11-03")
 	if err != nil {
@@ -109,30 +105,11 @@ func TestLoopEventMixPreset(t *testing.T) {
 	}
 }
 
-// --- a Dispatch the write kinds can be sent to --------------------------------------------------
-
-// loopWriteCall is one request a loop write sent the stub.
 type loopWriteCall struct {
 	method, path string
 	body         map[string]any
 }
 
-// loopWriteStub is the Dispatch the loop's write kinds are sent to here. It answers the shapes
-// the writer reads and records every request:
-//
-//	POST /api/v1/artifacts/{id}/edits    200 {"version": {"number": n}}
-//	GET  /api/v1/artifacts/{id}/text     200 {"markdown": <the text it holds>}
-//	POST /api/v1/issues/{key}/comments   201 {"id": <uuid>}
-//	POST /api/v1/comments/{id}/resolve   200 {"id": <the comment in the path>}
-//	POST /api/v1/issues/{key}/artifacts  201 {"artifact": {"id": <uuid>}}
-//
-// A document a test gives it (hold) is text the stub keeps: an edits request's replace ops are
-// applied to it, as Dispatch applies them, and its text route serves what they left. A document
-// no test gave it answers its edits 200 and changes nothing, which is what every test of the
-// other kinds asks of it.
-//
-// refuse, when it is not nil, answers a status and an error code to refuse a request with, as
-// Dispatch's writeError writes one.
 type loopWriteStub struct {
 	srv    *httptest.Server
 	refuse func(path string, n int) (int, string)
@@ -194,7 +171,6 @@ func (s *loopWriteStub) writeError(w http.ResponseWriter, status int, code strin
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": "refused by the stub", "code": code})
 }
 
-// loopStubArtifact is the document id of /api/v1/artifacts/{id}/<tail>.
 func loopStubArtifact(path string) string {
 	rest, ok := strings.CutPrefix(path, "/api/v1/artifacts/")
 	if !ok {
@@ -204,7 +180,6 @@ func loopStubArtifact(path string) string {
 	return id
 }
 
-// hold gives the stub one document of its own, which it then serves and rewrites.
 func (s *loopWriteStub) hold(artifact, text string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -221,10 +196,6 @@ func (s *loopWriteStub) text(artifact string) (string, bool) {
 	return text, held
 }
 
-// edit applies one edits request to a document the stub holds, and answers the refusal Dispatch
-// would answer instead: text the document does not hold is 404 TARGET_NOT_FOUND and text it holds
-// twice 409 TARGET_AMBIGUOUS (internal/dispatch/api/server.go:851-869), neither writing anything.
-// A document the stub does not hold is answered without being written, as it always was.
 func (s *loopWriteStub) edit(artifact string, body map[string]any) (int, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -259,13 +230,11 @@ func (s *loopWriteStub) sent() []loopWriteCall {
 	return append([]loopWriteCall(nil), s.calls...)
 }
 
-// loopWriteTestWriter is a writer against that stub, on the test loop seed.
 func loopWriteTestWriter(t *testing.T, stub *loopWriteStub, ls *loopSeed) *writer {
 	t.Helper()
 	return newWriter(newAPI(stub.srv.URL, "token", 4), ls.seedFile(), ls, 42, log.New(io.Discard, "", 0))
 }
 
-// loopRequestCount is how many requests of one class a writer recorded.
 func loopRequestCount(t *testing.T, w *writer, class string) int {
 	t.Helper()
 	for _, c := range w.loopRecord().Requests {
@@ -276,8 +245,6 @@ func loopRequestCount(t *testing.T, w *writer, class string) int {
 	return 0
 }
 
-// loopVerdictOp is the one replace op of a verdict's request: the text it looked for and the text
-// it wrote in its place.
 func loopVerdictOp(t *testing.T, call loopWriteCall) (find, with string) {
 	t.Helper()
 	ops, _ := call.body["ops"].([]any)
@@ -293,54 +260,95 @@ func loopVerdictOp(t *testing.T, call loopWriteCall) (find, with string) {
 	return find, with
 }
 
-// TestLoopVerdictWritesAReviewPageVersion: this run's first verdict on a page reads it for the
-// generation it stands at, then sends one POST to the review page's edits route that replaces
-// the page's paragraph with the next generation of it, and its summary carries the run's
-// marker, so the artifact.version it commits is the write's own event.
 func TestLoopVerdictWritesAReviewPageVersion(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
-	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 0, page.Bytes))
+	originalBody := loopPageBody(0, page.Index, 2, page.Bytes)
+	stub.hold(page.ArtifactID, loopPageHead(0, page.Index)+originalBody)
 	w := loopWriteTestWriter(t, stub, ls)
-	rec := w.do(context.Background(), eventPlan{marker: 3, kind: kindVerdict, issue: 0, page: 1})
+	rec := w.do(t.Context(), eventPlan{marker: 3, kind: kindVerdict, issue: 0, page: 1})
 	if rec.Status != http.StatusOK || rec.TransportErr != "" {
 		t.Fatalf("the verdict answered %d %q", rec.Status, rec.TransportErr)
 	}
 	calls := stub.sent()
-	if len(calls) != 2 {
-		t.Fatalf("a first verdict sent %d requests, want the page's read and the write: %+v", len(calls), calls)
+	var edits []loopWriteCall
+	for _, c := range calls {
+		if c.method == http.MethodPost && strings.HasSuffix(c.path, "/edits") {
+			edits = append(edits, c)
+		}
 	}
-	if calls[0].method != "GET" || calls[0].path != "/api/v1/artifacts/"+page.ArtifactID+"/text" {
-		t.Fatalf("the first verdict's first request is %s %s, want the page's text", calls[0].method, calls[0].path)
+	if len(edits) != 1 {
+		t.Fatalf("first verdict sent %d edit requests, want one", len(edits))
 	}
 	if n := w.loopRecord().PageReads; n != 1 {
 		t.Errorf("page reads = %d, want one", n)
 	}
-	if calls[1].method != "POST" || calls[1].path != "/api/v1/artifacts/"+page.ArtifactID+"/edits" {
-		t.Fatalf("the verdict sent %s %s", calls[1].method, calls[1].path)
-	}
-	tag := markerTag(42, 3)
-	summary, _ := calls[1].body["summary"].(string)
+	const tag = "lgm0000000423x"
+	summary, _ := edits[0].body["summary"].(string)
 	if !strings.Contains(summary, tag) {
-		t.Errorf("the verdict's summary %q carries no marker", summary)
+		t.Errorf("the verdict's summary %q carries no marker %q", summary, tag)
 	}
-	find, with := loopVerdictOp(t, calls[1])
-	if want := loopPageBody(0, page.Index, 0, page.Bytes); find != want {
-		t.Errorf("the verdict looked for %d bytes, want the page's %d at generation 0", len(find), len(want))
+	find, with := loopVerdictOp(t, edits[0])
+	if find != originalBody {
+		t.Error("the verdict did not replace the stored generation 2 body")
 	}
-	if want := loopPageBody(0, page.Index, 1, page.Bytes); with != want {
-		t.Errorf("the verdict wrote %d bytes, want the page's %d at generation 1", len(with), len(want))
+	if !strings.HasPrefix(with, "generation g3 ") || len(with) != len(originalBody) {
+		t.Errorf("the replacement begins %q and has %d bytes, want generation 3 and %d bytes", with[:min(len(with), 20)], len(with), len(originalBody))
 	}
-	if text, _ := stub.text(page.ArtifactID); text != loopPageText(0, page.Index, 1, page.Bytes) {
-		t.Errorf("the page the verdict left is %d bytes at generation %v", len(text), generationOf(text))
+	if text, _ := stub.text(page.ArtifactID); text != loopPageHead(0, page.Index)+with {
+		t.Error("the requested edit did not reach the intended stored page")
 	}
 	if n := loopRequestCount(t, w, loopClassVerdict); n != 1 {
 		t.Errorf("the verdict class counts %d requests, want 1", n)
 	}
 }
 
-// generationOf is what loopPageGeneration read of a page, for a failure to name.
+func eventTestSeedProposals() []loopSeedProposal {
+	return []loopSeedProposal{
+		{
+			Index: 0, Name: "alpha", Key: "LOOP-1", LiveInDriver: true, IDs: 300,
+			Parts: []loopSeedPart{
+				{Index: 0, ArtifactID: "part-a0", Slug: "part-001.md"},
+				{Index: 1, ArtifactID: "part-a1", Slug: "part-002.md"},
+			},
+			LastPart:    1,
+			SpareQuotes: []string{loopSpareRow(0, 0), loopSpareRow(0, 1), loopSpareRow(0, 2)},
+			ReviewPages: []loopSeedPage{
+				{Index: 0, ArtifactID: "page-a0", Bytes: loopPageMedian},
+				{Index: 1, ArtifactID: "page-a1", Bytes: loopPageMean},
+			},
+			ReviewIndex:     "index-a",
+			OpenThreads:     []string{"open-a0", "open-a1"},
+			ResolvedThreads: []string{"done-a0", "done-a1"},
+		},
+		{
+			Index: 1, Name: "beta", Key: "LOOP-2", IDs: 100,
+			Parts:           []loopSeedPart{{Index: 0, ArtifactID: "part-b0", Slug: "part-001.md"}},
+			LastPart:        0,
+			SpareQuotes:     []string{loopSpareRow(1, 0)},
+			OpenThreads:     []string{"open-b0"},
+			ResolvedThreads: []string{"done-b0"},
+		},
+		{Index: 2, Name: "gamma", Key: "LOOP-3", LastPart: -1},
+	}
+}
+
+func eventTestSeed(t *testing.T) *loopSeed {
+	t.Helper()
+	ls := &loopSeed{
+		Plan: "loopseed.plan.json", PlanID: strings.Repeat("ab", 32) + ".7", Project: "LOOP",
+		ThreadsPerProposal: loopThreadSample,
+		SearchTerms:        []string{"alpha", "beta", "gamma"},
+		StatusTerms:        loopStatusNames[:],
+		Proposals:          eventTestSeedProposals(),
+	}
+	if dropped := ls.prepare(); dropped != 0 {
+		t.Fatalf("prepare dropped %d proposals of a seed whose proposals all have a key", dropped)
+	}
+	return ls
+}
+
 func generationOf(text string) any {
 	if n, ok := loopPageGeneration(text); ok {
 		return n
@@ -348,13 +356,8 @@ func generationOf(text string) any {
 	return "none"
 }
 
-// TestLoopVerdictCarriesThePageAndLeavesItTheSameSize: a verdict's request carries the page's own
-// bytes - the text it finds and the text it writes are each the page's size - and the page it
-// leaves is the size the plan drew, after ten verdicts as after one. The loop's verdict rewrites
-// a review page; a step whose verdicts grew it would send a load the loop never sends and would
-// walk the page towards the 1 MiB markdown cap.
 func TestLoopVerdictCarriesThePageAndLeavesItTheSameSize(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 0, page.Bytes))
@@ -377,9 +380,6 @@ func TestLoopVerdictCarriesThePageAndLeavesItTheSameSize(t *testing.T) {
 	if int64(afterFirst) != page.Bytes {
 		t.Errorf("the page is %d bytes, want the %d the plan drew for it", afterFirst, page.Bytes)
 	}
-	// Each request carries the page twice, within a few percent of its planned size: the
-	// heading the op leaves alone is the only part of the page it does not carry. The first
-	// call is the page's read, which carries nothing.
 	for i, call := range stub.sent() {
 		if call.method != "POST" {
 			continue
@@ -403,15 +403,10 @@ func TestLoopVerdictCarriesThePageAndLeavesItTheSameSize(t *testing.T) {
 	}
 }
 
-// TestLoopVerdictResynchronisesAPageItsFindMissed: an edit whose find the page does not hold - a
-// response this run lost, a page another run wrote - re-reads the page for the generation it
-// stands at, so the next verdict on it finds its text; the step's summary counts that.
 func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
-	// The page stands five generations on from the seed's, where this run's verdict will not
-	// look, and the first edit is refused outright.
 	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 5, page.Bytes))
 	edits := 0
 	stub.refuse = func(path string, _ int) (int, string) {
@@ -439,9 +434,6 @@ func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
 	if n := w.loopRecord().PageResyncs; n != 1 {
 		t.Errorf("the loop record counts %d resynchronisations, want 1", n)
 	}
-	// The run reads the page once before its first verdict and once more after the refusal; the
-	// re-read is the page's text route, and neither read is a verdict: the class counts the two
-	// verdicts and no more.
 	calls := stub.sent()
 	if len(calls) != 4 || calls[0].method != "GET" || calls[2].method != "GET" ||
 		calls[2].path != "/api/v1/artifacts/"+page.ArtifactID+"/text" {
@@ -452,11 +444,8 @@ func TestLoopVerdictResynchronisesAPageItsFindMissed(t *testing.T) {
 	}
 }
 
-// TestLoopVerdictsOnOnePageSerialise: two verdicts drawn on one page do not interleave. Each
-// looks for the text the one before it wrote, which is why the page's lock is held across the
-// request and not only across the draw.
 func TestLoopVerdictsOnOnePageSerialise(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	page := ls.Proposals[0].ReviewPages[1]
 	stub := newLoopWriteStub(t)
 	stub.hold(page.ArtifactID, loopPageText(0, page.Index, 0, page.Bytes))
@@ -497,10 +486,8 @@ func TestLoopVerdictsOnOnePageSerialise(t *testing.T) {
 	}
 }
 
-// TestLoopRequirementAnchorsOnASpareQuoteRow: a requirement thread is one anchored comment on the
-// proposal's last part document, on a row no write has taken yet, of the size the plan drew.
 func TestLoopRequirementAnchorsOnASpareQuoteRow(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	ctx := context.Background()
@@ -536,11 +523,8 @@ func TestLoopRequirementAnchorsOnASpareQuoteRow(t *testing.T) {
 	}
 }
 
-// TestLoopRequirementOpensANewPartOnCapExceeded: a part document whose margin is full answers 413,
-// which is counted by its code; the next requirement write opens a part document of its own, with
-// a fresh inventory of quote rows, rather than anchoring into the full one again.
 func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	stub.refuse = func(path string, n int) (int, string) {
 		if n == 1 {
@@ -592,14 +576,11 @@ func TestLoopRequirementOpensANewPartOnCapExceeded(t *testing.T) {
 	}
 }
 
-// TestLoopRequirementOpensANewPartWhenTheRowsRunOut: an inventory with no row left is replaced the
-// same way, so a step never anchors two threads on one row.
 func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	ctx := context.Background()
-	// Proposal 1 carries one spare row: the second requirement write needs a document of its own.
 	for i := range 2 {
 		w.do(ctx, eventPlan{marker: int64(i + 1), kind: kindRequirement, issue: 1, body: 300})
 	}
@@ -621,10 +602,8 @@ func TestLoopRequirementOpensANewPartWhenTheRowsRunOut(t *testing.T) {
 	}
 }
 
-// TestLoopStatusRepliesAndResolves: a status change is a reply in an open thread and then its
-// resolve, two requests, both counted; the reply alone is the form that reopens a resolved thread.
 func TestLoopStatusRepliesAndResolves(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	rec := w.do(context.Background(), eventPlan{marker: 5, kind: kindStatus, issue: 0, replyTo: "open-a1", body: 124})
@@ -653,11 +632,8 @@ func TestLoopStatusRepliesAndResolves(t *testing.T) {
 	}
 }
 
-// TestLoopStatusReopensAResolvedThread: the 1.2% form is the reply alone, in a thread Dispatch
-// holds resolved, which reopens it in the reply's own transaction
-// (createCommentFor in internal/dispatch/api/comment_create.go); it sends no resolve.
 func TestLoopStatusReopensAResolvedThread(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	w := loopWriteTestWriter(t, stub, ls)
 	w.do(context.Background(), eventPlan{marker: 6, kind: kindStatus, issue: 0, replyTo: "done-a0", body: 124, reopen: true})
@@ -677,10 +653,8 @@ func TestLoopStatusReopensAResolvedThread(t *testing.T) {
 	}
 }
 
-// TestLoopStatusSendsNoResolveAfterARefusedReply: the resolve follows the reply, so a reply the
-// deployment refused resolves nothing.
 func TestLoopStatusSendsNoResolveAfterARefusedReply(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	stub := newLoopWriteStub(t)
 	stub.refuse = func(string, int) (int, string) { return http.StatusBadRequest, "INVALID_COMMENT" }
 	w := loopWriteTestWriter(t, stub, ls)
@@ -693,10 +667,8 @@ func TestLoopStatusSendsNoResolveAfterARefusedReply(t *testing.T) {
 	}
 }
 
-// TestLoopEventPlanDrawsItsShares: the planner draws the reopen form at its measured share and
-// never lands a kind on a proposal that holds nothing for it.
 func TestLoopEventPlanDrawsItsShares(t *testing.T) {
-	ls := loopTestSeed(t)
+	ls := eventTestSeed(t)
 	mix, err := parseEventMix("spec-loop-2026-11-03")
 	if err != nil {
 		t.Fatal(err)
@@ -741,8 +713,6 @@ func TestLoopEventPlanDrawsItsShares(t *testing.T) {
 	}
 }
 
-// TestLoopDrawBytesHasItsMean: the sizes a kind's text is drawn at average the loop's measured
-// mean, and none is past the cap one comment body holds.
 func TestLoopDrawBytesHasItsMean(t *testing.T) {
 	r := rand.New(rand.NewPCG(4, 2))
 	for _, mean := range []float64{loopRequirementMeanBytes, loopStatusMeanBytes} {

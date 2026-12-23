@@ -3,6 +3,7 @@ package render_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/infra/render"
@@ -35,11 +37,12 @@ func run(args ...string) (stdout, stderr string, code int) {
 	return out.String(), errs.String(), code
 }
 
-// registered runs construct on pulumitest's mock engine, handing it an aws provider, and returns
-// what it registered. render's tests read only inputs back, so the engine computes nothing.
+// registered runs construct on pulumitest's mock engine, handing it an aws provider of the
+// corrected aws plugin aws:NatsService requires, and returns what it registered. render's tests read
+// only inputs back, so the engine computes nothing else.
 func registered(t *testing.T, construct func(*pulumi.Context, pulumi.ResourceOption) error) *pulumitest.Mocks {
 	t.Helper()
-	m := &pulumitest.Mocks{}
+	m := &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}}
 	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
 		prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
 		if err != nil {
@@ -787,6 +790,26 @@ func TestMetricFiltersRefusals(t *testing.T) {
 		{name: "no --json", usage: true, args: with("--json"), want: "envoy-infra render metric-filters: --json is required"},
 		{name: "an argument after the flags", usage: true, args: with("", "extra"), want: "envoy-infra render metric-filters: unexpected arguments after the flags"},
 	})
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestRenderReportsARenderingItCannotPrint(t *testing.T) {
+	for _, args := range [][]string{
+		{"nats-start-script", "--authorization-file", writeFile(t, authorizationJSON), "--config-path", "/tmp/nats-server.conf"},
+		listenerFlags(nil),
+		{"metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS", "--logical-name-prefix", "example-bus", "--json"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			var stderr bytes.Buffer
+			require.Equal(t, 1, render.Command(args, brokenStdout{}, &stderr), stderr.String())
+			require.Contains(t, stderr.String(), "no space left on device")
+		})
+	}
 }
 
 // testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45). nearSeed is it with one

@@ -19,16 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A pull request's issue is named by the first of its five ranked sources that names an issue
-// Dispatch holds: of the issues that source names, the first that resolves to the repository the
-// pull request is in. The walk stops at that source whatever repository its issues resolve to, so
-// where it names only issues of another repository, or of no repository at all, the pull request
-// is attributed to nobody, with the source "none", and no later source is consulted. A key that
-// names no issue Dispatch holds names nothing, and the walk goes on to the next source. A GitHub
-// issue the body cites names nothing either where the issue that links it resolves to another
-// repository or to none (attributionCitedHeld): a bare #N names whatever issue links that number,
-// so it is no statement of this pull request's issue. Every candidate of one source ranks above
-// any of the next (attributionCandidates):
+// A pull request's issue is named by the first of its five ranked sources that names an issue: of
+// the issues that source names, the first that resolves to the repository the pull request is in.
+// A link names an issue whatever repository it resolves to, and a `Dispatch:` trailer names one
+// with every key it holds, whether or not an issue has that key, so where such a source names no
+// issue of the pull request's repository, the pull request is attributed to nobody, with the
+// source "none", and no later source is consulted. A GitHub issue the body cites, a key in the
+// branch name and a key mentioned in prose name an issue only where that issue resolves to the
+// pull request's repository (attributionCitedHeld, attributionKeysHeld), so the walk goes on past
+// any other: a bare #N names whatever issue links that number, so it is no statement of this pull
+// request's issue, and a branch name or prose can hold text shaped like any key. Every candidate
+// of one source ranks above any of the next (attributionCandidates):
 //
 //  1. the issue whose external link is the pull request's own URL;
 //  2. the issue whose external link is a GitHub issue the body cites, a full
@@ -44,8 +45,8 @@ import (
 // In a body any line can be a trailer (dispatchTrailer); in a commit message only a line below
 // its subject can (commitTrailerKeys), since a subject is the commit's title. A commit titled
 // "dispatch: keep the rows" declares nothing and its subject's keys are mentions. Trailer keys
-// keep the order they were read in, the commits' in commit order. Where a trailer names an issue
-// the walk stops there, even when that issue resolves to another repository.
+// keep the order they were read in, the commits' in commit order. Where a trailer names a key the
+// walk stops there, even where no issue of the pull request's repository has it.
 //
 // Links and a branch name are acts that name the issue: someone linked it or branched for it.
 // Mentions can as readily name work the pull request reverts, follows or quotes. Commit mentions
@@ -54,12 +55,13 @@ import (
 //
 // The walk stops at the first source that names an issue because a later source is weaker
 // evidence about the same pull request, never evidence that the pull request belongs to another
-// issue. A pull request whose body declares an issue of another repository is that issue's work,
-// and rules 1 to 8, which passed such an issue over for the next candidate, gave the pull request
-// to whatever issue of its own repository a later source happened to mention: a merge commit's
-// prose naming an unrelated issue was enough (dispatch://INFRA-3992/artifact/attribution-fallthrough-md).
-// An issue of another repository claims a pull request through its external link instead
-// (linked_pull_requests.go).
+// issue (dispatch://INFRA-3992/artifact/attribution-fallthrough-md). Each source gives one answer
+// for a key that names no issue and a key of an issue of another repository, since the pull
+// request's issue decides the merge window's check, which every reader of the repository sees: an
+// answer that differed would tell that reader whether an issue they cannot see exists. So a
+// trailer stops the walk at either key, crediting nobody, and a branch name or a mention passes
+// over either. An issue of another repository claims a pull request through its external link
+// instead (linked_pull_requests.go).
 //
 // The holding to the repository is the server's one repository-resolution rule, spliced into the
 // same statement as the candidates (refs.IssueRepoTerms, attributionHeld), so what an
@@ -81,12 +83,12 @@ import (
 // updated_at alone), so the walk visits them all in turn.
 
 // AttributionRuleVersion names the rule this build judges a pull request by: the first source, of
-// the five above, that names an issue, and of that source's issues the first whose issue resolves
-// to the repository the pull request is in. pull_request_heads.attribution_rule records the rule
-// that last judged a row, and the reconcile re-judges an open or merged row once when the rule
-// that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go). 0 is
-// what a row written before that column has: the rule that took the first candidate outright,
-// whatever repository its issue resolved to. 1 held every candidate to the pull request's
+// the five above, that names an issue as above, and of that source's issues the first whose issue
+// resolves to the repository the pull request is in. pull_request_heads.attribution_rule records
+// the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
+// rule that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go).
+// 0 is what a row written before that column has: the rule that took the first candidate
+// outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
 // the head branch over the title and the body. 6 is the rule of 2, with each merged row's merge
 // commit and merge time stored: raising it offers each merged row stored before once more, and
@@ -105,6 +107,10 @@ import (
 // not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
 // 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
 // body must not outrank a commit's own statement of its issue.
+// 16 is the rule of 14 with one answer for a key that names no issue and a key of an issue of
+// another repository: a branch's or a mention's key of such an issue is no candidate, so the walk
+// goes on past it, and a trailer's key that names no issue is one, so the walk stops there and
+// credits nobody. It is 16, not 15, because cybermonklabs/legion#4230 numbers its own rules odd.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -120,7 +126,7 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-const AttributionRuleVersion = 14
+const AttributionRuleVersion = 16
 
 // attributionSource names the source a pull request's issue came from.
 type attributionSource string
@@ -358,42 +364,47 @@ func citedIssues(repo string, body citebody.Body) []string {
 // and its six stored inputs from: bound parameters for one pull request
 // (resolveAttributionCandidates), or a stored row's own columns (attributionRowColumns, which
 // AttributePullRequests and ResolvedCandidates read). Named, so the callers cannot hand the six
-// text[] inputs over in another order. The citations are read in two places: attributionCitedHeld
-// reads CitedIssues with the repository and the number of the pull request (Repo, Number) and
-// From, the FROM item the inputs are columns of, which the citations' unnest joins laterally
-// (empty for bound parameters); attributionCandidates reads only what that term held, as the two
-// arrays CitedKeys and CitedNs. Every other candidate is held to the repository in the enclosing
-// statement, through attributionHeld, from attributionOneRepo or the batch's own c.pr_repo.
+// text[] inputs over in another order. The citations and the branch's and the mentions' keys are
+// each read in two places: attributionCitedHeld reads CitedIssues, and attributionKeysHeld
+// BranchKeys, TitleKeys and CommitKeys, with the repository and the number of the pull request
+// (Repo, Number) and From, the FROM item the inputs are columns of, which their unnest joins
+// laterally (empty for bound parameters); attributionCandidates reads only what those terms held,
+// as the arrays CitedKeys and CitedNs and the array HeldKeys. The links and the trailers' keys are
+// held to the repository in the enclosing statement, through attributionHeld, from
+// attributionOneRepo or the batch's own c.pr_repo.
 type attributionColumns struct {
 	URL, TitleKeys, CitedIssues, BranchKeys, CommitKeys, BodyTrailerKeys, CommitTrailerKeys string
 
-	Repo, Number, From, CitedKeys, CitedNs string
+	Repo, Number, From, CitedKeys, CitedNs, HeldKeys string
 }
 
 // attributionCandidateBound is how many ranked candidates one attribution carries out of the
-// union. Every candidate costs a repository resolution now — a walk up its parent chain and its
-// project's default repository (refs.IssueRepoTerms) — and a title and a body together can name
-// many keys: a Legion pull request names one or two, while a body listing a tree's issues can
-// name a dozen, so 25 is room for the shapes that occur and a bound on the work a pathological
-// body can ask for. The bound drops only candidates ranked below it, so it decides an attribution
-// alone only where the first source that names an issue names more than 25 and none of the first
-// 25 is held to the pull request's repository.
+// union, which bounds the candidates the enclosing statement holds and answers. Only a link or a
+// trailer's key can fail that hold: a citation, a branch's key and a mention are held before the
+// source is chosen (attributionCitedHeld, attributionKeysHeld), and those terms walk every issue
+// the inputs name, so their work grows with the issues a pull request's text names. A Legion pull
+// request names one or two, while a body listing a tree's issues can name a dozen, so 25 is room
+// for the shapes that occur. The bound drops only candidates ranked below it, so it decides an
+// attribution alone only where the first source names more than 25 links or trailer keys and none
+// of the first 25 is held to the pull request's repository.
 const attributionCandidateBound = 25
 
 // attributionCandidates is the issues the first of a pull request's five sources that names an
-// issue names, best first. The union below ranks every candidate of a source before any of the
-// next, in the file's order, and the statement answers the candidates of the best rank alone: that
-// rank is read with a window over the whole union (`min(u.rank) over ()`) before the bound, so
-// the bound keeps the first source's own candidates. Its rank and place are returned too, so a
-// head write can explain the deciding input. The source is chosen here, once, so no reader of the
-// answer can pick from a later source. Within the source the candidates keep the order the keys
-// were read in (n), and the issues one place names together — the issues whose link is the pull
-// request's URL, or those whose link is the GitHub issue one citation names — rank by key in byte
-// order (`collate "C"`), as do the statements that order the candidates again, so two databases
-// holding the same links rank them alike whatever order the links were stored in: the first held
-// candidate is the pull request's issue, and ResolvedCandidates returns the whole answer. The
-// union's arms are written in that ranked order, so the text reads as the list at the top of this
-// file reads.
+// issue names, best first, where a citation, a branch's key and a mention name an issue only
+// where that issue resolves to the pull request's repository, and a trailer names every key it
+// holds. The union below ranks every candidate of a source
+// before any of the next, in the file's order, and the statement answers the candidates of the
+// best rank alone: that rank is read with a window over the whole union (`min(u.rank) over ()`)
+// before the bound, so the bound keeps the first source's own candidates. Its rank and place are
+// returned too, so a head write can explain the deciding input. The source is chosen here, once,
+// so no reader of the answer can pick from a later source. Within the source the candidates keep
+// the order the keys were read in (n), and the issues one place names together — the issues whose
+// link is the pull request's URL, or those whose link is the GitHub issue one citation names —
+// rank by key in byte order (`collate "C"`), as do the statements that order the candidates
+// again, so two databases holding the same links rank them alike whatever order the links were
+// stored in: the first held candidate is the pull request's issue, and ResolvedCandidates returns
+// the whole answer. The union's arms are written in that ranked order, so the text reads as the
+// list at the top of this file reads.
 // The two link sources compare URLs lowercased on both sides: GitHub's owner and repository names
 // are case-insensitive, its answers spell them as their owners do (`Acme/Widgets`), and Dispatch
 // stores an issue's GitHub link lowercased (refs.ExternalRepo) or as a person typed it
@@ -405,9 +416,12 @@ const attributionCandidateBound = 25
 // (attributionCitedHeld).
 //
 // The citations' arm reads only the issues the term cited_held holds to the pull request's
-// repository (attributionCitedHeld, which the enclosing statement defines before this), as the
-// pull request's two arrays CitedKeys and CitedNs, so a citation of any other issue names nothing
-// and the walk goes on to the next source.
+// repository, as the pull request's two arrays CitedKeys and CitedNs, and the branch's and the
+// mentions' arms only the keys the term keys_held holds, as its array HeldKeys
+// (attributionCitedHeld, attributionKeysHeld, which the enclosing statement defines before this),
+// so a citation, a branch's key or a mention of any other issue names nothing and the walk goes on
+// to the next source. The trailers' arms read every key a trailer holds, so a trailer stops the
+// walk at a key whatever issue it names, if any.
 func attributionCandidates(c attributionColumns) string {
 	return `select s.key, s.source, s.rank, s.n from (
 	select u.key, u.source, u.rank, u.n, u.rank = min(u.rank) over () as first_source from (
@@ -418,19 +432,19 @@ func attributionCandidates(c attributionColumns) string {
 			from unnest(` + c.CitedKeys + `, ` + c.CitedNs + `) k(key, n)
 		union all
 		select b.key, '` + string(sourceBranch) + `', ` + strconv.Itoa(rankBranch) + `, b.n
-			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) join issues i on i.key = b.key
+			from unnest(` + c.BranchKeys + `) with ordinality b(key, n) where b.key = any(` + c.HeldKeys + `)
 		union all
 		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankBodyTrailer) + `, t.n
-			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
+			from unnest(` + c.BodyTrailerKeys + `) with ordinality t(key, n)
 		union all
 		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitTrailer) + `, m.n
-			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
+			from unnest(` + c.CommitTrailerKeys + `) with ordinality m(key, n)
 		union all
 		select t.key, '` + string(sourceTitleBody) + `', ` + strconv.Itoa(rankTitleBodyMention) + `, t.n
-			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) join issues i on i.key = t.key
+			from unnest(` + c.TitleKeys + `) with ordinality t(key, n) where t.key = any(` + c.HeldKeys + `)
 		union all
 		select m.key, '` + string(sourceCommitMessage) + `', ` + strconv.Itoa(rankCommitMention) + `, m.n
-			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) join issues i on i.key = m.key
+			from unnest(` + c.CommitKeys + `) with ordinality m(key, n) where m.key = any(` + c.HeldKeys + `)
 	) u
 	) s where s.first_source order by s.n, s.key collate "C" limit ` + strconv.Itoa(attributionCandidateBound)
 }
@@ -442,8 +456,8 @@ func attributionCandidates(c attributionColumns) string {
 // issue is no candidate, so it does not stop the walk: a bare #N names whatever issue links that
 // number, often one of no repository or of another, and an edit that adds one to a body is no
 // statement of the pull request's issue. The citations are held before the first source is
-// chosen, where the other sources are held after it, so their issues take a repository walk of
-// their own, in a WITH of the term's own so its subjects are theirs alone.
+// chosen, as the branch's and the mentions' keys are (attributionKeysHeld), so their issues take
+// a repository walk of their own, in a WITH of the term's own so its subjects are theirs alone.
 //
 // The term is materialized and holds one row per pull request, so the lookup of the links, the
 // walk and the hold run once per statement over every citation it reads, and each pull request's
@@ -473,6 +487,31 @@ func attributionCitedHeld(c attributionColumns) string {
 	)`
 }
 
+// attributionKeysHeld is the term keys_held that the branch's and the mentions' arms of
+// attributionCandidates read: for each pull request (pr_repo, pr_number), the keys its branch
+// name and its title, body and commit messages name whose issue resolves to its repository
+// (attributionHeld), as one array. A key of any other issue is no candidate there, as a key that
+// names no issue is not, so neither stops the walk; a trailer stops it at either (its arms read no
+// such term). Each source must give the two keys one answer: a pull request's issue decides the
+// merge window's check, which every reader of the repository sees, and an answer that differed
+// would tell that reader whether a key names an issue of a project the reader cannot see. The
+// term is materialized and holds one row per pull request, for attributionCitedHeld's reason, and
+// its walk is its own for the same reason.
+func attributionKeysHeld(c attributionColumns) string {
+	return `keys_held as materialized (
+		with recursive named as (
+			select distinct ` + c.Repo + ` as pr_repo, ` + c.Number + ` as pr_number, u.key
+			from ` + c.From + ` unnest(` + c.BranchKeys + ` || ` + c.TitleKeys + ` || ` + c.CommitKeys + `) u(key)
+		), subjects as (select distinct key from named), ` + refs.IssueRepoTerms + `
+		select n.pr_repo, n.pr_number, pg_catalog.array_agg(n.key) as keys
+		from named n
+			join issues i on i.key = n.key
+			` + refs.IssueRepoJoin + `
+		where ` + attributionHeld("n.pr_repo") + `
+		group by n.pr_repo, n.pr_number
+	)`
+}
+
 // attributionHeld is the condition a candidate of the first source passes to be the pull
 // request's issue: it resolves, through the server's one repository-resolution rule
 // (refs.IssueRepoTerms, joined by refs.IssueRepoJoin in the enclosing statement), to the
@@ -489,13 +528,16 @@ func attributionHeld(repo string) string {
 // attributionOneColumns are the bound parameters one pull request's candidates are read from:
 // its URL, then its first four inputs; attributionOneRepo, the sixth parameter, is the repository
 // the pull request is in, which attributionHeld reads; the seventh and the eighth are the two
-// trailer inputs. resolveAttributionCandidates binds the eight in that order.
+// trailer inputs. resolveAttributionCandidates binds the eight in that order. HeldKeys is cast to
+// text[] because `= any((select …))` reads a subquery's rows, and the arms compare with the one
+// array the term holds.
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
 	BodyTrailerKeys: "$7::text[]", CommitTrailerKeys: "$8::text[]",
 	Repo: attributionOneRepo, Number: "0",
 	CitedKeys: "(select h.keys from cited_held h)", CitedNs: "(select h.ns from cited_held h)",
+	HeldKeys: "(select k.keys from keys_held k)::text[]",
 }
 
 const attributionOneRepo = "$6"
@@ -521,7 +563,7 @@ const attributionSubjects = `subjects as (
 // would repeat for a statement that never differs within a process, and pgx caches a prepared
 // plan per statement text.
 func attributionCandidatesQuery() string {
-	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, candidates as (
+	return `with recursive ` + attributionCitedHeld(attributionOneColumns) + `, ` + attributionKeysHeld(attributionOneColumns) + `, candidates as (
 	` + attributionCandidates(attributionOneColumns) + `
 ), ` + attributionSubjects + `, ` + refs.IssueRepoTerms + `
 select c.key, c.source, c.rank, c.n, ` + attributionHeld(attributionOneRepo) + ` as held
@@ -538,21 +580,23 @@ var attributionRowColumns = attributionColumns{
 	BranchKeys: "src.attribution_branch_keys", CommitKeys: "src.attribution_commit_keys",
 	BodyTrailerKeys: "src.attribution_body_trailer_keys", CommitTrailerKeys: "src.attribution_commit_trailer_keys",
 	Repo: "src.repo", Number: "src.number", From: "batch src cross join lateral",
-	CitedKeys: "h.keys", CitedNs: "h.ns",
+	CitedKeys: "h.keys", CitedNs: "h.ns", HeldKeys: "k.keys",
 }
 
 // attributionRowTerms is the terms the two statements over stored rows splice after their batch
 // (attributionBatchQuery, resolvedCandidatesQuery): cited_held over the batch's citations
-// (attributionCitedHeld); `candidates`, each batch row's (src) candidates read from its own columns
-// and its row of cited_held (h, attributionRowColumns), with the row's repository and number
-// (pr_repo, pr_number) and each candidate's source, rank and place; then attributionSubjects and
-// the repository walk over their keys (refs.IssueRepoTerms). One text, for attributionSubjects'
+// (attributionCitedHeld) and keys_held over its keys (attributionKeysHeld); `candidates`, each
+// batch row's (src) candidates read from its own columns and its rows of cited_held (h) and
+// keys_held (k, attributionRowColumns), with the row's repository and number (pr_repo,
+// pr_number) and each candidate's source, rank and place; then attributionSubjects and the
+// repository walk over their keys (refs.IssueRepoTerms). One text, for attributionSubjects'
 // reason: the two statements must resolve the same candidates alike.
 func attributionRowTerms() string {
-	return attributionCitedHeld(attributionRowColumns) + `, candidates as (
+	return attributionCitedHeld(attributionRowColumns) + `, ` + attributionKeysHeld(attributionRowColumns) + `, candidates as (
 			select src.repo as pr_repo, src.number as pr_number, f.key, f.source, f.rank, f.n
 			from batch src
 			left join cited_held h on h.pr_repo = src.repo and h.pr_number = src.number
+			left join keys_held k on k.pr_repo = src.repo and k.pr_number = src.number
 			left join lateral (` + attributionCandidates(attributionRowColumns) + `) f on true
 		), ` + attributionSubjects + `, ` + refs.IssueRepoTerms
 }
@@ -701,6 +745,7 @@ func resolvedCandidatesQuery() string {
 // real clock by default.
 type Attributor struct {
 	mergeWindow        []string
+	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time
 	candidatesQuery    string
@@ -708,6 +753,7 @@ type Attributor struct {
 	resolvedQuery      string
 	headQuery          string
 	windowQuery        string
+	windowClaimsQuery  string
 	mergeInRead        headsStatement
 	waits              pageClock
 }
@@ -715,13 +761,14 @@ type Attributor struct {
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
 func NewAttributor() *Attributor {
 	return &Attributor{
-		candidatesQuery: attributionCandidatesQuery(),
-		batchQuery:      attributionBatchQuery(),
-		resolvedQuery:   resolvedCandidatesQuery(),
-		headQuery:       headAttributedQuery(),
-		windowQuery:     windowPullRequestsQuery(windowLinkedFrom()),
-		mergeInRead:     mergeInRead(),
-		waits:           clock.Real(),
+		candidatesQuery:   attributionCandidatesQuery(),
+		batchQuery:        attributionBatchQuery(),
+		resolvedQuery:     resolvedCandidatesQuery(),
+		headQuery:         headAttributedQuery(),
+		windowQuery:       windowPullRequestsQuery("case when h.issue_key is null then merge_bot_linked_issue(h.url) end", false),
+		windowClaimsQuery: windowPullRequestsQuery("null::text", true),
+		mergeInRead:       mergeInRead(),
+		waits:             clock.Real(),
 	}
 }
 
@@ -733,6 +780,16 @@ func NewAttributor() *Attributor {
 func (a *Attributor) WithMergeWindow(repos []string) *Attributor {
 	a.mergeWindow = slices.Clone(repos)
 	return a
+}
+
+// WithMergeBotClaims gives the repositories where the window needs the current pull request body.
+func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
+	a.mergeBotClaims = slices.Clone(repos)
+	return a
+}
+
+func (a *Attributor) readsMergeBotClaims(repo string) bool {
+	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
 }
 
 // WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
@@ -850,11 +907,11 @@ type ResolvedCandidate struct {
 // one whose inputs are not stored, or that no row holds, is not in the answer.
 // AttributePullRequests picks an issue using the project's current default repository.
 // ResolvedCandidates returns the information a caller needs to make the pick against a different
-// set of project defaults, without rewriting stored attribution. A citation is held before the
-// first source is chosen, by the current defaults (attributionCitedHeld), so that pick is the
-// caller's for the candidates of every other source. One statement, whatever the
-// number of pull requests: one walk resolves every candidate's issue together, as the batch's
-// does.
+// set of project defaults, without rewriting stored attribution. A citation and a branch's or a
+// mention's key are held before the first source is chosen, by the current defaults
+// (attributionCitedHeld, attributionKeysHeld), so that pick is the caller's for the links and the
+// trailers' keys alone. One statement, whatever the number of pull requests: one walk resolves
+// every candidate's issue together, as the batch's does.
 func (a *Attributor) ResolvedCandidates(ctx context.Context, q store.Queryer, pulls []PullRequestKey) (map[PullRequestKey][]ResolvedCandidate, error) {
 	resolved := map[PullRequestKey][]ResolvedCandidate{}
 	if len(pulls) == 0 {

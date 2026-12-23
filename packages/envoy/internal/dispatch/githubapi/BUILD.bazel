@@ -31,8 +31,14 @@ go_test(
         "proxy_upstream_test.go",
         "sha256_commits_test.go",
     ],
-    data = glob(["testdata/**"]),
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
+    ],
     embed = [":githubapi"],
+    # TestAHoldRecordedInGitHubRateLimitsIsServedFromTheKeptAnswer records its hold in
+    # github_rate_limits on the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",
@@ -42,13 +48,14 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
+        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
 )
 
-# The GitHub proxy's contract e2e/__tests__/stub-recordings.test.ts of //packages/dispatch holds
+# The GitHub proxy's contract e2e/stub/recordings-contract.test.ts of //packages/dispatch holds
 # every committed GitHub entry to.
 # keep
 filegroup(

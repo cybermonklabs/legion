@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -265,11 +266,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
+//
+//nolint:paralleltest // it times reads with a wall clock, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the marker holds all the same.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
-	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
-	// buffers are the whole process's and server's, which the package's parallel tests use at the
-	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
-	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -664,7 +663,8 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 
 // asOfMigrationIndex is the statement that creates the index name in the newest migration that
 // creates it, as the migration writes it. Comments are read past, so a comment that quotes the
-// statement is not taken for it.
+// statement is not taken for it, and so is a baseline, which creates every index of the files it
+// covers again as pg_dump writes it.
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
@@ -679,6 +679,9 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 		body, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)
+		}
+		if pgmigrate.IsBaselineText(string(body)) {
+			continue
 		}
 		if found := creates.Find(comment.ReplaceAll(body, nil)); found != nil {
 			statement = string(found)

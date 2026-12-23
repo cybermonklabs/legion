@@ -83,7 +83,6 @@ type State struct {
 	Applied     []Applied
 	Owed        []Owed
 	LastEffect  core.EffectID
-	PlanRoles   []string
 
 	OutOfWorkflow bool
 
@@ -104,6 +103,12 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
+	// architect's move back is fenced on; zero where no event names a task or no step is open.
+	OpenStep StepEntry
+	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
+	// (workerLostJudge), in the order the core kept them.
+	LostWorkers []LostWorker
 
 	// LeavesCI is the engine's Config.TestingLeavesCI: the testing move judges only the checks that
 	// no CI job runs. The daemon wires it off.
@@ -166,6 +171,16 @@ type RoleEntry struct {
 	Entry int64
 }
 
+// StepEntry is one run of a step as the record counts it (record.StepEntry): its task, the kind and
+// the place of its place, and the count of starts of that place that began it. The zero value is no
+// run.
+type StepEntry struct {
+	Task   string
+	Kind   string
+	Place  int64
+	Starts int64
+}
+
 type PullRequest struct {
 	State string
 	Head  string
@@ -224,6 +239,11 @@ type Task struct {
 	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
+	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
+	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
+	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
+	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
+	RetroHeldMovedBack bool
 
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
@@ -251,6 +271,10 @@ type Task struct {
 	// PullReadAt is when GitHub last answered a read of the task's own pull request at the head the
 	// record holds (record.PullRequest.StateReadAt): every move of that head clears it.
 	PullReadAt core.Time
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -263,6 +287,10 @@ type LineStep struct {
 	Owner      bool
 	Agent      string
 	ClaimAgent string
+	// Key is the plan's key of the step (record.PlanStep.AgentKey), "" for a step with no key and
+	// for a place no plan step works (the retro, the merge, a run with no plan rows): the move
+	// back's words list a task's steps as its plan writes them, role:key (stepListWord, plan.Words).
+	Key string
 }
 
 type Run struct {
@@ -385,6 +413,15 @@ const (
 	// EventAwaitAgent hands the core a start the engine's start found its step's agent busy for, so
 	// the core holds the one wait for that agent: the engine writes no wait of its own.
 	EventAwaitAgent EventKind = "await_agent"
+	// EventBackward is a move back (request_backward_move) of a task by the worker of its step or by
+	// the issue's architect from accepting: the core judges it and returns the task.
+	EventBackward EventKind = "backward"
+	// EventRetry is the one restart of a step's worker (legion claims retry): the core re-sends the
+	// entry the step stands on, or keeps the start held for a busy agent, fresh where it asks.
+	EventRetry EventKind = "retry"
+	// EventWorkerLost says the session of a step's worker ended with none running (a failed claim):
+	// the core owes the entry of its step again, so the issue's architect is told.
+	EventWorkerLost EventKind = "worker_lost"
 	// EventTesting decides again the testing move of each task whose tester's report waits on the
 	// check states: its Testing names why (a cause of the Cause* words below).
 	EventTesting EventKind = "testing"
@@ -421,7 +458,59 @@ type Event struct {
 
 	Starting StartPlace
 
-	Testing TestingEvent
+	Backward   Backward
+	Retry      Retry
+	WorkerLost WorkerLost
+	Testing    TestingEvent
+}
+
+// Backward is a move back of Task, asked by the worker of its step in Role, or by the issue's
+// architect from accepting, to the phase To (ReturnTo, the place of the step it names, 0 for none),
+// with its Reason. By is the claim that asked it; Entry the entry a phase worker's claim serves (the
+// engine's PhaseEntry); Generation and Run the generation and the run of accepting the architect's
+// route read.
+type Backward struct {
+	Task       string
+	Role       string
+	To         Phase
+	ReturnTo   int64
+	Reason     string
+	By         string
+	Entry      int64
+	Generation int64
+	Run        StepEntry
+}
+
+// Retry is a retry of the worker of Role's step (legion claims retry, the controller's and the agent
+// door's retry): of Task where it names one, by Claim where it names one, Fresh where it asks for a
+// fresh session, with its Reason.
+type Retry struct {
+	Task   string
+	Role   string
+	Claim  string
+	Fresh  bool
+	Reason string
+}
+
+// WorkerLost is the session of Claim, working Role, ended with no running session: a request
+// between cores, no hold. Limit is the deployment's launch_failure_limit, the number of such ends of
+// one run of a step, whenever each fell, after which the core owes its entry no more (workerLostJudge);
+// 0 bounds nothing.
+type WorkerLost struct {
+	Claim string
+	Role  string
+	Limit int64
+}
+
+// LostWorker is a point the core keeps of a lost worker: the session of Claim working the run of
+// Entry of the step at Place of Task ended at At, the Nth such point of that claim's run.
+type LostWorker struct {
+	Claim string
+	Task  string
+	Place int64
+	Entry int64
+	At    core.Time
+	N     int64
 }
 
 // TestingEvent is a testing event's Cause and, for CauseHeadUnread and CauseWaitBound, the wait
@@ -493,7 +582,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool
@@ -503,6 +591,12 @@ type Report struct {
 	// refusal judges the report as sent, verdict and failed tasks included.
 	Serial      int64
 	SerialKnown bool
+	// Place is the step of Task whose run r reports, as the route resolved that run: the run whose
+	// start raised the entry r's claim serves (record.Store.RunOfEntry), else the claim's open or
+	// latest run; 0 where that run is no step's or the claim runs none. The report is judged at that
+	// step where it is a step of Task whose role is Role (reportPlace), and the attestation fence holds
+	// a read behind its step's run to that step (otherStepOfEntry).
+	Place int64
 }
 
 func NewReport(at core.Time, r Report) Event {
@@ -530,6 +624,21 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
+// NewBackward is a move back b (EventBackward).
+func NewBackward(at core.Time, b Backward) Event {
+	return Event{Kind: EventBackward, At: at, Backward: b}
+}
+
+// NewRetry is a retry r of a step's worker (EventRetry).
+func NewRetry(at core.Time, r Retry) Event {
+	return Event{Kind: EventRetry, At: at, Retry: r}
+}
+
+// NewWorkerLost says the session of w's claim ended with none running (EventWorkerLost).
+func NewWorkerLost(at core.Time, w WorkerLost) Event {
+	return Event{Kind: EventWorkerLost, At: at, WorkerLost: w}
+}
+
 // NewAgentAvailable reconciles waiting starts after the record writes a run end or a task change.
 func NewAgentAvailable(at core.Time, generation int64) Event {
 	return Event{Kind: EventAgentAvailable, At: at, AgentGeneration: generation}
@@ -544,12 +653,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
@@ -600,6 +709,11 @@ const EffectReadMergeState EffectKind = "read_merge_state"
 // task's pull request as the issue's own: no merger starts, and the issue enters verifying.
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
+// back out of the retro or the merge carries and the start of the place it reaches names, before it
+// carries that start. Step names the task, the place it left and that place's role.
+const EffectCarryDefects EffectKind = "carry_defects"
+
 // PullRequestKey names a pull request by its repository and number, as workflow.PullRequestKey does
 // for the engine's Config.ReadMergeState.
 type PullRequestKey struct {
@@ -627,6 +741,7 @@ type Effect struct {
 
 	Message Message
 	Wait    TestingWait
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -675,10 +790,16 @@ type Owe struct {
 	// FromAgentWait makes the carrier use the original persisted WaitedStart rather than
 	// reconstructing its pull selection, first-start flag, task and readmission.
 	FromAgentWait bool
+	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
+	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
+	// when it starts the agent.
+	Fresh bool
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64
@@ -688,6 +809,7 @@ type Handoff struct {
 	Verdict string
 	Summary string
 	Body    string
+	Record  string
 }
 
 // Notice kinds.
@@ -695,6 +817,9 @@ const (
 	NoticePhaseFinished      = "phase-finished"
 	NoticePullRequestMissing = "pull-request-missing"
 	NoticeReviewStuck        = "review-stuck"
+	// NoticeRestartsStopped tells the architect that the core owes no automatic restart after
+	// at least launch_failure_limit losses in the worker's current run.
+	NoticeRestartsStopped = "worker-restarts-stopped"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
@@ -719,10 +844,15 @@ type Notice struct {
 	Failing  []FailingCheck
 }
 
+// Refusal is a refused event's answer: its HTTP status, code and words. Unspent says the request's
+// fact stays unspent, so the same request is judged again: a move back's fences against a record
+// that moved since its requester read it (its generation, its run of accepting) and a phase
+// worker's claim that does not work the step, as the engine answered them (Result.Unspent).
 type Refusal struct {
-	Status int64
-	Code   string
-	Words  string
+	Status  int64
+	Code    string
+	Words   string
+	Unspent bool
 }
 
 // The obligation kind this core opens beside the start obligation of a busy agent's held start

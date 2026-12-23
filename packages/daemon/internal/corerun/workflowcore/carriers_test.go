@@ -230,20 +230,28 @@ func TestTheRetrosRatingAndALateReportReachTheirStepRecords(t *testing.T) {
 	}
 }
 
-// A late review tells the worker of the input the report of the reviewer's row it carries.
+// A late review tells the worker of the input the report it carries and reads no row: the step that
+// emitted it may have joined the reviewed task again, which leaves the reviewer's row its
+// completion alone (the core's rejoinedRow), as written here. The message carries the test's own
+// data unchanged: the report's body, the review's reason, the summary, the session and the head.
+// The fault it catches: a carrier that reads the report back from that row, finds none and fails
+// the apply.
 func TestALateReviewTellsTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
-	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"head":"h4"}`}
-	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4, HandoffCommit: "h4",
-		Summary: "two findings", HandoffRecord: "rec-review", HandoffVersion: 2, HandoffReport: `{"head":"h4"}`, HandoffSession: "ses-reviewer"})
+	report := workflow.Handoff{Word: "review", Version: 2, Role: "reviewer", Session: "ses-reviewer", Head: "h4", Summary: "two findings", Body: `{"findings":2}`,
+		Record: "rec-review"}
+	r.completed(record.PhaseRow{Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepPlace: 4})
 	r.carry("late", nil, workflow.Effect{Kind: workflow.EffectLateReview, Late: workflow.LateReview{Claim: "legion-legion-legion-208-implementer",
-		Role: "implementer", Task: "default", Reviewed: "default", Report: report}})
+		Role: "implementer", Task: "default", Reviewed: "default", Report: report, ReviewHead: "h5", ReviewBody: "fix the empty list"}})
 	got := payloads[record.CapPrompt](r, record.CapPrompt{}.OutboxKind())
-	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer ||
-		!strings.HasPrefix(got[0].Body, "Task default's rejected review now has its handoff report.") ||
-		!strings.Contains(got[0].Body, "Report: two findings") || !strings.Contains(got[0].Body, "review version 2") {
-		t.Fatalf("the issue's kept prompts = %+v, want the implementer told the reviewer's report", got)
+	if len(got) != 1 || got[0].Claim != "legion-legion-legion-208-implementer" || got[0].Role != claim.RoleImplementer {
+		t.Fatalf("the issue's kept prompts = %+v, want one, to the implementer", got)
+	}
+	for _, mark := range []string{`{"findings":2}`, "fix the empty list", "two findings", "ses-reviewer", "h4"} {
+		if !strings.Contains(got[0].Body, mark) {
+			t.Errorf("the implementer is told %q, want %q in it unchanged", got[0].Body, mark)
+		}
 	}
 }
 
@@ -365,6 +373,45 @@ func TestEveryFieldTheStepWritesLoadsBackAsItLeftIt(t *testing.T) {
 	merger := workflow.Report{Key: "merge", Claim: receipt.Claim, Role: "merger", Task: "default", Commit: "m1"}
 	if got := r.load(workflow.NewReport(0, merger)).Receipts; !reflect.DeepEqual(got, []workflow.MergerReceipt{receipt}) {
 		t.Errorf("the merger's report loads the receipts %+v, want %+v", got, []workflow.MergerReceipt{receipt})
+	}
+}
+
+func TestSavingAMarkKeepsReviewProvenanceAndClearingTheDecisionDropsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, phase.Reviewing, nil)
+	records := record.NewStore()
+	pull := record.StepPullRequest{Repo: "acme/widgets", Number: 42}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
+			Decision: &record.ReviewDecision{State: "approved", Head: "h1", PullRequest: &pull}})
+	})
+	read := func() *record.ReviewDecision {
+		var decision *record.ReviewDecision
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := records.Phases(ctx, tx, issueKey)
+			decision = record.RoleRowOfNoStep(rows, claim.RoleReviewer).Decision
+			return err
+		})
+		return decision
+	}
+	change := func(key string, update func(*workflow.ReviewDecision)) {
+		r.carry(key, func(state *workflow.State) {
+			for i := range state.Rows {
+				if state.Rows[i].Role == "reviewer" {
+					update(&state.Rows[i].Decision)
+					return
+				}
+			}
+			t.Fatal("the core did not load the reviewer's decision")
+		})
+	}
+	change("mark", func(decision *workflow.ReviewDecision) { decision.ToldHead = "h1" })
+	if got := read(); got == nil || got.ToldStuckHead != "h1" || got.PullRequest == nil || *got.PullRequest != pull {
+		t.Fatalf("the marked decision = %+v, want the mark and unchanged pull request %+v", got, pull)
+	}
+	change("clear", func(decision *workflow.ReviewDecision) { *decision = workflow.ReviewDecision{} })
+	if got := read(); got != nil {
+		t.Fatalf("the cleared decision = %+v, want none", got)
 	}
 }
 

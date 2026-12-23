@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tes
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "PROJECT_MOVE", "STEP_MODELS_CHAIN")  # keep
 
 # gazelle:build_tags e2e
 
@@ -84,16 +84,20 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/checknames",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
-        "//packages/envoy/dispatchblocks",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrate/quotametrics",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
@@ -117,7 +121,8 @@ go_library(
     ],
 )
 
-_ENVOY_BINARIES = [
+_DAEMON_TEST_BINARIES = [
+    "//packages/daemon/cmd/legion:legion_test_nonetwork",
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
@@ -125,20 +130,20 @@ _ENVOY_BINARIES = [
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
 
-# The test binaries the daemon's tests start (_ENVOY_BINARIES), named to them: daemon_test's env,
+# The fixture binaries the daemon's tests start, named in daemon_test's env,
 # which every part of it carries, since a part runs daemon_test's inner and its wrapper must hold
 # the inner's env (bazel/test-inventory.sh).
 _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -156,52 +161,55 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
-] + _ENVOY_BINARIES
+] + _DAEMON_TEST_BINARIES
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
     # The race targets' last group, and every test no group names (test_groups.bzl); the plugin-pack
     # tests are daemon_plugin_pack_test's, the kept-decision property test
     # daemon_kept_property_test's, and the real-server grant rows daemon_nats_grant_servers_test's.
-    # Its tests mostly wait on processes and clocks, so eight run at once on the four-CPU runner, as
-    # in daemon_group3_test to daemon_group5_test; groups 1 and 2 keep the default, since their
-    # database-heavy tests ran slower at eight.
+    # It passes no -test.parallel, so its tests run four at a time, TestMain's daemonTestParallelism
+    # (main_test.go), as every group part's do.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
-        "-test.parallel=8",
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS + PROJECT_MOVE),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":daemon"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
-    # tests hold servers at once (-test.parallel=8). Its Postgres is the target's postgres service,
-    # a server of its own (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel
-    # may reuse its result. The groups 1 to 5 inherit its env and services;
-    # daemon_kept_property_test takes the one NATS server and a Postgres of its own. It inherits no
-    # LEGION_TEST_OMP: the tests that run Oh My Pi are daemon_plugin_pack_test's (PLUGIN_PACK), so
-    # a raise of that pin does not re-key the race targets.
+    # tests hold servers at once (four at a time, daemonTestParallelism). Its Postgres is the
+    # target's postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no
+    # server a job runs and Bazel may reuse its result. The groups 1 to 5 inherit its env and
+    # services; daemon_kept_property_test takes the one NATS server and a Postgres of its own. It
+    # inherits no LEGION_TEST_OMP: the tests that run Oh My Pi are daemon_plugin_pack_test's
+    # (PLUGIN_PACK), so a raise of that pin does not re-key the race targets.
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
         "postgres",
     ],
+    # Run the remainder in separate targets, so CI can schedule the shards independently.
+    # Each shard applies the same -test.skip and uses its own PostgreSQL and NATS services.
+    shards = 28,  # keep
     # Its inner keeps no args, so the groups and the kept-decision property test (go_test_part's
     # shared) run this one race binary with their own args, compiled and linked once.
     shared_inner = True,  # keep
-    # Exclusive, so Bazel runs it alone in its leg, as one race target per runner ran it before the
+    # Exclusive-if-local, so Bazel runs it alone in its leg, as one race target per runner ran it before the
     # build graph chose CI's work: its wall-clock bounds (the record route's 3 s request over 5,978
     # issues, the boot's claims reads over 10,000 retired claims) fail when other targets load the
     # machine and its Postgres. daemon_group1_test inherits the tag; groups 2 to 5 name it.
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -294,6 +302,7 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/sqlcheck",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testrank",
@@ -301,8 +310,10 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -311,28 +322,32 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
+        "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -372,26 +387,44 @@ go_test(
     }),
 )
 
-# The skill-scenario rig runs this executable with its own -test.run selection.
-# The rig runs it directly, not under `bazel test`, so no inherited test env reaches it: env = {}.
-go_test_part(
+# The rig and the live proof targets select tests in this binary themselves and supply their own
+# runtime inputs. It must not run as a test of its own.
+# keep
+go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
-    args = [],
     data = [],
-    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
-    deadline = 0,
-    env = {},
-    gotags = ["e2e"],
-    services = [],
-    tags = ["manual"],
-    visibility = ["//packages/daemon:__pkg__"],
+    tag = "e2e",
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The cross-cluster move is serial. Run it separately from the sharded remainder
+# so its boot, release and restart sequence does not delay another shard.
+# keep
+go_test_part(
+    name = "daemon_project_move_test",
+    size = "medium",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(PROJECT_MOVE),
+    ],
+    deadline = 300,
+    shared = True,
+    tools = ["tmux"],
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
+# Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
+# and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -399,11 +432,14 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = ["tmux"],
 )
 
 # keep
 go_test_part(
     name = "daemon_group2_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -412,63 +448,74 @@ go_test_part(
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
-# Groups 3 to 5, eight tests at a time as daemon_test runs them, from daemon_test's own tests
-# (test_groups.bzl, deal_test_groups.py, which deals the four eight-slot targets to equal shares of
-# the work), each running daemon_test's race binary (shared).
+# Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
+# them and daemon_test's own list to equal shares of the work), each running daemon_test's race
+# binary (shared), four tests at a time as every target of the package.
 # keep
 go_test_part(
     name = "daemon_group3_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(GROUPS[2]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
 go_test_part(
     name = "daemon_group4_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(GROUPS[3]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
 go_test_part(
     name = "daemon_group5_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(GROUPS[4]),
-        "-test.parallel=8",
     ],
     deadline = 1800,
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads
@@ -479,6 +526,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -492,35 +541,37 @@ go_test_part(
     ],
     shared = True,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "x86_64",
     ],
 )
 
-# The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
-# tests: they start nats-server containers of the two hub releases through the image helper, which
-# needs the host's Docker socket, so this part runs outside the sandbox (no-sandbox, which a service
-# owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
-# server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
-# (testdb.RequireUnderBazel). It takes no NATS service: not daemon_test's pool, nor the job's NATS.
+# The grant cases need a server per case with its own permissions and protocol log. The
+# helper starts the pinned nats-server binary from nats_servers, not a container; the
+# shared Postgres fixture still gives this target its own LEGION_TEST_PG_DSN.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     of = "daemon_test",
     args = [
         "-test.run",
         anchored(NATS_GRANT_SERVERS),
     ],
     data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
-    deadline = 900,
+    deadline = 60,
     env = _DAEMON_TEST_ENV | {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
     services = ["postgres"],
     shared = True,
-    tags = [
-        "no-sandbox",
-        "x86_64",
+    tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+        "nats_servers",
     ],
 )
 
@@ -553,6 +604,8 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
+    size = "large",
+    timeout = "eternal",
     of = "daemon_test",
     args = [
         "-test.run",
@@ -563,8 +616,8 @@ go_test_part(
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = [],
-    # daemon_test's tags without exclusive: no wall-clock bound of a race leg runs here.
-    # x86_64: Oh My Pi has a Linux build for x86_64 alone.
+    # daemon_test's tags without cpu:16 or exclusive-if-local: no wall-clock bound of a race leg runs
+    # here. x86_64: Oh My Pi has a Linux build for x86_64 alone.
     services = [],
     tags = ["x86_64"],
     tools = [
@@ -601,8 +654,8 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # model, GitHub and Envoy stand-ins and the test's own Dispatch, NATS and PostgreSQL.
 #
 # The runner gives the chain its own evidence directory in the undeclared outputs and fails
-# unless it wrote a nonempty passed.txt. The deadline includes tool setup and supplies the Go
-# test timeout. The pinned Oh My Pi has only a Linux x86_64 build.
+# unless it wrote a nonempty passed.txt. The deadline includes tool setup and gives the Go test
+# a timeout that expires 5 s before TERM. The pinned Oh My Pi has only a Linux x86_64 build.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",
@@ -662,17 +715,6 @@ harness_test(
     data = ["step-models-chain-run.sh"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "awaiting_catchup.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
-)
-
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
 # and copies into a scratch checkout.
 # keep
@@ -695,13 +737,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# cmd/legion is built by tests that exercise the host Go workflow.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )

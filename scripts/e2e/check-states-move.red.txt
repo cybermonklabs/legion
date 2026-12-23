@@ -8,11 +8,7 @@
 # check-state events that only tests import; and the fixtures the test reads that the base lacks. A
 # bun line names, after its test file, the fixtures its case reads that the base lacks.
 # What the lines read from the run's environment: a go line whose test opens a database needs
-# LEGION_TEST_PG_DSN, and without it the test skips and the line reads NO-TEST. The go lines of
-# internal/core/workflow/leancopy need GOFLAGS=-tags=leancopy and cgo with lean/lean.h and the
-# core's archive, which link.go links as the package's BUILD.bazel builds it; without the tag go
-# finds no test there, and without the Lean link the base does not build there, and either way the
-# line reads NO-TEST. Their TestLean_ tests also run lake from the Lean toolchain.
+# LEGION_TEST_PG_DSN, and without it the test skips and the line reads NO-TEST.
 
 # These tests check a phases row's check states serial, return-to and failed tasks, the testing
 # move's two fact kinds and a notice with no tester's verdict, and the head's
@@ -83,61 +79,6 @@ go packages/daemon/internal/core/workflow ^TestTesting$ packages/daemon/internal
 go packages/daemon/internal/core/workflow ^TestTestingReportWithNoCommitKeepsItsHeadThroughAPush$ packages/daemon/internal/core/workflow/testing_rules_test.go packages/daemon/internal/core/workflow/testing_bound_race_test.go packages/daemon/internal/core/workflow/step_test.go packages/daemon/internal/core/workflow/await_agent_handoff_test.go
 go packages/daemon/internal/core/workflow ^TestTheRoutesRefusalsReadTheSameWords$ packages/daemon/internal/core/workflow/words_test.go
 
-# The Lean copy's testing rules, planted faults and codec kinds these tests hold the Go core to are
-# not in the base's Lean project or codec.
-go packages/daemon/internal/core/workflow/leancopy ^TestCodecAgreesWithLean$ packages/daemon/internal/core/workflow/leancopy/codec_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_checkState_get_put$ packages/daemon/internal/core/workflow/leancopy/lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_testedStates_get_put$ packages/daemon/internal/core/workflow/leancopy/lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_failingCheck_get_put$ packages/daemon/internal/core/workflow/leancopy/lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_testingWait_get_put$ packages/daemon/internal/core/workflow/leancopy/lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_testingEvent_get_put$ packages/daemon/internal/core/workflow/leancopy/lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestStepAgreesWithLean$ packages/daemon/internal/core/workflow/leancopy/step_lean_test.go packages/daemon/internal/core/workflow/leancopy/codec_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_testing_rule$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_testingMoveOf_rule$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_judge_waits_missing$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_judge_pass_iff_yes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_judge_leavesCI_skips_ci$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_judge_former_head_fails_not_ended$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_fence_unmet_moves_nothing$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_early_fail_moves_nothing$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_tested_head_only$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_report_asks_bound$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_bound_told_once$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_serial_report_keeps_no_verdict$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_report_holds_bound$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_no_head_marks_bound$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_wait_bound_drops_its_wait$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_task_wait_decides_nothing$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_TestingRules_task_wait_bound_marks$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingTaskWaitIgnored_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingTaskWaitIgnored_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingTaskWaitUntold_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingTaskWaitUntold_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundNotHeld_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundNotHeld_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingNoHeadUnmarked_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingNoHeadUnmarked_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundKept_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundKept_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingSkipsMissing_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingSkipsMissing_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingLeavesCIOn_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingLeavesCIOn_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBelowFence_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBelowFence_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingPullHead_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingPullHead_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingFailsNoRead_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingFailsNoRead_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingEarlyFail_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingEarlyFail_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingKeepsPass_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingKeepsPass_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundTwice_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingBoundTwice_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingNoBound_refutes$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-go packages/daemon/internal/core/workflow/leancopy ^TestLean_Faults_TestingNoBound_controls$ packages/daemon/internal/core/workflow/leancopy/testing_rules_lean_test.go
-
 # A completion's check states serial, a notice's step verdict in place of the tester's verdict, the
 # verdict way back over a running, held or gated tester, the testing wait bounds, the fence a
 # report reads through its own serial and its task's site, and a tester's pending evidence are not
@@ -191,7 +132,7 @@ go packages/daemon/internal/record ^TestEveryOutboxKindIsInExactlyOneLane$ packa
 go packages/daemon/internal/record ^TestEveryOutboxKindIsHeldOrNotHeldByAPause$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestNewOutboxRowRefusesInvalidPayloads$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey$ packages/daemon/internal/record/outbox_test.go
-go packages/daemon/internal/record ^TestOnlyADeploymentStepsNoticeCarriesAStepVerdict$ packages/daemon/internal/record/outbox_test.go
+go packages/daemon/internal/record ^TestOnlyAPlanRoleStepsNoticeCarriesAStepVerdict$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone$ packages/daemon/internal/record/shared_counters_test.go
 go packages/daemon/internal/record ^TestStoreRoundTripsEveryRecord$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go

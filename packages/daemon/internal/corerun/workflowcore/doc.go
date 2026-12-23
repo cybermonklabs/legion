@@ -20,7 +20,7 @@
 //     wait on children is the await_children carrier's.
 //   - Owner (record.ReadOwnerWalk; none where the walk ends at a key that makes no claim token),
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
-//     PlanRoles and Attests (the stored plan), CloseHeld
+//     Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).
@@ -84,7 +84,8 @@
 //     place's, and the testing move's head, wait and checks the tester's notice names.
 //   - read_tested_head and wait_bound: a testing_head_read row and a testing_wait_bound row, each
 //     carrying the report the wait is of and dated by the engine (Engine.QueueTestingWait).
-//   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
-//     read unless queued already; the join's task_branch row and the start it holds.
+//   - late_review, read_attestations, join: the failed report to the input's worker and, if it
+//     shares an active return, that return's task text; the ancestry read unless queued already;
+//     the join's task_branch row and the start it holds.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
 package workflowcore

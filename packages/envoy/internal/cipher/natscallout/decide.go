@@ -201,7 +201,11 @@ func credentialKind(req Request) string {
 
 // serviceGrant is entry's kind's grant, before it is held to the entry's projects. A listener's
 // grant denies GitHub's lane, and only the webhook listener's publishes it. An edge listener's
-// grant denies both lanes, as a listener's does. An edge listener's machine id and projects were
+// grant denies both lanes, as a listener's does. Dispatch's grant takes the writes of the
+// private-projects bucket (natsgrant.PrivateProjectsWrite), and a listener's and a webhook
+// listener's its reads (natsgrant.PrivateProjectsRead): static serving users receive neither.
+// An edge listener's grant takes neither, since it holds every session to its own projects already.
+// An edge listener's machine id and projects were
 // read by config.ParseNATSServices, by the rules natsgrant.Edge holds them to
 // (natsgrant.MachineIDToken, bus.CheckListenerMachineID, oauthwire.ValidProjects), so Edge
 // refuses none of them; a list it did refuse answers its zero Permissions, no grant, which the
@@ -221,18 +225,20 @@ func credentialKind(req Request) string {
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
 // consumer-age job's is natsgrant.ConsumerAge, which reads ClickHouse's durables' infos and the two
-// streams' stored messages, and is held to no project the same way. The
-// proof-frontier grant reaches only Dispatch consumers for the entry's validated project list. A
-// proof-frontier entry with any other scope returns zero Permissions for the guard to refuse. The
-// operator's grant is the hold row's phase's, which decideOperator reads.
+// streams' stored messages, and is held to no project the same way. The consumer-drill job's is
+// natsgrant.ConsumerDrill, which manages the drill durable and reads the notification stream,
+// also without project scope. The proof-frontier grant reaches only Dispatch consumers for the
+// entry's validated project list. A proof-frontier entry with any other scope returns zero
+// Permissions for the guard to refuse. The operator's grant is the hold row's phase's, which
+// decideOperator reads.
 func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	switch entry.Kind {
 	case config.NATSDispatch:
-		return natsgrant.Dispatch(entry.MachineID)
+		return withPublish(natsgrant.Dispatch(entry.MachineID), natsgrant.PrivateProjectsWrite())
 	case config.NATSListener:
-		return natsgrant.Listener(entry.MachineID)
+		return withPublish(natsgrant.Listener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSWebhookListener:
-		return natsgrant.WebhookListener(entry.MachineID)
+		return withPublish(natsgrant.WebhookListener(entry.MachineID), natsgrant.PrivateProjectsRead())
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
 	case config.NATSEdgeListener:
@@ -260,12 +266,20 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
 		return natsgrant.ConsumerAge()
+	case config.NATSConsumerDrill:
+		return natsgrant.ConsumerDrill()
 	case config.NATSCaptureRead:
 		return natsgrant.CaptureRead()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
 	return natsgrant.Permissions{}
+}
+
+// withPublish is grant with subjects after its publish allow list.
+func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permissions {
+	grant.Publish = append(grant.Publish, subjects...)
+	return grant
 }
 
 // operatorLife is the longest the operator's user lives from its decision, whatever its token's
@@ -499,9 +513,6 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		if ctx.Err() != nil {
 			return Decision{}, budgetRefusal("the service token's verification")
 		}
-		// The cause names which: a wrong audience, an expired token, an issuer this broker takes no
-		// NATS token from, or a key set it could not fetch. The verifiers' errors carry no token
-		// (internal/oidc), so the cause is safe to log; it is never answered.
 		return Decision{}, refuse(labelServiceToken, "service token not verified").because(err)
 	}
 	if caller.Expiry.Sub(caller.IssuedAt) > longestServiceToken {

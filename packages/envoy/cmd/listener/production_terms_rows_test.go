@@ -19,7 +19,12 @@ import (
 
 func runTermWeight(t *testing.T, path string) {
 	t.Helper()
-	r := newTermWeightRig(t, path == "unchanged registration")
+	chunked := false
+	switch path {
+	case "reap known write", "interest stop", "interest delete", "known refresh":
+		chunked = true
+	}
+	r := newTermWeightRig(t, path == "unchanged registration", chunked)
 	ctx := testwait.Context(t)
 	switch path {
 	case "unchanged registration":

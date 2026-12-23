@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-# Proves, on a booted server, that the real envoy-dispatch binary answers a question over HTTP and
-# streams it: it builds ./cmd/dispatch, starts it against DATABASE_URL with the command bar's model
-# group (DISPATCH_COMMAND_BAR_MODEL_*) pointed at a fake Anthropic Messages model this script starts
-# itself, seeds a project and an issue through the API, asks a question of that issue over POST
-# /api/v1/going/requests, and prints every frame of GET /api/v1/going/requests/{id}/stream as
-# `<elapsed ms> <event> <data>`, so two builds' runs diff and the first text frame's arrival is a
-# number on its own line.
-#
-# The model is a fake and no cloud model is ever called. It serves plain HTTP on 127.0.0.1, which a
-# group's endpoint takes for a loopback host. The fake refuses any call that does not present the
-# key DISPATCH_COMMAND_BAR_MODEL_KEY_FILE holds, so a run that reports OK is one whose key file
-# reached the model, and any call that asks for reasoning, so it is one whose card asked for none.
-#
-# The server runs with a throwaway HOME, a made-up agent token and a trusted identity header, so it
-# reads no operator configuration and holds no credential; NATS is off. DATABASE_URL names the
-# server: the run makes a database of its own on it and drops it at the end, both because the
-# binary migrates whatever database it is given and because the pod's own test server
-# (LEGION_TEST_PG_DSN) hands its role no table of the database that DSN names.
 set -euo pipefail
 
 usage() {
@@ -43,7 +25,6 @@ readonly pg_server="${BASH_REMATCH[1]}" pg_params="${BASH_REMATCH[4]}"
 for command in curl jq python3 psql; do
   command -v "$command" >/dev/null || { printf '%s is required\n' "$command" >&2; exit 1; }
 done
-# psql is given DATABASE_URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$(dirname "$0")/lib/pg-url.sh"
 
@@ -53,9 +34,6 @@ model_pid=""
 database=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  # The run's own status, kept and handed back: waiting on a process this trap killed answers 143
-  # (SIGTERM), and under errexit that would end the trap and make 143 the status of a run that
-  # passed, so each step of the stopping is allowed to fail.
   local status=$?
   if [[ -n "$server_pid" ]]; then
     kill "$server_pid" 2>/dev/null || true
@@ -79,9 +57,6 @@ pg_url_run "$DATABASE_URL" psql -qtA -c "create database \"$database\"" >/dev/nu
   { printf 'the database %s could not be made on the server DATABASE_URL names\n' "$database" >&2; exit 1; }
 readonly database_url="${pg_server}/${database}${pg_params}"
 
-# refuse ends the run naming what was missing, with both logs, since either side may hold why. A
-# log is printed on stderr (>&2 first, so it duplicates the real stderr) and its own absence is
-# not: a refusal before either process started has nothing to print and still names its reason.
 refuse() {
   local reason
   for reason in "$@"; do
@@ -96,7 +71,7 @@ refuse() {
 
 if [[ -z "$binary" ]]; then
   binary="${workdir}/envoy-dispatch"
-  (cd "$(dirname "$0")/.." && go build -o "$binary" ./cmd/dispatch)
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch)
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root
@@ -338,10 +313,6 @@ esac
 readonly model_origin="http://127.0.0.1:${model_port}"
 printf 'going-smoke: the fake model serves %s\n' "$model_origin"
 
-# held-port.py opens 127.0.0.1:0 and hands the socket to the server, so the port the kernel chose
-# stays held until the server serves on it; it then runs as the server, so $! is the server's PID.
-# The settings reach it through the environment a subshell exports, never through env's
-# arguments: DATABASE_URL can hold a password, and a process's arguments are any user's to read.
 mkdir "${workdir}/home"
 settings=(
   "HOME=${workdir}/home"
@@ -384,7 +355,6 @@ case $waited in
 esac
 readonly base="http://127.0.0.1:${port}"
 
-# The held socket queues a request until the server serves it, so each poll is bounded.
 for _ in $(seq 1 300); do
   if curl -fsS --max-time 2 "${base}/healthz" >/dev/null 2>&1; then
     break
@@ -411,17 +381,12 @@ want_capability='{"model_configured":true,"answer":{"configured":true,"model":"g
   refuse "the capability route answered ${capability}, want ${want_capability}"
 printf 'going-smoke: capability %s\n' "$capability"
 
-# The seed is one project and one issue whose own text is worth citing, written through the API as
-# the identity header's person, which is who asks the question below.
 readonly project="GOING${RANDOM}"
 readonly title="The pager handover at the end of the night watch"
 readonly spec="# The pager handover
 
 The night watch hands the pager to the morning shift before it leaves, and writes one handover line naming every alarm it silenced.
 A watch that leaves with the pager still in hand is the one failure this rule exists to prevent."
-# Keyword search ranks an item higher for each word of the query it holds (BM25), and the issue row holds its
-# title, so the question is asked in the title's words: that is what puts the issue itself among
-# the hits the answerer shows the model, beside its spec.
 readonly question="What is the pager handover at the end of the night watch?"
 
 api -X POST "${base}/api/v1/projects" \
@@ -435,10 +400,6 @@ issue_key="$(jq -er '.key' <<<"$issue")" || refuse "the seeded issue answered no
 readonly issue_key
 printf 'going-smoke: seeded %s %s\n' "$issue_key" "$title"
 
-# The answer's first step is a keyword search of the project, and the stand-in model refuses a call
-# whose items name no issue: so the question is asked once that search finds the issue, which the
-# server's search index holds a moment after the POST answered, and not at a guess of a time. The
-# keyword search alone is asked for on /api/v1/search/results, the route that declares keywords_only.
 findable=""
 for _ in $(seq 1 100); do
   if api -G "${base}/api/v1/search/results" --data-urlencode "q=${question}" --data-urlencode "project=${project}" \
@@ -457,7 +418,6 @@ run="$(api -X POST "${base}/api/v1/going/requests" \
 run_id="$(jq -er '.id' <<<"$run")" || refuse "the run answered no id: ${run}"
 printf 'going-smoke: run %s ends_at %s\n' "$run_id" "$(jq -er '.ends_at' <<<"$run")"
 
-# Every frame as it arrives, so two builds' runs diff.
 if ! curl -fsS -N -H "X-Dispatch-User: ${person}" -H 'Accept: text/event-stream' \
   "${base}/api/v1/going/requests/${run_id}/stream" | python3 "${workdir}/stream.py" "${workdir}/stream.json"; then
   refuse "the stream of run ${run_id} could not be read"

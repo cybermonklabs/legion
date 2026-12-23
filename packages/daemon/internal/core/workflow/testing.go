@@ -222,7 +222,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 	st.settleTesterEvidence(ti, row, entry, len(move.Failing) > 0)
 	word, _ := handoffOf(Testing)
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 	ended, worked := endingOf(st.s, st.s.Tasks[ti], Testing, row, entry)
 	st.s.MovedAt = st.at
 	if len(move.Failing) == 0 {

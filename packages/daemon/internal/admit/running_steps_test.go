@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -37,7 +38,7 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 // scope and settle (Admission.OpenFact, Admission.SettleFact).
 func promoteMembers(t *testing.T, pool *pgxpool.Pool, admission *Admission, root record.Issue) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		issues, _, _, err := admission.reread(ctx, tx)
 		if err != nil {
@@ -82,6 +83,12 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
 			}
 		}
+		// z, needing a, b and c and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks); a waiting task runs no step.
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer",
+			Type: plan.BuiltinRoles()["reviewer"].Type, Agent: "reviewer-z"})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
@@ -264,7 +271,8 @@ func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []rec
 // putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
 // `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
 // checker's step 2, so the store reads the implementer's step at implementing and the checker's at
-// step.
+// step; and z, needing a and b and never started, the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks).
 func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -290,13 +298,17 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
 					Agent: claim.Agent("checker-" + task)})
 		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: string(claim.RoleReviewer),
+			Type: plan.TypeReview, Agent: "reviewer-z"})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
 	})
 }
 
-// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// A promotion starts the worker of a step of a role the issue's plan defines beside the worker of a
 // step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
 // at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
 // daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member

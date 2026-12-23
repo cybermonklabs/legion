@@ -21,15 +21,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // applyStates applies one check.state_changed event of issue at head of repo for each of states,
 // the first at serial and each next one at the serial after, through intake.ApplyFact and engine
-// on the counted facts pool, as the live consumer applies a fact (checkstatetest.Apply), never a
-// write to the store.
+// on the project's daemon pool (testpg.ForProject), as the live consumer applies a fact
+// (checkstatetest.Apply), never a write to the store.
 func applyStates(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue, repo, head string, serial int64, states ...intake.DispatchCheckState) {
 	t.Helper()
-	checkstatetest.Apply(t, countedFixturePool(pool), issue, repo, head, serial, states, engine, admissionStub{})
+	checkstatetest.Apply(t, testpg.ForProject(pool), issue, repo, head, serial, states, engine, admissionStub{})
 }
 
 // stateOf is check's state with reason, from roles.
@@ -125,8 +126,8 @@ func (r *statesRig) states(head string, serial int64, states ...intake.DispatchC
 }
 
 // applyFactOf applies fact under id from source through engine, as the daemon applies a fact (on
-// the counted facts pool), and a completion as the completion route applies it (completeRaw:
-// the workflow core's runner first), failing the test on an error or a refusal.
+// the project's daemon pool, testpg.ForProject), and a completion as the completion route applies
+// it (completeRaw: the workflow core's runner first), failing the test on an error or a refusal.
 func applyFactOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, source, id string, fact intake.Fact) {
 	t.Helper()
 	if done, ok := fact.(intake.HandoffComplete); ok {
@@ -135,7 +136,7 @@ func applyFactOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, source, id st
 		}
 		return
 	}
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), source, id, fact, engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s (%T): %+v, %v", id, fact, result.Refusal, err)
 	}

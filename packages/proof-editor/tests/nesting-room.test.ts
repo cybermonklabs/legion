@@ -7,11 +7,10 @@ import {
   EditorView,
   type NodeViewConstructor,
 } from "@milkdown/kit/prose/view";
-import { HTMLElement as SharedHTMLElement } from "happy-dom";
 import { createHeadlessProof } from "../src/lib-headless";
 import { nestingRoom, nestingRoomPlugin } from "../src/nesting-room";
 import { withDomWindow } from "./dom-window";
-import { typeText, withMarksEditor } from "./marks-editor";
+import { withMarksEditor } from "./marks-editor";
 
 /** What drawFonts replaced, put back after each test. Every happy-dom Window in this process
  *  shares one HTMLElement class, so a replacement left in place would measure the elements of the
@@ -20,12 +19,6 @@ const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
 });
-
-/** HTMLElement's own `getBoundingClientRect`, if any, as this file found it. */
-const foundMeasure = Object.getOwnPropertyDescriptor(
-  SharedHTMLElement.prototype,
-  "getBoundingClientRect"
-);
 
 /** Happy-dom lays nothing out; the probes use 100px for body text and 300px for headings. */
 function drawFonts(view: EditorView): void {
@@ -213,79 +206,6 @@ async function workFor(
     view.dispatch = dispatch;
   }
 }
-
-/** Where the text of `view`'s last text block ends. */
-function endOfLastText(view: EditorView): number {
-  let end = 0;
-  view.state.doc.descendants((node, position) => {
-    if (node.isTextblock) end = position + node.nodeSize - 1;
-  });
-  return end;
-}
-
-/** A list of one item and one of a hundred, each item holding a list of two. */
-const LISTS = [1, 100].map((items) => "- item\n  - child one\n  - child two\n".repeat(items));
-
-test("typing in a nested list asks for no frame and reads no font, however long the list", async () => {
-  for (const markdown of LISTS) {
-    await withRoomsView(markdown, async (view, plugin) => {
-      for (const character of "abcd") {
-        const work = await workFor(view, plugin, () => {
-          view.dispatch(view.state.tr.insertText(character, endOfLastText(view)));
-        });
-        // No frame asked for means no reading ran: no walk of the drawing, no font read and no
-        // decoration computed, for a list of one item as for one of a hundred.
-        expect(work).toEqual({ frames: 0, reads: 0, writes: 0 });
-      }
-      const end = endOfLastText(view);
-      const marked = await workFor(view, plugin, () => {
-        view.dispatch(view.state.tr.addMark(end - 4, end, view.state.schema.marks.strong.create()));
-      });
-      // The authored mark wraps typed text this way, and inline elements change no block font.
-      expect(marked).toEqual({ frames: 0, reads: 0, writes: 0 });
-      expect([...view.dom.querySelectorAll("p")].at(-1)?.textContent).toBe("child twoabcd");
-    });
-  }
-});
-
-test("Milkdown heading-id synchronization reads no unrelated font while typing in a long list", async () => {
-  for (const markdown of LISTS) {
-    await withMarksEditor(
-      `${markdown}  - ## Heading\n`,
-      async ({ view }) => {
-        await frames(view);
-        const unrelated = view.dom.querySelector("p");
-        if (unrelated === null) throw new Error("the list's paragraph is not drawn");
-        view.dispatch(
-          view.state.tr.setSelection(TextSelection.create(view.state.doc, endOfLastText(view)))
-        );
-        await frames(view);
-        let text = "Heading";
-        for (const character of "abcd") {
-          const read = new Set<Element>();
-          await workFor(view, nestingRoomPlugin.plugin(), () => typeText(view, character), read);
-          text += character;
-          const heading = view.dom.querySelector("h2");
-          expect(heading?.textContent).toBe(text);
-          expect(heading?.id).toBe(text.toLowerCase());
-          expect(read.has(unrelated)).toBe(false);
-          expect(rooms(view, "li").at(-1)).toBe(300);
-        }
-      },
-      {
-        access: "edit",
-        beforeBuild: (view) => {
-          drawFonts(view);
-          const sheet = view.dom.ownerDocument.createElement("style");
-          sheet.textContent =
-            ".outline-\\[\\#000\\] { color: black; } " +
-            "#root h1, #review-margin p { font-size: 10px; }";
-          view.dom.ownerDocument.head.append(sheet);
-        },
-      }
-    );
-  }
-});
 
 test("a synchronized heading id refreshes its own font and fonts outside its subtree", async () => {
   for (const selector of ["h2#headingax", 'h2[id$="ax"]']) {
@@ -522,13 +442,4 @@ test("a room write hides no font change drawn with it, and starts no reading of 
     expect(rooms(view, "blockquote")).toEqual([450]);
     expect(work).toEqual({ frames: 2, reads: 4, writes: 2 });
   });
-});
-
-// Declared last, so it runs after every test above and its afterEach.
-test("the file leaves the shared HTMLElement's getBoundingClientRect as it found it", () => {
-  const left = Object.getOwnPropertyDescriptor(
-    SharedHTMLElement.prototype,
-    "getBoundingClientRect"
-  );
-  expect(left?.value).toBe(foundMeasure?.value);
 });

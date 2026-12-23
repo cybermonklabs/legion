@@ -291,11 +291,10 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-// The ten-member place object, written once on this side of the wire. The same literal is the
-// one GET /api/v1/agents must answer key for key in
-// packages/envoy/internal/dispatch/api/agents_test.go (tmuxPlaceWire, asserted there as an exact
-// key set), so the two sides can only agree on these names: a member renamed here alone fails
-// this file's typecheck, and one renamed in Go alone fails that test. Keep the two identical.
+// The ten-member place object, written once on this side of the wire. The Go side's names are the
+// bytes of packages/envoy/internal/dispatch/api/testdata/agents_list.json, which
+// TestTheAgentsListAnswersTheSameBytes holds: a member renamed here alone fails this file's
+// typecheck, and one renamed in Go alone changes those bytes. Keep the two identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
@@ -360,6 +359,28 @@ test("preserves labels on an issue update event payload", () => {
 test("preserves a coarse priority on an issue update event payload", () => {
   expect(IssueEventPayloadSchema.parse({ priority: 0 })).toEqual({ priority: 0 });
   expect(IssueEventPayloadSchema.parse({ priority: null })).toEqual({ priority: null });
+});
+
+test("only a true status authority mark survives the issue event decoder", () => {
+  const status = { status: "todo" };
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: true })).toEqual({
+    ...status,
+    status_rights: true,
+  });
+  expect(IssueEventPayloadSchema.parse(status)).toEqual(status);
+  expect(IssueEventPayloadSchema.parse({ ...status, status_rights: "true" }).status_rights).toBe(
+    undefined
+  );
+});
+
+test("only controller survives the status role event decoder", () => {
+  expect(IssueEventPayloadSchema.parse({ status: "todo", status_role: "controller" })).toEqual({
+    status: "todo",
+    status_role: "controller",
+  });
+  expect(
+    IssueEventPayloadSchema.parse({ status: "todo", status_role: "architect" }).status_role
+  ).toBe(undefined);
 });
 
 test("reads the proven mark of an actor and of its act's session, only as true", () => {
@@ -761,13 +782,8 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
-// The issue event of a marked status write (POST /api/v2/issues/{key}/status-writes) carries the
-// UUID its caller sent, `write_id`, and every other issue event, and every event of a Dispatch
-// older than the route, carries no member. WrittenIssueEventPayloadSchema refuses a member it
-// does not declare, so it must take both, and a write_id that is no UUID it refuses. The bus's
-// reading drops the member, as it drops the due date: a frame with it reads as the same frame
-// without it.
-test("an issue event parses with a write id and without the member", () => {
+// The full payload accepts the optional status-write fields. The bus reader drops them.
+test("an issue event parses with status-write fields and without them", () => {
   const issue = {
     key: "ACME-3",
     project: "ACME",
@@ -796,6 +812,14 @@ test("an issue event parses with a write id and without the member", () => {
   };
   for (const [reading, fields] of [
     ["a marked status write's event", { write_id: "0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71" }],
+    [
+      "a daemon's acceptance close",
+      { status: "done", closed_at: issue.updated_at, acceptance_previous_status: "in_progress" },
+    ],
+    [
+      "a person's close through a bearer",
+      { status: "done", closed_at: issue.updated_at, closed_by_person: true },
+    ],
     ["no member, as every other write's event and an older Dispatch's send it", {}],
   ] as const) {
     const payload = { ...issue, ...fields };
@@ -804,10 +828,10 @@ test("an issue event parses with a write id and without the member", () => {
       `WrittenIssueEventPayloadSchema, ${reading}`
     ).toEqual({ success: true, data: payload });
     const read = {
-      title: issue.title,
-      status: issue.status,
-      priority: issue.priority,
-      changed: issue.changed,
+      title: payload.title,
+      status: payload.status,
+      priority: payload.priority,
+      changed: payload.changed,
     };
     expect<unknown>(
       IssueEventPayloadSchema.parse({ ...read, ...fields }),
@@ -958,7 +982,7 @@ test("models the pull request close, its reason and its GitHub comment", () => {
   }
 });
 
-test("models a handoff record and its event, which never carries the body", () => {
+test("models a handoff record and its event, which carries its waits and never the body", () => {
   const summary = {
     author: { id: "implementer-session", kind: "session" },
     created_at: "2026-10-26T12:00:00Z",
@@ -972,6 +996,8 @@ test("models a handoff record and its event, which never carries the body", () =
 
   const payload = { handoff_id: summary.id, phase: "implement", version: 2 };
   expect(HandoffRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  const waiting = { ...payload, waits_for: ["b/requests/DSP-2.md", "a/requests/DSP-1.md"] };
+  expect(HandoffRecordedPayloadSchema.parse(waiting)).toEqual(waiting);
   const event: DispatchEvent = {
     actor: summary.author,
     created_at: summary.created_at,
@@ -983,9 +1009,15 @@ test("models a handoff record and its event, which never carries the body", () =
     type: "handoff.recorded",
   };
   expect(event.type).toBe("handoff.recorded");
-  // Strict: a body (or any field the Go writer does not emit) is refused, as is a version below 1.
+  // Strict: a body (or any field the Go writer does not emit) is refused, as are a version below 1
+  // and a waits_for the writer leaves out (an empty list) or never writes (a text, a list of numbers).
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
+  for (const waits of [[], "DSP-2", [2], null]) {
+    expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, waits_for: waits }).success).toBe(
+      false
+    );
+  }
   expect(
     HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
   ).toBe(false);
@@ -1009,6 +1041,25 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
   expect(
     DispatchServerStartedPayloadSchema.safeParse({ ...payload, started_at: "noon" }).success
   ).toBe(false);
+  // A build says what it emits: the step and plan events it publishes, and the fields it adds to
+  // events that existed before it. A list left out, null or empty names none.
+  const emitting = {
+    ...payload,
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: ["result.recorded:observed"],
+  };
+  expect(DispatchServerStartedPayloadSchema.parse(emitting)).toEqual(emitting);
+  for (const none of [{ emits_fields: [] }, { emits: null, emits_fields: null }, { emits: [] }]) {
+    expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, ...none }).success).toBe(
+      true
+    );
+  }
+  // A field is named by its event type and its name.
+  for (const field of ["observed", "result.recorded:", ":observed", "result.recorded: observed"]) {
+    expect(
+      DispatchServerStartedPayloadSchema.safeParse({ ...payload, emits_fields: [field] }).success
+    ).toBe(false);
+  }
 });
 
 test("the envelope Dispatch publishes for an announcement carries a payload this schema reads", async () => {
@@ -1022,6 +1073,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(envelope.topic).toBe(DISPATCH_SERVER_STARTED_SUBJECT);
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+    emits: ["step.recorded", "plan.recorded"],
+    emits_fields: ["handoff.recorded:waits_for"],
     started_at: "2026-10-27T12:00:00Z",
   });
 });

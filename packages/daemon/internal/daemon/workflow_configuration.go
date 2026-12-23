@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -28,11 +27,9 @@ func (w *workflowRuntime) useRankWake() {
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's review_on_github says whether a review of
 // the review App decides a round, its own project's default steps are what an issue whose
-// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
-// a step and each role of `roles`, each with its type, its model and its harness, and the listed
-// models) is the engine's, which a stored step takes the type of its role from, through
-// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
-// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
+// owner gives no plan runs, and the file's deployment lists built-in roles and available models.
+// A stored step takes its type from the plan's role definition or the built-in role (plan.RolesOf).
+// The project's declared experiments are what each issue the engine records is drawn for. hookPrompts are the
 // words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
 // each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
@@ -40,6 +37,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		LaunchFailureLimit:  cfg.LaunchFailureLimit,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
@@ -123,20 +121,4 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 		})
 	}
 	return running
-}
-
-// deploymentApps is each role the deployment defines with the App its github_app names: the
-// implement App for `implement`, the review App otherwise, review being the setting's default.
-// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
-// decision.
-func deploymentApps(roles []config.Role) appauth.DeploymentApps {
-	apps := make(appauth.DeploymentApps, len(roles))
-	for _, role := range roles {
-		app := appauth.Review
-		if role.GitHubApp == config.RoleAppImplement {
-			app = appauth.Implement
-		}
-		apps[role.Name] = app
-	}
-	return apps
 }

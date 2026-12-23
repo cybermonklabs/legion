@@ -129,7 +129,9 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-RateLimit-Remaining", "0")
 		w.Header().Set("Retry-After", "3600")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
+		if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded"}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case override != nil:
 		override(w, r)
 	case issuer != "" && r.Method == http.MethodGet && (r.URL.Path == "/repos/acme/web/installation" || r.URL.Path == app):
@@ -139,9 +141,13 @@ func (f *cancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		setHeaders(w, appRate)
 		f.mint(w, installation, body)
 	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
-		fmt.Fprint(w, list)
+		if _, err := fmt.Fprint(w, list); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/acme/web/"):
-		fmt.Fprint(w, `{}`)
+		if _, err := fmt.Fprint(w, `{}`); err != nil {
+			f.t.Errorf("write the answer to %s: %v", route, err)
+		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/web/actions/runs/") && strings.HasSuffix(r.URL.Path, "/force-cancel"):
 		w.WriteHeader(http.StatusAccepted)
 	default:
@@ -462,7 +468,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["POST /repos/acme/web/actions/runs/7/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
-			fmt.Fprint(w, `{"message":"Bad credentials"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Bad credentials"}`); err != nil {
+				t.Errorf("write the 401 to run 7's force-cancel: %v", err)
+			}
 		}
 	})
 	forceCancel(t, 7, http.StatusUnauthorized)
@@ -477,7 +485,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("X-RateLimit-Reset", reset)
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`)
+			if _, err := fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 88."}`); err != nil {
+				t.Errorf("write the rate-limited 403 to run 9's force-cancel: %v", err)
+			}
 		}
 	})
 	if status, err := cancel.ForceCancel(ctx, "acme", "web", 9); status != http.StatusForbidden || !isRateLimit(err) {
@@ -491,7 +501,9 @@ func TestCancelTokenCacheAndExpiry(t *testing.T) {
 	fake.change(func(f *cancelGitHub) {
 		f.answer["GET /repos/acme/web/actions/runs/11"] = func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+			if _, err := fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`); err != nil {
+				t.Errorf("write the 403 to run 11's read: %v", err)
+			}
 		}
 	})
 	if _, status, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/11", ""); err != nil || status != http.StatusForbidden {
@@ -563,7 +575,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 
 	// A limit on the primary App holds its JWT calls and none of the cancel App's.
-	if err := ledger.Record(ctx, AppScope, time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, AppScope)
@@ -610,7 +622,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 
 	// Each App's token calls are held under its own installation's scope.
 	ratelimittest.PassLimits(t, database)
-	if err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the cancel installation's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, InstallationScope(cancelTestInstallation))
@@ -660,7 +672,9 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			setHeaders(w, headers(remaining))
 			w.WriteHeader(status)
-			fmt.Fprint(w, body)
+			if _, err := fmt.Fprint(w, body); err != nil {
+				t.Errorf("write the %d answer %q: %v", status, body, err)
+			}
 		}
 	}
 	fake := startCancelGitHub(t)
@@ -674,10 +688,14 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 				w.WriteHeader(http.StatusNotModified)
 				return
 			}
-			fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"queued"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/git/ref/heads/gh-readonly-queue/main/pr-17-"+head] = func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head)
+			if _, err := fmt.Fprintf(w, `{"ref":"refs/heads/gh-readonly-queue/main/pr-17-%s","object":{"sha":%q}}`, head, head); err != nil {
+				t.Errorf("write the queue branch's ref: %v", err)
+			}
 		}
 		f.answer["GET /repos/acme/web/compare/"+head+"...main"] = answer(4997, http.StatusOK, `{"status":"behind"}`)
 		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = answer(4996, http.StatusAccepted, "")
@@ -781,6 +799,52 @@ func TestCancelRequestHeadersAndKinds(t *testing.T) {
 	// installation token, even though their rate-limit scope is AppIDScope rather than AppScope.
 	if got := counter.AppJWT(); !maps.Equal(got, map[string]int{"merge_group_cancel": 3}) {
 		t.Errorf("the App-JWT counter recorded %v, want the lookup and both mints under merge_group_cancel", got)
+	}
+}
+
+// The cancel client's installation reaches the process's github_rate set: each token it mints is
+// of its App's installation on the repository's owner, which it tells the counter of
+// (githubrate.Counter.SeeInstallation), and its reads and force-cancels are counted under that
+// installation, the message the set now holds. No list of the process names the cancel App's
+// installations, so without the word its calls reach no message.
+func TestTheCancelClientsInstallationIsSeenWithItsCalls(t *testing.T) {
+	t.Parallel()
+	fake := startCancelGitHub(t)
+	fake.change(func(f *cancelGitHub) {
+		f.answer["GET /repos/acme/web/actions/runs/5"] = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"id":5,"status":"queued"}`)
+		}
+		f.answer["POST /repos/acme/web/actions/runs/5/force-cancel"] = func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+		}
+	})
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(githubrate.NewAccumulator("merge_group_cancel"), false)
+	var seen []string
+	counter.OnInstallation(func(app, installation, account string) { seen = append(seen, app+"/"+installation+"/"+account) })
+	cancel := fake.cancelClient(t, WithRateCounter(counter))
+	ctx := githubrate.WithCaller(t.Context(), "merge_group_cancel")
+	if _, _, _, err := cancel.Read(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", ""); err != nil {
+		t.Fatalf("read run 5: %v", err)
+	}
+	if status, err := cancel.ForceCancel(ctx, "acme", "web", 5); err != nil || status != http.StatusAccepted {
+		t.Fatalf("force-cancel run 5: %d, %v; want 202", status, err)
+	}
+	want := strconv.Itoa(cancelTestAppID) + "/" + strconv.Itoa(cancelTestInstallation) + "/acme"
+	if len(seen) == 0 || slices.ContainsFunc(seen, func(s string) bool { return s != want }) {
+		t.Fatalf("the counter was told of %v, want only the cancel App's installation %s", seen, want)
+	}
+	callers, _ := counter.Accumulator().Take(strconv.Itoa(cancelTestInstallation))
+	total := 0
+	for _, caller := range callers {
+		if caller.Caller == "merge_group_cancel" {
+			for _, call := range caller.Calls {
+				total += call.Count
+			}
+		}
+	}
+	if total != 2 {
+		t.Fatalf("installation %d's message counts %+v, want the cancel's read and force-cancel under merge_group_cancel", cancelTestInstallation, callers)
 	}
 }
 

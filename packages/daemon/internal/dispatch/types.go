@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -140,10 +141,15 @@ type Client interface {
 	Ask(ctx context.Context, id string) (Ask, error)
 	// Reviews is every review Dispatch keeps of a document, newest first.
 	Reviews(ctx context.Context, artifactID string) ([]Review, error)
-	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
-	// PlanDocument reads one version of a document with its typed blocks and the issue carrying
-	// it (the type DocumentVersion): what register_plan reads a plan from at the version its owner
-	// gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
+	// VersionBlocks reads one version of a document with its typed blocks, in one request: the
+	// daemon's read of the blocks a stored version holds, a design gate's requirements and checks
+	// and a close's check blocks among them, which Dispatch's own block read gives and the daemon
+	// never reads from the version's Markdown. A Dispatch that predates the read with blocks
+	// answers ErrNoBlocks.
+	VersionBlocks(ctx context.Context, artifactID string, version int) ([]DocumentBlock, error)
+	// PlanDocument reads one version of a document with its typed blocks (VersionBlocks) and the
+	// issue carrying it (the type DocumentVersion): what register_plan reads a plan from at the
+	// version its owner gave. A Dispatch that predates the read with blocks answers ErrNoBlocks.
 	PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error)
 	// ArtifactChanges is what changed in a document between two of its stored versions, as
 	// Dispatch reads the two (GET /api/v1/artifacts/{id}/changes). A Dispatch that answers 404
@@ -189,6 +195,11 @@ type Client interface {
 	// the version Dispatch holds replaces all four, and one at or below it changes nothing (a
 	// version left out, the source default, counts as 0), so a plan sent again or late changes nothing.
 	PutPlan(ctx context.Context, key, id string, plan PlanWrite) error
+	// PutAttestation writes one attestation of the issue onto Dispatch under its key. Dispatch
+	// replaces the attestation's fact with a write whose attempt and entry are not below the ones
+	// it holds and changes nothing for one below them; an equal pair replaces, so the outbox sends
+	// one attestation's writes in the order they were made.
+	PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error
 	// WebhookAppInstalled is whether Dispatch's GitHub App, the one GitHub sends a repository's
 	// webhook events through, is installed on repo (owner/name).
 	WebhookAppInstalled(ctx context.Context, repo string) (bool, error)
@@ -216,7 +227,7 @@ type DesignGateDocument struct {
 }
 
 // RoleHolder is one entry of an issue's role-holder publication, as Dispatch's route takes it: Role
-// is one of the six Legion roles or a role the deployment defines, and Session the session that
+// is one of the six Legion roles or a role the issue's plan defines, and Session the session that
 // holds it on the issue, Claim the claim it holds the role by and WorksStep whether that claim
 // works the role's step. The role is a string here rather than claim.Role, because this package
 // names Dispatch's wire shapes.
@@ -256,6 +267,10 @@ type StepWrite struct {
 	Result     *string    `json:"result,omitempty"`
 	ReturnedTo *int       `json:"returned_to,omitempty"`
 	Report     *string    `json:"report,omitempty"`
+	// StepPullRequest is the pull request the run worked on, `repo` and `pull_request`, left out
+	// together where the write names none. A Dispatch before the two members refuses no write over
+	// them: it takes no key it does not know and drops it.
+	*StepPullRequest
 }
 
 // identity is w's identity fields alone, every field the write may not know left out: the body a
@@ -294,6 +309,13 @@ type StepExperiment struct {
 	Variant    string `json:"variant"`
 }
 
+// StepPullRequest is the pull request a step's run worked on, as the record's step route takes it:
+// the repository, owner/name, and its number from 1, both written or neither.
+type StepPullRequest struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"pull_request"`
+}
+
 // StepCommits is what the record's commits route takes beside the run's identity
 // (HTTPClient.PutStepCommits): the commit the run started at, its task's head then, and the commit
 // it ended at, the one the ending completion or review decision named, else its task's head then,
@@ -327,12 +349,48 @@ type PlanDocument struct {
 }
 
 // PlanTask is one task of a plan's write: its id, its steps in order, each a role or `role:key`,
-// and the tasks it needs, each by its id, [] for a task that needs none. A nil Needs writes no
-// member, which Dispatch reads as needs not recorded.
+// the tasks it needs, each by its id, [] for a task that needs none, and the steps of the plan that
+// attest its work, [] for none required. A nil Needs or Attesters writes no member, which Dispatch
+// reads as not recorded.
 type PlanTask struct {
-	ID    string    `json:"id"`
-	Steps []string  `json:"steps"`
-	Needs *[]string `json:"needs,omitempty"`
+	ID        string          `json:"id"`
+	BlockID   string          `json:"block_id,omitempty"`
+	Steps     []string        `json:"steps"`
+	Needs     *[]string       `json:"needs,omitempty"`
+	Attesters *[]PlanAttester `json:"attesters,omitempty"`
+}
+
+// PlanAttester is one step of a plan that attests a task's work: the attesting task and the place
+// of the step in it, from 1. It mirrors the record's own PlanAttester, because this package imports
+// no record of the daemon's.
+type PlanAttester struct {
+	Task  string `json:"task"`
+	Place int    `json:"place"`
+}
+
+// AttestationWrite is the body of an attestation's write, as Dispatch's route takes it, the actor
+// and the key aside: the attesting run's step record id, that run's entry and join attempt, the
+// attested task's head the step read, the head it read it at, its verdict (pass, fail or read) and
+// the handoff its completion named, left out for none. It mirrors the record's own
+// AttestationRecord.
+type AttestationWrite struct {
+	Step            string `json:"step"`
+	TaskBlockID     string `json:"task_block_id,omitempty"`
+	AttesterBlockID string `json:"attester_block_id,omitempty"`
+	Entry           int64  `json:"entry"`
+	Attempt         int    `json:"attempt"`
+	SourceHead      string `json:"source_head"`
+	ReadHead        string `json:"read_head"`
+	Verdict         string `json:"verdict"`
+	Report          string `json:"report,omitempty"`
+}
+
+// AttestationKey is the key of an attestation in Dispatch: the plan's generation, the attested
+// task, the attesting task and the place of the attesting step in that task.
+type AttestationKey struct {
+	Generation     uint64
+	Task, Attester string
+	Place          int
 }
 
 // LegionLabel is the Dispatch label that hands an issue to Legion. A human sets it from the issue
@@ -366,6 +424,7 @@ func CarriesLegionLabel(labels []string) bool {
 // this bool; Labels is the raw list itself, whose one reader is the copy of Dispatch's issues.
 type IssueSummary struct {
 	Key        string
+	CreatedAt  time.Time
 	Title      string
 	Status     string
 	Parent     *string
@@ -407,7 +466,7 @@ func (s IssueSummary) Issue() Issue {
 	if kind, id, ok := strings.Cut(s.ClaimedBy, ":"); ok {
 		claim = &Claim{Kind: kind, ID: id}
 	}
-	return Issue{Key: s.Key, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
+	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
 		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
 }
 
@@ -417,6 +476,7 @@ func (s IssueSummary) Issue() Issue {
 type Issue struct {
 	Key               string
 	Project           string
+	CreatedAt         time.Time
 	Title             string
 	Status            string
 	Parent            *string
@@ -941,7 +1001,8 @@ type Artifact struct {
 }
 
 // Document says whether the artifact is a markdown document (Dispatch's kind `doc`), the one kind
-// whose version Client.DocumentVersion reads: a version of an image or a file is its bytes.
+// whose version has typed blocks to read (Client.VersionBlocks): a version of an image or a file is
+// its bytes.
 func (a Artifact) Document() bool { return a.Kind == "doc" }
 
 // DocumentVersion is one version of a document as the daemon reads a plan from it (PlanDocument on
@@ -956,23 +1017,60 @@ type DocumentVersion struct {
 	Blocks     []DocumentBlock
 }
 
-// DocumentBlock is one typed block of a document version: its id, which its opening line writes
-// and so stays the same in every version that keeps the block; its type (plan_task, requirement,
-// check, ...); its attributes by name, each value as the opening line writes it (a block[]
-// attribute's references space-separated); and Text, its body: the markdown between its opening
-// line and its closing fence.
+// DocumentBlock is one typed block of a document version: its id as Dispatch's read gives it, the
+// id its opening line writes, which stays the same in every version that keeps the block, or for a
+// block whose line names none one Dispatch mints from that version's stored text; its type
+// (plan_task, requirement, check, ...); its attributes by name, each value as the opening line
+// writes it (a block[] attribute's references space-separated); and Text, its body: the markdown
+// between its opening line and its closing fence.
 type DocumentBlock struct {
 	ID         string
+	BlockID    string
 	Type       string
 	Attributes map[string]string
 	Text       string
 }
 
-// ErrNoBlocks is PlanDocument's answer to a version read that carries no blocks: a Dispatch of a
+// RequirementBlockType is the type of Dispatch's requirement block, as its block schema names it
+// (pmdoc/schema/blocks.json in packages/envoy/internal/dispatch).
+const RequirementBlockType = "requirement"
+
+// RequirementIDs is the id of each requirement block of blocks, one version's typed blocks as
+// VersionBlocks reads them, in document order: the requirements a design gate's basis and a view
+// are read against.
+func RequirementIDs(blocks []DocumentBlock) []string {
+	var ids []string
+	for _, block := range blocks {
+		if block.Type == RequirementBlockType {
+			ids = append(ids, block.ID)
+		}
+	}
+	return ids
+}
+
+// ErrNoBlocks is VersionBlocks's answer to a version read that carries no blocks: a Dispatch of a
 // release before the version read with blocks ignores ?blocks=true and answers the version's text
-// alone. No plan can be read from that Dispatch until it is upgraded; an empty plan is never
-// assumed.
+// alone. No typed block can be read from that Dispatch until it is upgraded: a version is never
+// taken to hold no blocks, and its Markdown is never read for them.
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it predates the version read with ?blocks=true")
+
+// WithoutBlocks is why err, a failure of VersionBlocks, is Dispatch's answer that gives the version
+// without its blocks, in Dispatch's words, and whether it is one: no blocks key (ErrNoBlocks), or a
+// build's 409 refusal of the version's blocks, DOC_SCHEMA where the version holds what its schema
+// refuses and DOC_NEWER_CONTENT where it holds an element its schema does not declare. Each is an
+// answer that Dispatch gives that version again until the build that serves it reads its blocks,
+// where a failed request, a 404 or a 5xx, is not. A stored file's bytes (ErrStoredFile) is none: no
+// build reads blocks from it.
+func WithoutBlocks(err error) (string, bool) {
+	var refusal *Error
+	switch {
+	case errors.Is(err, ErrNoBlocks):
+		return err.Error(), true
+	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
+		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
+	}
+	return "", false
+}
 
 // ArtifactChanges is what changed in a document from version From to version To, as Dispatch's
 // GET /api/v1/artifacts/{id}/changes answers it (its artifactChanges), whose JSON it decodes as it
@@ -1218,12 +1316,12 @@ type Caller struct {
 }
 
 // Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
-// names as holding it (ForeignChildrenOpen): each open child of another project of a
-// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
-// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
-// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
-// replayed it from the key's first request (KeyedVerdict).
+// carry Dispatch's normal error body. Issues is the issues below the issue that a refusal of an
+// acceptance write names as holding it (ForeignChildrenOpen): each open child of another project
+// of a ForeignChildOpen refusal, and each child and descendant entry of a ParentStatusConflict
+// refusal; empty for every other refusal. Echoed and Replayed are set on the answer to a keyed
+// write alone (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and
+// whether Dispatch replayed it from the key's first request (KeyedVerdict).
 type Error struct {
 	Status   int
 	Code     string
@@ -1233,9 +1331,10 @@ type Error struct {
 	Replayed bool
 }
 
-// ForeignChild is one child that Dispatch names as holding an acceptance write: its key, its
-// project and the status it shows. A ForeignChildOpen refusal names its project; a
-// ParentStatusConflict refusal names none, and its key's project is taken.
+// ForeignChild is one issue below the issue written that Dispatch names as holding an acceptance
+// write: its key, its project and the status it shows. A ForeignChildOpen refusal names an open
+// child of another project, with its project; a ParentStatusConflict refusal names an open child
+// or the nearest open issue below a closed child, with no project, and its key's project is taken.
 type ForeignChild struct {
 	Key     string `json:"key"`
 	Project string `json:"project"`
@@ -1249,17 +1348,18 @@ type ForeignChild struct {
 // shares a value between this module and Dispatch's, so the spellings change together.
 const ForeignChildOpen = "FOREIGN_CHILD_OPEN"
 
-// ParentStatusConflict is Dispatch's refusal of a status write that its parent status rule
-// (R24, DISPATCH_PARENT_STATUS_RULE) refuses, which it judges before the open-child check: a done
-// is refused while any child is not done, in any project, an iceboxed child of another project
-// included, which ForeignChildOpen lets through. Its issues name each issue that holds the rule,
-// with its relation to the issue written, "parent" or "child".
+// ParentStatusConflict is Dispatch's refusal of a write that its parent status rule (R24,
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS) refuses, which it judges before the open-child check: a
+// done of an issue of a listed project is refused while any issue below it is not done, in any
+// project, an iceboxed child of another project included, which ForeignChildOpen lets through.
+// Its issues name each issue that holds the rule, with its relation to the issue written: "child"
+// and "descendant" below a close, "parent" above a create or a move.
 const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
 
-// ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
-// as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
-// ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
-// names only the parent is no such refusal).
+// ForeignChildrenOpen is the issues below the issue that err, Dispatch's refusal of an acceptance
+// write, names as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
+// ParentStatusConflict that names at least one issue below (a parent entry is above the write and
+// holds no close, so one that names only the parent is no such refusal).
 func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
@@ -1302,6 +1402,10 @@ func Contended(err error) bool {
 // the two spellings change together.
 const ParentContended = "PARENT_CONTENDED"
 
+// IssueChecksNotPassing uses Dispatch's apicode.IssueChecksNotPassing spelling
+// (packages/envoy/internal/dispatch/api/apicode/codes.go). The two spellings change together.
+const IssueChecksNotPassing = "ISSUE_CHECKS_NOT_PASSING"
+
 // WriteIDTaken is Dispatch's 409 to a marked status write (HTTPClient.SetStatusMarked) whose UUID
 // an event already carries, on that issue or another: Dispatch stores a given UUID on at most one
 // event, so the write wrote nothing
@@ -1323,6 +1427,28 @@ const (
 	IssueClaimed   = "ISSUE_CLAIMED"
 	ClaimContended = "CLAIM_CONTENDED"
 )
+
+// StatusKept is a status write that Dispatch took and answered with the issue as it stands, at
+// another status than the write asked for and at the sequence the write was fenced on: it wrote
+// nothing and appended no event. Dispatch
+// answers so the daemon's undo of its own acceptance close once a person has closed an ancestor
+// after that close, whose close stays. The write never lands (Unlanded), so no event of it comes,
+// and the issue Dispatch shows is no write of the daemon's own.
+type StatusKept struct {
+	// Asked is the status the write asked for, and Issue the issue as Dispatch answered it.
+	Asked string
+	Issue Issue
+}
+
+func (k *StatusKept) Error() string {
+	return fmt.Sprintf("Dispatch kept %s %s at sequence %d and wrote no %s", k.Issue.Key, k.Issue.Status, k.Issue.LastSeq, k.Asked)
+}
+
+// Kept reports whether err is a *StatusKept.
+func Kept(err error) bool {
+	var kept *StatusKept
+	return errors.As(err, &kept)
+}
 
 // IssueNotFound is Dispatch's own spelling of the 404 its issue routes answer for an issue it
 // does not know. It is the one refusal a design-gates publish ends on, which is why the daemon

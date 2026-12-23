@@ -9,6 +9,7 @@ go_library(
         "idle.go",
         "legacy.go",
         "remaining.go",
+        "run.go",
         "stacks.go",
         "stall.go",
         "testwait.go",

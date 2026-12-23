@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { verifiedGithubSpecs } from "./configurations";
-import { specFiles } from "./no-browser-rows";
+import { sourceFiles } from "./source-files";
 
 /** packages/dispatch, the directory the index names paths from. */
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
@@ -174,7 +174,10 @@ test("the index holds targets and specs, so a count over it counts something", (
 });
 
 test("every browser spec file of this package is in the index, with a target or a reason", () => {
-  const onDisk = specFiles(join(packageDir, "e2e")).map((spec) => `e2e/${spec}`);
+  const onDisk = sourceFiles(join(packageDir, "e2e"), {
+    directory: (name) => name !== "node_modules" && name !== "test-results",
+    file: (name) => name.endsWith(".e2e.ts"),
+  }).map((spec) => `e2e/${spec}`);
   expect(
     onDisk.length,
     "this package holds no e2e/**/*.e2e.ts, so this test read nothing"
@@ -261,7 +264,11 @@ test("each target's projects are the ones its runner selects", () => {
     const lane = target.tags.find((tag) => tag.startsWith("e2e-lane:"))?.slice("e2e-lane:".length);
     const project = target.tags.find((tag) => tag.startsWith("e2e-project:"));
     let expected: string[];
-    if (lane !== undefined) expected = suiteProjects(suiteScript, lane, target.stack);
+    // The layout lane's project is explicit in its Bazel target's command.
+    if (lane === "layout") {
+      expected = ["chromium-layout"];
+      if (target.stack !== "real") faults.push(`${target.label} must run a real stack`);
+    } else if (lane !== undefined) expected = suiteProjects(suiteScript, lane, target.stack);
     else if (project !== undefined) expected = [project.slice("e2e-project:".length)];
     else {
       const block = buildBlock(buildFile, target.label.split(":")[1] ?? "");

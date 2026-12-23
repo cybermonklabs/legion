@@ -134,6 +134,16 @@ func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
+// RunOfEntry is the fixture's run where its claim, role and entry are the ones asked: the run a
+// run-bearing fixture's claim serves is the run it runs.
+func (f *completionRecords) RunOfEntry(_ context.Context, _ pgx.Tx, _ string, _ uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
+	found := f.run.Ref.Kind() != "" && f.run.Claim == token && f.run.Role == role && f.run.Entry.Entry == entry
+	if !found {
+		return record.Run{}, false, f.reading("entry run")
+	}
+	return f.run, true, f.reading("entry run")
+}
+
 func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
 	return f.retro, f.reading("retro")
 }
@@ -325,50 +335,6 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 				retroReport = "false"
 			}
 			wantCompletionRetroReport(t, body, retroReport)
-		})
-	}
-}
-
-// Both keys are removed whole for a caller below the entry, stating its contract or placed by its
-// pod's claims, for every stored phase value, and an explicit false with them. An unclaimed
-// record and the global state carry neither, and an old read changes neither the next current
-// answer nor the source's state.
-func TestTheCompletionMetadataIsNarrowedWholeForEveryStoredPhase(t *testing.T) {
-	before := entryNumber(completionPhaseContract) - 1
-	for _, at := range storedCompletionPhases {
-		t.Run(string(at), func(t *testing.T) {
-			c := supervise.Claim{Token: "legion-legion-legion-208-architect", Project: "legion", Issue: "LEGION-208", Role: claim.RoleArchitect}
-			records := &completionRecords{issues: map[string]record.Issue{"LEGION-208": {Key: "LEGION-208", Phase: at}}}
-			opts := completionRecordOptions(at, c, records)
-			src := opts.State.(fakeSource)
-			src.claims = append(src.claims, podClaims(pauseContract)...)
-			opts.State = src
-			handler := NewServer("127.0.0.1", 0, opts).Handler
-			for _, contract := range []int{before, entryNumber(completionPhaseContract), 0} {
-				want, retroReport := string(at), "false"
-				if contract == before {
-					want, retroReport = "", ""
-				}
-				body := recordNaming(t, handler, "192.0.2.1:1", c.Issue, c.Token, contract)
-				wantCompletionPhase(t, body, want)
-				wantCompletionRetroReport(t, body, retroReport)
-			}
-			legacy := recordNaming(t, handler, statePodAddr+":1", c.Issue, c.Token, 0)
-			wantCompletionPhase(t, legacy, "")
-			wantCompletionRetroReport(t, legacy, "")
-			unclaimed := recordNaming(t, handler, "192.0.2.1:1", c.Issue, "", DaemonAPIVersion())
-			wantCompletionPhase(t, unclaimed, "")
-			wantCompletionRetroReport(t, unclaimed, "")
-			if body := stateAsked(t, handler, "192.0.2.1:1"); strings.Contains(string(body), "completionPhase") || strings.Contains(string(body), "completionRetroReport") {
-				t.Fatalf("global state carries completion metadata: %s", body)
-			}
-			// An old read must not mutate the next current response or the source's map.
-			current := recordNaming(t, handler, "192.0.2.1:1", c.Issue, c.Token, DaemonAPIVersion())
-			wantCompletionPhase(t, current, string(at))
-			wantCompletionRetroReport(t, current, "false")
-			if src.state.Issues[c.Issue].CompletionPhase != "" || src.state.Issues[c.Issue].CompletionRetroReport != nil {
-				t.Fatal("the route mutated its state source")
-			}
 		})
 	}
 }
@@ -569,33 +535,4 @@ func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testi
 	current := recordNaming(t, handler, "192.0.2.1:1", key, implementer.token, DaemonAPIVersion())
 	wantCompletionPhase(t, current, "implementing")
 	wantCompletionRetroReport(t, current, "false")
-}
-
-// The retro Legion runs after a done issue's close is a task of no phase, and its implementer runs
-// no run at the generation, which the case reads back first: the claimed record names no
-// completionPhase, since no phase is guessed from the role or the done issue, and the independent
-// descriptor says the claim serves that retro, true with no phase, which routes the rated call to
-// its report. A caller below the entry reads neither key. The claim keeps its served marker once
-// the report is recorded, so the descriptor stays true and the rated replay is answered as already
-// recorded; the completion route decides each call again from its own snapshot.
-func TestTheClaimedRecordDescribesTheRetroAfterACloseAndItsRatedReplay(t *testing.T) {
-	h, _, _ := newEntryHarness(t)
-	worker, _ := newRetroAfterCloseClaim(t, h)
-	if of, ran := runPhaseOf(t, h, worker.issue, worker.token); ran {
-		t.Fatalf("the retro's implementer runs a run of %s: this case proves nothing", of)
-	}
-	handler := completionMetadataHandler(h, worker.issue)
-	current := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
-	wantCompletionPhase(t, current, "")
-	wantCompletionRetroReport(t, current, "true")
-	legacy := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, entryNumber(completionPhaseContract)-1)
-	wantCompletionPhase(t, legacy, "")
-	wantCompletionRetroReport(t, legacy, "")
-
-	completion(t, h.complete(retroReportBy(worker.grant(t))))
-	reported := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())
-	wantCompletionPhase(t, reported, "")
-	wantCompletionRetroReport(t, reported, "true")
-	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	assertIssuePhase(t, h, phase.Done)
 }

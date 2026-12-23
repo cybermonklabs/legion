@@ -75,7 +75,7 @@ go_library(
 
 go_test(
     name = "api_test",
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = [
         "account_google_test.go",
         "account_limit_test.go",
@@ -124,7 +124,6 @@ go_test(
         "machine_redecide_test.go",
         "marked_log_helpers_test.go",
         "member_kind_test.go",
-        "metadata_paths_test.go",
         "metadata_test.go",
         "mint_echo_test.go",
         "minted_installations_test.go",
@@ -132,7 +131,6 @@ go_test(
         "oauth_login_test.go",
         "oauth_routes_test.go",
         "other_issuer_test.go",
-        "parallel_rule_test.go",
         "person_pod_machine_logins_test.go",
         "person_pod_projects_test.go",
         "person_pod_routes_test.go",
@@ -154,6 +152,7 @@ go_test(
         "request_detail_test.go",
         "request_owner_test.go",
         "request_responsible_test.go",
+        "request_session_test.go",
         "request_wait_test.go",
         "reread_replicas_test.go",
         "reread_revision_test.go",
@@ -195,6 +194,8 @@ go_test(
     embed = [":api"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    # Separate test processes can overlap cases that use a process-wide logger.
+    shard_count = 2,  # keep
     deps = [
         "//packages/envoy/cipherappops",
         "//packages/envoy/internal/bus/signedrecord",
@@ -251,7 +252,6 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -274,7 +274,7 @@ go_test_part(
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
     check = "//packages/envoy/scripts:backend_count_check",  # keep
-    deadline = 900,
+    deadline = 300,
     # Its tests read no server, so it starts none of api_test's.
     services = [],
 )

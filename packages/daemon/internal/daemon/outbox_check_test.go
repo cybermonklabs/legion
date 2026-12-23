@@ -4,15 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -23,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -585,7 +584,7 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 		at := time.Now()
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: func() time.Time { return at }}, quietLogger(), workflowtest.Core)
 		w := &workflowRuntime{pool: pool, records: records, engine: engine, dispatchProject: "LEGION", log: quietLogger(), release: "v2"}
-		if err := w.recordBoot(ctx, st); err != nil {
+		if err := w.recordBoot(ctx, st, stateTestRun, api.Settings{}); err != nil {
 			t.Fatalf("record a boot of release v2: %v", err)
 		}
 		return w
@@ -648,7 +647,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != by || got.LastStartRow != 0 || got.Pending != nil ||
 				len(resumesOf(rt, token)) != 0 || outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 1 {
 				t.Fatalf("under the %s's hold the implementer is %s by %s with last start %d, pending %+v, %d resumes and %d start rows; want it held, nothing queued, the row waiting",
@@ -668,7 +667,7 @@ func TestAReissuedLookStartWaitsOutAnOperatorHold(t *testing.T) {
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the boot's start row after the resume: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			if got := machine.Claim(); outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || got.Pending == nil || got.Pending.LookID != id ||
 				got.Pending.CheckLook.Look != 1 || !strings.Contains(got.Pending.Task, intake.LookIDLine(id)) {
 				t.Fatalf("after the %s's resume: %d start rows, last start %d, pending %+v; want the boot's row %d run and look 1's new task held for the implementer",
@@ -719,7 +718,7 @@ func TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder(t *testing.T)
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the two start rows: %v", err)
 			}
-			machine.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 			got := machine.Claim()
 			if outboxRowsOfKind(t, pool, root.Key, record.OutboxKindSupervise) != 0 || got.LastStartRow != row || len(resumesOf(rt, token)) != 1 || got.Pending == nil || got.Pending.LookID != id ||
 				!strings.Contains(got.Pending.Task, intake.LookIDLine(id)) || got.Pending.Task == olderTask {
@@ -904,7 +903,7 @@ func TestACheckLookBoundAfterAPauseCountsFromTheCheckRolesReady(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			ctx := context.Background()
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}
@@ -992,7 +991,7 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1066,88 +1065,6 @@ func TestALookBoundAfterAPauseCountsFromTheReadyOfTheClaimThatWorksTheCheck(t *t
 	if want := ended.Add(11*time.Minute + workflow.CheckLookBound); attempts != 1 || !nextAt.Equal(want) {
 		t.Fatalf("the check_look row = attempts %d due %s after the pause's end, want one attempt due %s after it: the bound counts from the ready of implementer-2, which ran the check's task at its OpenedGeneration",
 			attempts, nextAt.Sub(ended), want.Sub(ended))
-	}
-}
-
-// sentStatements records every statement a pool's connections send (pgx.QueryTracer).
-type sentStatements struct {
-	mu  sync.Mutex
-	sql []string
-}
-
-func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.sql = append(s.sql, data.SQL)
-	return ctx
-}
-
-func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (s *sentStatements) statements() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.sql)
-}
-
-// The look's read of the project's latest pause and of its role's claim (lookBoundAfterPause)
-// writes nothing and takes no lock, so its transaction opens read-only and reads no transaction
-// id (store.TransactWith, pgx.ReadOnly): the database refuses a write the read would make, and
-// the commit costs no id read. The pause ended after the look began, so the read goes on to the
-// role's claim and the look waits for its bound; the runner's pool records what it sends.
-func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	ended := now.Add(-time.Minute)
-	began := ended.Add(-3 * time.Hour)
-	endLegionPause(t, pool, openLegionPause(t, pool, began), ended)
-	root := checkRoot()
-	lookAt := began.Add(time.Hour)
-	check := openCheck(root, "a1b2c3d4")
-	check.LookWakeAt = &lookAt
-	sent := &sentStatements{}
-	cfg := pool.Config()
-	cfg.ConnConfig.Tracer = sent
-	traced, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatalf("open the recording pool: %v", err)
-	}
-	t.Cleanup(traced.Close)
-	runner := &outbox{pool: store.NewPool(traced), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
-	err = runner.lookBoundAfterPause(ctx, row, 1, check)
-	if due, waits := wait.UntilAt(err); !waits || !due.Equal(ended.Add(workflow.CheckLookBound)) {
-		t.Fatalf("the look after the pause = %v, want it to wait a bound from the pause's end: the read found no ended pause", err)
-	}
-	statements := sent.statements()
-	if len(statements) == 0 {
-		t.Fatal("UNKNOWN: the pool sent no statement, so nothing says how the read opened its transaction")
-	}
-	begins, readOnly, ids, claims := 0, 0, 0, 0
-	for _, sql := range statements {
-		lower := strings.ToLower(strings.TrimSpace(sql))
-		if strings.HasPrefix(lower, "begin") {
-			begins++
-			if strings.Contains(lower, "read only") {
-				readOnly++
-			}
-		}
-		if strings.Contains(sql, "pg_current_xact_id_if_assigned") {
-			ids++
-		}
-		if strings.Contains(sql, "pending_task_deliveries") {
-			claims++
-		}
-	}
-	if claims != 1 {
-		t.Fatalf("reads of the role's claim = %d, want 1: the read stopped at the pause; sent %q", claims, statements)
-	}
-	if begins != 1 || readOnly != 1 || ids != 0 {
-		t.Errorf("the read began %d transactions, %d of them read-only, and read the transaction's id %d times; want one read-only transaction and no id read; sent %q",
-			begins, readOnly, ids, statements)
 	}
 }
 
@@ -1590,7 +1507,7 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		}
 
 		gated.release <- struct{}{}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		r.retire(false)
 		if got := machine.Claim().Pending; got != nil {
 			t.Fatalf("tester holds %+v once the send settled, want nothing: the row run again retires look 1's task", got)

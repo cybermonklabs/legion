@@ -290,7 +290,7 @@ func cWaiting(r Report, last core.EffectID, tested ...TestedStates) State {
 
 // cHandoff is task c's report as a move carries it from a row that holds no verdict.
 func cHandoff(summary, body string) Handoff {
-	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Summary: summary, Body: body}
+	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Summary: summary, Body: body, Record: "rec-c"}
 }
 
 // inputReturned is input's implementation step owed again from effect id on entry, moved back with
@@ -493,7 +493,7 @@ func testingVerdictSequences() []sequence {
 				waited(s, Implementing, failedWords+", while these Dispatch children of LEG-7 were open: LEG-8 (todo)", 200, "LEG-8")
 			}), []Effect{
 				{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-					MovedBack: true, Report: passHandoff, Reason: failedWords}},
+					MovedBack: true, Report: passHandoff, Reason: failedWords}, Notice: Notice{Why: failedWords}},
 				{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 					Phase: Testing, Summary: "tests pass", Why: awaitingWords("implementing", failedWords, "LEG-8 (todo)", "", "")}},
 				testerEnd(3, 1, ResultFailed, 2),

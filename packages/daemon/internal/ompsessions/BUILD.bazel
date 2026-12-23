@@ -4,6 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "ompsessions",
     srcs = [
+        "evidence.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
@@ -14,8 +15,10 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg",
         "//packages/envoy/fileerr",
         "//packages/envoy/pgdsn",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_google_cloud_go_cloudsqlconn//instance",
@@ -40,7 +43,7 @@ go_test(
         "repair_test.go",
         "scan_test.go",
         "searchpath_test.go",
-        "statements_test.go",
+        "session_fixture_test.go",
         "store_test.go",
         "titles_parts_test.go",
     ],
@@ -78,9 +81,9 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
