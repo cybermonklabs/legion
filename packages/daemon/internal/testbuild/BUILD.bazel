@@ -8,5 +8,6 @@ go_library(
     deps = [
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
+        "//packages/envoy/testnatsbuckets",
     ],
 )
