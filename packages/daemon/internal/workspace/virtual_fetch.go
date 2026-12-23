@@ -44,8 +44,6 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 		f.defaultBranch = defaults[0]
 	}
 	f.defaults = defaults
-	// A default branch is a listed ref, and parseRemoteListing took each listed id as a full commit
-	// id, so the listing has a format.
 	f.format, _ = listing.Format()
 	return listing.Refs, nil
 }

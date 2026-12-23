@@ -66,9 +66,6 @@ func fetchRequest(t *testing.T) FetchRequest {
 	}
 }
 
-// isSharedCloneStep is whether argv is one of the shared clone's steps, which share its one
-// CloneTimeout: its read of the remote's format, a listing that names no git directory, and its
-// size-following `jj git clone` and `jj git init --colocate`.
 func isSharedCloneStep(argv []string) bool {
 	return commandWith(argv, "git", "ls-remote", "--symref") || commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
 }

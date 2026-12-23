@@ -32,9 +32,7 @@ const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
 const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
-/** A head a record of a SHA-256 repository names: a commit id of 64 digits. */
 const HEAD_64 = "24cad8b4dbeabf4cddb5eafd08bb6f35c93bbbbab76561714b75ff8eb1f13da8";
-/** The commit a workspace of a SHA-256 repository stands on. */
 const STANDING_64 = "8accd64783894c6c0f3f89c649bd92d210eea3d5d339a8e738446388ec20862c";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 const body = (head?: unknown) =>

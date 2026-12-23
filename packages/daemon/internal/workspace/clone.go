@@ -667,7 +667,6 @@ func (s cloneSteps) runIn(ctx context.Context, run Runner, dir string, argv, env
 	return err
 }
 
-// output is runIn answering what the step printed.
 func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, env []string) (Result, error) {
 	left, err := remaining(s.clock, s.deadline, "shared clone's", s.bound, strings.Join(argv, " "))
 	if err != nil {
@@ -678,14 +677,6 @@ func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, en
 	return checkedResult(argv, result, err)
 }
 
-// listRemote is the listing of the repository at url's HEAD (`git ls-remote --symref <url> HEAD`,
-// parseRemoteListing), whose format the tmux runtime's clone is made in: run as one of the clone's
-// steps under the clone's credential and isolatedGit, reading no configuration but its command
-// line's. It names no git directory, since the clone's does not exist yet, so git looks for a
-// repository from where it runs and would read that one's configuration. It runs in empty, the
-// temporary sibling the clone is about to fill, which holds nothing yet, with
-// GIT_CEILING_DIRECTORIES naming that sibling's parent, so the search ends at empty, and no
-// repository at or above the clone's parent, a directory a role can write, is read.
 func (s cloneSteps) listRemote(ctx context.Context, run Runner, empty, url string) (remoteListing, error) {
 	env := merge(merge(s.credential.env, isolatedGitConfig), []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(empty)})
 	listed, err := s.output(ctx, run, empty, slices.Concat(isolatedGit, []string{"ls-remote", "--symref", url, "HEAD"}), env)

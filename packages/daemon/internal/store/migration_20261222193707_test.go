@@ -9,35 +9,24 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 )
 
-// commitIDFormatsVersion is the version of the migration this file tests, which replaces the head
-// checks 20261213104702_review_assignments writes on review_assignments and
-// 20261217084901_submitted_reviews on submitted_reviews.
 const commitIDFormatsVersion = 20261222193707
 
-// commitIDFormatsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const commitIDFormatsRelease = "the release whose head checks take a commit id of either format"
 
-// commitIDFormatsSeed is an issue a defect, a review assignment and a submitted review can name.
 const commitIDFormatsSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('ACME-1', 'ACME-1', 'ACME', 'the root', 'verifying', 1, 'testing', 'A', 1)`
 
-// commitIDFormatsDefect is the insert of a reported defect of ACME-1 at head.
 func commitIDFormatsDefect(head string) string {
 	return `insert into defects (issue, generation, kind, text, role, head, reported_at)
 		values ('ACME-1', 1, 'defect', 'the export drops its header', 'implementer', '` + head + `', now())`
 }
 
-// commitIDFormatsAssignment is the insert of ACME-1's review assignment at head, replacing the one
-// that stands.
 func commitIDFormatsAssignment(head string) string {
 	return `insert into review_assignments (issue, generation, tree_generation, own_pull_request, repo, number, head, assigned_by, assigned_at)
 		values ('ACME-1', 1, 1, 0, 'acme/widgets', 42, '` + head + `', 'acme-acme-1-architect', now())
 		on conflict (issue) do update set head = excluded.head`
 }
 
-// commitIDFormatsSubmission is the insert of a review of ACME-1's pull request submitted at head,
-// its request the digest request names.
 func commitIDFormatsSubmission(request, head string) string {
 	return `insert into submitted_reviews (request, issue, repo, number, head, event, claim, session, entry, recorded_at)
 		values ('` + request + `', 'ACME-1', 'acme/widgets', 42, '` + head + `', 'approve', 'acme-acme-1-reviewer', 'ses-reviewer', 1, now())`
@@ -105,7 +94,6 @@ func TestMigration20261222193707HoldsEachHeadCheckToCommitIDPattern(t *testing.T
 		last := len(id) - 1
 		heads = append(heads, id, strings.ToUpper(id), id[:last]+"g", id[:last]+"-", id+"\n")
 	}
-	// A temporary table is its session's alone, so every statement runs on one connection.
 	conn := openWayBackConn(t, store).conn
 	for _, tc := range []struct {
 		table, check, columns, insert string

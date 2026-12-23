@@ -1461,8 +1461,7 @@ func TestDecodeAPushThatDeletesABranchOfASHA256Repository(t *testing.T) {
 	deletion := strings.Repeat("0", 64)
 	for _, tc := range []struct {
 		name, after string
-		// push is a push that decodes to a Push on legion/LEGION-208; the others decode to no fact.
-		push bool
+		push        bool
 	}{
 		{name: "the deletion of an issue's branch", after: deletion},
 		{name: "an after of 63 zeros on an issue's branch", after: deletion[:63], push: true},

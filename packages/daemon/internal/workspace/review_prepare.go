@@ -105,8 +105,6 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
 }
 
-// prepare fills the shared object store with base and head, which reviewFormat has read as full
-// IDs, where it lacks either or their ancestry.
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
 	ids := [2]string{base, head}
 	tips := ids[:]

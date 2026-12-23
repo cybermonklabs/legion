@@ -541,7 +541,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "reviewAssign",
     { grantId: "grant-208", issue: "LEGION-209", repo: "acme/widgets", pullRequest: 42, head },
   ]);
-  // A SHA-256 repository's head has 64 digits.
   const head64 = "2a1f4d794c305a3a49cfd5fbc149f8ffe89eafa3e1c00a447a2d90ac64fe0984";
   await expect(run(architect, { ...assignment, head: head64 })).resolves.toMatchObject({
     details: {},

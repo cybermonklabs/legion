@@ -172,7 +172,6 @@ func (r *recordingRunner) Calls() []Command {
 	return append([]Command(nil), r.commands...)
 }
 
-// isClone is whether argv is the shared clone's `jj git clone [<options>] <remote> <destination>`.
 func isClone(argv []string) bool {
 	return len(argv) >= 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
 }
@@ -618,9 +617,6 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {
 		t.Errorf("the clone was given %s, want what remained of one %s CloneTimeout from its start", clone.Timeout, CloneTimeout)
 	}
-	// The read of the remote's format before the clone runs in the clone's still-empty temporary
-	// sibling, under the clone's credential and what remained of its CloneTimeout, with discovery
-	// stopped at the clone's parent.
 	read := findCall(t, run.Calls(), "git", "ls-remote", "--symref")
 	if read.Dir != clone.Argv[4] || commandEnv(read, "GIT_CEILING_DIRECTORIES") != filepath.Dir(clone.Argv[4]) {
 		t.Errorf("the format read ran in %s under GIT_CEILING_DIRECTORIES=%q, want the clone's temporary sibling %s under its parent", read.Dir, commandEnv(read, "GIT_CEILING_DIRECTORIES"), clone.Argv[4])

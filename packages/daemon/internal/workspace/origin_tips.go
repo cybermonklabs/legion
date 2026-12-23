@@ -118,9 +118,6 @@ func lsRefs(ctx context.Context, client *http.Client, url, token, format string)
 	return askOrigin(client, request, token, lsRefsAnswer)
 }
 
-// askOrigin makes request of origin in git protocol version 2, with token presented over Basic auth
-// as GitHub's x-access-token, and reads its answer with read, bounded at originTipsAnswerBytes. A
-// status other than 200 is an error.
 func askOrigin[T any](client *http.Client, request *http.Request, token string, read func(*bufio.Reader) (T, error)) (T, error) {
 	var none T
 	request.Header.Set("Git-Protocol", "version=2")

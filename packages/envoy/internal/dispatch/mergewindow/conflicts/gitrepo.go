@@ -406,7 +406,6 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	return true, err
 }
 
-// firstCommit is the first commit shas names, "" for none.
 func firstCommit(shas []string) string {
 	for _, sha := range shas {
 		if sha != "" {
@@ -416,7 +415,6 @@ func firstCommit(shas []string) string {
 	return ""
 }
 
-// makeDirs makes the worker's own directories and the clone's parent.
 func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -426,9 +424,6 @@ func (r *repository) makeDirs() error {
 	return nil
 }
 
-// createFor makes the clone, where it has none, in the object format of commit (create), and
-// refuses a commit of another format than the clone's (holdsFormatOf). It takes fetch, as a fetch
-// does.
 func (r *repository) createFor(ctx context.Context, commit string) error {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
@@ -438,9 +433,6 @@ func (r *repository) createFor(ctx context.Context, commit string) error {
 	return r.holdsFormatOf([]string{commit})
 }
 
-// holdsFormatOf refuses, naming both formats, a commit id of shas in another object format than
-// the clone's: git can neither fetch it into the clone nor push it from there. A value that is no
-// commit id, which parseCommit keeps from every request, is git's to refuse.
 func (r *repository) holdsFormatOf(shas []string) error {
 	for _, sha := range shas {
 		if format, ok := commitid.FormatOf(sha); ok && format != r.format {

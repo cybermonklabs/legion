@@ -530,7 +530,6 @@ function testerProof(runDir: string, run: string, label: string): Scored {
     }
   }
   const tip = pushes.filter((p) => completedAt === undefined || p.at < completedAt).at(-1);
-  // A push that deletes its ref names as its new head a full commit id whose every digit is 0.
   if (tip !== undefined && COMMIT_ID.test(tip.sha) && /^0+$/.test(tip.sha))
     problems.push("the push deleted the branch");
   else if (tip !== undefined) {

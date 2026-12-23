@@ -214,7 +214,6 @@ func TestTheIntakeDecodesACheckStateChangedEventAtASHA256Head(t *testing.T) {
 	}
 }
 
-// isStateAt says whether fact is a check's state at head.
 func isStateAt(fact Fact, head string) bool {
 	state, ok := fact.(DispatchCheckState)
 	return ok && state.Head == head

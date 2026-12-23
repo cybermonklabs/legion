@@ -45,8 +45,6 @@ func TestTheRetroEndCausesAdmitTheRestartAndTheMoveOfTheMergeAndGoBackToAReturn(
 	applyVersion(t, before, projectReleaseVersion)
 	applyVersion(t, before, DismissedReviewsVersion)
 	applyVersion(t, before, terminalCapabilityHashVersion)
-	// The way back of 20261222193707 deletes its version row alone, so the release before's schema
-	// holds its wider head checks (TestMigration20261222193707WayBackLeavesTheWideChecksAndRollsForward).
 	applyVersion(t, before, commitIDFormatsVersion)
 	execAll(t, before, wayBackOf(t, commitIDFormatsVersion, commitIDFormatsRelease))
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {

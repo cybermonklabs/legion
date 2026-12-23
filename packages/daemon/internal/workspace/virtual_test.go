@@ -97,7 +97,6 @@ func newVirtualRig(t *testing.T) *virtualRig {
 	return newVirtualRigOn(t, newLocalRunner(t))
 }
 
-// newVirtualRigOn is newVirtualRig whose GitHub is run's remote.
 func newVirtualRigOn(t *testing.T, run *recordingRunner) *virtualRig {
 	t.Helper()
 	r := &virtualRig{t: t, run: &k6Runner{recordingRunner: run}}

@@ -40,7 +40,6 @@ import {
 } from "./forward-count";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
-/** A head of a SHA-256 repository: a commit id of 64 digits, which a read takes whole. */
 const HEAD_64 = "9dc08e4033827c93f48cabc2f61e3f9817b51a7f1bcfa513a7537dcbc5d162e7";
 const OTHER_HEAD = "99887766554433221100ffeeddccbbaa99887766";
 const API_HOSTS = ["api.github.com"];
