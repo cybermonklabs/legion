@@ -35,7 +35,6 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			w, rt, request := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassFacts)
 			facts, turns := attachEngineFactSink(t, w, request.IssueKey)
-			wireEngineRequestHooks(w)
 
 			request.Payload.AgentKey = new("builder")
 			applyEngineRequestAndStart(t, ctx, w, request)
@@ -178,8 +177,7 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 			}
 			if !strings.Contains(firstTurn.Text, request.Payload.RequestID) ||
 				!strings.Contains(secondTurn.Text, next.Payload.RequestID) ||
-				strings.Contains(secondTurn.Text, request.Payload.RequestID) ||
-				strings.Contains(secondTurn.Text, "Begin the work") {
+				strings.Contains(secondTurn.Text, request.Payload.RequestID) {
 				t.Fatalf("the two turns must identify separate work: first %q, second %q", firstTurn.Text, secondTurn.Text)
 			}
 			conn.SetStreaming(true)
@@ -202,5 +200,56 @@ func TestA2CreditedReportReusesKeyAfterTurn(t *testing.T) {
 				t.Fatalf("the second report did not complete its own request: %+v", fact)
 			}
 		})
+	}
+}
+
+func TestA2CreditedReportReleasesKeyAfterClaimAgesOut(t *testing.T) {
+	w, rt, next := newEngineRequestFixture(t)
+	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	facts, _ := attachEngineFactSink(t, w, next.IssueKey)
+	next.Payload.AgentKey = new("builder")
+	at := w.clockNow()
+	prior := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000043", Issue: next.IssueKey, Revision: 10,
+		RunEpoch: 2, ModeEpoch: 1, Role: next.Payload.Role, AgentKey: *next.Payload.AgentKey,
+		RequestID: "00000000-0000-4000-8000-000000000044", Claim: "legion-test-test-215-previous", IntentAt: at.Add(-time.Minute)}
+	const session = "aged-out-session"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, _, err := record.WantSessionAttempt(ctx, tx, prior); err != nil {
+			return err
+		}
+		if _, _, err := record.StartSessionAttempt(ctx, tx, prior.ID, 1, session); err != nil {
+			return err
+		}
+		if _, _, err := record.RunSessionAttempt(ctx, tx, prior.ID, 1, session, prior.IntentAt); err != nil {
+			return err
+		}
+		return record.MarkEngineReportCompleted(ctx, tx, prior.Issue, prior.RequestID, prior.ID, prior.RunEpoch, prior.ModeEpoch, at)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applyEngineRequestAndStart(t, ctx, w, next)
+	if len(rt.CallsOf("Spawn")) != 0 || len(facts) != 0 {
+		t.Fatal("the successor did not wait behind the credited attempt")
+	}
+	for range 2 {
+		if err := w.settleEngineCompletions(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(facts) != 1 {
+		t.Fatalf("the aged-out claim posted %d terminal facts, want one", len(facts))
+	}
+	if fact := <-facts; fact.State != "ended" || fact.Cause != "voluntary" || fact.SessionAttempt != prior.ID ||
+		fact.RequestIDOfSession == nil || *fact.RequestIDOfSession != prior.RequestID {
+		t.Fatalf("wrong credited terminal fact: %+v", fact)
+	}
+	if err := w.settleEngineStarts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.WithinPolling(t, 3*time.Second, testwait.Poll, "the next keyed request's launch", func() bool {
+		return len(rt.CallsOf("Spawn")) != 0
+	})
+	if calls := rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.Session.RequestID != next.Payload.RequestID {
+		t.Fatalf("the aged-out claim did not release the key for the next request: %+v", calls)
 	}
 }

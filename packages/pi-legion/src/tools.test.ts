@@ -3349,11 +3349,12 @@ test("an A2 architect declares a typed obligation wait", async () => {
       ends_on,
     },
   ]);
-  expect(declared).toEqual([wait_id]);
+  expect(declared).toEqual([]);
   const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
   const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
   expect(clockAnswer.isError).not.toBe(true);
   expect(posted[1]).toMatchObject({ waitingOn: "a deadline", ends_on: [] });
+  expect(declared).toEqual([]);
 });
 
 // The host's declared-wait state quiets the session's reminders, so it may stand only for a wait

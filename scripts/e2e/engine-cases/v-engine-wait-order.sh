@@ -5,7 +5,7 @@ root=$(cd "$(dirname "$0")/../../.." && pwd)
 case "$#:${1:-}" in
   0:) ;;
   1:--person-answer) exec bash "$root/scripts/e2e/engine-cases.sh" dispatch/wait-person-answer ;;
-  1:--test-first) exec bash "$root/scripts/e2e/engine-cases.sh" dispatch/wait-person-answer-test-first ;;
+  1:--test-first) exec bash "$root/scripts/e2e/engine-cases.sh" dispatch/wait-child-status-test-first ;;
   *) printf 'Usage: engine-cases.sh v-engine-wait-order [--person-answer | --test-first]\n' >&2; exit 2 ;;
 esac
 if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then

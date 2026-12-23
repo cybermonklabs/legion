@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -63,7 +63,9 @@ func attachEngineFactSink(t *testing.T, w *workflowRuntime, issue string) (<-cha
 	}))
 	t.Cleanup(s.Close)
 	w.dispatch = dispatch.New(s.URL, 1, nil)
-	w.outbox.notices = notify.New(s.URL, "")
+	sup := w.outbox.supervisor
+	sup.deps.Specs = engineTestSpecs{}
+	w.attach(&supervision{cfg: config.Config{EnvoyURL: s.URL}, supervisor: sup, runtime: sup.deps.Runtime, log: w.log})
 	return facts, turns
 }
 
@@ -71,14 +73,6 @@ type engineTestSpecs struct{ outboxSpecs }
 
 func (engineTestSpecs) EngineSpawnSpec(_ context.Context, _ supervise.Claim, start runtime.SessionStart) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Session: start}, nil
-}
-
-func wireEngineRequestHooks(w *workflowRuntime) {
-	deps := &w.outbox.supervisor.deps
-	deps.Specs = engineTestSpecs{}
-	deps.PrepareEngineLaunch = w.prepareEngineLaunch
-	deps.RecordEngineReceipt = w.recordEngineReceipt
-	deps.RecordEngineEnd = w.recordEngineEnd
 }
 
 type engineReceiptInterposer struct {
@@ -269,6 +263,50 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}
 }
 
+func TestA2ArchitectLaunchBeforeStatusDelivery(t *testing.T) {
+	for _, status := range []string{"in_progress", "todo"} {
+		t.Run(status, func(t *testing.T) {
+			w, rt, req := newEngineRequestFixture(t)
+			ctx := pg.Worker(t.Context(), pg.ClassFacts)
+			facts, _ := attachEngineFactSink(t, w, req.IssueKey)
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				applied, err := record.ApplyEngineIssueStatus(ctx, tx, record.EngineIssue{IssueKey: req.IssueKey, Project: "TEST",
+					Status: status, Mode: "a2", Revision: 10, RunEpoch: 2, ModeEpoch: 1, AppliedEventSeq: 10})
+				if err == nil && !applied {
+					t.Fatalf("the engine issue did not project %s", status)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			const token claim.Token = "legion-test-test-215-architect"
+			m, release, _, err := w.outbox.supervisor.Create(ctx, supervise.Claim{Token: token, Project: "test", Tree: req.IssueKey,
+				Issue: req.IssueKey, Role: claim.RoleArchitect, State: supervise.StateQueued}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			err = m.Handle(ctx, supervise.RequestSpawn{Claim: token})
+			c := m.Claim()
+			spawns := rt.CallsOf("Spawn")
+			if err != nil || len(spawns) != 1 || c.Budgets.LaunchFailures != 0 || len(facts) != 1 {
+				t.Fatalf("%s architect launch: spawns %d, failures %d, facts %d, error %v", status, len(spawns), c.Budgets.LaunchFailures, len(facts), err)
+			}
+			start := spawns[0].Spec.Session
+			locator := runtime.Locator{Claim: token, Incarnation: "started-architect"}
+			got, found, err := w.findEngineLaunch(ctx, c, engineLaunchFinder(func(_ context.Context, launch runtime.EngineLaunch) (runtime.Locator, bool, error) {
+				if launch != (runtime.EngineLaunch{Claim: token, Generation: c.Generation, AttemptID: start.AttemptID, SessionID: start.SessionID}) {
+					t.Fatalf("wrong architect launch to recover: %+v", launch)
+				}
+				return locator, true, nil
+			}))
+			if err != nil || !found || got.Incarnation != locator.Incarnation {
+				t.Fatalf("%s architect recovery: locator %+v, found %t, error %v", status, got, found, err)
+			}
+		})
+	}
+}
+
 func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 	w, _, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
@@ -289,6 +327,14 @@ func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 		t.Fatalf("initial keyed reservation: %+v, facts %d, error %v", prior, len(facts), err)
 	}
 	original := <-facts
+	c.Generation++
+	if next, err := w.prepareEngineLaunch(ctx, c); err != nil || next != prior || len(facts) != 1 {
+		t.Fatalf("next keyed reservation did not keep the session: %+v, facts %d, error %v", next, len(facts), err)
+	}
+	reserved := <-facts
+	if reserved.Cause != "starting" || reserved.RequestID == original.RequestID {
+		t.Fatalf("the ordinary reservation collapsed across generations: %+v", reserved)
+	}
 	c.Session, c.SessionLost = "", supervise.SessionLossGone
 	fresh, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || fresh.SessionID == "" || fresh.SessionID == prior.SessionID || fresh.AttemptID != prior.AttemptID || len(facts) != 1 {
@@ -300,6 +346,14 @@ func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 		lost.SessionAttempt != prior.AttemptID || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
 		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == original.RequestID {
 		t.Fatalf("wrong keyed-session loss fact: %+v", lost)
+	}
+	c.Generation++
+	next, err := w.prepareEngineLaunch(ctx, c)
+	if err != nil || next != fresh || len(facts) != 1 {
+		t.Fatalf("retry did not preserve the replacement: %+v, facts %d, error %v", next, len(facts), err)
+	}
+	if retried := <-facts; retried.RequestID != lost.RequestID {
+		t.Fatalf("retry recorded a second notice for the same lost session: %s then %s", lost.RequestID, retried.RequestID)
 	}
 	c.Session = prior.SessionID
 	if err := w.recordEngineReceipt(ctx, c); !errors.Is(err, claim.SameAgentRefusal) || len(facts) != 0 {

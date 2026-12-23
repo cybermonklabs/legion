@@ -38,7 +38,7 @@ func (w *workflowRuntime) findEngineLaunch(ctx context.Context, c supervise.Clai
 			issue.RunEpoch != attempt.RunEpoch || issue.ModeEpoch != attempt.ModeEpoch {
 			return err
 		}
-		if !record.EngineIssueIsWorking(issue.Status) {
+		if record.OutOfWorkflow(issue.Status) {
 			return nil
 		}
 		launch = runtime.EngineLaunch{Claim: c.Token, Generation: c.Generation,
@@ -62,7 +62,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 		if err != nil || !found || issue.Mode != "a2" {
 			return err
 		}
-		if !record.EngineIssueIsWorking(issue.Status) {
+		if record.OutOfWorkflow(issue.Status) {
 			return supervise.ErrStartLeft
 		}
 		attempt, found, err = record.LiveSessionAttemptForClaim(ctx, tx, string(c.Token))
@@ -114,7 +114,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	}
 	var factErr error
 	if attempt.Cause == record.SessionKeyLost {
-		factErr = w.postEngineSessionFact(ctx, attempt, record.SessionStarting, record.SessionKeyLost, record.SessionKeyLost)
+		factErr = w.postEngineSessionFact(ctx, attempt, record.SessionStarting, record.SessionKeyLost)
 	} else {
 		factErr = w.postEngineSessionFact(ctx, attempt, record.SessionStarting, "starting")
 	}
@@ -195,9 +195,14 @@ func (w *workflowRuntime) postEngineSessionFact(ctx context.Context, attempt rec
 	if err != nil {
 		return err
 	}
-	identity := attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
-	for _, key := range eventKey {
-		identity += ":" + key
+	var identity string
+	if state == record.SessionStarting && cause == record.SessionKeyLost {
+		identity = attempt.ID + ":" + state + ":" + cause
+	} else {
+		identity = attempt.ID + ":" + strconv.FormatUint(attempt.LaunchGeneration, 10) + ":" + state
+		for _, key := range eventKey {
+			identity += ":" + key
+		}
 	}
 	request := engineevent.EngineSessionFactRequest{
 		RequestID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(identity)).String(),

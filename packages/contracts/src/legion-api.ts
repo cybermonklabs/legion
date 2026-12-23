@@ -315,6 +315,8 @@ export const LegionWaitEnd = z
   })
   .refine(({ type, id }) => type === "work.obligation_opened" || id !== undefined, {
     path: ["id"],
+    message:
+      "For ask.answered, supply the ask ID. For issue.status_changed, supply the child issue key.",
   });
 
 /** A declaration on one stored step run. Only its id is read by plugin code; the other fields
