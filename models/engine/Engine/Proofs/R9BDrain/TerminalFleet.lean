@@ -91,8 +91,13 @@ private theorem coreWorldKeepsRun {s t : World} {p e key} (move : Move s p e t)
   case reparent =>
     expose_names
     exact currentFromEditedRow found rfl (fun active => ⟨rfl, active⟩) live
-  case recordBasis => exact currentFromSameRow (by assumption) rfl rfl live
-  case fenceMode => exact currentFromSameRow (by assumption) rfl rfl live
+  case recordBasis =>
+    expose_names
+    exact currentFromSameRow existing rfl rfl live
+  case fenceMode =>
+    expose_names
+    exact currentFromSameRow found rfl rfl live
+  all_goals exact (False.elim allowed)
 
 private theorem engineWorldTerminal {s t : V7.State} {p e key} (move : V7.Step s p e t)
     (allowed : Fleet.allowCore e) (live : CurrentWorld s.world key) :
@@ -110,7 +115,8 @@ private theorem admissionWorldTerminal {s t : Admission.State} {p e key} (move :
     CurrentWorld t.world key ∨ (p = .dispatch ∧ StoppedWorld s.world t.world key) := by
   cases move <;> try exact Or.inl (currentFromSameRows rfl live)
   case stopWaiting =>
-    rcases stopFamilyEndsExactRun (by assumption) rfl live with same | terminal
+    expose_names
+    rcases stopFamilyEndsExactRun (rootKey := x.key i) found rfl live with same | terminal
     · exact Or.inl same
     · exact Or.inr ⟨rfl, terminal⟩
   case answer =>
@@ -128,6 +134,7 @@ private theorem workKeepsRun {s t : WorkState} {p e key} (move : WorkStep s p e 
   case execute =>
     expose_names
     cases duty <;> cases ‹Move _ _ _ _› <;> exact currentFromSameRows rfl live
+  all_goals exact (False.elim allowed)
 
 private theorem terminalCommitWorld {s t : World} {req : TerminalRequest} {key}
     (move : TerminalCommit req s t) (live : CurrentWorld s key) :
