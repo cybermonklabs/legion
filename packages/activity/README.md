@@ -65,6 +65,9 @@ See [the agent query guide](docs/agents.md) for Ask, Discovery, and examples of 
 Use `at` for an ISO timestamp with an offset, `hours` for the lookback window (1–168, default 24), and `quiet` for the activity threshold in minutes (1–10,080, default 60).
 A historical read shows only pods whose currently present session container was already running at the cutoff.
 It cannot reconstruct past box sessions or pods that have since been removed.
+Fleet measures a gap through the last usable transcript import for the host, not through the current time.
+A newer local session file can show that the store is behind; the server reads file metadata, not contents.
+A typed first message does not identify its author.
 
 The server needs `envoy`, `kubectl`, and `tq` on `PATH` to read Fleet.
 Set `ACTIVITY_FLEET_BOX_HOSTS` to a comma-separated list of box hostnames (the default is the local hostname).
