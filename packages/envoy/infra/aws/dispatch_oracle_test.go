@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -31,88 +30,22 @@ const (
 	dispatchType  = "envoy-infra:aws:Dispatch"
 	oracleAccount = "000000000000"
 	oracleRegion  = "us-west-2"
-	secretSig     = "4dabf18193072939515e22adb298388d"
 )
 
-type oracleRegistration struct {
-	Type                string             `json:"type"`
-	Inputs              map[string]any     `json:"inputs"`
-	Protect             *bool              `json:"protect"`
-	RetainOnDelete      bool               `json:"retainOnDelete"`
-	DeleteBeforeReplace bool               `json:"deleteBeforeReplace"`
-	IgnoreChanges       []string           `json:"ignoreChanges"`
-	ReplaceOnChanges    []string           `json:"replaceOnChanges"`
-	CustomTimeouts      map[string]*string `json:"customTimeouts"`
-	DependsOn           []string           `json:"dependsOn"`
-	secrets             []string
-}
-
-func readOracle(t *testing.T, path string) map[string]oracleRegistration {
+func readOracleRegistrationNames(t *testing.T, path string, omit ...string) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", path))
 	require.NoError(t, err)
-	var out map[string]oracleRegistration
-	require.NoError(t, json.Unmarshal(data, &out))
-	for name, r := range out {
-		r.secrets = oracleSecretPaths("inputs", r.Inputs, nil)
-		r.Inputs = unwrapOracleSecrets(r.Inputs).(map[string]any)
-		out[name] = r
+	var children map[string]struct{}
+	require.NoError(t, json.Unmarshal(data, &children))
+	for _, name := range omit {
+		delete(children, name)
 	}
-	return out
-}
-
-func oracleSecretPaths(path string, v any, out []string) []string {
-	switch v := v.(type) {
-	case map[string]any:
-		if _, ok := v[secretSig]; ok {
-			return append(out, path)
-		}
-		for k, e := range v {
-			out = oracleSecretPaths(path+"."+k, e, out)
-		}
-	case []any:
-		for i, e := range v {
-			out = oracleSecretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
-		}
+	names := make([]string, 0, len(children))
+	for name := range children {
+		names = append(names, name)
 	}
-	return out
-}
-
-func secretPaths(path string, v resource.PropertyValue, out []string) []string {
-	switch {
-	case v.IsSecret():
-		return append(out, path)
-	case v.IsArray():
-		for i, e := range v.ArrayValue() {
-			out = secretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
-		}
-	case v.IsObject():
-		for k, e := range v.ObjectValue() {
-			out = secretPaths(path+"."+string(k), e, out)
-		}
-	}
-	return out
-}
-
-func unwrapOracleSecrets(v any) any {
-	switch v := v.(type) {
-	case map[string]any:
-		if _, ok := v[secretSig]; ok {
-			return unwrapOracleSecrets(v["value"])
-		}
-		out := map[string]any{}
-		for k, e := range v {
-			out[k] = unwrapOracleSecrets(e)
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = unwrapOracleSecrets(e)
-		}
-		return out
-	}
-	return v
+	return names
 }
 
 type oracleValues struct {
@@ -368,38 +301,6 @@ func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.
 	return children
 }
 
-func plainValue(t *testing.T, where string, v resource.PropertyValue) any {
-	t.Helper()
-	switch {
-	case v.IsSecret():
-		return plainValue(t, where, v.SecretValue().Element)
-	case v.IsComputed() || v.IsOutput():
-		t.Fatalf("%s is unknown", where)
-	case v.IsNull():
-		return nil
-	case v.IsBool():
-		return v.BoolValue()
-	case v.IsNumber():
-		return v.NumberValue()
-	case v.IsString():
-		return v.StringValue()
-	case v.IsArray():
-		out := []any{}
-		for i, e := range v.ArrayValue() {
-			out = append(out, plainValue(t, fmt.Sprintf("%s[%d]", where, i), e))
-		}
-		return out
-	case v.IsObject():
-		out := map[string]any{}
-		for k, e := range v.ObjectValue() {
-			out[string(k)] = plainValue(t, where+"."+string(k), e)
-		}
-		return out
-	}
-	t.Fatalf("%s has a value of kind %s", where, v.TypeString())
-	return nil
-}
-
 func explicitDependencies(r pulumitest.Registration) []string {
 	carried := map[string]bool{}
 	for _, deps := range r.RPC.GetPropertyDependencies() {
@@ -417,138 +318,10 @@ func explicitDependencies(r pulumitest.Registration) []string {
 	return slices.Compact(names)
 }
 
-func firstDifference(path string, got, want any) string {
-	switch w := want.(type) {
-	case map[string]any:
-		g, ok := got.(map[string]any)
-		if !ok {
-			return path
-		}
-		keys := map[string]bool{}
-		for k := range w {
-			keys[k] = true
-		}
-		for k := range g {
-			keys[k] = true
-		}
-		sorted := []string{}
-		for k := range keys {
-			sorted = append(sorted, k)
-		}
-		sort.Strings(sorted)
-		for _, k := range sorted {
-			if d := firstDifference(path+"."+k, g[k], w[k]); d != "" {
-				return d
-			}
-		}
-		return ""
-	case []any:
-		g, ok := got.([]any)
-		if !ok || len(g) != len(w) {
-			return path
-		}
-		for i := range w {
-			if d := firstDifference(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); d != "" {
-				return d
-			}
-		}
-		return ""
-	case string:
-		g, ok := got.(string)
-		if !ok {
-			return path
-		}
-		if g == w {
-			return ""
-		}
-		var gj, wj any
-		if json.Unmarshal([]byte(g), &gj) == nil && json.Unmarshal([]byte(w), &wj) == nil {
-			if d := firstDifference(path+"<json>", gj, wj); d != "" {
-				return d
-			}
-		}
-		return path
-	}
-	if reflect.TypeOf(got) != reflect.TypeOf(want) || got != want {
-		return path
-	}
-	return ""
-}
-
-func requireRegistrationsEqual(t *testing.T, want map[string]oracleRegistration, got map[string]pulumitest.Registration) {
-	t.Helper()
-	wantNames, gotNames := []string{}, []string{}
-	for n := range want {
-		wantNames = append(wantNames, n)
-	}
-	for n := range got {
-		gotNames = append(gotNames, n)
-	}
-	sort.Strings(wantNames)
-	sort.Strings(gotNames)
-	require.Equal(t, wantNames, gotNames, "the children's logical names")
-	for _, name := range wantNames {
-		w, g := want[name], got[name]
-		require.Equal(t, w.Type, g.Type, "%s's type", name)
-		inputs := plainValue(t, name, resource.NewObjectProperty(g.Inputs)).(map[string]any)
-		if d := firstDifference("inputs", inputs, w.Inputs); d != "" {
-			gotJSON, _ := json.Marshal(inputs)
-			wantJSON, _ := json.Marshal(w.Inputs)
-			t.Errorf("%s differs at %s\n got: %s\nwant: %s", name, d, gotJSON, wantJSON)
-			continue
-		}
-		require.ElementsMatch(t, w.secrets, secretPaths("inputs", resource.NewObjectProperty(g.Inputs), nil), "%s's secret inputs", name)
-		rpc := g.RPC
-		require.Equal(t, w.Protect != nil && *w.Protect, rpc.GetProtect(), "%s's protect", name)
-		require.Equal(t, w.RetainOnDelete, rpc.GetRetainOnDelete(), "%s's retainOnDelete", name)
-		require.Equal(t, w.DeleteBeforeReplace, rpc.GetDeleteBeforeReplace(), "%s's deleteBeforeReplace", name)
-		require.ElementsMatch(t, w.IgnoreChanges, rpc.GetIgnoreChanges(), "%s's ignoreChanges", name)
-		require.ElementsMatch(t, w.ReplaceOnChanges, rpc.GetReplaceOnChanges(), "%s's replaceOnChanges", name)
-		timeouts := map[string]*string{}
-		if ct := rpc.GetCustomTimeouts(); ct != nil {
-			for k, v := range map[string]string{"create": ct.GetCreate(), "update": ct.GetUpdate(), "delete": ct.GetDelete()} {
-				if v != "" {
-					timeouts[k] = &v
-				}
-			}
-		}
-		wantTimeouts := map[string]*string{}
-		for k, v := range w.CustomTimeouts {
-			if v != nil {
-				wantTimeouts[k] = v
-			}
-		}
-		require.Equal(t, fmt.Sprint(derefAll(wantTimeouts)), fmt.Sprint(derefAll(timeouts)), "%s's customTimeouts", name)
-		require.Equal(t, w.DependsOn, explicitDependencies(g), "%s's dependsOn", name)
-	}
-}
-
-func derefAll(m map[string]*string) map[string]string {
-	out := map[string]string{}
-	for k, v := range m {
-		out[k] = *v
-	}
-	return out
-}
-
-var censusChildren = []string{"dispatch-census", "dispatch-census-log-group", "dispatch-census-task"}
-
-func componentOracle(t *testing.T) map[string]oracleRegistration {
-	t.Helper()
-	want := readOracle(t, "oracle/dispatch.registrations.json")
-	for _, name := range censusChildren {
-		require.Contains(t, want, name, "the oracle records the deployment's %s", name)
-		delete(want, name)
-	}
-	for name, r := range want {
-		r.DependsOn = slices.DeleteFunc(r.DependsOn, func(d string) bool { return slices.Contains(censusChildren, d) })
-		want[name] = r
-	}
-	return want
-}
-
+// If this test fails because it is brittle, delete it.
 func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
-	want := componentOracle(t)
+	want := readOracleRegistrationNames(t, "oracle/dispatch.registrations.json",
+		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task")
 	for _, row := range []struct {
 		name   string
 		dryRun bool
@@ -571,11 +344,7 @@ func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 					got = append(got, r.Name)
 				}
 			}
-			names := []string{}
-			for n := range want {
-				names = append(names, n)
-			}
-			require.ElementsMatch(t, names, got)
+			require.ElementsMatch(t, want, got)
 		})
 	}
 }

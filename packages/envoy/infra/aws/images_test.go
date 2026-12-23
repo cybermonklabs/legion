@@ -78,6 +78,7 @@ func TestDatabaseClientImage(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDatabaseClientImageDefaultsToTheDumpsDigest(t *testing.T) {
 	for _, row := range []struct {
 		name            string

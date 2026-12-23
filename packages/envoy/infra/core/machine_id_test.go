@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestCheckMachineID(t *testing.T) {
 	t.Parallel()
 	const carry = ", which a hub's grant entries or the watchdog's files cannot carry"
@@ -64,6 +65,7 @@ func TestCheckMachineID(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigCheckHoldsTheMachineIDToItsModesDurable(t *testing.T) {
 	t.Parallel()
 	const fixedTooLong = "machineId makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"

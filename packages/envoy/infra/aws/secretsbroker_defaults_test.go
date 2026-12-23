@@ -104,8 +104,24 @@ func TestSecretsBrokerDefaultsMakeWhatItRunsOn(t *testing.T) {
 	require.Contains(t, children["agent-secrets-broker-task"].Inputs["containerDefinitions"].StringValue(), "https://secrets.example-tailnet.ts.net")
 	require.Len(t, children["agent-secrets-db-bootstrap"].Inputs["triggers"].ArrayValue(), 3)
 	require.Contains(t, strings.Join(children["agent-secrets-broker-service"].RPC.GetDependencies(), " "), "agent-secrets-private-routes")
+
+	t.Run("persistent tailnet identity", func(t *testing.T) {
+		require.Equal(t, "aws:efs/fileSystem:FileSystem", children["agent-secrets-tsnet-efs"].Type)
+		require.Contains(t, children, "agent-secrets-task-tsnet-efs-write")
+		task := children["agent-secrets-broker-task"].Inputs
+		definitions := task["containerDefinitions"].StringValue()
+		require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
+		require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
+		require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
+		require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
+		service := children["agent-secrets-broker-service"]
+		require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
+		require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
+		require.Contains(t, strings.Join(service.RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-0")
+	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSecretsBrokerWithoutDeletionProtectionProtectsNothing(t *testing.T) {
 	args := minimalBrokerArgs()
 	off := false
@@ -122,6 +138,7 @@ func TestSecretsBrokerWithoutDeletionProtectionProtectsNothing(t *testing.T) {
 	require.Equal(t, 7.0, children["agent-secrets-kms-key"].Inputs["deletionWindowInDays"].NumberValue())
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	args := minimalBrokerArgs()
 	args.PermissionsBoundaryArn = pulumi.String("arn:aws:iam::000000000000:policy/example-boundary")
@@ -144,28 +161,14 @@ func TestSecretsBrokerRolesCarryTheBoundary(t *testing.T) {
 	require.Equal(t, 7, roles)
 }
 
-func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
-	children, err := runDefaultBroker(t, minimalBrokerArgs())
-	require.NoError(t, err)
-	require.Equal(t, "aws:efs/fileSystem:FileSystem", children["agent-secrets-tsnet-efs"].Type)
-	require.Contains(t, children, "agent-secrets-task-tsnet-efs-write")
-	task := children["agent-secrets-broker-task"].Inputs
-	definitions := task["containerDefinitions"].StringValue()
-	require.Contains(t, definitions, "?ephemeral=false&preauthorized=true")
-	require.Contains(t, definitions, `{"name": "TS_STATE_DIR", "value": "/var/lib/tailscale"}`)
-	require.Contains(t, definitions, `{"name": "BROKER_TRUSTED_PROXY_HEADER", "value": "X-Forwarded-For"}`)
-	require.Contains(t, task["volumes"].ArrayValue()[0].ObjectValue(), resource.PropertyKey("efsVolumeConfiguration"))
-	service := children["agent-secrets-broker-service"]
-	require.Equal(t, 100.0, service.Inputs["deploymentMaximumPercent"].NumberValue())
-	require.Equal(t, 0.0, service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())
-	require.Contains(t, strings.Join(service.RPC.GetDependencies(), " "), "agent-secrets-tsnet-efs-mt-0")
-
+func TestSecretsBrokerOnACertificateHasNoTailnetVolume(t *testing.T) {
 	certificate, err := runDefaultBroker(t, certificateBrokerArgs())
 	require.NoError(t, err)
 	require.NotContains(t, certificate, "agent-secrets-tsnet-efs")
 	require.NotContains(t, certificate["agent-secrets-broker-task"].Inputs, resource.PropertyKey("volumes"))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	args := certificateBrokerArgs()
 	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})

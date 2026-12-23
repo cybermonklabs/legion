@@ -88,6 +88,7 @@ func principalArns(statement map[string]any, op string) any {
 	return statement["Condition"].(map[string]any)[op].(map[string]any)["aws:PrincipalArn"]
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
 	for _, component := range alarmTopicComponents {
 		t.Run(component, func(t *testing.T) {
@@ -110,6 +111,7 @@ func TestAlarmTopicKeyLetsCloudWatchPublish(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAlarmTopicKeyAdministrators(t *testing.T) {
 	admins := []string{"arn:aws:iam::000000000000:role/example-admin", "arn:aws:iam::000000000000:role/example-deployer"}
 	for _, row := range []struct {
@@ -134,6 +136,7 @@ func TestAlarmTopicKeyAdministrators(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAlarmTopicBrokerKeyAdmitsMetadataReaders(t *testing.T) {
 	readers := []string{"arn:aws:iam::000000000000:role/example-reader"}
 	for _, row := range []struct{ name, sid, want string }{
@@ -154,6 +157,7 @@ func TestAlarmTopicBrokerKeyAdmitsMetadataReaders(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAlarmTopicListenerNamedAdministrators(t *testing.T) {
 	admins := []string{"arn:aws:iam::000000000000:role/team/*", "arn:aws:iam::000000000000:role/deployer"}
 	statements := keyStatements(t, madeTopic(t, "listener", topicInputs{admins: admins}))

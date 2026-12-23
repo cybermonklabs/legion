@@ -111,6 +111,7 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()
 	authorization := core.Authorization{
@@ -126,6 +127,7 @@ func TestNatsServiceRendersTheCallout(t *testing.T) {
 	require.Equal(t, []any{script}, natsCommand(t, args))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceHealthCheckReadsWhereMonitoringListens(t *testing.T) {
 	healthCheck := func(t *testing.T, args *envoyaws.NatsServiceArgs) any {
 		t.Helper()

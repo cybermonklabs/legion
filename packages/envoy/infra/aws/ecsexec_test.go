@@ -49,9 +49,9 @@ func (r execRun) mainContainer(t *testing.T) map[string]any {
 	return nil
 }
 
-func TestEcsExecIsOffByDefault(t *testing.T) {
+func TestEcsExec(t *testing.T) {
 	for _, component := range []string{"nats", "listener", "dispatch"} {
-		t.Run(component, func(t *testing.T) {
+		t.Run(component+"/disabled", func(t *testing.T) {
 			run := execChildren(t, component, false)
 			service := inputsOf(t, run.children, run.service)
 			require.Equal(t, false, service["enableExecuteCommand"])
@@ -63,34 +63,21 @@ func TestEcsExecIsOffByDefault(t *testing.T) {
 					require.False(t, strings.Contains(strings.ToLower(child.Inputs["policy"].StringValue()), "ssmmessages:"), name)
 				}
 			}
-		})
-	}
-}
-
-func TestEcsExecOffLabelsTheMainContainer(t *testing.T) {
-	for _, component := range []string{"nats", "listener", "dispatch"} {
-		t.Run(component, func(t *testing.T) {
-			off := execChildren(t, component, false)
-			require.Equal(t, map[string]any{"envoy-infra.ecs-exec": "off"}, off.mainContainer(t)["dockerLabels"])
-			on := execChildren(t, component, true)
-			require.NotContains(t, on.mainContainer(t), "dockerLabels")
-			for _, c := range containerDefinitions(t, off.children, off.task) {
-				if c["name"] != off.container {
+			require.Equal(t, map[string]any{"envoy-infra.ecs-exec": "off"}, run.mainContainer(t)["dockerLabels"])
+			for _, c := range containerDefinitions(t, run.children, run.task) {
+				if c["name"] != run.container {
 					require.NotContains(t, c, "dockerLabels", "only the main container carries the label")
 				}
 			}
 		})
-	}
-}
-
-func TestEcsExecTrueKeepsTodaysService(t *testing.T) {
-	for _, component := range []string{"nats", "listener", "dispatch"} {
-		t.Run(component, func(t *testing.T) {
+		t.Run(component+"/enabled", func(t *testing.T) {
 			run := execChildren(t, component, true)
-			require.Equal(t, true, inputsOf(t, run.children, run.service)["enableExecuteCommand"])
-			require.NotContains(t, inputsOf(t, run.children, run.service), "forceNewDeployment")
-			require.NotContains(t, inputsOf(t, run.children, run.service), "triggers")
+			service := inputsOf(t, run.children, run.service)
+			require.Equal(t, true, service["enableExecuteCommand"])
+			require.NotContains(t, service, "forceNewDeployment")
+			require.NotContains(t, service, "triggers")
 			require.Equal(t, ecsExecPolicy, inputsOf(t, run.children, run.policy)["policy"])
+			require.NotContains(t, run.mainContainer(t), "dockerLabels")
 		})
 	}
 }

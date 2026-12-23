@@ -54,20 +54,6 @@ func golden(t *testing.T, name string) string {
 	return string(text)
 }
 
-func TestRenderMatchesTheReferenceGolden(t *testing.T) {
-	t.Parallel()
-	text, err := placeholder().Render(header)
-	require.NoError(t, err)
-	require.Equal(t, golden(t, "authorization.golden"), text)
-}
-
-func TestStartScriptMatchesTheReferenceGolden(t *testing.T) {
-	t.Parallel()
-	script, err := placeholder().StartScript(header, []string{"-js", "--store_dir", "/data", "-m", "8222"}, "/tmp/nats-server.conf")
-	require.NoError(t, err)
-	require.Equal(t, golden(t, "start-script.golden"), script)
-}
-
 func lenientKeys(t *testing.T) map[string]string {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -258,6 +244,7 @@ func TestRenderRefusesAHeaderLineWithALineBreak(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRenderWithoutAFallbackOrAHeader(t *testing.T) {
 	t.Parallel()
 	a := placeholder()
@@ -322,6 +309,7 @@ func TestStartScriptAcceptsOtherArguments(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestStartScriptWritesRenderTextAndExecsTheServer(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

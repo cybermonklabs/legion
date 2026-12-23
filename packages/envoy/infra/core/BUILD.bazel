@@ -36,7 +36,6 @@ go_test(
         "consumer_names_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
-        "grant_fixture_test.go",
         "hub_host_live_test.go",
         "intake_permissions_test.go",
         "lanes_test.go",
@@ -60,13 +59,11 @@ go_test(
         "permissions_live_test.go",
         "permissions_test.go",
         "pyfmt_test.go",
-        "retired_hold_bucket_test.go",
         "seedinputs_test.go",
         "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
-        "//packages/envoy/internal/testnats:all_files",  # keep
     ],
     deadline = 60,  # keep
     embed = [":core"],

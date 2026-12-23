@@ -105,6 +105,12 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, session.Flush())
 	requireSubscribeRefused(t, sessionErrs, deliver)
+	for _, subject := range []string{"$KV." + legiontasks.Bucket + "." + taskKey, "$KV." + legiontasks.Bucket + ".>"} {
+		_, err = session.SubscribeSync(subject)
+		require.NoError(t, err)
+		require.NoError(t, session.Flush())
+		requireSubscribeRefused(t, sessionErrs, subject)
+	}
 
 	require.NoError(t, writer.Flush())
 	require.NoError(t, listener.Flush())

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestIntakePermissionsAreTheirGrantsAndGoldens(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

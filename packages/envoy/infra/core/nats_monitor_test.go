@@ -64,6 +64,7 @@ func monitorHealthz(host net.IP, port int) (bool, error) {
 var monitorArgs = []string{"--http_port", "-1"}
 
 //nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
+// If this test fails because it is brittle, delete it.
 func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := privateOnly().StartScript(nil, monitorArgs, configPath)
@@ -81,6 +82,7 @@ func TestAPrivateStartScriptServesMonitoringOnLoopbackAlone(t *testing.T) {
 }
 
 //nolint:paralleltest // natsserver.ConfigureOptions (startFromScript) writes nats-server's package-level FlagSnapshot, which every in-process server's Reload reads
+// If this test fails because it is brittle, delete it.
 func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")
 	script, err := withCallout().StartScript(nil, monitorArgs, configPath)
@@ -92,6 +94,7 @@ func TestAStartScriptWithoutPrivateProjectsServesMonitoringAsBefore(t *testing.T
 	require.True(t, ok, "monitoring on every address answers at the outside address")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAPrivateStartScriptOpensNoMonitoringOfItsOwn(t *testing.T) {
 	t.Parallel()
 	configPath := filepath.Join(t.TempDir(), "nats-server.conf")

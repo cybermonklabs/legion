@@ -31,6 +31,11 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		agent    = "notifications.agent.ses_X"
 		repair   = "notifications.github.octo-org.octo-repo.ci.repair"
 	)
+	edge := func(projects ...string) func(string) core.Permissions {
+		grant := edgePermissions(t, machine, projects...)
+		return func(string) core.Permissions { return grant }
+	}
+	singleProjectEdge, multiProjectEdge := edge("PRIV"), edge("OTHER", "PRIV")
 	for _, row := range []struct {
 		name    string
 		grant   func(string) core.Permissions
@@ -43,11 +48,15 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerHostPermissions may publish a role lane", core.ListenerHostPermissions, role, true},
 		{"HostPermissions may not publish Dispatch's lane", core.HostPermissions, dispatch, false},
 		{"HostPermissions may publish a role lane", core.HostPermissions, role, true},
+		{"a single-project edge may not publish Dispatch's lane", singleProjectEdge, dispatch, false},
+		{"a multi-project edge may not publish Dispatch's lane", multiProjectEdge, dispatch, false},
 		{"DispatchPermissions may publish Dispatch's lane", core.DispatchPermissions, dispatch, true},
 		{"the webhook listener's grant may publish GitHub's lane", webhookListenerGrant, github, true},
 		{"the webhook listener's grant may not publish Dispatch's lane", webhookListenerGrant, dispatch, false},
 		{"ListenerPermissions may not publish GitHub's lane", core.ListenerPermissions, github, false},
 		{"ListenerHostPermissions may not publish GitHub's lane", core.ListenerHostPermissions, github, false},
+		{"a single-project edge may not publish GitHub's lane", singleProjectEdge, github, false},
+		{"a multi-project edge may not publish GitHub's lane", multiProjectEdge, github, false},
 		{"DispatchPermissions may publish GitHub's lane, where it publishes its CI repair messages", core.DispatchPermissions, github, true},
 		{"DispatchPermissions may publish a repository's CI repair subject", core.DispatchPermissions, repair, true},
 		{"ListenerPermissions may not publish a repository's CI repair subject", core.ListenerPermissions, repair, false},
@@ -64,6 +73,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerPermissions may not publish the CI lane", core.ListenerPermissions, ci, false},
 		{"ListenerHostPermissions may not publish the CI lane", core.ListenerHostPermissions, ci, false},
 		{"HostPermissions may not publish the CI lane", core.HostPermissions, ci, false},
+		{"a single-project edge may not publish the CI lane", singleProjectEdge, ci, false},
+		{"a multi-project edge may not publish the CI lane", multiProjectEdge, ci, false},
 		{"DispatchPermissions may publish the CI lane, which its set keeps open", core.DispatchPermissions, ci, true},
 		{"the webhook listener's grant may publish the CI lane", webhookListenerGrant, ci, true},
 	} {

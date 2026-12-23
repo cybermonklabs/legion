@@ -22,6 +22,7 @@ import (
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
 	`server_tags: ["envoy-private-projects"]` + "\n"
 
+// If this test fails because it is brittle, delete it.
 func TestAPrivateHubCarriesTheServerTag(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.PrivateProjectsServerTag, "envoy-private-projects",

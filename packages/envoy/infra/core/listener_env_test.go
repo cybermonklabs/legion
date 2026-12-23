@@ -91,6 +91,7 @@ func TestListenerConfigCheck(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigEnv(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -193,6 +194,7 @@ func TestListenerConfigEnv(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigSOCKS5Proxy(t *testing.T) {
 	t.Parallel()
 	config := core.ListenerConfig{
@@ -253,6 +255,7 @@ func TestListenerConfigCheckRefusesASenderMessageLimitTheListenerRefuses(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigEnvRendersTheSenderMessageLimit(t *testing.T) {
 	t.Parallel()
 	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}
@@ -297,6 +300,7 @@ func TestListenerConfigEnvRendersTheSenderMessageLimit(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigEnvRendersTheHostRoleLast(t *testing.T) {
 	t.Parallel()
 	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}

@@ -92,6 +92,7 @@ func TestWebhookListenerRefusesASecurityGroupWithoutItsSubnets(t *testing.T) {
 	require.ErrorContains(t, err, "subnetIds names no subnet")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerReadsTheVpcOfItsSubnets(t *testing.T) {
 	args := exampleListenerArgs()
 	args.SecurityGroupId = nil
@@ -128,6 +129,7 @@ func TestWebhookListenerWithoutAClusterMakesItsOwn(t *testing.T) {
 	require.Equal(t, "arn:example:example-listener-cluster", inputsOf(t, children, "example-listener-service")["cluster"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithoutRolesMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.ExecutionRoleArn, args.ExecutionRoleName, args.TaskRoleArn = nil, nil, nil
@@ -161,6 +163,7 @@ func TestWebhookListenerWithoutRolesMakesItsOwn(t *testing.T) {
 	require.Equal(t, "arn:example:role/example-listener-task-role", task["taskRoleArn"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerExecutionRoleReadsOnlyWhatTheContainerInjects(t *testing.T) {
 	args := exampleListenerArgs()
 	noWebhooks(args)
@@ -176,6 +179,7 @@ func TestWebhookListenerExecutionRoleReadsOnlyWhatTheContainerInjects(t *testing
 	require.Equal(t, []string{"example-listener-execution-api-token-read"}, reads)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerRolesTakeTheBoundaryPathAndPrefix(t *testing.T) {
 	args := exampleListenerArgs()
 	args.ExecutionRoleArn, args.ExecutionRoleName = nil, nil
@@ -204,6 +208,7 @@ func TestWebhookListenerRefusesRoleSettingsWithoutARoleToApplyThemTo(t *testing.
 	requireInputError(t, args.Validate(), "iamPath")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithoutANamespaceMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.CloudMapNamespaceId, args.CloudMapNamespaceName = nil, nil
@@ -220,6 +225,7 @@ func TestWebhookListenerRefusesHalfANamespace(t *testing.T) {
 	requireInputError(t, args.Validate(), "cloudMapNamespaceId")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerDerivesItsNamesFromItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.CloudMapServiceName, args.CloudMapServiceLogicalName, args.Family, args.LogGroupName = "", "", "", ""
@@ -231,6 +237,7 @@ func TestWebhookListenerDerivesItsNamesFromItsOwn(t *testing.T) {
 	require.Equal(t, "http://example-listener.example-namespace.internal.example:9020", out["internalUrl"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerPlatformVersionReachesTheService(t *testing.T) {
 	args := exampleListenerArgs()
 	args.PlatformVersion = "1.4.0"
@@ -253,6 +260,7 @@ func TestWebhookListenerRegionFallsBackToTheProviders(t *testing.T) {
 	require.Equal(t, providerRegion, options["awslogs-region"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerEnvironmentDefaults(t *testing.T) {
 	args := exampleListenerArgs()
 	args.ListenHost, args.NatsReplicas = "", nil
@@ -262,6 +270,7 @@ func TestWebhookListenerEnvironmentDefaults(t *testing.T) {
 	require.Equal(t, "1", env["ENVOY_NATS_REPLICAS"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithoutAnAlarmTopicMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.AlarmTopicArn = nil
@@ -275,6 +284,7 @@ func TestWebhookListenerWithoutAnAlarmTopicMakesItsOwn(t *testing.T) {
 	requireNoneOf(t, children, "aws:sns/topicSubscription:TopicSubscription")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithoutAnAPITokenMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.ApiTokenSecretArn, args.ApiTokenSecretVersionId = nil, nil
@@ -336,6 +346,7 @@ func TestWebhookListenerRefusesAWebhookWithoutATargetGroup(t *testing.T) {
 	require.ErrorContains(t, err, "targetGroupArn is required while webhooks lists one")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	m := newMocks()
 	var outputs map[string]any

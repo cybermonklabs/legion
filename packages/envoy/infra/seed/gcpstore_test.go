@@ -371,8 +371,16 @@ func TestGCPGenerateWaitsForTheStoreToShowItsWrite(t *testing.T) {
 		require.Contains(t, errs, gcpSecret)
 		require.Contains(t, errs, "the store has not caught up")
 		requests := f.recorded()
-		require.Equal(t, 1, countOf(requests, "AddSecretVersion"))
-		require.Equal(t, 4, countOf(requests[slices.Index(requests, "AddSecretVersion")+1:], "ListSecretVersions"))
+		put := slices.Index(requests, "AddSecretVersion")
+		require.NotEqual(t, -1, put, requests)
+		require.Equal(t, put, slices.LastIndex(requests, "AddSecretVersion"), requests)
+		reads := 0
+		for _, request := range requests[put+1:] {
+			if request == "ListSecretVersions" {
+				reads++
+			}
+		}
+		require.Equal(t, 4, reads, requests)
 	})
 }
 

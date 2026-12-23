@@ -232,6 +232,7 @@ func TestIngressPreviewKeepsKnownClientWhenAnotherIsUnknown(t *testing.T) {
 	require.NotContains(t, known.RPC.GetPropertyDependencies()["sourceSecurityGroupId"].GetUrns(), string(upstream))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIngressRulesAreNamedBySource(t *testing.T) {
 	for _, component := range []string{"nats", "listener"} {
 		t.Run(component, func(t *testing.T) {
@@ -345,6 +346,7 @@ func TestIngressRefusesDuplicateLiteralSources(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestIngressLeavesResolvedDuplicatesForAWS(t *testing.T) {
 	t.Run("clients", func(t *testing.T) {
 		args := minimalNatsArgs()

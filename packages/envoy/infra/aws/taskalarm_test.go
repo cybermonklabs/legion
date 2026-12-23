@@ -35,6 +35,7 @@ func runRunningTask(t *testing.T, component string) runningTaskRun {
 	return runningTaskRun{children, "agent-secrets-no-running-task", "agent-secrets-broker-service", alarmTopicArn}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
@@ -66,6 +67,7 @@ func TestRunningTaskAlarmFillsMissingMinutesWithZero(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
 	m := defaultDispatchMocks(t)
 	computed := m.Computed

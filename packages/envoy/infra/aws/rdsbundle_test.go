@@ -10,6 +10,7 @@ import (
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheComponentsBundleIsTheImagesBundle(t *testing.T) {
 	image, err := os.ReadFile("../../docker/rds-global-bundle.pem")
 	require.NoError(t, err)

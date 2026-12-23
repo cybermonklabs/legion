@@ -266,6 +266,7 @@ func listenerRegistrationChildren(t *testing.T, m *pulumitest.Mocks) map[string]
 	return children
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerRegistersTheReferenceChildren(t *testing.T) {
 	for _, row := range []struct {
 		name, golden string
@@ -315,6 +316,7 @@ func TestWebhookListenerAdoptAliasesEachChildToItsRootLevelName(t *testing.T) {
 	requireAdopted(t, exampleListenerChildren(t, true), childrenOf(t, m))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerWithNoWebhooksWritesNoWebhookSetting(t *testing.T) {
 	args := exampleListenerArgs()
 	noWebhooks(args)
@@ -343,6 +345,7 @@ func TestWebhookListenerWithNoWebhooksWritesNoWebhookSetting(t *testing.T) {
 	require.Equal(t, []string{"ENVOY_API_TOKEN", "NATS_NKEY_SEED"}, names(containers[0].Secrets))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerAlarmsNameItsLogGroup(t *testing.T) {
 	args := exampleListenerArgs()
 	args.LogGroupName = "/ecs/example-hooks"
@@ -653,6 +656,7 @@ func without(t *testing.T, text string, parts ...string) string {
 	return text
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerContainerDefinitionsWriteEachWebhookOnlyWhenListed(t *testing.T) {
 	golden := readGolden(t, "listener-github-slack-no-seed.golden")
 	const (
@@ -723,6 +727,7 @@ func listenerInputsOf(t *testing.T, args *envoyaws.WebhookListenerArgs, input fu
 	return in
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerConstructTakesEveryInputFieldFromAnotherResource(t *testing.T) {
 	m, _, err := construct(t, webhookListenerType, "example-listener", listenerInputs(t, fromUpstream), false)
 	require.NoError(t, err)
@@ -764,6 +769,7 @@ func TestWebhookListenerConstructTakesEveryInputFieldFromAnotherResource(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerConstructTakesUnknownInputFieldsUnderPreview(t *testing.T) {
 	m, _, err := construct(t, webhookListenerType, "example-listener", inputs(t, exampleListenerArgs(), unknownFromUpstream), true)
 	require.NoError(t, err)

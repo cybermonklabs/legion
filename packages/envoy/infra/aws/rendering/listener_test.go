@@ -168,6 +168,7 @@ func TestListenerEnvCheck(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerEnvWritesTheVerdictAppIdOnlyWhenGiven(t *testing.T) {
 	e := listenerEnv()
 	e.NatsUrls = []string{"nats://example-bus.example-namespace.internal.example:4222"}

@@ -38,6 +38,7 @@ func TestListenerConfigCheckRefusesAConsumerNameSettingTheListenerRefuses(t *tes
 	requireInputError(t, err, "consumerNames", want)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestListenerConfigEnvRendersTheConsumerNamesLast(t *testing.T) {
 	t.Parallel()
 	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}

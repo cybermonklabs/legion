@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.T) {
 	m, _, err := runListener(t, exampleListenerArgs(), true)
 	require.NoError(t, err)

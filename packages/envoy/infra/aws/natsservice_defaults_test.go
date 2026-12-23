@@ -239,6 +239,7 @@ func TestNatsServiceRefusesANamedNetworkWithoutItsSubnets(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceWithoutASecurityGroupMakesItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.SecurityGroupId = nil
@@ -271,6 +272,7 @@ func TestNatsServiceWithoutAClusterMakesItsOwn(t *testing.T) {
 	require.Equal(t, "arn:example:example-nats-cluster", inputsOf(t, children, "example-nats-service")["cluster"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceWithoutRolesMakesItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.ExecutionRoleArn, args.TaskRoleArn = nil, nil
@@ -300,6 +302,7 @@ func TestNatsServiceWithoutRolesMakesItsOwn(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceRolesTakeTheBoundaryPathAndPrefix(t *testing.T) {
 	args := exampleArgs()
 	args.TaskRoleArn = nil
@@ -342,6 +345,7 @@ func TestNatsServiceRefusesRoleSettingsWithoutARoleToApplyThemTo(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceWithoutANamespaceMakesItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.CloudMapNamespaceId, args.CloudMapNamespaceName = nil, nil
@@ -365,6 +369,7 @@ func TestNatsServiceRefusesHalfANamespace(t *testing.T) {
 	requireInputError(t, args.Validate(), "cloudMapNamespaceId")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceDerivesItsNamesFromItsOwn(t *testing.T) {
 	args := exampleArgs()
 	args.CloudMapServiceName, args.CloudMapServiceLogicalName, args.Family, args.LogGroupName = "", "", "", ""
@@ -403,6 +408,7 @@ func TestNatsServiceRegionFallsBackToTheProviders(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceServerArgsDefaultToJetStreamOnItsStore(t *testing.T) {
 	args := exampleArgs()
 	args.ServerArgs = nil
@@ -410,6 +416,7 @@ func TestNatsServiceServerArgsDefaultToJetStreamOnItsStore(t *testing.T) {
 	require.Equal(t, readGolden(t, "nats-authorized.golden"), inputsOf(t, children, "example-nats-task")["containerDefinitions"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	m := newMocks()
 	var outputs map[string]any
@@ -456,6 +463,7 @@ func TestNatsServiceWithTheRequiredInputsAloneMakesEverything(t *testing.T) {
 	require.Equal(t, providerRegion, containerDefinitions(t, children, "example-nats-task")[0]["logConfiguration"].(map[string]any)["options"].(map[string]any)["awslogs-region"])
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceOutputsTheNamedPieces(t *testing.T) {
 	m := newMocks()
 	var outputs map[string]any

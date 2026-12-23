@@ -430,6 +430,7 @@ func requireWaitsForNetwork(t *testing.T, children map[string]pulumitest.Registr
 		network+"-public-routes", network+"-public-0-routes", network+"-public-1-routes")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceRegistersTheReferenceChildren(t *testing.T) {
 	for _, row := range []struct {
 		golden string
@@ -510,6 +511,7 @@ func requireAdopted(t *testing.T, want map[string]child, children map[string]pul
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNatsServiceEphemeralTailnetKey(t *testing.T) {
 	args := exampleArgs()
 	noAuthorization(args)
@@ -691,6 +693,7 @@ func construct(t *testing.T, typ, name string, inputs map[string]property.Value,
 	return m, resp, err
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesEveryInputFieldFromAnotherResource(t *testing.T) {
 	m, _, err := construct(t, natsServiceType, "example-nats", inputs(t, exampleArgs(), fromUpstream), false)
 	require.NoError(t, err)
@@ -732,6 +735,7 @@ func TestConstructTakesNoAuthorizationWithoutItsInputs(t *testing.T) {
 	requireChildren(t, exampleChildren(t, "nats-unauthorized.golden"), childrenOf(t, m))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesUnknownInputFieldsUnderPreview(t *testing.T) {
 	m, _, err := construct(t, natsServiceType, "example-nats", inputs(t, exampleArgs(), unknownFromUpstream), true)
 	require.NoError(t, err)
