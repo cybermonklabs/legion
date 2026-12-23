@@ -2,6 +2,7 @@ package oauth_test
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -57,6 +58,27 @@ func TestPilotExchangeRequiresRegisteredKey(t *testing.T) {
 	if body["credential_id"] != nil {
 		t.Fatal("pilot exchange issued a machine launcher credential")
 	}
+}
+
+func TestPilotEndBeforeRegistrationCannotBeUndone(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	binding := oauthstore.ActorBinding{Session: pilotSession, ActorUID: pilotUID, Generation: 1, Thumbprint: thumbprint(t, key)}
+	if err := f.provider.EndActorBinding(t.Context(), registrar, binding); err != nil {
+		t.Fatalf("end before registration: %v", err)
+	}
+	if _, err := f.provider.RegisterActorBinding(t.Context(), registrar, binding); !errors.Is(err, oauthstore.ErrActorBindingUnavailable) {
+		t.Errorf("delayed registration: got %v, want binding unavailable", err)
+	}
+	form := exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession)
+	status, body := f.exchange(t, form, key)
+	if status != http.StatusBadRequest || body["access_token"] != nil {
+		t.Fatalf("ended generation: status=%d, access token issued=%t; want refusal", status, body["access_token"] != nil)
+	}
+	registerPilot(t, f, key, 2)
+	status, body = f.exchange(t, form, key)
+	accessTokenOf(t, status, body)
 }
 
 func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {

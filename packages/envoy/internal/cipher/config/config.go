@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -3689,6 +3690,9 @@ func Load(getenv func(string) string) (Config, error) {
 	// BROKER_NATS_SERVICES name.
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
+		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
+		}
 		// A caller's name is an authority and not a label — it decides which of the broker's
 		// named-caller routes that account reaches — so a name the broker's own table does not
 		// know is refused here, rather than listed as a caller that reaches nothing.
@@ -3730,6 +3734,13 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
+	}
+	if cfg.ActorPilot != nil {
+		for _, service := range cfg.NATS.Services {
+			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
+				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
+			}
+		}
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err

@@ -442,7 +442,7 @@ func orDefault(v, d string) string {
 // person audiences, the sign-in domain the broker's own settings name, the exchange's Google
 // entries, and the API's and the NATS auth service's callers at their audiences.
 func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
-	if c.Audience != "" || c.NATSAudience != "" {
+	if c.Exchanges() || c.NATSAudience != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {
 			return identity.Opened{}, err
@@ -494,9 +494,9 @@ func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	return c
 }
 
-// Exchanges reports whether a machine exchanges its identity token: BROKER_GOOGLE_OIDC_AUDIENCE
-// is the audience such a token carries, and no machine trades without it.
-func (c Config) Exchanges() bool { return c.Audience != "" }
+// Exchanges reports whether a machine exchanges its identity token. Its audience comes from
+// the fleet setting or the isolated actor pilot setting.
+func (c Config) Exchanges() bool { return c.exchangeAudience() != "" }
 
 // ExchangeFields is what the boot's token-exchange line says of this provider. Every machine
 // counts under machines, a job's among them, and the job ones again under job_machines, so an
@@ -519,8 +519,8 @@ func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
 // moved: one line for the machine identity where an audience is set, and one for a person's
 // sign-in where the device audience is.
 func (c Config) LogSettings() {
-	if c.Audience != "" {
-		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", c.Audience,
+	if audience := c.exchangeAudience(); audience != "" {
+		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", audience,
 			"services", strings.Join(c.Services(), ","), "fleets", len(c.Machines))
 	}
 	if c.PersonAudience != "" {

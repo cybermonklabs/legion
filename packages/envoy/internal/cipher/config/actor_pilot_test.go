@@ -38,3 +38,30 @@ func TestActorPilotSettingsRequireSingleProjectAndSession(t *testing.T) {
 		})
 	}
 }
+
+func TestActorPilotCannotSupplyAnotherGoogleUse(t *testing.T) {
+	const account = "actor-pilot@example-project.iam.gserviceaccount.com"
+	const registrar = "system:serviceaccount:example:watch"
+	for _, row := range []struct {
+		name, legacyAudience, apis, nats, want string
+	}{
+		{"pilot API account", "cipher", "listener=google:" + account, "", "BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS"},
+		{"pilot NATS edge listener", "cipher", "", "edge-listener/edge/TEST=google:" + account, "BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES"},
+		{"other Google API account without its own audience", "", "listener=google:other-account@example-project.iam.gserviceaccount.com", "", "needs BROKER_GOOGLE_OIDC_AUDIENCE"},
+		{"other Google API account with its own audience", "cipher", "listener=google:other-account@example-project.iam.gserviceaccount.com", "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_K8S_OIDC_ISSUER"] = "https://example.invalid/kubernetes"
+			e["BROKER_K8S_OIDC_AUDIENCE"] = "cipher"
+			e["BROKER_SERVICES"] = "example-watch=" + registrar
+			e["BROKER_SERVICE_LOGINS"] = "example-watch=" + registrar
+			e["BROKER_ACTOR_PILOT"] = account + "=123456=pilot-uid=" + registrar + "=theorem-session=TEST=ada@example.com=pilot-session=cipher"
+			e["BROKER_GOOGLE_OIDC_AUDIENCE"], e["BROKER_API_ACCOUNTS"], e["BROKER_NATS_SERVICES"] = row.legacyAudience, row.apis, row.nats
+			_, err := Load(env(e))
+			if row.want == "" && err != nil || row.want != "" && (err == nil || !strings.Contains(err.Error(), row.want)) {
+				t.Fatalf("configuration returned %v; want %q", err, row.want)
+			}
+		})
+	}
+}

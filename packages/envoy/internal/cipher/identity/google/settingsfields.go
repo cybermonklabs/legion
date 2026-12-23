@@ -16,5 +16,5 @@ func (p *Provider) Settings() SettingsFields {
 	if len(p.config.Machines) == 0 {
 		return SettingsFields{}
 	}
-	return SettingsFields{ExchangeAudience: p.config.Audience}
+	return SettingsFields{ExchangeAudience: p.config.exchangeAudience()}
 }

@@ -77,12 +77,18 @@ func (s *Store) EndActorBinding(ctx context.Context, b ActorBinding) error {
 	}
 	defer s.Rollback(ctx)
 	db := s.db(ctx)
+	// An ended row also fences a first registration that has not committed or has not arrived.
+	if _, err := db.Exec(ctx, `insert into oauth_actor_bindings (id, session, actor_uid, generation, registrar, owner, thumbprint, ended_at)
+		values ($1, $2, $3, $4, $5, $6, '', now()) on conflict (session, generation) do nothing`,
+		uuid.New(), b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner); err != nil {
+		return err
+	}
 	var id string
 	err = db.QueryRow(ctx, `update oauth_actor_bindings set ended_at = now() where session = $1 and actor_uid = $2
 		and generation = $3 and registrar = $4 and owner = $5 and ended_at is null returning id::text`,
 		b.Session, b.ActorUID, b.Generation, b.Registrar, b.Owner).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+		return s.Commit(ctx)
 	}
 	if err != nil {
 		return err

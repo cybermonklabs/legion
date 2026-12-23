@@ -1905,6 +1905,7 @@ The value `subject` is the account ID in Google's signed `sub` claim.
 Give the registrar a service login.
 The setting grants the dedicated account one fixed project and session.
 Do not list the pilot account in `BROKER_VM_SERVICES` or `BROKER_VM_EXCHANGE_ACCOUNTS`. A broker that does not understand actor bindings must not exchange its token.
+Do not list it in `BROKER_API_ACCOUNTS` or `BROKER_NATS_SERVICES`. The pilot audience enables the exchange only.
 If `BROKER_GOOGLE_OIDC_AUDIENCE` is set, the two audiences must match.
 
 The registrar sends `POST /v1/oauth/exchange/actor-bindings` with `actor_uid`, `session`, `binding_generation` and `thumbprint`.

@@ -46,9 +46,16 @@ func loadConfigWithPilot(getenv func(string) string, bindings func() (ServiceBin
 	if c.Audience != "" && c.Audience != fields[8] {
 		return Config{}, fmt.Errorf("%s audience must match BROKER_GOOGLE_OIDC_AUDIENCE when both are set", setting)
 	}
-	c.Audience = fields[8]
+	c.actorPilotAudience = fields[8]
 	c.ActorPilot = pilot
 	c.Machines = append(c.Machines, GoogleEntry{Account: pilot.Account, Service: "actor-pilot",
 		Project: pilot.Project, Person: pilot.Person, Session: pilot.Session})
 	return c, nil
+}
+
+func (c Config) exchangeAudience() string {
+	if c.ActorPilot != nil {
+		return c.actorPilotAudience
+	}
+	return c.Audience
 }

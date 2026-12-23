@@ -34,8 +34,9 @@ func TestPilotGrantRequiresBindingAwareSettings(t *testing.T) {
 			if err := parsed.Check(); err != nil {
 				t.Fatalf("binding-aware startup validation: %v", err)
 			}
-			if parsed.Audience != audience || len(parsed.Machines) != len(legacy.Machines)+1 {
-				t.Fatalf("binding-aware parser: audience %q, got %d machine entries after %d legacy entries", parsed.Audience, len(parsed.Machines), len(legacy.Machines))
+			if parsed.exchangeAudience() != audience || parsed.Audience != row.audience || len(parsed.Machines) != len(legacy.Machines)+1 {
+				t.Fatalf("binding-aware parser: exchange audience %q, legacy API audience %q, got %d machine entries after %d legacy entries",
+					parsed.exchangeAudience(), parsed.Audience, len(parsed.Machines), len(legacy.Machines))
 			}
 			want := GoogleEntry{Account: account, Service: "actor-pilot", Project: "E2E", Person: "ada@example.com", Session: "pilot-session"}
 			got := parsed.Machines[len(legacy.Machines)]
