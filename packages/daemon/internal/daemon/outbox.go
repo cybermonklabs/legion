@@ -4154,8 +4154,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // delivery on the controller's half of the store's record of that read once the listener takes it
 // (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if handled, err := convertRetiredNotice(ctx, nil, row.Issue, payload, &row.ID); handled || err != nil {
-		return err
+	if isRetiredControllerNotice(payload.Kind) {
+		return nil
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {

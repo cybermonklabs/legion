@@ -41,10 +41,10 @@ func TestHeldTodoWakeReadsOnlyItsProjectsHeldRows(t *testing.T) {
 		inserted = n
 		meter := pgplan.New(t, "outbox")
 		inTx(t, st, func(tx pgx.Tx) {
-			row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+			row, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
 			must(t, err)
-			if row.Issue != "LEGION-1" || !covered {
-				t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
+			if row.Issue != "LEGION-1" {
+				t.Fatalf("held wake = %+v; want LEGION-1", row)
 			}
 		})
 		statements := meter.Statements()
@@ -126,10 +126,10 @@ func TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment(t *testing.T) {
 	}
 	meter := pgplan.New(t, "outbox")
 	inTx(t, st, func(tx pgx.Tx) {
-		row, covered, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
+		row, err := HeldTodoWake(ctx, meter.Tx(tx), "LEGION")
 		must(t, err)
-		if row.Issue != "LEGION-1" || !covered {
-			t.Fatalf("held wake = %+v, covered=%t; want LEGION-1, covered", row, covered)
+		if row.Issue != "LEGION-1" {
+			t.Fatalf("held wake = %+v; want LEGION-1", row)
 		}
 	})
 	statements := meter.Statements()

@@ -22,8 +22,8 @@ var retiredControllerNoticeKinds = []string{
 	string(record.ProjectPausedNotice), string(record.ProjectResumedNotice), "worker-died",
 }
 
-func convertRetiredNotice(_ context.Context, _ pgx.Tx, _ string, notice record.ControllerNotice, _ *int64) (bool, error) {
-	return slices.Contains(retiredControllerNoticeKinds, string(notice.Kind)), nil
+func isRetiredControllerNotice(kind record.NoticeKind) bool {
+	return slices.Contains(retiredControllerNoticeKinds, string(kind))
 }
 
 const controllerWithdrawalBatch = 100
@@ -66,12 +66,11 @@ func (r *outbox) withdrawRetiredControllerNotices(ctx context.Context) {
 	}
 }
 
-// Converting held todos before the lanes start leaves no commit that can make an
-// unjudged placeholder publishable on rollback.
+// Settling held todos before the lanes start never makes a placeholder publishable.
 func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for {
-			row, _, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
+			row, err := record.HeldTodoWake(ctx, tx, r.dispatchProject)
 			if err != nil || row.ID == 0 {
 				return err
 			}
@@ -83,19 +82,15 @@ func (r *outbox) settleHeldControllerTodos(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("held controller todo row %d decoded as %T", row.ID, payload)
 			}
-			handled, err := convertRetiredNotice(ctx, tx, row.Issue, controller, &row.ID)
-			if err != nil {
-				return err
-			}
-			if !handled {
-				return fmt.Errorf("held controller todo row %d was not converted", row.ID)
+			if !isRetiredControllerNotice(controller.Kind) {
+				return fmt.Errorf("held controller todo row %d has non-retired kind %q", row.ID, controller.Kind)
 			}
 			finished, err := r.records.DropOutboxRow(ctx, tx, row)
 			if err != nil {
 				return err
 			}
 			if !finished {
-				return fmt.Errorf("converted held controller todo row %d was not finished", row.ID)
+				return fmt.Errorf("held controller todo row %d was not finished", row.ID)
 			}
 		}
 	})
@@ -131,12 +126,10 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	if err := json.Unmarshal(payload, &original); err != nil {
 		return intake.Result{}, fmt.Errorf("decode the controller publish for %s: %w", letter.Key, err)
 	}
-	notice := record.ControllerNotice(original.Notice)
-	handled, err := convertRetiredNotice(ctx, tx, issue, notice, &id)
-	if handled && err == nil {
+	if isRetiredControllerNotice(original.Notice.Kind) {
 		pg.OnCommit(ctx, func() {
-			h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
+			h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", original.Notice.Kind, "key", letter.Key)
 		})
 	}
-	return intake.Result{}, err
+	return intake.Result{}, nil
 }
