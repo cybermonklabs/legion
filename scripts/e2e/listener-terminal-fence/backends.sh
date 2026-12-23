@@ -118,3 +118,24 @@ create_fence_case_config() {
      FencerPod:"fence-proof-fencer", FencerContainer:"fencer", FencerBroker:"https://fence-proof-broker", FencerToken:"/fixture-auth/broker"}
   ' "$row/credentials.json" >"$row/fixture.json"
 }
+
+check_fence_dispatch_front() {
+  local code path method
+  # This projected bearer is accepted by the real privacy-state route.
+  # A missing bearer would be refused before the frontend's path allowlist.
+  code=$(printf 'Authorization: Bearer %s\n' "$(<"$row/dispatch-privacy.token")" |
+    curl --silent --show-error --max-time 5 --cacert "$row/fixture-ca.pem" \
+      -H @- -o /dev/null -w '%{http_code}' 'https://127.0.0.1:18443/api/v2/projects/PP/privacy-state')
+  [ "$code" = 200 ] || fail 'fixture front door refused the real privacy bearer'
+  for method in GET POST; do
+    if [ "$method" = GET ]; then
+      path='/auth/_dev/signin?login=fence-proof@example.invalid'
+    else
+      path='/api/v1/me/agent-tokens'
+    fi
+    code=$(printf 'Authorization: Bearer %s\n' "$(<"$row/dispatch-privacy.token")" |
+      curl --silent --show-error --max-time 5 --cacert "$row/fixture-ca.pem" \
+        -X "$method" -H @- -o /dev/null -w '%{http_code}' "https://127.0.0.1:18443$path")
+    [ "$code" = 404 ] || fail 'fixture TLS frontend forwarded a local identity route'
+  done
+}

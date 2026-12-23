@@ -92,6 +92,7 @@ done
 # Real token flow, prep inputs and authenticated refusal controls are all required. No op populates
 # a delivery registration or sends a frame in place of the real HTTP/listener endpoints.
 create_fence_case_config
+check_fence_dispatch_front
 [ -s "$row/fixture.json" ] || fail 'actor provisioning did not create the fixture config'
 jq -e --arg kube "$config" --arg ctx "$context" --arg ns "$ns" --arg wire "$transport" --arg row "$scenario" '
   .Kubeconfig == $kube and .Context == $ctx and .Namespace == $ns and .Transport == $wire and

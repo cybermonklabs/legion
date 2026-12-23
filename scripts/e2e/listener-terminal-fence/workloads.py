@@ -134,6 +134,9 @@ def main():
         result = pod(ns, "fence-proof-hub", "fence-proof-hub", image, "nats", ["/fixture/nats-server", "-c", "/etc/fixture/nats.conf"], 4222,
                      mounts=[mount("config", "/etc/fixture"), mount("data", "/var/nats", True)],
                      volumes=[configmap("config", "fence-proof-nats"), {"name": "data", "emptyDir": {}}])
+        result[0]["spec"]["containers"][0]["readinessProbe"] = {
+            "tcpSocket": {"port": 4222}, "periodSeconds": 1,
+        }
     else:
         result = pod(ns, "fence-proof-fencer", "fence-proof-fencer", image, "fencer", ["/bin/sh", "-c", "exec sleep 3600"], 0,
                      sa="listener-fencer", env={"SSL_CERT_FILE": "/fixture-trust/ca.pem"},
