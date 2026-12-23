@@ -170,7 +170,7 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 	}{
 		{"project owner", "SERVICE_CALLER_REQUIRED", asUser(member), http.StatusForbidden},
 		{"full member outside the project", "SERVICE_CALLER_REQUIRED", asUser(outsider), http.StatusForbidden},
-		{"restricted member outside the project", "SERVICE_CALLER_REQUIRED", asUser(restricted), http.StatusForbidden},
+		{"restricted member outside the project", "RESTRICTED_MEMBER", asUser(restricted), http.StatusForbidden},
 		{"Kubernetes bearer listed for access answers", "UNAUTHORIZED",
 			http.Header{"Authorization": {"Bearer " + issuer.Mint(t, key, issuer.Claims(account, "dispatch"))}}, http.StatusUnauthorized},
 		{"unlisted Kubernetes bearer", "UNAUTHORIZED",

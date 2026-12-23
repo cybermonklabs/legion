@@ -1358,7 +1358,7 @@ func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error
 	if caller.err != nil {
 		return nil, caller.err
 	}
-	viewer, err := snapshotSightViewer(ctx, q, caller.actor)
+	viewer, err := access.Resolve(ctx, q, caller.actor)
 	if err != nil {
 		return nil, err
 	}

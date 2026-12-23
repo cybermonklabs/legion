@@ -57,9 +57,6 @@ const (
 	// the route indexes, the OpenAPI document, the block schema, the dashboard's builds and the
 	// test hooks.
 	sightDeployment
-	// sightRosterGrant leaves the exclusion roster's sole read to its configured broker grant.
-	// A human viewer check cannot decide that service's access.
-	sightRosterGrant
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -78,8 +75,6 @@ func (class sightClass) String() string {
 		return "sightOwn"
 	case sightDeployment:
 		return "sightDeployment"
-	case sightRosterGrant:
-		return "sightRosterGrant"
 	}
 	return "sightUnset"
 }
@@ -546,25 +541,11 @@ func holdsEveryCaller(route apiRoute) bool {
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	switch route.Sight {
-	case sightOwn, sightDeployment, sightRosterGrant:
+	case sightOwn, sightDeployment:
 		return next
 	case sightFiltered:
 		return s.carryViewer(next)
 	case sightUntilPrivate:
-		if snapshotsHoldSight(name) {
-			return func(w http.ResponseWriter, r *http.Request) {
-				r = s.withResolvedCaller(r)
-				actor, _, err := s.optionalActor(r)
-				if err == nil && actor.Credential == nil {
-					err = viewerReadRefusal(access.ErrUnresolvedActor)
-				}
-				if err != nil {
-					s.writeAuthenticationError(w, r, err)
-					return
-				}
-				next(w, r)
-			}
-		}
 		return s.holdUntilPrivate(name, s.requestViewerOf, s.writeAuthenticationError, next)
 	case sightOpenOnly:
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -636,33 +617,6 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 		}
 	}
 	return next
-}
-
-// These handlers enforce the same restricted-member rule in the read transaction that
-// selects their rows. Resolving the grant in the outer gate would read it twice and the
-// earlier decision would not belong to the handler's snapshot.
-func snapshotsHoldSight(route string) bool {
-	switch route {
-	case "GET /api/v1/agents/{session_id}/messages", "GET /api/v2/agents/{session_id}/messages",
-		"GET /api/v1/me/replies", "GET /api/v2/me/threads", "GET /api/v2/asks":
-		return true
-	}
-	return false
-}
-
-func requireUnrestrictedSnapshot(ctx context.Context, viewer model.Viewer) error {
-	if viewer.Restricted {
-		return errorf(apicode.RestrictedMember, "%s does not yet hold every answer to the projects its caller sees, so it answers no restricted member", routeName(ctx))
-	}
-	return nil
-}
-
-func snapshotSightViewer(ctx context.Context, q store.Queryer, caller model.Actor) (model.Viewer, error) {
-	viewer, err := access.Resolve(ctx, q, caller)
-	if err == nil {
-		err = requireUnrestrictedSnapshot(ctx, viewer)
-	}
-	return viewer, err
 }
 
 // carryViewer is next behind a read of its caller's viewer (requestViewerOf), which it carries on
@@ -842,8 +796,6 @@ func sightClassRefusals(routes []apiRoute) []string {
 				", which does not hold the row its path names to its caller (sightPath)")
 		case addressed && (route.Sight == sightOwn || route.Sight == sightDeployment):
 			refused = append(refused, name+": its path names a project's row, which no "+route.Sight.String()+" route reads")
-		case route.Sight == sightRosterGrant && (name != exclusionRosterRoute || !addressed):
-			refused = append(refused, name+": only the project exclusion roster checks its own broker grant")
 		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")

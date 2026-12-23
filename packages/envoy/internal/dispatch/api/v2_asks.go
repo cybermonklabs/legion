@@ -688,20 +688,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	}
 	read := askV2Read{order: askListOrder(query.Sort), markOf: include.markOf}
 	state := query.State
-	waitingOn := query.WaitingOn
-	if query.Source != "" || !waitingOn.None && waitingOn.Value != "" && waitingOn.Value != "me" {
-		// The source ID and target login resolve before the list snapshot.
-		// Refuse a restricted caller before either read; recheck inside the snapshot.
-		r = requestWithViewer(r, actor)
-		viewer, err := s.requestViewer(r.Context())
-		if err == nil {
-			err = requireUnrestrictedSnapshot(r.Context(), viewer)
-		}
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	// A source's kind and its id written whole (questionSourceID), which reads on the pool and so
 	// before the snapshot below opens; its question map is read in that snapshot (readQuestionMap).
 	var sourceKind, sourceID string
@@ -727,7 +713,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
 	// snapshot below opens, since the pool gives a caller holding a connection no second one.
-	switch {
+	switch waitingOn := query.WaitingOn; {
 	case waitingOn.None:
 		read.where(inboxsql.AskedOfPersonExpression + " is null")
 	case waitingOn.Value == "":
@@ -765,7 +751,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		viewer, err := snapshotSightViewer(r.Context(), tx, actor)
+		viewer, err := access.Resolve(r.Context(), tx, actor)
 		if err != nil {
 			return err
 		}

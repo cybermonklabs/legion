@@ -523,9 +523,13 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	}
 	// An Agent row has no issue and no document, so a read narrowed to one owner holds none.
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
-	credential, _, err := s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
-	if err != nil {
-		return displaymodel.MyRepliesResponse{}, err
+	var credential model.Actor
+	if wantReply || after != nil {
+		var err error
+		credential, _, err = s.optionalActor(r.WithContext(accesslog.Detached(ctx)))
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
 	}
 
 	login := model.CanonicalLogin(caller.ID)
@@ -541,12 +545,15 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
-	// Use the same grants for the position check, page and total.
-	viewer, err := snapshotSightViewer(ctx, tx, credential)
-	if err != nil {
-		return displaymodel.MyRepliesResponse{}, err
+	var visibility []byte
+	if wantReply || after != nil {
+		// Use the same grants for the position check, page and total.
+		viewer, err := access.Resolve(ctx, tx, credential)
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
+		visibility = access.VisibilityArgument(viewer)
 	}
-	visibility := access.VisibilityArgument(viewer)
 	if after != nil {
 		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
 			return displaymodel.MyRepliesResponse{}, err
