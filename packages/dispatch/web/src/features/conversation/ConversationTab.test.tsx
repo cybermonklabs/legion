@@ -311,11 +311,11 @@ test("a draft stays mounted when a new question pushes its card off a full page"
   }
 });
 
-test("threads tied across a page boundary appear together in their original order", async () => {
+test("threads tied across a page boundary keep their displayed order as the next page arrives", async () => {
   const user = userEvent.setup();
   const newest = comment("newest", { created_at: "2026-09-21T00:00:00Z" });
-  const firstOnServer = comment("00000000-0000-4000-8000-000000000002");
-  const secondOnServer = comment("00000000-0000-4000-8000-000000000001");
+  const firstOnServer = comment("00000000-0000-4000-8000-000000000001");
+  const secondOnServer = comment("00000000-0000-4000-8000-000000000002");
   const stub = stubLists();
   const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   comments.mockImplementation(async (_key, options) =>
@@ -330,13 +330,13 @@ test("threads tied across a page boundary appear together in their original orde
     );
   try {
     await screen.findByText(newest.body);
-    expect(ids()).toEqual([`comment:${newest.id}`]);
+    expect(ids()).toEqual([`comment:${newest.id}`, `comment:${firstOnServer.id}`]);
     await user.click(screen.getByRole("button", { name: "Load older conversations" }));
     await screen.findByText(secondOnServer.body);
     expect(ids()).toEqual([
       `comment:${newest.id}`,
-      `comment:${secondOnServer.id}`,
       `comment:${firstOnServer.id}`,
+      `comment:${secondOnServer.id}`,
     ]);
   } finally {
     view.unmount();
@@ -344,38 +344,45 @@ test("threads tied across a page boundary appear together in their original orde
   }
 });
 
-test("Conversation loads through a tied first page so it can draw a first card", async () => {
-  const oldest = comment("00000000-0000-4000-8000-000000000001");
-  const tied = Array.from({ length: 25 }, (_, index) =>
-    comment(`00000000-0000-4000-8000-${String(26 - index).padStart(12, "0")}`)
-  );
-  const stub = stubLists();
-  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
-  comments.mockImplementation(async (_key, options) =>
-    options?.before === undefined
-      ? { ...commentThreadPage(tied), before: "tied-page", remaining: 1 }
-      : commentThreadPage([oldest])
-  );
-  const client = newQueryClient();
-  const view = render(tab({}, true, client));
-  try {
-    await waitFor(() => expect(comments).toHaveBeenCalledTimes(2));
-    await screen.findByText(oldest.body);
-    const turns = screen.getByRole("list", { name: "Conversation turns" });
-    expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${oldest.id}`);
-    await waitFor(() => expect(turns.childElementCount).toBe(26));
-    expect(comments.mock.calls.map(([, options]) => options?.before)).toEqual([
-      undefined,
-      "tied-page",
-    ]);
-  } finally {
-    view.unmount();
-    client.clear();
-    stub.restore();
+test.each([26, 276])(
+  "Conversation draws one page of a %i-thread equal-time bucket",
+  async (total) => {
+    const user = userEvent.setup();
+    const tied = Array.from({ length: total }, (_, index) =>
+      comment(`00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`)
+    );
+    const stub = stubLists();
+    const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    comments.mockImplementation(async (_key, options) => {
+      const offset = Number(options?.before ?? 0);
+      const next = offset + 25;
+      const page = commentThreadPage(tied.slice(offset, next));
+      return {
+        threads: page.threads?.reverse() ?? [],
+        before: next < total ? String(next) : null,
+        remaining: Math.max(total - next, 0),
+      };
+    });
+    const client = newQueryClient();
+    const view = render(tab({}, true, client));
+    try {
+      const turns = await screen.findByRole("list", { name: "Conversation turns" });
+      await waitFor(() => expect(turns.childElementCount).toBe(25), { timeout: 1_500 });
+      expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${tied[0]?.id}`);
+      expect(comments).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+      await waitFor(() => expect(turns.childElementCount).toBe(Math.min(50, total)));
+      expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${tied[0]?.id}`);
+      expect(comments.mock.calls.map(([, options]) => options?.before)).toEqual([undefined, "25"]);
+    } finally {
+      view.unmount();
+      client.clear();
+      stub.restore();
+    }
   }
-});
+);
 
-test("question activity uses cursor precision for paging and full precision for display order", async () => {
+test("question pages and their display order use full timestamp precision", async () => {
   const user = userEvent.setup();
   const safe = comment("safe", { created_at: "2026-09-21T00:00:00Z" });
   const firstOnServer = askRow({
@@ -390,26 +397,25 @@ test("question activity uses cursor precision for paging and full precision for 
     state: "answered",
     answer: { at: "2026-09-20T00:00:00.123456100Z", selected: ["Ship"], text: null, user: "alice" },
   });
-  const lastActivityAt = "2026-09-20T00:00:00.123456Z";
   const stub = stubLists({ comments: [safe] });
   const asks = spyOn(api, "listAskThreads").mockImplementation(async (_key, options) =>
     options?.before === undefined
       ? {
           before: "older",
           remaining: 1,
-          threads: [{ ...firstOnServer, last_activity_at: lastActivityAt }],
+          threads: [{ ...firstOnServer, last_activity_at: "2026-09-20T00:00:00.123456900Z" }],
         }
       : {
           before: null,
           remaining: 0,
-          threads: [{ ...secondOnServer, last_activity_at: lastActivityAt }],
+          threads: [{ ...secondOnServer, last_activity_at: "2026-09-20T00:00:00.123456100Z" }],
         }
   );
   const client = newQueryClient();
   const view = render(tab({}, true, client));
   try {
     await screen.findByText(safe.body);
-    expect(screen.queryByText(firstOnServer.question)).not.toBeInTheDocument();
+    expect(screen.getByText(firstOnServer.question)).toBeInTheDocument();
     expect(asks).toHaveBeenCalledTimes(1);
     await user.click(screen.getByRole("button", { name: "Load older conversations" }));
     await screen.findByText(secondOnServer.question);

@@ -158,7 +158,10 @@ for (const ending of ["all pages read", "a page passes its position"] as const) 
       expect(view.result.current.comments).toEqual([newest, newer, oldest, reply]);
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.frontier).toBe(newer.created_at);
+      expect(view.result.current.frontier).toEqual({
+        at: newer.created_at,
+        id: `comment:${newer.id}`,
+      });
 
       view.rerender({ nextPageFailed: true, pages: heldPages(first) });
       expect(view.result.current.frontier).toBeUndefined();
@@ -184,8 +187,8 @@ for (const ending of ["all pages read", "a page passes its position"] as const) 
       ]);
       expect(view.result.current.comments.at(-2)).toBe(oldest);
       expect(view.result.current.comments.at(-1)).toBe(reply);
-      expect(view.result.current.frontier).toBe(
-        ending === "all pages read" ? undefined : past.created_at
+      expect(view.result.current.frontier).toEqual(
+        ending === "all pages read" ? undefined : { at: past.created_at, id: `comment:${past.id}` }
       );
 
       const returned = { ...oldest, body: "Read again" };
@@ -223,7 +226,7 @@ test("a returned thread replaces an equal carried row across pages and restores 
     const cachedFirst = view.result.current.pages.pages[0];
     const carried = cachedFirst?.threads?.find((row) => row.comment.id === root.id);
     expect(carried?.carried).toBe(true);
-    expect(view.result.current.frontier).toBe(newer.created_at);
+    expect(view.result.current.frontier?.at).toBe(newer.created_at);
 
     if (cachedFirst === undefined) throw new Error("expected the first cached page");
     view.rerender({
@@ -241,7 +244,7 @@ test("a returned thread replaces an equal carried row across pages and restores 
     const returned = view.result.current.pages.pages[1]?.threads?.[0];
     expect(returned).not.toBe(carried);
     expect(returned?.carried).toBeUndefined();
-    expect(view.result.current.frontier).toBe(reply.created_at);
+    expect(view.result.current.frontier?.at).toBe(reply.created_at);
   } finally {
     view.unmount();
   }
@@ -259,7 +262,7 @@ test("omitted threads newer than a cursor also survive in their former order", (
       pages: heldPages({ ...commentThreadPage([boundary]), before: "older", remaining: 1 }),
     });
     expect(view.result.current.comments).toEqual([boundary, root, equal, older]);
-    expect(view.result.current.frontier).toBe(boundary.created_at);
+    expect(view.result.current.frontier?.at).toBe(boundary.created_at);
   } finally {
     view.unmount();
   }

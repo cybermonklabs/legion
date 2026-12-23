@@ -60,6 +60,7 @@ import {
   buildConversations,
   type Conversation,
   type ConversationFilter,
+  compareConversationPositions,
   focusConversation,
   isUnread,
   listedReplies,
@@ -93,8 +94,6 @@ interface ConversationTabProps {
   state: UserState | undefined;
   visible: boolean;
 }
-
-const PAST_CURSOR_PRECISION = /(\.\d{6})\d+/u;
 
 const FILTERS: readonly { readonly label: string; readonly value: ConversationFilter }[] = [
   { label: "All", value: "all" },
@@ -219,7 +218,7 @@ export const ConversationTab = memo(function ConversationTab({
             (conversation) =>
               (revealed.current?.issueKey === issueKey &&
                 revealed.current.ids.has(conversation.id)) ||
-              compareTimestamps(conversation.at.replace(PAST_CURSOR_PRECISION, "$1"), frontier) > 0
+              compareConversationPositions(conversation, frontier) <= 0
           ),
     [conversations, frontier, issueKey]
   );
@@ -227,17 +226,15 @@ export const ConversationTab = memo(function ConversationTab({
     if (loading) return;
     revealed.current = { issueKey, ids: new Set(reached.map((conversation) => conversation.id)) };
   }, [issueKey, loading, reached]);
-  const needsFirstSafeTurn = conversations.length > 0 && reached.length === 0;
   useEffect(() => {
     if (!visible || loading || olderError) return;
     if (
-      needsFirstSafeTurn ||
-      (focusItemId !== undefined &&
-        (focus === undefined || !reached.some((conversation) => conversation.id === focus.id)))
+      focusItemId !== undefined &&
+      (focus === undefined || !reached.some((conversation) => conversation.id === focus.id))
     ) {
       loadOlder();
     }
-  }, [focus, focusItemId, loadOlder, loading, needsFirstSafeTurn, olderError, reached, visible]);
+  }, [focus, focusItemId, loadOlder, loading, olderError, reached, visible]);
   const shown = useMemo(
     () =>
       reached.filter(

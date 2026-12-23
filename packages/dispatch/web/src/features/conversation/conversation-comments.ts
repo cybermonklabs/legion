@@ -2,14 +2,24 @@ import type { CommentThreadPage, CommentThreadRow } from "@legion/contracts";
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { CommentWithTrees } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
+import { conversationItemId } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { commentThreads, sameObjects } from "./conversation-model";
+import { type ConversationPosition, commentThreads, sameObjects } from "./conversation-model";
 
 export const CONVERSATION_PAGE_SIZE = 25;
+
+export function isConversationOrderNotOffered(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === "INVALID_QUERY" &&
+    error.message === "order must be activity"
+  );
+}
 
 interface ConversationCommentThread extends CommentThreadRow {
   readonly carried?: true;
@@ -158,15 +168,25 @@ export const conversationCommentsQuery = (issueKey: string) =>
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
-    queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> =>
-      shareWithFlatList(
-        await api.listCommentThreads(
-          issueKey,
-          { before: pageParam ?? undefined, limit: CONVERSATION_PAGE_SIZE },
-          wholeListPage
-        ),
-        client.getQueryData(["comments", issueKey])
-      ),
+    queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> => {
+      try {
+        return shareWithFlatList(
+          await api.listCommentThreads(
+            issueKey,
+            {
+              before: pageParam ?? undefined,
+              limit: CONVERSATION_PAGE_SIZE,
+              order: "conversation",
+            },
+            wholeListPage
+          ),
+          client.getQueryData(["comments", issueKey])
+        );
+      } catch (error) {
+        if (!isConversationOrderNotOffered(error)) throw error;
+        return wholeListPage(await api.listComments(issueKey));
+      }
+    },
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
     structuralSharing: shareCommentsById,
@@ -185,7 +205,7 @@ export function useCommentRows(pages: ConversationCommentPages | undefined): Com
 export function activityFrontier(
   pages: ConversationCommentPages | undefined,
   nextPageFailed: boolean
-): string | undefined {
+): ConversationPosition | undefined {
   const all = pages?.pages ?? [];
   const last = all.at(-1);
   if (last === undefined || last.before === null || nextPageFailed) return undefined;
@@ -193,7 +213,12 @@ export function activityFrontier(
     const threads = all[index]?.threads ?? [];
     for (let row = threads.length - 1; row >= 0; row -= 1) {
       const thread = threads[row];
-      if (thread !== undefined && !thread.carried) return thread.last_activity_at;
+      if (thread !== undefined && !thread.carried) {
+        return {
+          at: thread.last_activity_at,
+          id: conversationItemId("comment", thread.comment.id),
+        };
+      }
     }
   }
   return undefined;

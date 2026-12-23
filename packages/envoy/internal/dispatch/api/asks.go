@@ -931,7 +931,7 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query())
+	page, err := parseThreadPage(r.URL.Query(), true)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

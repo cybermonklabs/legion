@@ -44,7 +44,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		var err error
-		page, err = parseThreadPage(r.URL.Query(), "in")
+		page, err = parseThreadPage(r.URL.Query(), true, "in")
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -162,12 +162,16 @@ func (s *server) commentListETag(owner owner, artifactFilter string, basis comme
 		deref(owner.IssueKey), basis.createdAt.UnixMicro(), deref(owner.ArtifactID), artifactFilter, basis.watermark, basis.raisedBy, basis.epoch,
 		basis.storage, basis.lastSeq)
 	if page != nil {
+		order := "activity"
+		if page.conversation {
+			order = "conversation"
+		}
 		before := ""
 		if page.before != nil {
-			before = page.before.cursor()
+			before = page.before.cursor(page.conversation)
 		}
-		_, _ = fmt.Fprintf(hash, "order=activity\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
-			page.limit, before, page.author, page.person)
+		_, _ = fmt.Fprintf(hash, "order=%s\nlimit=%d\nbefore=%q\nauthor=%q\nperson=%q\n",
+			order, page.limit, before, page.author, page.person)
 	}
 	return s.listETag(hash, trees)
 }

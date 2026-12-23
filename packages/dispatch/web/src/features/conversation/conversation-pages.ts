@@ -11,15 +11,20 @@ import { useCallback, useMemo } from "react";
 import { api, isNotOfferedYet } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
 import type { IssueAskThreadRow } from "../../api/types";
-import { compareTimestamps } from "../../lib/timestamps";
+import { conversationItemId } from "../issue/pins";
 import { EVENT_FRESH } from "../refs/reference-target";
 import {
   activityFrontier,
   CONVERSATION_PAGE_SIZE,
   conversationCommentsQuery,
+  isConversationOrderNotOffered,
   useCommentRows,
 } from "./conversation-comments";
-import type { ConversationFilter } from "./conversation-model";
+import {
+  type ConversationFilter,
+  type ConversationPosition,
+  compareConversationPositions,
+} from "./conversation-model";
 
 type AskThread = IssueAskThreadRow & {
   readonly last_activity_at?: string;
@@ -30,11 +35,14 @@ interface AskPage {
   readonly before: string | null;
   readonly remaining: number;
   readonly threads: readonly AskThread[] | null;
+  readonly whole?: true;
 }
 
 function shareAskPages(previous: unknown, next: unknown): unknown {
   const before = previous as InfiniteData<AskPage> | undefined;
-  const after = next as InfiniteData<AskPage>;
+  const incoming = next as InfiniteData<AskPage>;
+  const whole = incoming.pages.find((page) => page.whole);
+  const after = whole === undefined ? incoming : { pageParams: [null], pages: [whole] };
   const last = after.pages.at(-1);
   if (before === undefined || last === undefined || before === after) return after;
 
@@ -94,15 +102,17 @@ export const conversationAsksQuery = (issueKey: string) =>
         return await api.listAskThreads(issueKey, {
           before: pageParam ?? undefined,
           limit: CONVERSATION_PAGE_SIZE,
+          order: "conversation",
           state: "all",
           thread: "1",
         });
       } catch (error) {
-        if (!isNotOfferedYet(error)) throw error;
+        if (!isNotOfferedYet(error) && !isConversationOrderNotOffered(error)) throw error;
         return {
           before: null,
           remaining: 0,
           threads: await api.listIssueAskThreads(issueKey, "all"),
+          whole: true,
         };
       }
     },
@@ -111,14 +121,17 @@ export const conversationAsksQuery = (issueKey: string) =>
     structuralSharing: shareAskPages,
   });
 
-export function newestFrontier(comments: string | undefined, asks: string | undefined) {
+export function newestFrontier(
+  comments: ConversationPosition | undefined,
+  asks: ConversationPosition | undefined
+) {
   if (comments === undefined) return asks;
-  return asks === undefined || compareTimestamps(comments, asks) >= 0 ? comments : asks;
+  return asks === undefined || compareConversationPositions(comments, asks) <= 0 ? comments : asks;
 }
 
 export function olderSource(
-  comments: { readonly hasNextPage: boolean; readonly frontier: string | undefined },
-  asks: { readonly hasNextPage: boolean; readonly frontier: string | undefined }
+  comments: { readonly hasNextPage: boolean; readonly frontier: ConversationPosition | undefined },
+  asks: { readonly hasNextPage: boolean; readonly frontier: ConversationPosition | undefined }
 ): "comments" | "asks" | undefined {
   if (!comments.hasNextPage) return asks.hasNextPage ? "asks" : undefined;
   if (!asks.hasNextPage || asks.frontier === undefined) return "comments";
@@ -141,9 +154,21 @@ export function useConversationThreadPages(issueKey: string) {
     return [...rows.values()];
   }, [asks.data]);
   const commentFrontier = activityFrontier(comments.data, false);
-  const askFrontier = asks.hasNextPage
-    ? asks.data?.pages.at(-1)?.threads?.findLast((ask) => !ask.carried)?.last_activity_at
-    : undefined;
+  const lastAskPage = asks.hasNextPage ? asks.data?.pages.at(-1)?.threads : undefined;
+  let lastAsk: AskThread | undefined;
+  if (lastAskPage) {
+    for (let index = lastAskPage.length - 1; index >= 0; index -= 1) {
+      const ask = lastAskPage[index];
+      if (ask !== undefined && !ask.carried) {
+        lastAsk = ask;
+        break;
+      }
+    }
+  }
+  const askFrontier =
+    lastAsk?.last_activity_at === undefined
+      ? undefined
+      : { at: lastAsk.last_activity_at, id: conversationItemId("ask", lastAsk.id) };
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
     asks.isFetchNextPageError ? undefined : askFrontier
@@ -173,6 +198,6 @@ export function useConversationThreadPages(issueKey: string) {
     olderKind: next === "asks" ? "question" : "comment",
     olderLeft: olderRead.data?.pages.at(-1)?.remaining ?? 0,
     threadsFetched: asks.isFetched && comments.isFetched,
-    unreadFrontier: newestFrontier(commentFrontier, askFrontier),
+    unreadFrontier: newestFrontier(commentFrontier, askFrontier)?.at,
   };
 }

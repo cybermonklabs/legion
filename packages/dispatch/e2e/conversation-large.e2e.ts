@@ -99,7 +99,7 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
     if (
       response.request().method() === "GET" &&
       url.pathname === path &&
-      url.searchParams.get("order") === "activity"
+      url.searchParams.get("order") === "conversation"
     ) {
       read.push(commentPage(response, url));
     }
@@ -174,28 +174,52 @@ function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
 
 async function loadAllOlder(page: Page, maximum: number): Promise<void> {
   const older = page.getByRole("button", { name: "Load older conversations" });
-  for (let index = 0; index < maximum; index += 1) {
-    await expect
-      .poll(() =>
-        older.evaluateAll((buttons) =>
-          buttons.some((button) => (button as HTMLButtonElement).disabled)
+  const answers: Response[] = [];
+  const record = (response: Response) => {
+    const url = new URL(response.url());
+    if (
+      response.request().method() === "GET" &&
+      /\/api\/v1\/issues\/[^/]+\/(?:comments|asks)$/u.test(url.pathname) &&
+      url.searchParams.get("order") === "conversation" &&
+      url.searchParams.has("before")
+    ) {
+      answers.push(response);
+    }
+  };
+  page.on("response", record);
+  try {
+    for (let index = 0; index < maximum; index += 1) {
+      const responses = answers.length;
+      let pressed = false;
+      await expect
+        .poll(
+          async () => {
+            const result = await older.evaluateAll((buttons) => {
+              const button = buttons[0] as HTMLButtonElement | undefined;
+              if (button === undefined) return "done";
+              if (button.disabled) return "busy";
+              button.click();
+              return "pressed";
+            });
+            pressed = result === "pressed";
+            return result;
+          },
+          { message: `older page ${index + 1} becomes available` }
         )
-      )
-      .toBe(false);
-    if ((await older.count()) === 0) return;
-    const answer = page.waitForResponse((response) => {
-      const url = new URL(response.url());
-      return (
-        response.request().method() === "GET" &&
-        /\/api\/v1\/issues\/[^/]+\/(?:comments|asks)$/u.test(url.pathname) &&
-        url.searchParams.get("order") === "activity" &&
-        url.searchParams.has("before")
-      );
-    });
-    await older.evaluate((button: HTMLButtonElement) => button.click());
-    expect((await answer).ok()).toBe(true);
+        .not.toBe("busy");
+      if (!pressed) return;
+      await expect
+        .poll(() => answers.length, {
+          message: `older page ${index + 1} answers after pressing Load older conversations`,
+          timeout: 15_000,
+        })
+        .toBeGreaterThan(responses);
+      expect(answers[responses]?.ok()).toBe(true);
+    }
+    await expect(older).toHaveCount(0);
+  } finally {
+    page.off("response", record);
   }
-  await expect(older).toHaveCount(0);
 }
 
 function differ(ids: readonly string[], expected: ReadonlySet<string>) {
@@ -336,7 +360,7 @@ async function drawsEveryCardInBounds(
     expect
       .soft(
         pageFaults,
-        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=activity (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
+        `the page read ${pages.length} pages of GET /api/v1/issues/${seed.key}/comments?order=conversation (status ${statuses || "none"}), holding ${walked.size} threads where the seed wrote ${roots.size}`
       )
       .toEqual({ endedOnNull: true, extra: 0, missing: 0, notFollowed: 0, unread: 0 });
     expect

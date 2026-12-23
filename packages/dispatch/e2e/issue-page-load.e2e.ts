@@ -75,7 +75,8 @@ test("Conversation reads one page of each thread type before scrolling", async (
       const [route, query] = path.slice(prefix.length).split("?");
       const params = new URLSearchParams(query);
       return (
-        (route === "comments" && params.get("order") === "activity") ||
+        (route === "comments" &&
+          ["activity", "conversation"].includes(params.get("order") ?? "")) ||
         (route === "asks" && params.get("thread") === "1")
       );
     });
