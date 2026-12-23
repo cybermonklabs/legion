@@ -295,7 +295,7 @@ private theorem noNoticeCandidate (fault : Bool) (merge : OpaqueMerge.State) (n 
 private theorem noticeFleetQuiet (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     NoQueuedNativeWork (noticeTail fault merge n).state := by
   let s := (noticeTail fault merge n).state
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, noticeNoChoice fault merge n, fun i => (noticeMode fault merge n i).1, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, noticeNoChoice fault merge n, fun i => (noticeMode fault merge n i).1, ?_⟩
   · constructor
     case attemptsEnded => intro id a found; cases fault <;> cases found
     case noCandidate => exact noNoticeCandidate fault merge n

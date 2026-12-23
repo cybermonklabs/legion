@@ -178,7 +178,6 @@ structure NoQueuedNativeWork (s : RuleRunner.State) extends NoQueuedFleetWork s.
   noGap : s.gap = none
   noRequest : s.request = none
   noReady : ∀ id, s.native.savedReady id = none
-  noDue : ∀ attempt since, s.native.workers.due (attempt, since) = none
   noFailure : ∀ attempt, s.native.duties.failures attempt = none
   noOutcome : ∀ key, s.native.finalization.outcomes key = none
   noRecord : ∀ key, s.native.finalization.recorded key = none
@@ -189,7 +188,7 @@ structure NoQueuedNativeWork (s : RuleRunner.State) extends NoQueuedFleetWork s.
 private def SettledFleetVariant (v : Audit.Variant) : Prop :=
   v = .original ∨ v = .redeliversWorkerFirstTurn ∨ v = .acceptsUnapprovedLateReport ∨
     v = .delaysStopIntake ∨ v = .sendsIssueNoticeToController ∨ v = .restartsWorkerProgressOnHeartbeat ∨
-    v = .stopsParentOnly ∨ v = .restartsDeadlineOnActivity
+    v = .stopsParentOnly ∨ v = .restartsDeadlineOnActivity ∨ v = .renudgesAfterRetention
 
 structure SettledProfile (rules : Rules) : Prop where
   fleet : SettledFleetVariant rules.fleet
@@ -200,7 +199,7 @@ private theorem settledFleetMove {v s t p e}
     (profile : SettledFleetVariant v)
     (settled : NoQueuedFleetWork s) (move : Audit.MoveWith v s p e t) :
     TimedFleet.Step s p e t ∨ ∃ i, e = .base (.admission (.eligibility i)) := by
-  rcases profile with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases profile with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact Or.inl (Audit.originalStep move)
   · cases move <;> first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .redeliversWorkerFirstTurn _ _›
   · cases move <;> try (first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .acceptsUnapprovedLateReport _ _›)
@@ -226,6 +225,16 @@ private theorem settledFleetMove {v s t p e}
     | contradiction
     | cases ‹Audit.CloseEvidenceWith .restartsDeadlineOnActivity _ _›
     | exact Or.inr ⟨_, rfl⟩
+  · cases move <;> try (first | exact Or.inl (by assumption) | contradiction | cases ‹Audit.CloseEvidenceWith .renudgesAfterRetention _ _›)
+    case renudgesAfterRetention =>
+      cases ‹TimedFleet.Step _ _ _ _›
+      cases ‹Fleet.Step _ _ _ _›
+      cases ‹V7.Step _ _ _ _›
+      cases ‹Move _ _ _ _›
+      obtain ⟨attempt, key, running⟩ :
+          ∃ id key, s.fleet.engine.world.daemon.attempts id = some ⟨key, .architect, .running⟩ :=
+        ⟨_, _, by assumption⟩
+      cases settled.attemptsEnded attempt _ running
 
 private theorem bareFleetProjection {rules s t p e}
     (admission : rules.admission = .original) (parent : rules.parent = .original)
@@ -393,8 +402,7 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
   | workerSource attempt since =>
     obtain ⟨_, rfl⟩ := selected
     cases move; cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; expose_names
-    rw [empty.noDue] at emitted
-    cases emitted
+    cases empty.attemptsEnded attempt _ running
   | finalized key result =>
     obtain ⟨_, rfl⟩ := selected
     cases move
@@ -405,11 +413,11 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
       cases impossible
     case dropFinalization =>
       expose_names
-      rcases profile.fleet with known | known | known | known | known | known | known | known <;>
+      rcases profile.fleet with known | known | known | known | known | known | known | known | known <;>
         rw [known] at fault <;> cases fault
     case creditWrongDelivery =>
       expose_names
-      rcases profile.fleet with known | known | known | known | known | known | known | known <;>
+      rcases profile.fleet with known | known | known | known | known | known | known | known | known <;>
         simp [RuleRunner.Rules.creditsWrongDelivery, known] at fault
   | publishFinal key result =>
     subst e; cases move; cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›; expose_names
