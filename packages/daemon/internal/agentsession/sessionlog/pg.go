@@ -229,6 +229,13 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 	}
 	var workspace *string
 	if s.Workspace != nil {
+		dir, err := canonicalDirectory(s.Workspace.Dir)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		ref := *s.Workspace
+		ref.Dir = dir
+		s.Workspace = &ref
 		encoded, err := json.Marshal(s.Workspace)
 		if err != nil {
 			return uuid.Nil, err
@@ -287,7 +294,7 @@ func (l *PG) Create(ctx context.Context, creator event.Actor, s SessionSpec) (uu
 				return forbidden(*s.Parent, creator, relation, access.StartChild)
 			}
 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
-				(s.Workspace.Dir == parentDir || path.Clean(s.Workspace.Dir) == path.Clean(parentDir))
+				s.Workspace.Dir == parentDir
 			ancestors = append(ancestors, *s.Parent)
 			if s.Root == uuid.Nil {
 				root = parentRoot

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -39,6 +40,9 @@ func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {
 			r.requireDirs(t, "run", want, "records", "output")
 		}
 		r.requireWorkspace(t, second, work, id+"-1")
+		// Act as a third driver. The second run's tools must be reachable with
+		// only the information in the registry, not with its in-process pointer.
+		r.runThroughRegistry(t, id+"-1", elsewhere)
 		first.stop(t)
 		restarted := start(t, work)
 		r.requireWorkspace(t, restarted, work, id)
@@ -62,6 +66,78 @@ func TestTwoHarnessRunsStartOnOneHost(t *testing.T) {
 			}
 		}
 	})
+}
+func (r *harnessDirsRig) runThroughRegistry(t *testing.T, executorID, work string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	row, err := r.log.ResolveExecutor(ctx, executorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := r.log.Create(ctx, event.Person("test@example.com"), sessionlog.SessionSpec{
+		Workspace: &event.WorkspaceRef{ExecutorID: executorID, Dir: work},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := r.log.Acquire(ctx, sid, "external-driver")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const call = "external"
+	const command = `{"command":"printf external > routed"}`
+	plan, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: call, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, sid, epoch, plan); err != nil {
+		t.Fatal(err)
+	}
+	client := executor.NewClient(row.URL, row.Token, nil)
+	if err := client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: call, Name: "bash",
+		Dir: work, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the second run to append the outcome", func() bool {
+		events, err := r.log.Range(ctx, sid, 1, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events {
+			if ev.Kind == event.KindToolResult {
+				result, err := event.Decode[event.ToolResult](ev.Body)
+				if err != nil || ev.Author != event.AuthorExecutor || result.Status != event.StatusOK {
+					t.Fatalf("wrong result from the second run: %+v, %v (author %s)", result, err, ev.Author)
+				}
+				return true
+			}
+		}
+		return false
+	})
+	if got, err := os.ReadFile(filepath.Join(work, "routed")); err != nil || string(got) != "external" {
+		t.Fatalf("remote tool wrote %q, %v, want external in the session directory", got, err)
+	}
+	other := canonicalHarnessTestDir(t)
+	const staleCall = "stale-workspace"
+	stale, err := event.New(event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: staleCall, Name: "bash", Args: json.RawMessage(command), Placement: event.PlacementExecutor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.log.Write(ctx, sid, epoch, stale); err != nil {
+		t.Fatal(err)
+	}
+	err = client.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Call: staleCall, Name: "bash",
+		Dir: other, Args: json.RawMessage(command), Env: map[string]string{"PATH": "/usr/bin:/bin"}})
+	if !errors.Is(err, executor.ErrNotStarted) || !strings.Contains(err.Error(), "workspace changed") {
+		t.Fatalf("Run in an unclaimed directory: %v; want a refusal from the tool_started fence", err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "routed")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused Run wrote in the unclaimed directory: %v", err)
+	}
 }
 
 func canonicalHarnessTestDir(t *testing.T) string {

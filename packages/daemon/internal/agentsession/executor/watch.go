@@ -130,7 +130,9 @@ func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
 		return err
 	}
 	if start, ok := toolwrap.StartTime(rec.PID); !ok || start == rec.Start {
-		toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound)
+		if err := toolwrap.StopGroup(rec.PGID, e.cfg.Grace, toolwrap.KillBound); err != nil {
+			return err
+		}
 	}
 	rec.State, rec.Ended = toolwrap.StateExited, toolwrap.EndedTimeout
 	return toolwrap.WriteRecord(path, rec)

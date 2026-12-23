@@ -514,7 +514,7 @@ func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
 func (m *machine) start() {
 	m.t.Helper()
 	ex, err := executor.New(executor.Config{
-		ID: "sim-executor", Dir: m.dir, Workdir: m.work, Toolwrap: m.toolwrap,
+		ID: "sim-executor", Dir: m.dir, Toolwrap: m.toolwrap,
 		Resolve: m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})

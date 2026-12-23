@@ -101,7 +101,7 @@ func TestToolIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.log.plan(t, r.sid, call)
-			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Args: raw}); err != nil {
+			if err := r.e.Run(testwait.Context(t), Run{Session: r.sid, Epoch: r.epoch, Call: call, Name: name, Dir: r.work, Args: raw}); err != nil {
 				t.Fatal(err)
 			}
 		}

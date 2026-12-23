@@ -365,7 +365,7 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Workdir: r.work, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: toolwrapBin,
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
 		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf,
 	})
@@ -408,7 +408,7 @@ func (r *rig) command(call string, a shellArgs) Run {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	return Run{Session: r.sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
 }
 
 func (r *rig) run(call, command string) {
@@ -765,19 +765,88 @@ func TestTheResultSaysHowTheCallEnded(t *testing.T) {
 	})
 }
 
+func TestRunUsesTheRequestedDirectory(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	dir := t.TempDir()
+	ctx := testwait.Context(t)
+	command := func(call, name, cwd string, args json.RawMessage) Run {
+		r.log.plan(t, r.sid, call)
+		wire, err := json.Marshal(map[string]any{
+			"session": r.sid, "epoch": r.epoch, "call": call, "name": name,
+			"dir": cwd, "args": args, "env": map[string]string{"PATH": "/usr/bin:/bin"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var run Run
+		if err := json.Unmarshal(wire, &run); err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	// File tools and shell commands must share the session's directory.
+	write := command("write-session-file", "write", dir, json.RawMessage(`{"path":"marker","content":"session"}`))
+	if err := r.e.Run(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result(write.Call); res.Status != event.StatusOK {
+		t.Fatalf("file write: %+v", res)
+	}
+	sh := command("read-session-file", "sh", dir, json.RawMessage(`{"command":"cat marker"}`))
+	if err := r.e.Run(ctx, sh); err != nil {
+		t.Fatal(err)
+	}
+	if got := text(r.result(sh.Call)); got != "session" {
+		t.Errorf("session command read %q, want session", got)
+	}
+	if _, err := os.Stat(r.file("marker")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relative write reached the executor's default directory: %v", err)
+	}
+	missing := filepath.Join(dir, "no-directory")
+	bad := command("missing-directory", "sh", missing, json.RawMessage(`{"command":"touch unexpected"}`))
+	if err := r.e.Run(ctx, bad); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Errorf("Run with invalid directory: %v, want refusal naming %s", err, missing)
+	}
+	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
+		t.Error("invalid-directory call committed a start")
+	}
+}
+
+func TestToolExitStopsItsGroup(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.run("background", `sleep 30 & echo $! > child.pid; while [ ! -e exit ]; do sleep .02; done`)
+	child, start := r.pidIn("child.pid")
+	t.Cleanup(func() {
+		if toolwrap.Alive(child, start) {
+			_ = syscall.Kill(child, syscall.SIGKILL)
+		}
+	})
+	if err := os.WriteFile(r.file("exit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.result("background"); res.Status != event.StatusOK || toolwrap.Alive(child, start) {
+		t.Fatalf("normal tool exit left its child running or failed: %+v", res)
+	}
+}
+
 // treeScript starts a grandchild in the call's process group and writes its pid.
 const treeScript = `sleep 300 & echo $! > grandchild.pid; wait`
 
-// Kill ends the call's whole process group, a grandchild included. The control kills only the
-// shell, the group's leader, and the grandchild lives on: the check that it died can see it live.
+// Kill ends the call's whole process group, including the grandchild.
 func TestKillCallProcessGroup(t *testing.T) {
 	t.Parallel()
-	t.Run("control: killing only the shell leaves its child running", func(t *testing.T) {
+	t.Run("leader killed externally", func(t *testing.T) {
 		t.Parallel()
 		r := newRig(t)
 		r.run("shell", treeScript)
 		grandchild, start := r.pidIn("grandchild.pid")
-		t.Cleanup(func() { _ = syscall.Kill(grandchild, syscall.SIGKILL) })
+		t.Cleanup(func() {
+			if toolwrap.Alive(grandchild, start) {
+				_ = syscall.Kill(grandchild, syscall.SIGKILL)
+			}
+		})
 		started, ok := r.log.started(t, r.sid, "shell")
 		if !ok {
 			t.Fatal("no tool_started for the call")
@@ -785,11 +854,8 @@ func TestKillCallProcessGroup(t *testing.T) {
 		if err := syscall.Kill(started.PID, syscall.SIGKILL); err != nil {
 			t.Fatal(err)
 		}
-		if res := r.result("shell"); res.Status != event.StatusError {
-			t.Fatalf("result %+v, want error for the killed shell", res)
-		}
-		if !toolwrap.Alive(grandchild, start) {
-			t.Fatal("the grandchild died with the shell alone killed: this control cannot tell a group kill from a kill of the shell")
+		if res := r.result("shell"); res.Status != event.StatusError || toolwrap.Alive(grandchild, start) {
+			t.Fatalf("killing the shell left its child running or returned the wrong status: %+v", res)
 		}
 	})
 	t.Run("Kill ends every process of the call", func(t *testing.T) {

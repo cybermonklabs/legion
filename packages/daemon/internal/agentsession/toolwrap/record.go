@@ -63,6 +63,9 @@ type Record struct {
 	RunNS           int64     `json:"run_ns,omitempty"`
 }
 
+// ErrMalformedRecord means the record exists but cannot name a process or result reliably.
+var ErrMalformedRecord = errors.New("toolwrap: malformed record")
+
 // ReadRecord reads the record at path; a missing record is (nil, nil).
 func ReadRecord(path string) (*Record, error) {
 	data, err := os.ReadFile(path)
@@ -74,7 +77,7 @@ func ReadRecord(path string) (*Record, error) {
 	}
 	var rec Record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, fmt.Errorf("toolwrap: record %s: %w", path, err)
+		return nil, fmt.Errorf("%w %s: %w", ErrMalformedRecord, path, err)
 	}
 	return &rec, nil
 }
@@ -152,20 +155,28 @@ func GroupGone(pgid int) bool {
 	return f != nil && f.Class == fault.Gone
 }
 
-// StopGroup ends the process group pgid: SIGTERM, then grace for it to leave, then SIGKILL to
-// whatever is left. It returns once the group is gone or bound has passed since the SIGKILL.
-func StopGroup(pgid int, grace, bound time.Duration) {
+// StopGroup signals the process group pgid with SIGTERM, then SIGKILL if it has not gone
+// by grace. It reports signaling failures. A group may still hold exited, unreaped children
+// after bound; their presence is not a signaling failure.
+func StopGroup(pgid int, grace, bound time.Duration) error {
 	if pgid <= 0 {
-		return
+		return fmt.Errorf("toolwrap: invalid process group %d", pgid)
 	}
-	if f := fault.ProcKillError(syscall.Kill(-pgid, syscall.SIGTERM)); f != nil && f.Class == fault.Gone {
-		return
+	if err := syscall.Kill(-pgid, syscall.SIGTERM); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("signal tool group %d with SIGTERM: %w", pgid, err)
 	}
 	if WaitFor(grace, func() bool { return GroupGone(pgid) }) {
-		return
+		return nil
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	if err := syscall.Kill(-pgid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("signal tool group %d with SIGKILL: %w", pgid, err)
+	}
 	WaitFor(bound, func() bool { return GroupGone(pgid) })
+	return nil
 }
 
 // pollEvery is how often a wait on another process's state asks again. Records and /proc offer

@@ -207,10 +207,8 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
   record_dir: %q
   output_dir: %q
   toolwrap: %q
-  executor:
-    workdir: %q
 `, strings.ReplaceAll(strings.TrimSuffix(string(models), "\n"), "\n", "\n    "),
-				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap"), r.workDir))
+				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap")))
 			executor = r.spawnCommand("executor", r.workDir, append(r.args("executor"), "--config", config))
 			driver = r.spawnCommand("driver", r.workDir, append(r.args("driver"), "--config", config))
 			gateway = r.spawnCommand("gateway", r.workDir, append(r.args("gateway"), "--config", config))

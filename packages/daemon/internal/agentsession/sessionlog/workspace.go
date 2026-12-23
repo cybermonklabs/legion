@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -13,6 +14,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
+
+// canonicalDirectory uses this host's filesystem. Slice A's gateway, driver and executors
+// share that filesystem, even when they run in separate processes.
+func canonicalDirectory(dir string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("workspace directory is empty: %w", ErrWriter)
+	}
+	// EvalSymlinks walks dot-dot after following the preceding link, unlike
+	// filepath.Abs and Join, which first clean the string.
+	raw := dir
+	if !filepath.IsAbs(raw) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		raw = cwd + string(os.PathSeparator) + raw
+	}
+	canonical, err := resolveDirectory(raw)
+	if err == nil {
+		return canonical, nil
+	}
+	return "", fmt.Errorf("resolve workspace directory %q: %w: %w", dir, ErrWriter, err)
+}
+
+// A claim can outlive its directory. Resolve the existing prefix even when the suffix
+// does not exist; Run checks that the whole directory exists before starting a tool.
+func resolveDirectory(dir string) (string, error) {
+	real, err := filepath.EvalSymlinks(dir)
+	if !errors.Is(err, os.ErrNotExist) {
+		return real, err
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		// A dangling link is not a missing suffix.
+		return "", &os.PathError{Op: "resolve", Path: dir, Err: os.ErrNotExist}
+	}
+	sep := strings.LastIndexByte(dir, os.PathSeparator)
+	if sep <= len(filepath.VolumeName(dir)) {
+		return filepath.Clean(dir), nil
+	}
+	parent, err := resolveDirectory(dir[:sep])
+	if err != nil {
+		return "", err
+	}
+	resolved := filepath.Join(parent, dir[sep+1:])
+	if _, err := os.Lstat(resolved); err == nil {
+		return filepath.EvalSymlinks(resolved)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return resolved, nil
+}
 
 func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner event.Actor, root uuid.UUID, operator bool, except uuid.UUID) error {
 	// Take the lock in a separate statement so ReadCommitted sees commits made while waiting.
@@ -27,7 +79,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 	if err != nil {
 		return err
 	}
-	dir := path.Clean(ws.Dir)
+	dir := ws.Dir
 	conflict := func(sid uuid.UUID) error {
 		return fmt.Errorf("directory %s on executor %s is in use by session %s of another owner: %w", ws.Dir, ws.ExecutorID, sid, ErrForbidden)
 	}
@@ -36,9 +88,19 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 		owner string
 	}
 	var indirect []claim
-	rows, err := tx.Query(ctx, pg.Read(`select id, owner, workspace ->> 'dir' from sessions
-		where state = 'open' and workspace is not null and workspace ->> 'executor_id' = $1 and id <> $2
-		  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
+	rows, err := tx.Query(ctx, pg.Read(`with claims as (
+		select id, owner, root_id, workspace ->> 'dir' as dir from sessions
+			where state = 'open' and workspace ->> 'executor_id' = $1
+		union
+		select s.id, s.owner, s.root_id, e.body ->> 'workspace_dir' from sessions s
+			join events e on e.session_id = s.id
+			where e.kind = 'tool_started' and e.body ->> 'executor_id' = $1 and e.body ? 'workspace_dir'
+			  and (e.call_id = any(s.open_calls) or exists (
+				select from executor_stops stop where stop.executor_id = $1
+				  and stop.session_id = s.id and stop.call_id = e.call_id))
+	)
+	select id, owner, dir from claims where id <> $2
+	  and (owner <> $3 or (owner = 'service:unrecorded' and root_id <> $4))`, ws.ExecutorID, except, authority.actor, authority.legacyRoot))
 	if err != nil {
 		return err
 	}
@@ -49,7 +111,7 @@ func claimDirectory(ctx context.Context, tx pg.Tx, ws event.WorkspaceRef, owner 
 		if err := rows.Scan(&c.sid, &c.owner, &otherDir); err != nil {
 			return err
 		}
-		otherDir = path.Clean(otherDir)
+		otherDir = filepath.Clean(otherDir)
 		if !containsDirectory(dir, otherDir) && !containsDirectory(otherDir, dir) {
 			continue
 		}

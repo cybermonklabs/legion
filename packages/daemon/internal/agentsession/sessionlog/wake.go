@@ -150,6 +150,12 @@ func (l *PG) serve(ctx context.Context, conn *pg.Conn, yield func(Notice) bool, 
 // database's clock, within [sweepFloor, lease].
 func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Duration, error) {
 	return func() (time.Duration, error) {
+		expire, cancel := context.WithTimeout(ctx, time.Second)
+		reapErr := l.reapExecutors(expire)
+		cancel()
+		if reapErr != nil && ctx.Err() == nil {
+			l.pool.Logger().Warn("sessionlog: could not remove expired executor registrations", "error", reapErr)
+		}
 		var (
 			ids  []uuid.UUID
 			next *float64

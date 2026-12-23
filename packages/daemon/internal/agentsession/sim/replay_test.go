@@ -218,8 +218,27 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return fmt.Errorf("Load shows the started calls with no result %v, the model %v", got, want)
 		}
 		return nil
-	case "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact":
-		_, dr := driver()
+	case "markMayHaveRun", "settleUnreachable", "startTurn", "reply", "applyCancel", "compact":
+		d, dr := driver()
+		if st.Action == "settleUnreachable" {
+			// The trace injects a route expiry or an unconfirmed stop at the driver
+			// boundary. Replay its real fenced write without touching the executor.
+			c := str(mustPick(st, "call"))
+			switch cause := str(mustPick(st, "cause")); cause {
+			case "registration_expired":
+			case "stop_unconfirmed":
+				if !slices.ContainsFunc(prev.Inbox, func(cmd command) bool {
+					return cmd.Kind == "kill" && cmd.Call == c && cmd.Epoch == dr.Epoch && cmd.Driver == d
+				}) {
+					return fmt.Errorf("unconfirmed stop of %s without a queued Kill under epoch %d", c, dr.Epoch)
+				}
+			default:
+				return fmt.Errorf("unknown executor failure %q", cause)
+			}
+			if len(added) != 1 || added[0].Kind != "tool_result" || added[0].Call != c || added[0].Status != "may_have_run" {
+				return fmt.Errorf("executor failure for %s added %v, want one may_have_run result", c, added)
+			}
+		}
 		if len(added) == 0 {
 			return nil
 		}
@@ -257,7 +276,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		ex := r.m.current()
 		go func() {
 			done <- ex.Run(r.ctx, executor.Run{
-				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim",
+				Session: r.sid, Call: cmd.Call, Epoch: cmd.Epoch, Name: "sim", Dir: r.m.work,
 				Args: toolArgsJSON(cmd.Call), Env: map[string]string{"PATH": os.Getenv("PATH")},
 			})
 		}()
@@ -393,6 +412,11 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		c := str(mustPick(st, "c"))
 		// A result the log already held, as a may_have_run, commits nothing: the executor's
 		// append of its own passes both gates.
+		if err := within(r.ctx, "the executor to collect "+c+" or wait to forget it", func() bool {
+			return r.exg.count("result/"+c) > 0 || r.exg.count("forget/"+c) > 0
+		}); err != nil {
+			return err
+		}
 		r.exg.let("result/"+c, nil)
 		if err := r.waitHeld(r.exg, "forget/"+c, 1); err != nil {
 			return err
@@ -1053,7 +1077,7 @@ func readActions(r io.Reader) (modelreplay.Trace, error) {
 // modelActions is every action of the model's step.
 var modelActions = []string{
 	"clientSend", "gwCommit", "gwAck", "gwCancel", "gwCrash",
-	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
+	"acquire", "markMayHaveRun", "settleUnreachable", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
 	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exForget", "exCrash", "exRunCrash",
 	"machineLost", "resendReconcile", "toolwrapGateClosed", "toolwrapDie",

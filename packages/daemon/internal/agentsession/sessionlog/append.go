@@ -459,11 +459,6 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
 		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 	}
-	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
-		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
-			return 0, false, err
-		}
-	}
 	if b.DeliveryID == "" {
 		return 0, false, fmt.Errorf("%w: %s needs a delivery id", ErrWriter, ev.Kind)
 	}
@@ -486,6 +481,27 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	}
 	if opts.IfBusy && !busy {
 		return 0, false, ErrIdle
+	}
+	if ev.Kind == event.KindWorkspaceSet && b.Workspace != nil {
+		dir, err := canonicalDirectory(b.Workspace.Dir)
+		if err != nil {
+			return 0, false, err
+		}
+		b.Workspace.Dir = dir
+		if err := claimDirectory(ctx, tx, *b.Workspace, h.owner, h.root, relation == access.Operator, h.sid); err != nil {
+			return 0, false, err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(ev.Body, &fields); err != nil {
+			return 0, false, err
+		}
+		fields["workspace"], err = json.Marshal(b.Workspace)
+		if err != nil {
+			return 0, false, err
+		}
+		if ev.Body, err = json.Marshal(fields); err != nil {
+			return 0, false, err
+		}
 	}
 	if ev.Kind == event.KindInput && opts.ValidateInput != nil {
 		if err := opts.ValidateInput(); err != nil {
