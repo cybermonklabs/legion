@@ -472,7 +472,11 @@ private theorem choiceSeed (merge : OpaqueMerge.State) : (due merge).native.choi
   change (NativeChoice.State.capture (configuredReady merge).native.choice
     (configuredReady merge).fleet (configuredArchitect merge).fleet).candidate key 0
   refine Or.inr ⟨?_, ?_, ?_, rfl⟩
-  · exact ⟨idleAtChoice merge, 3, rfl, rfl⟩
+  · have slot : (fleet (configuredArchitect merge)).hasAdmittedSlot key :=
+      ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+    exact ⟨⟨⟨parent, rfl, rfl, Or.inl rfl⟩, slot, (fun _ _ found => by cases found),
+      (fun _ _ found => by cases found), noOpenDuty _ (fun _ => rfl) (fun _ => rfl) (fun _ => rfl)⟩,
+      3, rfl, rfl⟩
   · rintro ⟨_, attempt, _, found⟩
     by_cases atId : attempt = 3
     · subst attempt; cases found
