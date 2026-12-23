@@ -19,14 +19,10 @@ import { waitForTranscript } from "./legion-claim"
 import { timeOf } from "./record-times"
 import { followTranscript, type TranscriptFollower } from "./transcript-follower"
 
-// Only Claude's own runtime UUID can name a file, not a fixed Envoy identity or a path.
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-// Native kinds are short identifiers, not paths, display names, or markup.
 const ATTACHMENT_KIND = /^[a-z][a-z0-9_]{0,63}$/
 
-// Keep native-only projections here too: raw mod copies must stay private.
-// The other entries are non-conversation records, protected snapshots, or synthetic companions.
 const PRIVATE_ATTACHMENTS: Readonly<Record<string, true>> = {
   advisor_stripped: true,
   already_read_file: true,
@@ -112,10 +108,8 @@ const HOOK_LABELS: Readonly<Record<string, string>> = {
 const HOOK_EVENT_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}$/
 const ROOT = /^(?:file:[\\/]*(?:[a-z]:[\\/]*)?|(?:~|[a-z]:)?[\\/]*)/i
 const USER_OR_HOST = /^(?:file:)?(?:~[^\\/]|[\\/]{2}[^\\/])/i
-// With `.`, these are the path-name characters that join a value to a longer name or word.
 const NAME_CHAR = /[A-Za-z0-9_-]/
 
-/** A guarded attachment sometimes also appears as a mod notice or delivery. */
 export function isSupplementalAttachment(name: string | undefined): boolean {
   return (
     name !== undefined &&
@@ -129,14 +123,12 @@ function fields(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-/** Native mention renderings narrate tool calls with absolute paths. Read only public fields. */
 function nativeMentionText(
   type: "file" | "directory",
   attachment: Record<string, unknown>,
 ): string {
   const { partChars } = AGENT_STREAM_LIMITS
   const displayPath = attachment["displayPath"]
-  // Keep path.relative's ../ names. Without a cwd, only an absolute fallback's basename is public.
   const path =
     typeof displayPath === "string" && displayPath !== ""
       ? displayPath
@@ -149,7 +141,6 @@ function nativeMentionText(
   let text = capAgentStreamText(name, partChars)
   if (text.length > partChars) return text
   const append = (value: string): boolean => {
-    // Bound each input before concatenation, and stop walking cells when the output is cut.
     text = capAgentStreamText(
       `${text}${text === "" ? "" : "\n"}${value.slice(0, partChars + 1)}`,
       partChars,
@@ -161,8 +152,6 @@ function nativeMentionText(
     append(typeof listing === "string" ? listing || "[empty directory]" : "[directory]")
     return text
   }
-  // In 2.1.311 zHe checks overTokenLimit && fBe() before even using a saved rendering.
-  // The journal does not record that gate, so neither raw content nor rendered words prove admission.
   if (attachment["overTokenLimit"] === true) {
     append("File contents omitted. The record does not confirm whether they reached the model.")
     return text
@@ -205,11 +194,6 @@ function items(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : []
 }
 
-/**
- * Replace a value only where it stands as a whole path, not inside a name like `src/app/main.ts`
- * or `/app.old`: no ASCII letter, digit, `.`, `_` or `-` may touch it, but a `.` that ends a
- * sentence may follow. A value that ends in a separator already ends where a child name starts.
- */
 function replaceWholePath(text: string, value: string, replacement: string): string {
   const separated = value.endsWith("/") || value.endsWith("\\")
   let sanitized = ""
@@ -232,13 +216,6 @@ function replaceWholePath(text: string, value: string, replacement: string): str
   return sanitized + text.slice(kept)
 }
 
-/**
- * A root alone (`/`, `~`, `\`, `C:/`, `file:`, `file:///`, empty) is never hidden: it would match
- * separators in unrelated words. A path of two or more names, or one whose first name is a user
- * (`~bob`) or a host (`\\server`, `//server`, `file://server`), can name an account, so it is
- * hidden wherever it appears, even inside `…-old` or `-I…/include`. A one-name path such as
- * `/app` names no user, host or home, so it is hidden only where it stands whole.
- */
 function pathReach(value: string): "none" | "whole" | "anywhere" {
   if (USER_OR_HOST.test(value)) return "anywhere"
   const names = value
@@ -248,11 +225,7 @@ function pathReach(value: string): "none" | "whole" | "anywhere" {
   return names > 1 ? "anywhere" : names === 1 ? "whole" : "none"
 }
 
-/** Hide only the local paths the host identified, preserving root-only and partial-name text. */
 export function redactFields(text: string, values: readonly unknown[]): string {
-  // Longest first: a working directory can also start an extra directory, and replacing the
-  // shorter one first would leave the rest of the extra directory (`[local path]/private-extra`)
-  // on the wire.
   const strings = values.filter((value): value is string => typeof value === "string")
   strings.sort((left, right) => right.length - left.length)
   let sanitized = text
@@ -264,7 +237,6 @@ export function redactFields(text: string, values: readonly unknown[]): string {
   return sanitized
 }
 
-/** Strip Claude Code 2.1.311's renderer prefix, not the hook's own words. */
 function stripHookPrefix(text: string, hookName: unknown): string {
   if (typeof hookName !== "string" || hookName === "") return text
   const wrapper = "<system-reminder>"
@@ -276,7 +248,6 @@ function stripHookPrefix(text: string, hookName: unknown): string {
     : text
 }
 
-/** Remove only metadata that these native renderers interpolate into their public text. */
 function publicText(type: string, attachment: Record<string, unknown>, text: string): string {
   switch (type) {
     case "environment": {
@@ -311,9 +282,6 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
     case "hook_blocking_error": {
       const stripped = stripHookPrefix(text, attachment["hookName"])
       const command = fields(attachment["blockingError"])?.["command"]
-      // A command is not a path and can carry a token, so it is hidden wherever it appears.
-      // An empty or root-only command such as "/" is kept: it would match separators in
-      // unrelated words.
       return typeof command === "string" && pathReach(command) !== "none"
         ? stripped.replaceAll(command, "[hook metadata]")
         : stripped
@@ -369,11 +337,8 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
   }
 }
 
-/** A teammate's name as an event's source may hold it: a short name, not markup or a path. */
 const TEAMMATE_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._@-]{0,63}$/
 
-/** The event of a `teammate_mailbox` row: the messages it delivers, under the teammates who sent
- *  them, each named once; undefined for a row that holds no message with words. */
 function teammateEvent(
   attachment: Record<string, unknown>,
   base: Pick<AgentStreamEvent, "id" | "role" | "timestamp">,
@@ -397,8 +362,6 @@ function teammateEvent(
   }
 }
 
-/** Project only main-loop events whose conversation record is not supplied by the mod. A task
- *  notification names the children it is about as `children` reads them. */
 export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
@@ -408,8 +371,6 @@ export function readClaudeTranscriptEvent(
   const base = { role: "event", id, timestamp: time } as const
 
   if (row["type"] === "user") {
-    // Claude persists the input to the follow-up turn here. The raw queue and SDK notice are
-    // transport records of the same event.
     const text = transcriptTaskNotification(row)
     return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
   }
@@ -421,8 +382,6 @@ export function readClaudeTranscriptEvent(
     return undefined
   }
   if (type === "poll_events") {
-    // Claude skips transport markers and saves no rendering for admitted polls. Only the journal
-    // shows this fixed notice; the private attachment guard still drops the mod copies.
     if (attachment["deliveredVia"] !== undefined) return undefined
     return {
       ...base,
@@ -445,8 +404,6 @@ export function readClaudeTranscriptEvent(
     }
   }
   if (type === "queued_command") {
-    // Any other queued command is the admitted queue delivery, which the mod projects with the
-    // person's attribution.
     const text = transcriptTaskNotification(row)
     return text === undefined ? undefined : taskNotificationEvent(id, time, text, children)
   }
@@ -467,7 +424,6 @@ export function readClaudeTranscriptEvent(
     if (attachment["content"] === "") return undefined
   }
   if (type === "batching_reminder_sent" || type === "secondary_reminder_sent") {
-    // The request builder restores these words from its fence record, not a rendered attachment.
     const text = attachment["text"]
     return attachment["clearAt"] === "next_user_message" && typeof text === "string" && text !== ""
       ? {
@@ -480,7 +436,6 @@ export function readClaudeTranscriptEvent(
   const name = Object.hasOwn(ATTACHMENT_NAMES, type) ? ATTACHMENT_NAMES[type] : undefined
   const hookLabel = Object.hasOwn(HOOK_LABELS, type) ? HOOK_LABELS[type] : undefined
   const event = attachment["hookEvent"]
-  // A hook name can contain a matcher or command. Only the checked event goes in the heading.
   const origin =
     hookLabel !== undefined && typeof event === "string" && HOOK_EVENT_NAME.test(event)
       ? `Claude Code ${event} ${hookLabel}`
@@ -491,7 +446,6 @@ export function readClaudeTranscriptEvent(
     return { ...base, origin, content: capAgentStreamText(text, AGENT_STREAM_LIMITS.partChars) }
   }
   if (name === undefined && type !== "hook_additional_context") return undefined
-  // Older model and token records can keep the words themselves in the attachment.
   const text = type === "model" || type === "total_tokens_reminder" ? attachment["text"] : undefined
   return {
     ...base,
@@ -502,8 +456,6 @@ export function readClaudeTranscriptEvent(
   }
 }
 
-/** A row type Claude Code writes into a session's conversation: a turn, an attachment or a system
- *  row. */
 export type ClaudeTimelineType = "assistant" | "attachment" | "system" | "user"
 
 const TIMELINE_TYPES: Readonly<Record<ClaudeTimelineType, true>> = {
@@ -517,52 +469,24 @@ function isTimelineType(type: unknown): type is ClaudeTimelineType {
   return typeof type === "string" && Object.hasOwn(TIMELINE_TYPES, type)
 }
 
-/**
- * The places a millisecond holds for the rows the transcript follower reads before the mod
- * reports them (`timelineStep`). A power of two, so each is exact while a double resolves 2^-10 ms,
- * which it does below 2^43 ms, until the year 2248.
- */
 export const SLOTS_PER_MS = 1_024
 
-/** Where the transcript follower's chain stands between two rows: the last whole place it gave a
- *  row, and the last slot it gave or read back since. */
 export interface TimelineChain {
   readonly placed: number | undefined
   readonly lastSlot: number | undefined
 }
 
-/** Where one row stands (`place`), whether that is a slot rather than a whole place, and the chain
- *  after it. */
 export interface TimelineStep {
   readonly chain: TimelineChain
   readonly place: number
   readonly slot: boolean
 }
 
-/** A place a row's identity keeps (`ClaudeRowIdentity`'s `place`), and whether the follower gave
- *  it as a slot (`ClaudeRowIdentity`'s `slot`). */
 export interface KeptPlace {
   readonly at: number
   readonly slot: boolean
 }
 
-/**
- * The one rule the transcript follower (`ClaudePlacement`) and the transcript reader
- * (`timelinePlaces` in `./claude-transcript`) place each row of the timeline by, in file order,
- * so a row stands at one place live, after a restart and in a page.
- *
- * A row that takes a place of its own (`takesPlace`), or whose identity keeps a whole place
- * (`kept`), stands at `conversationPlace` and moves the chain there. Any other row takes the next
- * slot after the last one, past the chain's last whole place - before the chain holds one, past
- * the millisecond before the row's own time too (after 0 for a row with none), so slots rise in
- * file order whatever the times - and past the last slot of that millisecond the next whole place;
- * only a report of the row after the follower read it draws the slot, and the row's identity then
- * keeps it. So such a row moves no row after it, but for one past the last slot of a millisecond,
- * which takes a whole place as a row that takes one does, so later rows rise from it. A kept slot
- * below the chain's next whole place stands where it was kept, and the chain stays. The first
- * whole place stands after the millisecond of the slots before it. So the reader, which takes the
- * same steps over the same rows, keeps the follower's chain row for row.
- */
 export function timelineStep(
   chain: TimelineChain,
   kept: KeptPlace | undefined,
@@ -588,39 +512,21 @@ export function timelineStep(
   return { chain: { lastSlot: undefined, placed: place }, place, slot: false }
 }
 
-/** A row of this session's main chain on the conversation's timeline. */
 export interface ClaudeTimelineRow {
   readonly uuid: string
   readonly type: ClaudeTimelineType
-  /** The row's own time, absent where it has no timestamp that parses. */
   readonly time: number | undefined
-  /** The event only the transcript holds for the row (`readClaudeTranscriptEvent`). */
   readonly event: AgentStreamEvent | undefined
-  /** The part of a compaction the row is: the boundary Claude Code writes, or the summary it
-   *  writes after it. */
   readonly compaction: "boundary" | "summary" | undefined
-  /**
-   * Whether the row takes a place by itself, as the view draws it whoever its sender is: a user
-   * row that is not meta, with words, a picture or a tool result, an assistant row a response
-   * shows (`claudeResponseRow`, `responseBlockShows`), the row's `event`, or a compaction. Any
-   * other row - an attachment or a meta or system row that projects no event, a row with no
-   * content - takes a place only where the live view drew it (`ClaudePlacement`), and moves later
-   * rows only as `timelineStep` says.
-   */
   readonly takesPlace: boolean
 }
 
-/** A Claude Code assistant row as a part of the response the view draws: the response's id and
- *  model, and the row's blocks. */
 export interface ClaudeResponseRow {
   readonly id: string
   readonly model: string | undefined
   readonly blocks: readonly Record<string, unknown>[]
 }
 
-/** The assistant row `row` as a part of a response the view draws, or undefined for a row no
- *  response is drawn from: a meta row, one that names no response, and Claude Code's own
- *  (`<synthetic>`) message. */
 export function claudeResponseRow(row: Record<string, unknown>): ClaudeResponseRow | undefined {
   if (row["isMeta"] === true) return undefined
   const message = fields(row["message"])
@@ -640,7 +546,6 @@ export function claudeResponseRow(row: Record<string, unknown>): ClaudeResponseR
   }
 }
 
-/** Whether a block of a response shows anything: words, thinking or a tool call. */
 export function responseBlockShows(block: Record<string, unknown>): boolean {
   switch (block["type"]) {
     case "text":
@@ -655,7 +560,6 @@ export function responseBlockShows(block: Record<string, unknown>): boolean {
   }
 }
 
-/** Whether the view draws the user or assistant row `row` as a message by its content alone. */
 function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): boolean {
   if (type === "assistant") return claudeResponseRow(row)?.blocks.some(responseBlockShows) === true
   if (type !== "user" || row["isMeta"] === true) return false
@@ -678,15 +582,6 @@ function drawsContent(row: Record<string, unknown>, type: ClaudeTimelineType): b
   })
 }
 
-/**
- * The journal row `row` as a row of the conversation's timeline, or undefined for a row that is
- * not on it: another session's, a side chain's or an agent's row, or a row of another type.
- * What a row links to (`parentUuid`) decides only whether the transcript reader
- * (`./claude-transcript`) draws it on the active chain, never its place. The transcript follower
- * and the reader both read each row through this, so both place the same rows in the same order
- * (`conversationPlace`), and a row takes one place live, in a replay, after a restart and in a page.
- * A task notification's event names the children `children` reads it as about.
- */
 export function claudeTimelineRow(
   row: Record<string, unknown>,
   sessionId: string,
@@ -720,40 +615,26 @@ export function claudeTimelineRow(
   }
 }
 
-/** The stop reasons of a response that end its turn: `end_turn`, and the `refusal` of the message
- *  Claude Code writes in place of a response it refused. Claude Code 2.1.310 runs the calls a
- *  response holds whatever its stop reason (binary byte 256092233), so `max_tokens` and the others
- *  end no turn that a call is left open in. */
+// Claude Code 2.1.310 runs a response's calls whatever its stop reason (binary byte 256092233),
+// so `max_tokens` and the other stop reasons end no turn.
 const TURN_END_STOP_REASONS: Readonly<Record<string, true>> = { end_turn: true, refusal: true }
 
-/** The words of the rows Claude Code 2.1.310 writes as a row of their own where a turn is stopped
- *  (its interrupt markers, the list at binary byte 239365300); its other markers are the result of
- *  a call. */
+// Claude Code 2.1.310's interrupt markers (binary byte 239365300); its others are a call's result.
 const INTERRUPT_ROWS: Readonly<Record<string, true>> = {
   "[Request interrupted by user]": true,
   "[Request interrupted by user for tool use]": true,
   "[Request interrupted: the session ended before this agent finished. Nobody asked it to stop.]": true,
 }
 
-/** Whether `value` is a key of the table `table`. */
 function listed(table: Readonly<Record<string, true>>, value: unknown): boolean {
   return typeof value === "string" && Object.hasOwn(table, value)
 }
 
-/**
- * Whether the row `row` of the session's main chain is a record Claude Code writes where a turn
- * ends: a response whose stop reason ends it (`TURN_END_STOP_REASONS`), or an interrupt row
- * (`INTERRUPT_ROWS`). Claude Code writes the result of every call of the turn before either, a
- * call a stop cut short included, so neither stands between a call and its result. No prompt,
- * delivery, queued command, meta row or task notification ends a turn: each can come while a call
- * runs. A prompt a person types or a program puts in carries the source Claude Code took it from
- * (`promptSource`, written by 2.1.310's user-row builder at binary byte 251725032), which the
- * interrupt row never does (built with none at byte 251725307), so a prompt of the interrupt's
- * very words ends no turn.
- */
 export function claudeTurnEnds(row: Record<string, unknown>): boolean {
   const message = fields(row["message"])
   if (row["type"] === "assistant") return listed(TURN_END_STOP_REASONS, message?.["stop_reason"])
+  // Claude Code 2.1.310 writes `promptSource` on a prompt (byte 251725032) and never on its
+  // interrupt row (byte 251725307), so a prompt of the interrupt's words ends no turn.
   if (
     row["type"] !== "user" ||
     row["isMeta"] === true ||
@@ -771,15 +652,6 @@ export function claudeTurnEnds(row: Record<string, unknown>): boolean {
   )
 }
 
-/**
- * Whether the row `row` of the session's main chain starts a turn: a prompt Claude Code took as a
- * turn's input, a person's, a program's or its own task notification's, each of which it writes
- * with the source it took it from (`promptSource`, written by 2.1.310's user-row builder at binary
- * byte 251725032). A prompt that comes while a turn runs is a `queued_command` attachment of that
- * turn, and a call's result, a meta row or a command's output carries no source. A row Claude Code
- * writes to the transcript alone (`queueTranscriptOnly`), as 2.1.311 writes its notice at a resume
- * that a background agent didn't finish, has no turn of its own: the next prompt's turn takes it.
- */
 export function claudeTurnStarts(row: Record<string, unknown>): boolean {
   return (
     row["type"] === "user" &&
@@ -791,23 +663,14 @@ export function claudeTurnStarts(row: Record<string, unknown>): boolean {
 }
 
 export interface ClaudeTranscriptFollower {
-  /** Cancel discovery as well as an open file follower. */
   stop(): void
-  /** Read through the current journal head once discovery and initial catch-up have finished. */
   flush(): Promise<void> | undefined
 }
 
-/** What `followClaudeTranscriptEvents` follows, and whom it tells. */
 export interface ClaudeTranscriptFollowing {
   readonly configDir: string
   readonly sessionId: string
-  /** Settles once the follower may read its first line: the identities of earlier processes'
-   *  rows are read, so `place` answers for those rows as the transcript reader does. */
   readonly ready: Promise<void>
-  /** Takes each row of the timeline, in file order, whether it takes a place by itself
-   *  (`ClaudeTimelineRow`'s `takesPlace`) and whether the follower publishes an event of the row's
-   *  own (`record` or `backfill`), and answers its place, or undefined for a row that takes none
-   *  and once the follower's reader is gone. */
   readonly place: (
     uuid: string,
     time: number | undefined,
@@ -816,28 +679,15 @@ export interface ClaudeTranscriptFollowing {
   ) => AgentStreamPosition | undefined
   readonly record: (row: PositionedAgentStreamEvent) => void
   readonly backfill: (rows: readonly PositionedAgentStreamEvent[], through: number) => void
-  /** Takes the path the follower found the transcript at, before it reads the first line. */
   readonly found?: (path: string) => void
-  /** Takes each row of the transcript, in file order, with where its line is in the file and the
-   *  line's bytes, which hold only for this call, before the follower places it: what a row's
-   *  records say is known when a row waiting for its place goes out. */
   readonly observe?: (row: Record<string, unknown>, at: LineAt) => void
-  /** The children a task notification names, read after `observe` took its row
-   *  (`ClaudeSessionRecords.noticeChildren`). */
   readonly children?: ClaudeNoticeChildren
-  /** Called after the follower places a row of the timeline that ends a turn (`claudeTurnEnds`). */
   readonly turnEnded?: () => void
   readonly warn: (message: string) => void
-  /** Called once if the search for the transcript fails, after which the follower places no row. */
   readonly failed: () => void
   readonly discover?: typeof waitForTranscript
 }
 
-/**
- * Follows the session's transcript: hands each row of its timeline to `place`, in file order, and
- * publishes the events only the transcript holds. The rows it reads before it goes live are handed
- * over at once (`backfill`), with the byte after the last line it read then (`through`).
- */
 export function followClaudeTranscriptEvents({
   backfill,
   children,
@@ -902,8 +752,6 @@ export function followClaudeTranscriptEvents({
             row === undefined ? undefined : claudeTimelineRow(row, sessionId, children)
           if (row === undefined || timeline === undefined) return
           const { event, time, uuid: id } = timeline
-          // A compaction's summary row publishes no event of its own: its words finish the
-          // boundary's event, which takes the boundary's id.
           const ownEvent =
             timeline.compaction === "boundary" ||
             (timeline.compaction === undefined && event !== undefined)
@@ -924,8 +772,6 @@ export function followClaudeTranscriptEvents({
           if (timeline.compaction === "boundary") {
             if (position === undefined || compaction?.event.id === id) return
             finishCompaction()
-            // Claude writes the summary separately. Publish once, with the boundary's position
-            // and timestamp, even when the summary is written later or stamped earlier.
             compaction = {
               event: {
                 eventKind: "compaction",

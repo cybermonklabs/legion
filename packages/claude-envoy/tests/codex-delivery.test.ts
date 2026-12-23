@@ -18,19 +18,14 @@ import * as codexInbox from "../src/codex/codex-inbox"
 import { codexInboxDirectory, putInbox, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { settled } from "./channel-session-harness"
 
-/** The inbox module's own functions, taken before any test spies on them, so a spy calls these
- *  and never another spy left in place. */
 const { putInbox: realPutInbox, takeInbox: realTakeInbox, takenBy: realTakenBy } = codexInbox
 
 const root = temporaryDirectory("codex-delivery")
 let count = 0
-/** The session every inbox here belongs to. */
 const SESSION = "session/1"
-/** A plugin state directory of a test's own. */
 function pluginState(): string {
   return join(root, String(count++))
 }
-/** The inbox of `SESSION` under the plugin state directory `state`. */
 function inbox(state: string = pluginState()): string {
   const directory = codexInboxDirectory(state, SESSION)
   mkdirSync(directory, { recursive: true })
@@ -45,12 +40,6 @@ function waitingLines(directory: string): number {
   }
 }
 
-/**
- * Waits until a line waits in `directory`'s inbox, the point a write made during a turn reaches
- * once its file is in place. A fixed sleep stood here, and under load the file was not in place by
- * its end. Polled on the real clock: the file is the write's own filesystem work, which no fake
- * clock advances. Fails after 10 s, well inside the test's own timeout, naming what it waited for.
- */
 async function untilWaiting(directory: string): Promise<void> {
   const deadline = performance.now() + 10_000
   while (waitingLines(directory) === 0) {
@@ -81,16 +70,8 @@ describe("createCodexDelivery", () => {
     return { delivery, queued }
   }
 
-  // Every spy on the inbox module ends with its test, one that timed out included: a `finally`
-  // does not run after a timeout, and a spy left in place would wrap the next test's writes.
   afterEach(() => mock.restore())
 
-  /**
-   * Runs `between` once inside the next inbox write a delivery makes, before that write returns:
-   * once its line is in place (`landed`), the moment a sweep or stop() can first see the line, or
-   * before the line is written at all. A write puts its line with the inbox module's `putInbox`, so
-   * the spy wraps that. Answers once the line is in place and `between` has run.
-   */
   function duringPut(landed: boolean, between: () => unknown): Promise<void> {
     const ran = Promise.withResolvers<void>()
     spyOn(codexInbox, "putInbox").mockImplementation(async (...args) => {
@@ -103,11 +84,6 @@ describe("createCodexDelivery", () => {
     return ran.promise
   }
 
-  /**
-   * Writes two frames the way the session's listener does, the second once the first settled, and
-   * records how each settled in `outcomes` as it settles: a handler is on each write from the
-   * start, so a refusal is never an unhandled error. Answers once both settled.
-   */
   function twoFrames(delivery: CodexDelivery, outcomes: string[]): Promise<void> {
     const record = (name: string, write: Promise<void>) =>
       write.then(
@@ -126,9 +102,6 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
-  // A copy of the rollout put back at its path, made before Codex wrote the start of its next
-  // line, holds the turn that already ended. The turn state comes from the rollout as the server
-  // follows it (`followRollout`), and the message's turn is what Codex then writes at the path.
   test("an idle session whose rollout was put back at its path handles no turn twice and takes a line as a new turn", async () => {
     const transcript = join(root, `transcript-${count++}.jsonl`)
     const row = (type: string, turn: string): string =>
@@ -228,8 +201,6 @@ describe("createCodexDelivery", () => {
     const { delivery, queued } = harness(directory, false, 3_600_000)
     const landed = Promise.withResolvers<void>()
     const put = duringPut(true, landed.resolve)
-    // If the old end tries to sweep, make it look only once the newer turn's card is in place.
-    // A correct sweep skips that newer running turn instead of taking its card.
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (args[1] === "server") await landed.promise
       return realTakeInbox(...args)
@@ -270,9 +241,6 @@ describe("createCodexDelivery", () => {
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (args[1] === "server" && !interleaved) {
         interleaved = true
-        // This sweep passed its idle check already. Start the new turn and request its card
-        // inside the take, before it lists the waiting files. If the write starts inside this
-        // old sweep, finish that filesystem write first so the wrong take is deterministic.
         delivery.turnStarted()
         written = delivery.deliver({ content: "after the old sweep" })
         written.catch(() => undefined)
@@ -303,9 +271,6 @@ describe("createCodexDelivery", () => {
     const busy = harness(directory, true)
     busy.delivery.turnStarted()
     const written = busy.delivery.deliver({ content: "y" })
-    // A handler is on the write from the start: its rejection lands while turnEnded's sweep runs,
-    // and one with no handler by then is an unhandled error under Bun. (`expect(written).rejects`
-    // here would not do: Bun runs it at once and spins until the promise settles.)
     const outcome = written.then(
       () => new Error("the write resolved"),
       (error: unknown) => error,
@@ -369,9 +334,6 @@ describe("createCodexDelivery", () => {
     delivery.stop()
   })
 
-  // A line that no write waits on, such as the rest of a SessionStart context, has no frame that
-  // brings it again. The lines after it wait with it: queued now, they would reach the session
-  // before it.
   test("a waiting line no write waits on whose queue fails waits again for the next sweep, with every line after it", async () => {
     const directory = inbox()
     const names = [
@@ -405,9 +367,6 @@ describe("createCodexDelivery", () => {
     }
   })
 
-  /** A delivery of the inbox `directory` that holds two lines no write waits on, the rest of a
-   *  SessionStart context, whose first queue fails and then puts a file where the waiting lines'
-   *  directory was, so neither line can go back to wait. */
   async function strandedLines(directory: string) {
     await putInbox(directory, { content: "the rest", start: true }, "0-rest.start.json")
     await putInbox(directory, { content: "the rest, continued", start: true }, "1-rest.start.json")
@@ -433,8 +392,6 @@ describe("createCodexDelivery", () => {
     return { delivery, queued, unblock: () => rmSync(waiting), warnings }
   }
 
-  // No frame brings such a line again, so a put-back that fails keeps it, and the lines after it
-  // wait behind it.
   test("a waiting line no write waits on whose queue and put-back both fail is kept, and the next sweep queues it before every line after it", async () => {
     const directory = inbox()
     const { delivery, queued, unblock, warnings } = await strandedLines(directory)
@@ -541,10 +498,6 @@ describe("createCodexDelivery", () => {
     const directory = inbox()
     const { delivery } = harness(directory, true)
     delivery.turnStarted()
-    // The turn's sweep refuses the write before the write has returned, and the return is held past
-    // one turn of the event loop. The write then has not yet waited on its own outcome when the
-    // refusal comes, and the handler it put on that outcome first is what keeps Bun from failing
-    // the run with the refusal as an unhandled error.
     const ran = duringPut(true, async () => {
       await delivery.turnEnded()
       await settled()
@@ -610,14 +563,9 @@ describe("createCodexDelivery", () => {
 
   test("a line that lands once the turn ended and stop() ran is withdrawn, and no sweep takes it", async () => {
     const directory = inbox()
-    // No poll: the only sweeps are the turn's end, done before stop(), and the write's own once its
-    // line lands. A poll's sweep asked for before stop() may still run after it, and rightly
-    // settles any line it takes, so with one this test could not tell that sweep from a new one.
     const { delivery, queued } = harness(directory, false, 3_600_000)
     delivery.turnStarted()
     let stopping: Promise<void> | undefined
-    // A sweep that starts after stop() is one stop() cannot see: it would queue a line stop() then
-    // finds taken, and answer its write by a codex queue stop() never waited for.
     const sweptAfterStop: string[] = []
     spyOn(codexInbox, "takeInbox").mockImplementation(async (...args) => {
       if (stopping !== undefined && args[1] === "server") sweptAfterStop.push(args[0])
@@ -694,8 +642,6 @@ describe("createCodexDelivery", () => {
     )
     expect((failure as NodeJS.ErrnoException).code).toBe("EEXIST")
     await Bun.file(blocker).delete()
-    // A waiter left behind would be looked up by every check, the one that settles the next
-    // write included.
     const looked: string[] = []
     spyOn(codexInbox, "takenBy").mockImplementation(async (...args) => {
       if (args[0] === directory) looked.push(args[1])

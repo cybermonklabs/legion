@@ -17,7 +17,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const scratch = temporaryDirectories("codex-takes")
 
-/** A completed UserMessage of `text`, with the client id `clientId` where it has one. */
 function userLine(id: string, text: string, clientId?: string): string {
   return `${JSON.stringify({
     timestamp: "2026-12-09T00:00:00.000Z",
@@ -34,13 +33,8 @@ function userLine(id: string, text: string, clientId?: string): string {
   })}\n`
 }
 
-/** The version-4 client id a message typed at Codex's terminal carries. */
 const TYPED = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
 
-/** A stand-in `codex` whose `app-server` answers as Codex does: each request once it is done, and
- *  a `thread/queue/add` once it has stored the line, which writes no rollout row. `atAdd` runs at
- *  each `thread/queue/add`, before the answer, with the line's text as `argument` and the client
- *  id it was given as `clientId`. */
 function appServer(atAdd: string): string {
   return `#!${process.execPath}
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -64,9 +58,6 @@ process.stdin.on("data", (chunk) => {
 `
 }
 
-/** A stand-in `codex` in `directory` whose app server keeps the text and the client id of the
- *  line it was last asked to queue, which `run` reads back, and then answers, or with `exitCode`
- *  exits so before it answers. Every stand-in of one directory keeps its line in one file. */
 async function storingCodex(
   directory: string,
   exitCode?: number,
@@ -90,8 +81,6 @@ async function storingCodex(
   }
 }
 
-/** Follows the rollout at `path` of thread `thread` as the server does, each take a row carries
- *  recorded by `takes`. */
 function follow(
   directory: string,
   thread: string,
@@ -136,8 +125,6 @@ test("a queue's return is no take: each line put in with thread/queue/add is nam
   let follower = follow(directory, "thread", journal, takes)
   try {
     await appendFile(journal, userLine("typed", "identical body", TYPED))
-    // A hand-run `codex queue` of the same words, its id made in the same millisecond as the
-    // plugin's own: only the plugin's id names a line.
     const handRun = `${first.clientId.slice(0, 15)}000-8000-000000000000`
     await appendFile(journal, userLine("hand-run", first.argument, handRun))
     await follower.read()
@@ -148,8 +135,6 @@ test("a queue's return is no take: each line put in with thread/queue/add is nam
   } finally {
     follower.stop()
   }
-  // A crash after the row but before its take's marker survived: the next owner reads the
-  // rollout again from its first line.
   await rm(join(takenMessagesDirectory(directory, "recipient"), takenMarkerName("first")))
   follower = follow(directory, "thread", journal, codexTakes(directory, refuseWarnings))
   try {
@@ -292,8 +277,6 @@ for (const [flush, person] of [
     const ready = join(directory, "write-started")
     const release = join(directory, "release-write")
     const preload = join(directory, "hold-stdout.ts")
-    // A real hook process is held at its stdout write, not at a delivery callback. The original
-    // Bun.write still writes its real pipe on success; failure models the pipe refusing a write.
     await writeFile(
       preload,
       `
@@ -356,9 +339,7 @@ for (const path of ["idle", "turn-end-sweep"] as const) {
       const inbox = codexInboxDirectory(directory, "thread")
       const take = { sessionId: "recipient", messageId: "message" }
       const content = path === "idle" ? "long queue message ".repeat(10_000) : "actual queue body"
-      // A row of the very words from before the run, with no client id, is not this delivery.
       await writeFile(journal, userLine("historical", content))
-      // The queue reads what the inbox kept of it, which was kept before the queue started.
       await writeFile(
         binary,
         appServer(`const sent = join(${JSON.stringify(inbox)}, 'sent');

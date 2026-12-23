@@ -4,11 +4,6 @@ import { SessionIdentity } from "../src/session-identity"
 import { FakeNotifier, openDelivery, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment, standInPodBroker } from "./pane-environment"
 
-// A peer's message whose JSON payload is nested past the depth the card's TOON encoder reaches
-// made the shared renderer throw, so every copy of the frame failed and went back to the stream.
-// The card shows such a payload as the text its sender sent, and the server says so once on
-// stderr, naming the message.
-
 standInPodBroker()
 isolatePaneEnvironment()
 useScratchState()
@@ -46,8 +41,6 @@ test("delivers an oversized layout as text and logs the event ID", async () => {
   expect(warnings[0]).toContain("layout")
 })
 
-// Envoy sends a frame again when its answer did not arrive, and the mod writes one event once
-// (`../hooks/mod-writer.ts`): the copy says nothing the first did not, so it logs nothing either.
 test("redelivery does not repeat the fallback warning", async () => {
   const nested = `${'{"a":'.repeat(9_999)}1${"}".repeat(9_999)}`
   const written: string[] = []

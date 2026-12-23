@@ -317,17 +317,22 @@ filegroup(
 )
 
 # The Codex conversation frames packages/dispatch/e2e/agent-codex-kinds.e2e.ts and
-# agent-reasoning-open.e2e.ts read when their modules load, and the Claude Code thinking frames
-# agent-reasoning-open.e2e.ts reads: the browser group that runs each spec takes them through the
-# spec's entry in packages/dispatch/e2e/browser-reads.bzl. The web lane's
-# web/src/features/agent-view/AgentConversationPage.test.tsx reads the Codex frames too
+# agent-reasoning-open.e2e.ts read when their modules load: the browser group that runs each spec
+# takes them through the spec's entry in packages/dispatch/e2e/browser-reads.bzl. The web lane's
+# web/src/features/agent-view/AgentConversationPage.test.tsx reads them too
 # (//packages/dispatch:bun_test).
 filegroup(
     name = "reads_dispatch",
-    srcs = [
-        "tests/fixtures/claude/thinking-summaries.frames.json",
-        "tests/fixtures/codex/conversation-kinds.frames.json",
-    ],
+    srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The Claude Code thinking frames packages/dispatch/e2e/agent-reasoning-open.e2e.ts reads when its
+# module loads, apart from reads_dispatch so that the web lane, which reads only the Codex frames,
+# does not take them.
+filegroup(
+    name = "reads_dispatch_reasoning_open",
+    srcs = ["tests/fixtures/claude/thinking-summaries.frames.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

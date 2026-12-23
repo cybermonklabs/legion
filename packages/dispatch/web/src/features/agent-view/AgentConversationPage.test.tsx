@@ -5115,10 +5115,11 @@ function turnFrame(
   return { kind: "message", message: { at, id, parts, role: "assistant", streaming }, seq, v: 1 };
 }
 
-// No recording of Oh My Pi's or Claude Code's frames is in the repository, so their turns are
-// written as each host publishes them: Oh My Pi names an assistant turn `a<timestamp>`
-// (`packages/pi-shared/src/agent-stream.ts`), Claude Code names a step's `a:<turn>:<step>`
-// (`claudeStepStreamId`), and each publishes the turn again while it streams, then settled.
+// Oh My Pi has no recording of its frames, and Claude Code's recorded frames are read only by the
+// browser spec, so these turns are written as each host publishes them: Oh My Pi names an
+// assistant turn `a<timestamp>` (`packages/pi-shared/src/agent-stream.ts`), Claude Code names a
+// step's `a:<turn>:<step>` (`claudeStepStreamId`), and each publishes the turn again while it
+// streams, then settled.
 const PI_AT = Date.parse("2026-12-16T10:00:00Z");
 const PI_THOUGHT = "The migration only adds a column, so readers of the old schema still work.";
 const PI_REASONING = {

@@ -22,58 +22,20 @@ import { readSpilledEnding, readSpilledText, spilledEnding } from "./codex-spill
 import { threadIdShape } from "./codex-thread-id"
 import { type CodexToolItem, subagentActivity, toolItem } from "./codex-tool-items"
 
-/**
- * What a Codex session's transcript says, one line at a time.
- *
- * Codex appends each session to one JSON-lines file as it runs (`<Codex home>/sessions/<date>/
- * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
- * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
- * messages and compaction summaries become conversation rows, including runtime instructions
- * and hook deliveries. A row this plugin delivered is named from what its inbox kept of the
- * delivery (`CodexDeliveries`, `./codex-inbox`), never from its words: a hook context's messages,
- * and a line it queued, an Envoy card's or a person's Dispatch message, where a person's Send that
- * came as a card is theirs, tagged with the Send its delivery named. A completed UserMessage no
- * delivery names is the person's own, with all of its words, except two. A line with a version-7
- * client id is a queued one: written while this plugin followed the session, it is a person's
- * hand-run `codex queue`, since the plugin records each line it queues; written at any other time,
- * its whole event shows under `QUEUED_SENDER_NOT_RECORDED`. And a whole realtime delegation block
- * with no client id: Codex submits its own delegation with no client id, and an app-server client,
- * such as `codex exec`, submits its input with none too; nothing in the rollout tells the two
- * apart. So that block is drawn whole as an event under `NO_RECORDED_SENDER`
- * (`isRealtimeDelegation`). Codex's own note for a local picture or sound it could not attach is
- * an item of the person's message, which that UserMessage tells apart (`attachmentNote`). A call
- * Codex ran is its tool call, the record Codex completes for it (`item_completed`: a command, a
- * file change, an image view, a subagent call, an MCP or a client's tool call, a web search, a
- * picture's generation, a sleep, a multi-agent V2 tool's subagent activity; `./codex-tool-items`)
- * and its output; a code-mode script's nested calls have only that record, and a hosted call's
- * record comes before the call. An output Codex writes with no call, such as the thread goal's
- * objective, shows as Codex's own. Turn boundaries and settings update session state; a turn that
- * failed, or that Codex stopped for any reason but a person's interrupt, also shows why, as Codex's
- * own row just before its end (`turnError`). Bookkeeping and the system prompt never become rows.
- * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0 and 0.171.0.
- */
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
   | {
       readonly kind: "turn-ended"
       readonly turnId: string | undefined
       readonly at: number
-      /** The turn was stopped (`turn_aborted`) rather than completed. */
       readonly aborted?: true
-      /** Codex reads the turn's end as its agent erring (core/src/agent/status.rs:9-19 at
-       *  rust-v0.171.0): every end that shows an error (`turnError`) but a budget stop. */
       readonly failed?: true
     }
   | { readonly kind: "paths"; readonly values: readonly unknown[] }
   | {
-      /** The rollout keeps the record of every call Codex completes (`history_mode` `paginated`,
-       *  rollout/src/policy.rs:238-286 at rust-v0.171.0), so a command with no such record yet
-       *  still runs; a legacy rollout keeps no command's record. */
       readonly kind: "history"
       readonly paginated: boolean
     }
-  /** The nickname Codex gave the subagent whose rollout this is (`session_meta`
-   *  `agent_nickname`). */
   | { readonly kind: "agent"; readonly nickname: string }
   | {
       readonly kind: "settings"
@@ -87,26 +49,13 @@ export type CodexTranscriptEvent =
       readonly text: string
       readonly at: number
       readonly dispatchMessageId?: string
-      /** The Envoy card this row's Dispatch message arrived as: who wrote the message, and the
-       *  card's notes on it, each a part of its own after `text`, the body
-       *  (`AgentStreamDeliveredMessage`). Absent on a row the session took as its own turn. */
       readonly card?: Pick<AgentStreamDeliveredMessage, "notes" | "sender">
-      /** The take the session records at this row: a message this plugin queued is taken where
-       *  the rollout holds the row Codex wrote for it (`CodexQueuedDelivery.take`). */
       readonly take?: TakenMessage
-      /** A completed UserMessage's own text items, in its order; absent on a row the hook
-       *  delivered. */
       readonly texts?: readonly string[]
-      /** A completed UserMessage's local pictures and sounds; absent on a row the hook
-       *  delivered. */
       readonly attachments?: readonly CodexLocalAttachment[]
-      /** A completed UserMessage's pictures given inline. */
       readonly images?: readonly CodexImage[]
     }
   | {
-      /** A person's message with an item shaped as Codex's note for a local file: the rows of
-       *  its items in item order, each such item in its place as a candidate, which the
-       *  UserMessage that follows tells apart (`attachmentNote`). */
       readonly kind: "attachment-notes"
       readonly items: readonly (CodexTranscriptEvent | CodexNoteCandidate)[]
       readonly at: number
@@ -117,16 +66,9 @@ export type CodexTranscriptEvent =
       readonly origin: string
       readonly content?: string
       readonly card?: true
-      /** The local paths this row's message names (`contextPaths`, `permissionsPaths`), which the
-       *  host hides from this row on, as it hides the paths of a `paths` event. */
       readonly paths?: readonly string[]
-      /** The take the session records at this row, as a person's row's `take` is. */
       readonly take?: TakenMessage
-      /** What kind of row the runtime records: a compaction, which the view draws as a divider. */
       readonly eventKind?: "compaction"
-      /** For a subagent's notice to its parent, the subagent as its JSON body names it
-       *  (`agent_path`, `notifiedAgentPath`); for another agent's message, a V2 subagent's end
-       *  among them, its author (`agentEvent`). */
       readonly agentPath?: string
       readonly at: number
     }
@@ -137,14 +79,8 @@ export type CodexTranscriptEvent =
       readonly id: string
       readonly callId: string
       readonly name: string
-      /** The namespace Codex names the tool in, where it names one: `mcp__<server>` for an MCP
-       *  server's tool, a client's own for its tools (`codex_tui`), `multi_agent_v1` for the
-       *  multi-agent tools a `tool_search` brings in. */
       readonly namespace?: string
       readonly arguments: string
-      /** The call's record says the Responses API encrypted none of its arguments: its
-       *  `encrypted_function_args` is an empty list (protocol/src/models.rs:1236-1238 at
-       *  rust-v0.171.0). */
       readonly plaintextArguments?: true
       readonly at: number
     }
@@ -153,40 +89,27 @@ export type CodexTranscriptEvent =
       readonly callId: string
       readonly output: string
       readonly at: number
-      /** The output's own id, which names its row where no call of the session's names its
-       *  `callId`. */
       readonly id?: string
-      /** The pictures the output holds inline. */
       readonly images?: readonly CodexImage[]
     }
   | {
-      /** The record Codex completed for a call (`item_completed`), by its id: the call's
-       *  `call_id` for a call of the model's own, a new id for a code-mode script's nested call. */
       readonly kind: "tool-item"
       readonly id: string
       readonly item: CodexToolItem
       readonly at: number
     }
 
-/** A local file a person's message attaches, by the media Codex reads it as: a completed
- *  UserMessage's `local_image` or `local_audio` item (protocol/src/user_input.rs:34-43). */
 export interface CodexLocalAttachment {
   readonly media: "image" | "audio"
   readonly path: string
 }
 
-/** An item of a person's message shaped as Codex's note for a local file, with the id its row
- *  takes. */
 export interface CodexNoteCandidate {
   readonly kind: "note"
   readonly id: string
   readonly text: string
 }
 
-/** Codex's note for the local file at `path`, in three parts: its own words up to what it fills
- *  in, with `[local path]` where it names the file (nothing where the path is empty); what it
- *  fills in, an error or a mime type, in which a reader hides local paths, `path` among them; and
- *  the words that end it. */
 export interface CodexAttachmentNote {
   readonly id: string
   readonly path: string
@@ -195,10 +118,6 @@ export interface CodexAttachmentNote {
   readonly closing: string
 }
 
-/** A tool call's output as text: Codex writes a string, or a list of content parts. A result
- *  reads each picture it lists (`images`) as the line every publisher writes in a picture's place,
- *  so that a viewer that drops one such line for each picture it lists shows as many of them as
- *  the tool wrote itself. */
 function outputText(output: unknown, images?: readonly CodexImage[]): string {
   if (typeof output === "string") return output
   const pictures = images === undefined ? undefined : new Set(images.map((image) => image.part))
@@ -207,9 +126,6 @@ function outputText(output: unknown, images?: readonly CodexImage[]): string {
   return contentText(output, pictures)
 }
 
-/** The time the reader gives a line that holds no timestamp of its own: the epoch, so its row
- *  takes the place just after the row before it (`at`, `./codex-agent-stream`) in every process
- *  that reads the rollout, and never the clock of the one that read it. */
 const UNDATED_LINE_AT = 0
 
 function lineTime(line: Json): number {
@@ -218,7 +134,6 @@ function lineTime(line: Json): number {
   return Number.isFinite(parsed) ? parsed : UNDATED_LINE_AT
 }
 
-/** Codex's content annotations are positional, one kind per content item. */
 function contentKinds(payload: Json): string[] | undefined {
   const kinds = record(payload["internal_chat_message_metadata_passthrough"])?.[
     "content_item_kinds"
@@ -249,37 +164,25 @@ function contextOrigin(kind: string): string {
   }
 }
 
-/** A hook prompt's tags and the attribute that opens it (`isHookPrompt`). */
 const HOOK_PROMPT_OPEN = "<hook_prompt"
 const HOOK_PROMPT_RUN_ID = 'hook_run_id="'
 const HOOK_PROMPT_CLOSE = "</hook_prompt>"
 
-/** An internal context item's tags (`isInternalContext`). */
 const INTERNAL_CONTEXT_OPEN = '<codex_internal_context source="'
 const INTERNAL_CONTEXT_CLOSE = "</codex_internal_context>"
 
-/** An external context item's open tag, up to its name (`isExternalContext`). */
 const EXTERNAL_CONTEXT_OPEN = "<external_"
 
-/** Whether the character at `at` is whitespace as a pattern's `\s` reads it: `trim` takes off
- *  the same characters. */
 function isWhitespace(text: string, at: number): boolean {
   return text[at]?.trim() === ""
 }
 
-/** Whether the code unit `code` is a lowercase ASCII letter, or with `rest`, also a digit or
- *  `_`: the first character of an internal context's source, and each one after it. */
 function isSourceCharacter(code: number, rest: boolean): boolean {
   return (
     (code >= 0x61 && code <= 0x7a) || (rest && ((code >= 0x30 && code <= 0x39) || code === 0x5f))
   )
 }
 
-/** Whether `trimmed` is one whole hook prompt: `<hook_prompt`, whitespace, `hook_run_id="`, a run
- *  id that holds no `"` and not only whitespace, `">`, the prompt, and `</hook_prompt>` at its
- *  end. The open tag is read forward once and the close is only the text's end, so the time
- *  grows with the text's length and no faster; the close holds no `"`, so it cannot overlap the
- *  open tag's `">`. */
 function isHookPrompt(trimmed: string): boolean {
   if (!trimmed.startsWith(HOOK_PROMPT_OPEN) || !trimmed.endsWith(HOOK_PROMPT_CLOSE)) return false
   let at = HOOK_PROMPT_OPEN.length
@@ -292,9 +195,6 @@ function isHookPrompt(trimmed: string): boolean {
   return at < idEnd
 }
 
-/** Whether `trimmed` is one whole internal context item: `<codex_internal_context source="`, a
- *  source of a lowercase letter and then lowercase letters, digits or `_`, `">`, the context, and
- *  `</codex_internal_context>` at its end, read as `isHookPrompt` reads its tags. */
 function isInternalContext(trimmed: string): boolean {
   if (!trimmed.startsWith(INTERNAL_CONTEXT_OPEN) || !trimmed.endsWith(INTERNAL_CONTEXT_CLOSE)) {
     return false
@@ -306,10 +206,6 @@ function isInternalContext(trimmed: string): boolean {
   return trimmed.startsWith('">', at)
 }
 
-/** Whether `trimmed` is one whole external context item: `<external_`, a name that holds no `>`
- *  and may be empty, `>`, the context, and `</external_`, the same name and `>` at its end. The
- *  name runs to the first `>`, found once forward, and the close is only the text's end, so the
- *  time grows with the text's length and no faster. */
 function isExternalContext(trimmed: string): boolean {
   if (!trimmed.startsWith(EXTERNAL_CONTEXT_OPEN)) return false
   const nameEnd = trimmed.indexOf(">", EXTERNAL_CONTEXT_OPEN.length)
@@ -318,8 +214,6 @@ function isExternalContext(trimmed: string): boolean {
   return trimmed.endsWith(`</external_${name}>`)
 }
 
-/** The legacy text matchers in Codex core/src/context/contextual_user_message.rs (0.154.0).
- *  Unmatched text is left to item_completed/UserMessage, not guessed to be context. */
 function legacyContextOrigin(words: string): string | undefined {
   const trimmed = words.trim()
   const lower = trimmed.toLowerCase()
@@ -352,15 +246,9 @@ function legacyContextOrigin(words: string): string | undefined {
   return undefined
 }
 
-/** The tags Codex writes a subagent's notice to its parent between, around a JSON body of the
- *  subagent's `agent_path` and its `status` (core/src/context/subagent_notification.rs:37-47 at
- *  rust-v0.171.0). */
 const SUBAGENT_NOTIFICATION_OPEN = "<subagent_notification>"
 const SUBAGENT_NOTIFICATION_CLOSE = "</subagent_notification>"
 
-/** The subagent a notice of Codex's to its parent names: its place in the tree of agents where it
- *  has one, else its thread id (`child_reference`, core/src/agent/control/spawn.rs:1038-1048 at
- *  rust-v0.171.0). Undefined for words that hold no such notice. */
 function notifiedAgentPath(words: string): string | undefined {
   const trimmed = words.trim()
   if (
@@ -385,62 +273,32 @@ function agentOrigin(author: unknown): string {
     : "Codex agent message"
 }
 
-/** Whether `words` are one whole `RealtimeDelegation` block
- *  (core/src/context/realtime_delegation.rs), the words Codex 0.154.0 submits as typed input for
- *  a realtime conversation's handoff to the agent (core/src/session/turn_input.rs
- *  `route_realtime_text_input`). The words are a shape, not a sender: a person can type them, and
- *  an app-server client can submit them. */
 function isRealtimeDelegation(words: string): boolean {
   const trimmed = words.trim()
   return trimmed.startsWith("<realtime_delegation>") && trimmed.endsWith("</realtime_delegation>")
 }
 
-/** The source heading of a UserMessage that is one whole realtime delegation block
- *  (`isRealtimeDelegation`) with no client id and no delivery of this plugin's. Codex submits its
- *  own delegation with no client id (`TurnInputRequest::user_input`,
- *  protocol/src/turn_input.rs:81-87), and `codex exec` submits its prompt with none as well
- *  (exec/src/lib.rs:1133-1146). Neither the session's source, nor the lines around the message,
- *  nor its words tell the two apart, so the row says that no sender was recorded. */
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
-/** The source heading of a UserMessage with a version-7 client id, a queued line, that no record
- *  names: written while this plugin did not follow the session, an older plugin, or one whose
- *  records are gone, may have queued it for a person, another session, Dispatch or a notice, or a
- *  person may have run `codex queue`; under a client id this plugin's record names with other
- *  words, a program in the session queued it under an id it reused. */
 const QUEUED_SENDER_NOT_RECORDED =
   "sender not recorded: a person, another session, Dispatch or a notice"
 
-/** The source heading of a hook context no record of this plugin's names: Codex writes every
- *  hook's context so, and one of this plugin's hooks may have carried messages in it. */
 const HOOK_SENDERS_NOT_RECORDED =
   "senders not recorded: a hook, a person, another session, Dispatch or a notice"
 
-/** The source heading of a developer item that no record names on a rollout whose items carry no
- *  kind, which may be Codex's instructions or a hook's context. */
 const DEVELOPER_SENDERS_NOT_RECORDED =
   "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
 
-/** The source heading of a context of this plugin's own SessionStart hooks. */
 const PLUGIN_HOOK = "Codex hook"
 
-/** The source heading of the error a turn's end shows (`turnError`): Codex's own, whose terminal
- *  draws a failed turn's error in the turn's place, live and in a resumed session
- *  (tui/src/chatwidget/protocol.rs:529-562, turn_runtime.rs:413-416 at rust-v0.171.0). */
 const TURN_ERROR = "Codex"
 
-/** The source heading of Codex's record of a goal change from its user-facing goal API
- *  (`thread/goal/set` with origin User, as Codex's `/goal` sends it), which Codex records under
- *  its own kind and never for a goal the model or a tool created
- *  (core/src/context/user_goal.rs:1-24 at rust-v0.171.0). */
 const PERSON_GOAL = "A person's Codex goal"
 const isPersonGoal = (kind: string | undefined): boolean =>
   kind === "user.goal" || kind === "user.goal.omitted"
 const PERSON_GOAL_OPEN = '<codex_internal_context source="user_goal">'
 const PERSON_GOAL_CLOSE = "</codex_internal_context>"
 
-/** The words of a goal change inside the tags Codex wraps them in: Codex's own sentence naming
- *  the objective or the status (core/src/context/user_goal.rs:92-118 at rust-v0.171.0). */
 function personGoalWords(words: string): string {
   const trimmed = words.trim()
   return trimmed.startsWith(PERSON_GOAL_OPEN) && trimmed.endsWith(PERSON_GOAL_CLOSE)
@@ -448,8 +306,6 @@ function personGoalWords(words: string): string {
     : trimmed
 }
 
-/** The sentences that say a `model.instructions` item replaces or removes the base instructions
- *  (core/src/context/model_instructions.rs:8-11 at rust-v0.171.0). */
 const BASE_INSTRUCTIONS_CHANGED = [
   "The following instructions replace the previous base instructions:",
   "The previous base instructions no longer apply. No replacement base instructions are active.",
@@ -457,11 +313,6 @@ const BASE_INSTRUCTIONS_CHANGED = [
 const CURRENT_MODEL = "The current model is "
 const MODEL_INSTRUCTIONS_TAG = "<model_instructions>"
 
-/** Codex's record of a change of model or of base instructions (`model.instructions`), whose first
- *  line names the model (core/src/context/model_instructions.rs:39-41, in the body at :37-53, at
- *  rust-v0.171.0). The model shows; replacement instructions are a prompt, so they show only as a
- *  change, as `model_switch.instructions` does (`holdsPrompt`). Codex writes the tag only under
- *  this kind (since rust-v0.164.0), so a kindless item that opens with it is another sender's. */
 function modelInstructionsRow(words: string, id: string, at: number): CodexTranscriptEvent {
   const start = words.trimStart()
   const body = (
@@ -478,9 +329,6 @@ function modelInstructionsRow(words: string, id: string, at: number): CodexTrans
   }
 }
 
-/** The names of the tools an `additional_tools` item declares, each namespace's own tools in its
- *  place (protocol/src/models.rs:1141-1150 at rust-v0.171.0); a declaration's description and
- *  schema are not a sender's words, so they stay out. */
 function declaredToolNames(tools: unknown): string[] {
   if (!Array.isArray(tools)) return []
   return tools.flatMap((tool) => {
@@ -491,10 +339,6 @@ function declaredToolNames(tools: unknown): string[] {
   })
 }
 
-/** An Envoy message this plugin delivered as `words`, `renderInbound`'s text, as its row: what the
- *  live view shows of the card (`agentStreamCard`, which every host shares), its sender and the
- *  words of a sender, else the card whole; or, where the words read as no card, the words under
- *  Envoy; then `ending`, the line a text this plugin queued cut ends with (`queuedEvent`). */
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
   return {
@@ -507,9 +351,6 @@ function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTr
   }
 }
 
-/** A Dispatch message a card delivers, as its row's tag, body and card: where its delivery named
- *  the message (`CodexInboxItem.cardDispatchMessageId`) and the card holds the message's words
- *  (`agentStreamCard`'s `message`), under the author the card recorded at delivery. */
 function cardSend(
   tag: string | undefined,
   words: string,
@@ -531,11 +372,6 @@ function cardSend(
       }
 }
 
-/** The row of a message this plugin delivered as `words` for `delivery`: a person's Dispatch
- *  message theirs, with all of its words and its tag; a card that delivers a Dispatch message that
- *  message's row, tagged with it, in its words and under its author (`cardSend`); the rest of a
- *  SessionStart context the plugin's hook's; else an Envoy message Envoy's. `ending` follows the
- *  words. */
 function deliveredRow(
   delivery: Pick<CodexQueuedDelivery, "cardDispatchMessageId" | "dispatchMessageId" | "start">,
   words: string,
@@ -561,15 +397,6 @@ function deliveredRow(
   }
 }
 
-/** The UserMessage `words`, of the input `content`, that this plugin queued as `queued` says
- *  (`deliveredRow`), with the take `queued` holds. A text `fitArgument` cut (it cuts every queued
- *  text past its bound) shows the start Codex got, read as a card where it reads as one, then the
- *  line naming the file that holds all of it, a local path of this plugin's, hidden. A card that
- *  delivers a Dispatch message is read from that file instead where the file still holds the
- *  whole card, so its body is the stored body: the inbox's record of this very line names the
- *  file, so the path is this plugin's own. A line an earlier release queued, whose record says
- *  nothing of a cut, shows its file hidden only where the plugin's spill confirms it
- *  (`CodexDeliveries.spilled`). */
 function queuedEvent(
   queued: CodexQueuedDelivery,
   words: string,
@@ -600,9 +427,6 @@ function queuedEvent(
   return row.kind === "user" ? { ...row, ...userInput(content), ...take } : { ...row, ...take }
 }
 
-/** The rows of a hook context whose messages the inbox kept (`CodexDeliveries.context`), each in
- *  its place (`deliveredRow`). None carries a take: the hook records its own once Codex has its
- *  context. */
 function hookEvents(
   items: readonly CodexInboxItem[],
   id: string,
@@ -611,10 +435,6 @@ function hookEvents(
   return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
 }
 
-/** Whether a context item holds the model's base or personality prompt: by its own kind, or, on
- *  a rollout with no kinds, by the tag Codex renders it in. Codex writes those tags only in
- *  developer messages (core/src/context/model_switch_instructions.rs:22-24,
- *  personality_spec_instructions.rs:20-22), so in a user item they are a person's words. */
 function holdsPrompt(role: "developer" | "user", words: string, kind: string | undefined): boolean {
   const start = words.trimStart()
   return (
@@ -626,17 +446,6 @@ function holdsPrompt(role: "developer" | "user", words: string, kind: string | u
   )
 }
 
-/** The notes Codex 0.154.0 writes into a person's message, as `user.text` items, in place of a
- *  local picture or sound it could not attach (protocol/src/models.rs). Each is the words before
- *  the path, which Codex prints as `path.display()`, the words after it, whether Codex fills in a
- *  part of its own next, and the words that end the note:
- *  - a picture or sound it could not read, with the error (:1616-1626, written at :2012-2016 and
- *    :2029-2033);
- *  - a sound in a format it does not send (:1781-1788, written at :1795-1796);
- *  - a picture in a format it does not send, with the mime type, or one it cannot decode, with
- *    the error (:1711-1732), written only where Codex prepares a picture as it records it
- *    (:1734-1773), which it does not for a person's message in 0.154.0
- *    (core/src/session/mod.rs:3323-3327). */
 const ATTACHMENT_NOTES: readonly {
   readonly media: CodexLocalAttachment["media"]
   readonly before: string
@@ -681,15 +490,6 @@ const ATTACHMENT_NOTES: readonly {
   },
 ]
 
-/** The note an item `candidate` of a person's message is, judged by the message's completed
- *  UserMessage `user`, or undefined where it is none. Codex records the message, then the
- *  UserMessage of the same input (core/src/session/mod.rs:4554-4581). The message writes each of
- *  the person's texts as its own item and each local file Codex could not attach as its note, all
- *  `user.text` (mod.rs:3323-3356, protocol/src/models.rs:1970-2042), while the UserMessage holds
- *  only the person's input: their texts, and their local files by path
- *  (protocol/src/user_input.rs:11-55). So an item is Codex's note where it is none of the
- *  UserMessage's texts and is the whole of a note above for a file the UserMessage attaches as
- *  that media: a person who typed the same words keeps only their own row. */
 export function attachmentNote(
   candidate: CodexNoteCandidate,
   user: Extract<CodexTranscriptEvent, { kind: "user" }>,
@@ -716,9 +516,6 @@ export function attachmentNote(
   return undefined
 }
 
-/** A completed UserMessage's own texts, local files and inline pictures: its `content` is the
- *  person's input, each item tagged by its `type` (protocol/src/items.rs:80-86,
- *  protocol/src/user_input.rs:11-55). */
 function userInput(content: unknown): {
   texts: string[]
   attachments: CodexLocalAttachment[]
@@ -746,8 +543,6 @@ function userInput(content: unknown): {
   return { attachments, texts, ...(images.length > 0 && { images }) }
 }
 
-/** What Codex writes for `&`, `<`, `>`, `"` and `'` in a value it puts in an XML element
- *  (`push_xml_escaped_text`, core/src/context/environment_context.rs:199-210). */
 const XML_ESCAPES: Readonly<Record<string, string>> = {
   "&amp;": "&",
   "&lt;": "<",
@@ -756,18 +551,6 @@ const XML_ESCAPES: Readonly<Record<string, string>> = {
   "&apos;": "'",
 }
 
-/**
- * The local paths a user context item of `origin` names, which its message hides before its
- * turn's `turn_context` names them: Codex records a turn's context items before its
- * `turn_context` (core/src/session/mod.rs:4340-4355), so a directory a turn changes to, or a
- * workspace root that only the environment item and that `turn_context` name, is named here first.
- * - An environment item names each environment's directory as `<cwd>`
- *   (core/src/context/world_state/environment.rs:315-319) and the primary one's workspace roots as
- *   the `<root>` items of `<workspace_roots>` (core/src/context/environment_context.rs:59-67),
- *   each escaped for XML, so each is hidden both as Codex wrote it and as the path itself.
- * - An AGENTS.md item names its directory in its heading, `# AGENTS.md instructions for <dir>`
- *   (core/src/context/user_instructions.rs:27-33).
- */
 function contextPaths(origin: string, words: string): string[] {
   if (origin === "Codex AGENTS.md instructions") {
     const directory = /^# AGENTS\.md instructions for (.+)/.exec(words.trimStart())?.[1]
@@ -775,9 +558,6 @@ function contextPaths(origin: string, words: string): string[] {
   }
   if (origin !== "Codex environment") return []
   const written = [...words.matchAll(/<cwd>([^<]*)<\/cwd>/g)]
-  // Each `<workspace_roots>` runs to the first close tag after it, searched for from where the
-  // last one ended, so the time grows with the text's length: a lazy pattern scans to the text's
-  // end again from each open tag that no close tag follows.
   const open = "<workspace_roots>"
   const close = "</workspace_roots>"
   let from = words.indexOf(open)
@@ -796,20 +576,8 @@ function contextPaths(origin: string, words: string): string[] {
   })
 }
 
-/** What opens a permissions item's sentence of writable roots (`writableRoots`). */
 const WRITABLE_ROOTS = " The writable root"
 
-/**
- * The list of roots of the first sentence of writable roots in `words`, as written, or undefined
- * where `words` holds none: ` The writable root`, an optional `s`, ` is ` or ` are `, then one or
- * more roots joined by `, `, each in backticks with no backtick and no line break inside, then
- * `.`. Each list is read forward from its first backtick, and each sentence is looked for with
- * `indexOf` after the one before it. A later sentence can open inside a root of an earlier one
- * whose list failed, and its list then runs over that list's backticks, in step with it or
- * reading its closing backticks as opening ones. So each opening backtick a failed list read is
- * kept, and a list that comes to one fails there: no backtick opens a root twice, and the time
- * grows with the text's length.
- */
 function writableRoots(words: string): string | undefined {
   const failed = new Set<number>()
   for (
@@ -838,15 +606,6 @@ function writableRoots(words: string): string | undefined {
   return undefined
 }
 
-/**
- * The local paths a developer permissions item names (prompts/src/permissions_instructions.rs),
- * each as the path itself: its writable roots, ` The writable root is `<root>`.` or ` The
- * writable roots are `<root>`, `<root>`.` (:328-344), and each path it denies reading, a
- * `- path `<path>`` line under `## Denied filesystem reads` (:346-366), whose `- glob` lines are
- * patterns, not paths. Codex writes the permissions before the environment
- * (core/src/session/world_state.rs:161-241), at a turn's start and in a change mid-turn
- * (core/src/session/mod.rs:3416-3448), and a root from the configuration is in no other item.
- */
 function permissionsPaths(words: string): string[] {
   const roots = writableRoots(words)
   const named = [...(roots ?? "").matchAll(/`([^`\n]*)`/g)]
@@ -855,34 +614,6 @@ function permissionsPaths(words: string): string[] {
   return named.flatMap(([, path = ""]) => (path === "" ? [] : [path]))
 }
 
-/** A developer or user message's rows: one per content item, in the message's order, each judged
- *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
- *  puts several items in one message: a full context render writes most of its developer items as
- *  one message, giving a few their own, and all its user items as another
- *  (core/src/session/mod.rs:4114-4157), and a turn's world-state changes merge each run of items
- *  of one role into one message (updates.rs:32-60).
- *  - A `user.` item is the person's own input, as Codex itself reads it
- *    (core/src/context_manager/history_user_authorization.rs:69-73), and its completed
- *    UserMessage is its row. A `user.text` item that starts as Codex's note for a local picture or
- *    sound it could not attach is a candidate in its place: the message then goes out whole as
- *    `attachment-notes`, for that UserMessage to tell apart (`attachmentNote`). A `user.audio`
- *    item is the person's sound, which has no text and so no row, or the text Codex puts in its
- *    place when it could not prepare it (utils/audio/src/lib.rs:90-101), which shows as Codex
- *    context. A goal change from Codex's goal API (`user.goal`) has no UserMessage, so it shows
- *    in its place under `PERSON_GOAL`.
- *  - An item that holds a prompt shows only its heading, and a change of model or of base
- *    instructions shows the model's name alone (`modelInstructionsRow`).
- *  - A developer item is a hook's context or Codex instructions, except the marker of an
- *    interrupted turn, which is named by its kind as its user item is. A hook's context that the
- *    session's inbox handed Codex, named by the record bound to the line's byte `start`, shows
- *    each message the inbox kept of it (`hookEvents`), and one of the plugin's SessionStart hooks
- *    shows whole as that hook's. A hook's context no record names shows whole under
- *    `HOOK_SENDERS_NOT_RECORDED`, and, on a rollout whose items carry no kind, any developer item
- *    no record names under `DEVELOPER_SENDERS_NOT_RECORDED`. A user item is named by its kind, or,
- *    where Codex wrote none or `unknown` (a hook prompt in 0.154.0), by Codex's own text matchers.
- *    Every row of a message carries the local paths its permissions item (`permissionsPaths`) and
- *    its environment and AGENTS.md items (`contextPaths`) name.
- *  A message of one item keeps the message's id; a bundle's item is `<id>:<its place>`. */
 function contextEvents(
   role: "developer" | "user",
   content: unknown,
@@ -899,7 +630,7 @@ function contextEvents(
     const kind = kinds?.[index]
     const words = text(record(item)?.["text"])
     const itemId = items.length === 1 ? id : `${id}:${index}`
-    // A goal change is the one user item no UserMessage repeats, so it shows here.
+    // Codex writes no UserMessage for a goal change, so its row comes from this item.
     if (role === "user" && isPersonGoal(kind)) {
       return words === undefined
         ? []
@@ -914,14 +645,14 @@ function contextEvents(
         : []
     }
     if (words === undefined) return []
+    // Codex writes `<model_instructions>` only under this kind (since rust-v0.164.0), so a
+    // kindless item that opens with it is another sender's.
     if (role === "developer" && kind === "model.instructions") {
       return [modelInstructionsRow(words, itemId, at)]
     }
     if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
-    // Codex 0.154.0 writes its marker of an interrupted turn as a developer item in a multi-agent
-    // V2 session, and as a user item elsewhere; either way it is the same row of Codex's.
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
@@ -929,7 +660,6 @@ function contextEvents(
       ) {
         named.push(...permissionsPaths(words))
       }
-      // The hook's context goes in under its own kind, and under none on an older rollout.
       const delivered =
         start !== undefined && (kind === "hooks.additional_context" || kind === undefined)
           ? deliveries.context(words, start)
@@ -971,18 +701,6 @@ function contextEvents(
   return rows.length === carried.length ? rows : [{ at, items: carried, kind: "attachment-notes" }]
 }
 
-/**
- * A reader of one session's rollout, which names each row this plugin delivered from what that
- * session's own inbox kept (`deliveries`, `inboxDeliveries`). It reads each line alone, with the
- * byte of the rollout it starts at, to which each record of a delivery is bound
- * (`CodexDeliveries`), so a reader of the same deliveries reads the same rows from a line live,
- * after a restart and for a history page. A line read with no byte names no delivery.
- *
- * A subagent forked from its parent's history keeps a copy of that history after its own
- * `session_meta`, which names the first ordinal of its own (`subagent_history_start_ordinal`,
- * protocol/src/protocol.rs:3589-3594 at rust-v0.171.0): the reader reads no line before that one
- * as the subagent's, as Codex projects none of them into the subagent's turns.
- */
 export function transcriptReader(
   deliveries: CodexDeliveries = NO_DELIVERIES,
 ): (raw: string, start?: number) => CodexTranscriptEvent[] {
@@ -993,6 +711,8 @@ export function transcriptReader(
     if (line === undefined) return []
     if (first) {
       first = false
+      // A forked subagent's rollout copies its parent's history before the ordinal its
+      // `session_meta` names (protocol/src/protocol.rs:3589-3594 at rust-v0.171.0).
       if (line["type"] === "session_meta") {
         ownFrom = finite(record(line["payload"])?.["subagent_history_start_ordinal"])
       }
@@ -1012,20 +732,13 @@ function parsedLine(raw: string): Json | undefined {
   }
 }
 
-/** The words Codex's terminal shows for a turn stopped at its budget
- *  (tui/src/chatwidget/input_restore.rs:469-472 at rust-v0.171.0), which it draws as a red line
- *  after `■ ` and nothing else (tui/src/history_cell/notices.rs:363-368). */
+// Codex's terminal's words for a turn stopped at its budget
+// (tui/src/chatwidget/input_restore.rs:469-472 at rust-v0.171.0).
 const BUDGET_STOP = "Goal budget reached - the turn was stopped."
 
-/** The words of Codex's own row that a `task_complete` or `turn_aborted` event draws before the
- *  turn's end, where Codex's terminal draws an error line for that end: the error a turn
- *  completed with (tui/src/chatwidget/protocol.rs:529-562 at rust-v0.171.0), and for a turn
- *  stopped for any reason but a person's interrupt its error's words where it holds one, else for
- *  a budget stop the words the terminal shows for it (`BUDGET_STOP`) and for another stop its
- *  reason. Codex's terminal shows `replaced` and `review_ended` as an interrupt only because its
- *  app server reads every stop as one (app-server-protocol/src/protocol/
- *  thread_history_projection.rs:51-67), while the record names the reason and Codex's agent
- *  status reads it as an error (core/src/agent/status.rs:13-19). */
+// Codex's agent status reads every stop but an interrupt as an error
+// (core/src/agent/status.rs:13-19 at rust-v0.171.0), though its app server shows `replaced` and
+// `review_ended` as interrupts.
 function turnError(kind: "task_complete" | "turn_aborted", payload: Json): string | undefined {
   const error = text(record(payload["error"])?.["message"])
   if (kind === "task_complete") return error
@@ -1043,7 +756,6 @@ function lineEvents(
   const payload = record(line["payload"])
   if (payload === undefined) return []
   const at = lineTime(line)
-  // No process-local counter or clock enters an identity, including on old, unnumbered rollouts.
   let entryId = text(payload["id"])
   const id = (): string =>
     (entryId ??=
@@ -1064,9 +776,6 @@ function lineEvents(
       ...(eventKind === undefined ? {} : { eventKind }),
     },
   ]
-  /** A message of another agent's, under its author, whose place in the tree of agents names the
-   *  subagent it is from: a V2 subagent's message to its parent, its final answer among them,
-   *  names it only so (`author`, `tests/fixtures/codex/rollout-0.171.0-v2.jsonl` line 25). */
   const agentEvent = (author: unknown, content: string | undefined): CodexTranscriptEvent[] => {
     const from = text(author)
     return [
@@ -1096,8 +805,6 @@ function lineEvents(
         const turnId = text(payload["turn_id"])
         return turnId === undefined ? [] : [{ at, kind: "turn-started", turnId }]
       }
-      // A legacy rollout keeps a multi-agent V2 tool's activity as an event of its own
-      // (rollout/src/policy.rs:157-159 at rust-v0.171.0).
       if (kind === "sub_agent_activity") {
         const activityId = text(payload["event_id"])
         const occurred = finite(payload["occurred_at_ms"])
@@ -1118,9 +825,8 @@ function lineEvents(
           ...(words !== undefined &&
             text(payload["reason"]) !== "budget_limited" && { failed: true }),
         }
-        // The rollout keeps a turn's error only here: Codex's live `error` event never enters it
-        // (rollout/src/policy.rs:161-162 at rust-v0.171.0). Drawn before the end, the row stands
-        // inside the turn that end closes.
+        // Codex's live `error` event never enters the rollout (rollout/src/policy.rs:161-162 at
+        // rust-v0.171.0). Drawn before the end, the row stays inside its turn.
         return words === undefined ? [end] : [...event(TURN_ERROR, words), end]
       }
       if (kind === "item_completed") {
@@ -1143,12 +849,8 @@ function lineEvents(
         if (queued !== undefined && queued !== QUEUED_UNDER_REUSED_ID) {
           return [queuedEvent(queued, words, item["content"], itemId, at, deliveries)]
         }
-        // A queued line carries a version-7 client id, which no delivery of this plugin's names
-        // here: one whose id this plugin's record names with other words, or names for an earlier
-        // line, a client reused; else, written while the plugin followed the session, which
-        // queues only lines it records, a person ran `codex queue`; written at any other time, its
-        // sender is unknown. The file a line names as holding the whole of its text is hidden only
-        // where it is the plugin's.
+        // While the plugin follows the session it records every line it queues, so a queued line
+        // with no record then is one a person queued with `codex queue`.
         const made = clientId === undefined ? undefined : uuidV7Time(clientId)
         if (
           queued === QUEUED_UNDER_REUSED_ID ||
@@ -1161,9 +863,6 @@ function lineEvents(
               : `${words.slice(0, spill.start)}${spilledEnding(spill.bytes, "[local path]")}`
           return [{ at, content, id: itemId, kind: "event", origin: QUEUED_SENDER_NOT_RECORDED }]
         }
-        // A person's message typed at Codex's terminal carries a client id too. A whole realtime
-        // delegation block with none has no recorded sender (`NO_RECORDED_SENDER`), in any
-        // session; every other message, `codex exec`'s prompt among them, is the person's.
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }
@@ -1212,7 +911,6 @@ function lineEvents(
       if (kind === "agent_message") {
         return agentEvent(payload["author"], contentText(payload["content"]))
       }
-      // An encrypted compaction keeps no words a person can read: it is a divider alone.
       if (kind === "compaction" || kind === "compaction_summary" || kind === "context_compaction") {
         return event("Codex compaction", undefined, "compaction")
       }
@@ -1271,8 +969,6 @@ function lineEvents(
           kind: "tool-call",
           name: kind.slice(0, -"_call".length),
         }
-        // A hosted call is one rollout item that holds its own outcome; a shell or search call's
-        // output is an item of its own, read below.
         if (kind === "web_search_call") {
           return [call, { at, callId, kind: "tool-result", output: text(payload["status"]) ?? "" }]
         }
@@ -1290,10 +986,6 @@ function lineEvents(
       ) {
         const callId = text(payload["call_id"])
         if (callId === undefined) {
-          // An output with no call: the thread goal's objective (`goal_objective`), else Codex's
-          // own. Every other name is a key a client chose for its added context
-          // (context-fragments/src/additional_context.rs:34-45 at rust-v0.171.0), and names no
-          // sender.
           if (kind !== "function_call_output") return []
           const origin = payload["name"] === "goal_objective" ? "Codex goal" : "Codex tool output"
           return event(origin, outputText(payload["output"]))
@@ -1326,26 +1018,15 @@ function lineEvents(
 }
 
 const TURN_CWD_CHUNK_BYTES = 256 * 1024
-/** The longest line `latestTurnCwd` keeps whole; a `turn_context` line is a few kilobytes. */
 const TURN_CWD_LINE_MAX_BYTES = 1024 * 1024
 
-/**
- * The directory the session's newest turn ran in, from the last `turn_context` line of its
- * transcript (`payload.cwd`, which Codex writes at every turn, measured on 0.154.0): where a
- * `/cd` moved the session, and not the directory `SessionStart` named. It reads the file back
- * from its end a chunk at a time until it meets such a line, so a long turn costs only the reads
- * it takes to pass it. Undefined when the file cannot be read or holds no such line.
- */
 export async function latestTurnCwd(transcriptPath: string | null): Promise<string | undefined> {
   if (transcriptPath === null) return undefined
   let handle: Awaited<ReturnType<typeof open>> | undefined
   try {
     handle = await open(transcriptPath, "r")
     let end = (await handle.stat()).size
-    // The bytes after the earliest newline read so far: the start of a line a later chunk completes.
     let carry = Buffer.alloc(0)
-    // Set once that line has grown past `TURN_CWD_LINE_MAX_BYTES`: no `turn_context` is that long,
-    // so the rest of it is skipped rather than copied at every chunk.
     let dropping = false
     while (end > 0) {
       const length = Math.min(end, TURN_CWD_CHUNK_BYTES)
@@ -1391,15 +1072,8 @@ function turnContextCwd(line: string): string | undefined {
   }
 }
 
-/**
- * The transcript of thread `threadId` under the Codex home `home`: Codex writes each session to
- * `sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<thread id>.jsonl` (measured on 0.154.0). The newest
- * such file when there are several; null when there is none or the id is not a thread id's shape.
- * A found path is kept for the life of the process, since the scan reads the whole tree.
- */
 const foundTranscripts = new Map<string, string>()
 const missedTranscripts = new Map<string, number>()
-/** How long a thread `findTranscript` found no transcript for is not looked for again. */
 const TRANSCRIPT_MISS_MS = 30_000
 
 export async function findTranscript(home: string, threadId: string): Promise<string | null> {
@@ -1407,8 +1081,6 @@ export async function findTranscript(home: string, threadId: string): Promise<st
   const key = `${home}\0${threadId}`
   const known = foundTranscripts.get(key)
   if (known !== undefined) return known
-  // A thread with no transcript (a fork's) is looked for again only after a while, not at every
-  // call, since the scan reads the whole tree.
   const missed = missedTranscripts.get(key)
   if (missed !== undefined && Date.now() - missed < TRANSCRIPT_MISS_MS) return null
   const glob = new Bun.Glob(`**/rollout-*-${threadId}.jsonl`)
@@ -1421,7 +1093,6 @@ export async function findTranscript(home: string, threadId: string): Promise<st
     return null
   }
   const newest = found.sort().at(-1)
-  // A thread's transcript keeps its path, so a found one is not searched for again.
   if (newest !== undefined) foundTranscripts.set(key, newest)
   else missedTranscripts.set(key, Date.now())
   return newest ?? null

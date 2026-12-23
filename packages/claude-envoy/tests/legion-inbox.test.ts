@@ -17,11 +17,6 @@ import {
 import { waitFor } from "./channel-session-harness"
 import { type PaneBridge, paneBridge } from "./pane-bridge"
 
-// Each inbox's unix socket stands in for the bridge's, which Go binds
-// (packages/daemon/internal/claudebridge/inbox.go) and so holds to the 107 bytes a socket path holds
-// on Linux (`socketPathRefusal`); Bun's own server binds past that. So it goes in a directory of its
-// own, made under TMPDIR when its path fits there and under /tmp otherwise, which says so
-// (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
 const prefix = "claude-inbox"
 const scratch = temporaryDirectories(prefix, {
   root: socketRoot("legion-inbox.test.ts's inbox", (root) =>
@@ -45,8 +40,6 @@ interface InboxLine {
   readonly turn?: string
 }
 
-/** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line and answers
- * it with `answer`. */
 async function inbox(answer: (line: InboxLine, socket: Socket) => object | undefined) {
   const dir = scratch()
   const socketPath = join(dir, "inbox.sock")
@@ -131,9 +124,6 @@ test("a person's message names its Dispatch message on its line, under an id of 
   expect(lines[0]?.id).not.toBe("dispatch-person")
 })
 
-// A card that delivers a person's Send names its Dispatch message for the live view alone
-// (`trackPaneCards`): the bridge reads a line's `message` as a person's own turn, one a Stop may
-// withdraw, and the card is no such turn. Its line is the card's text and blocks, as before.
 test("a card naming the Dispatch message it delivers reaches the bridge as a card, with no message id", async () => {
   const { socketPath, lines } = await inbox(({ id }) => ({ id, ok: true }))
   const cards = trackPaneCards(createInboxNotifier(socketPath))
@@ -289,10 +279,6 @@ test("a silent watch is closed at its first-answer deadline and disposal cancels
   }
 })
 
-// A pane card reaches Claude Code as the two text blocks the card writer split it into
-// (`trackPaneCards`), and both the inbox's claim and the transcript reader join them again. The
-// join reads each prompt row of that shape, live and at each history read, so its time grows with
-// the row's length and no faster.
 test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,000,000 characters, and no other shape is a card", () => {
   const text = (value: string) => ({ text: value, type: "text" })
   const head = "envoy:\n  from: Alice"
@@ -303,8 +289,6 @@ test("a pane card's two blocks join at the writer's split within 1,000 ms for 1,
 
   expect(joined).toBe(`${head}\n${tail}`)
   expect(took).toBeLessThan(1_000)
-  // A person's one block of the same words, a last block of two lines, a first block that opens
-  // no card, an empty last block and a picture are each no card.
   expect(paneCardText([text(`${head}\n${tail}`)])).toBeUndefined()
   expect(paneCardText([text(head), text(`${tail}\n  note: more`)])).toBeUndefined()
   expect(paneCardText([text("from: Alice"), text(tail)])).toBeUndefined()

@@ -1,18 +1,3 @@
-// The Codex CLI's `SessionStart` and `SessionEnd` hooks for the Envoy plugin:
-// `codex/hooks/hooks.json` runs `dist/codex-hook.js session-start` at a session's first prompt and
-// again after `/new`, and `dist/codex-hook.js session-end` when Codex unloads a thread.
-//
-// At SessionStart it records the thread, where the plugin's MCP
-// servers read it (`../src/codex/codex-session-record`): they are that process's children too, but
-// Codex hands them no session id. For a session in a process of its own it also writes
-// (`sessions/<pid>/session-id`), so the server that owns the process's session
-// (`../src/codex/codex-owner`) follows `/new` to the new id the way it follows a Claude Code
-// `/clear`. Then it tells the model this session's open Dispatch asks and how to run `dispatch`
-// here, as plain output, which Codex adds to the model's context (measured on 0.154.0). The
-// dispatch-first skill and the answers list come from `dist/session-hook.js`, which
-// `codex/hooks/hooks.json` runs beside this. At SessionEnd it leaves the session's ended marker.
-// It always exits 0: a session must start without Envoy.
-
 import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,16 +34,10 @@ import {
   readOpenAsks,
 } from "./detached-reader"
 
-/** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
 
-/** Limit gate acquisition so the hook can report failure inside the timeout
- *  `codex/hooks/hooks.json` gives it (tests/hooks-timeout.test.ts). */
 const SHARED_RECORD_TIMEOUT_MS = 3_000
 
-/** What every Dispatch request of this hook names it as: the program and the release of the
- *  package a Codex session runs (`codex/package.json`), as Claude Code's session hooks name
- *  themselves `claude-envoy-hooks/<version>`. The Codex MCP server names itself apart. */
 const CODEX_HOOKS_USER_AGENT = `codex-envoy-hooks/${codexPackageVersion}`
 
 const SessionStartInput = z.object({
@@ -76,20 +55,6 @@ const NO_TRANSCRIPT_NOTE =
 
 const SessionEndInput = z.object({ session_id: z.string().min(1) })
 
-/**
- * `SessionEnd`, which Codex runs when it unloads a thread (`thread_unload_delay`, 60 s by default,
- * after the thread is idle with no subscriber) or at exit, and stops after 3 s whatever timeout the
- * hook asks for. It leaves the ended marker of the session the record names, and only then:
- *
- * - In a process of its own, the marker is the process's, so the server delivers nothing more to
- *   the session until the next `SessionStart` names the session that follows.
- * - In a shared app server, each thread has its own record and immutable generation-addressed
- *   markers. A delayed end cannot overwrite a resumed load's end, and publishing that load
- *   cannot remove an end its hook has already captured.
- *
- * It writes a file of its own and never the record, which a `SessionStart` may be writing at that
- * moment. The end of a fork leaves nothing.
- */
 async function sessionEnd(raw: unknown): Promise<void> {
   const input = SessionEndInput.parse(raw)
   const pluginData = pluginDataDirectory(process.env, "codex")
@@ -107,11 +72,6 @@ async function sessionEnd(raw: unknown): Promise<void> {
   } else await markSessionEnded(pluginData, pid, input.session_id)
 }
 
-/**
- * `SessionStart`: records the session (`startSession`), then prints what the model is told as one
- * context, recorded as this plugin's own and kept under Codex's cap (`startContext`). Codex keeps
- * a hook's plain output trimmed, so the record is of the trimmed text.
- */
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
   const written: string[] = []
@@ -120,6 +80,7 @@ async function sessionStart(raw: unknown): Promise<void> {
       written.push(text)
     })
   } finally {
+    // Codex trims a hook's plain output, so the record is of the trimmed text.
     const text = written.join("").trim()
     const pluginData = pluginDataDirectory(process.env, "codex")
     let context = text
@@ -157,9 +118,6 @@ async function startSession(
     try {
       const started = processStarted(pid)
       if (input.transcript_path === null || input.transcript_path === undefined) {
-        // A fork (`/side`, `/btw`) or an ephemeral session (`codex exec --ephemeral`): it keeps no
-        // transcript, recording a fork would move its session's registration to it, and Codex
-        // refuses a queued line for an ephemeral thread, so nothing could reach it.
         write(`${NO_TRANSCRIPT_NOTE}\n\n`)
       } else if (started === undefined) {
         process.stderr.write(
@@ -200,8 +158,6 @@ async function startSession(
               `envoy: this thread was not recorded because the shared-record gate was not acquired within ${SHARED_RECORD_TIMEOUT_MS} ms. It gets no Envoy messages.\n`,
             )
           }
-          // Codex can leave its MCP subprocess lazy for a new thread even after its first
-          // prompt. A trusted hook can start the owner when no existing MCP process can.
           const servers = codexServersDirectory(pluginData, pid)
           if (recorded && (await acceptingCodexOwner(servers)) === undefined) {
             const bundle = join(dirname(fileURLToPath(import.meta.url)), "envoy-channel.js")
@@ -219,7 +175,6 @@ async function startSession(
             })
           }
         } else {
-          // Remove the old marker first so no watcher sees the new record beside that marker.
           await rm(codexEndedFile(pluginData, pid, input.session_id), { force: true })
           await writeCodexSessionRecord(codexSessionRecordFile(pluginData, pid), record)
           await writeSessionHandoff(sessionHandoffFile(pluginData, pid), input.session_id)
@@ -243,8 +198,6 @@ async function startSession(
     return
   }
   write(`${CODEX_DISPATCH_NOTE}\n\n`)
-  // A read whose credential is a trade of this machine's device login is the session's detached
-  // reader's (`./detached-reader`), which this hook waits on within the same bound.
   const read = leavesReadToReader(dispatch)
     ? await openAsksFromReader({
         entry: readerEntryBeside(import.meta.url),

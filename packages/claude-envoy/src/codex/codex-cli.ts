@@ -9,29 +9,12 @@ import {
   startAppServer,
 } from "./codex-app-server"
 
-/**
- * The two things the Codex plugin asks of Codex itself: put a message into a running
- * session (an app server's `thread/queue/add`), and answer a side question in a throwaway copy of
- * the session's conversation (`codex app-server`'s `thread/fork`). Both run against the session's
- * own Codex home, with the same `codex` binary the session runs where they start one.
- */
 export interface CodexCommand {
   readonly executable: string
-  /** The session's Codex home, which the app server reads the session from. */
   readonly codexHome: string
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-/**
- * The environment the `codex` process `pid` started with, read from `/proc/<pid>/environ`, or
- * `fallback` where that file cannot be read (another platform, another user's process).
- *
- * Codex starts a plugin's MCP server with only the variables its manifest's `env_vars` names, so
- * this server's own environment lacks the ones Codex itself reads, among them the variable a
- * model provider's `env_key` names. A `codex app-server` run in that environment answers a side
- * question's turn ``Missing environment variable: `<env_key>` `` (measured on 0.154.0 against a
- * provider whose key is an environment variable). The process the session runs in has them.
- */
 export function codexProcessEnv(
   pid: number,
   fallback: Readonly<Record<string, string | undefined>>,
@@ -60,26 +43,13 @@ function childEnv(command: CodexCommand): Record<string, string> {
   return env
 }
 
-/** The longest one queue may take, from its first connection to Codex's answer, before it is
- *  abandoned and its write refused. */
 const QUEUE_MAX_MS = 30_000
 
-/** What `codex queue` answers where it would write through an app server of its own while the
- *  daemon, which runs the session's threads, runs beside it (tui/src/session_queue_commands.rs:51). */
+// Codex's own words where `codex queue` would write through an embedded app server while the
+// daemon runs beside it (tui/src/session_queue_commands.rs:51 at rust-v0.171.0).
 const EMBEDDED_BESIDE_DAEMON =
   "cannot queue through an embedded app server while a local app-server daemon is running"
 
-/**
- * Queues `message`, one input Codex takes (`fitArgument`, `./codex-spill`), for the session `threadId` under the
- * client id `clientId`, which Codex keeps as the UserMessage's `client_id`: the line Codex later
- * writes for it names it by that id. It is `codex queue`'s request, `thread/queue/add`, sent as
- * `codex queue` sends it (tui/src/session_queue_commands.rs at rust-v0.171.0) but with this
- * plugin's own version-7 id, which `codex queue` makes itself: to the local app-server daemon
- * where one takes connections, else to a `codex app-server` of the plugin's own, refused where a
- * daemon came up meanwhile. The request is experimental, so the connection opts into Codex's
- * experimental API. Resolves once Codex has stored the line; rejects naming why otherwise, or
- * after `QUEUE_MAX_MS`, so the write is refused and sent again.
- */
 export async function queueMessage(
   command: CodexCommand,
   threadId: string,
@@ -99,6 +69,7 @@ export async function queueMessage(
       return
     }
     connection = opened
+    // `thread/queue/add` is one of Codex's experimental requests.
     await opened.request("initialize", {
       capabilities: { experimentalApi: true },
       clientInfo: { name: "codex-envoy-queue", version: "1" },
@@ -112,7 +83,6 @@ export async function queueMessage(
     })
   }
   const queued = queue()
-  // Settled after the deadline, it answers nobody.
   queued.catch(() => undefined)
   const expired = Promise.withResolvers<never>()
   const timer = setTimeout(
@@ -130,7 +100,6 @@ export async function queueMessage(
   }
 }
 
-/** How long a side question may run before it is abandoned. */
 const SIDE_QUESTION_TIMEOUT_MS = 5 * 60_000
 
 interface JsonRpcMessage {
@@ -141,13 +110,6 @@ interface JsonRpcMessage {
   readonly error?: { readonly message?: string }
 }
 
-/**
- * Answers `question` in a throwaway copy of the session `threadId`'s conversation and resolves
- * with what the model wrote. The copy runs in a `codex app-server` of its own with plugins and
- * hooks off (so it registers nothing and runs none of this plugin), a read-only sandbox and no
- * approvals (so it can read files and change nothing), and `ephemeral`, so Codex keeps no
- * transcript of it. The session's own conversation is left as it was.
- */
 export function askSideQuestion(
   command: CodexCommand,
   threadId: string,
@@ -234,7 +196,6 @@ export function askSideQuestion(
     child.stderr.on("data", (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-2000)
     })
-    // A write to an app server that has died raises EPIPE here; its `close` says why it ended.
     child.stdin.on("error", () => undefined)
     child.on("error", (error) =>
       finish(new Error(`could not run ${command.executable} app-server: ${error.message}`)),

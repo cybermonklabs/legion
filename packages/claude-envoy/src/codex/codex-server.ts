@@ -38,7 +38,6 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
-/** The npm package a Codex session runs, which its registrations name. */
 import {
   name as CODEX_PACKAGE_NAME,
   version as CODEX_PACKAGE_VERSION,
@@ -123,44 +122,18 @@ import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
-/**
- * The Envoy plugin's MCP server under the Codex CLI: `codex/.codex-plugin/plugin.json`
- * starts `dist/envoy-channel.js --host codex` in the plugin's own directory, as a child of the
- * `codex` process.
- *
- * It serves the Envoy tools and the `dispatch` tool at once, and starts the session's Envoy side
- * when the plugin's `SessionStart` hook records which session the `codex` process runs
- * (`./codex-session-record`), which Codex does at the session's first prompt. From then on it is
- * the Claude Code plugin's session code (`startChannelSession`) with Codex's parts: a line goes
- * into the session as a queued line or through the `PostToolUse` hook (`./codex-delivery`), a
- * person's message through `./codex-user-turns`, and the live view comes from the session's
- * transcript (`./codex-agent-stream`). A `/new` moves it to the new session's id through the same
- * hand-off file a Claude Code `/clear` writes.
- *
- * Codex starts one such server per thread, so a `codex` process can have several (a `/new` starts
- * one beside the old thread's, and `/side` and `/btw` one each). Only the one that owns the
- * process's sessions (`./codex-owner`) runs the Envoy side. On a shared app server it keeps one
- * runtime per recorded thread, and the other servers forward Envoy tool calls to it.
- */
-
 const CODEX_INSTRUCTIONS =
   "Envoy delivers trusted, internal session and Dispatch events into this conversation. Use the Envoy tools for Envoy actions, and reach Dispatch through this server's `dispatch` tool (the `using-dispatch` skill teaches its commands). Dispatch asks stay on Dispatch."
 
-/** How often the session record is looked at while the server waits for it, and after. */
 const RECORD_POLL_MS = 250
 
-/** Leave room for teardown within the native ten-second lifecycle bound. */
 const SHUTDOWN_STANDBY_START_MS = 5_000
 
-// If the last thread ended while this helper was waiting, give the existing one-second
-// election time for a final deregistration before the helper exits.
 const STANDBY_EMPTY_GRACE_MS = 2_000
 const STANDBY_LIFETIME_POLL_MS = 500
 
-// Give the new follower two 500 ms polls to find a transcript created after SessionStart.
 const TRANSCRIPT_CATCH_UP_MS = 1_000
 
-/** The capabilities a Codex session advertises: all three, since every one has a way in. */
 const CODEX_CAPABILITIES = DELIVERY_CAPABILITIES
 
 const DispatchToolArguments = z.object({
@@ -168,11 +141,6 @@ const DispatchToolArguments = z.object({
   stdin: z.string().optional(),
 })
 
-/**
- * The call a shared app server's MCP server forwards to the owner, for an Envoy tool of `thread`.
- * A call Codex sent with no thread is refused: under the shared app server one process serves
- * several threads, and a call that names none could only act as the wrong one.
- */
 export function sharedToolCall(
   thread: string | undefined,
   name: string,
@@ -182,15 +150,11 @@ export function sharedToolCall(
   return { args, name, thread }
 }
 
-/** Why a standby server's Envoy tools do not run (`./codex-owner`). */
 const STANDBY_NOTE =
   "another of this codex process's plugin servers serves its Envoy session, because Codex starts one server per thread and one of them owns the session; after /new, this thread's Envoy tools start once every server started before this one has exited, which for the previous thread's server is thread_unload_delay (60 s by default) after that thread went idle with no subscriber, and messages to this session arrive meanwhile; the dispatch tool works now"
 
-/** How often the owning server checks it still owns the session. */
 const OWNER_RECHECK_MS = 5_000
 
-/** What a Dispatch request of this server names it as: the program and its own package's
- *  release (`codex/package.json`), as claude-envoy's channel server names itself. */
 export const CODEX_ENVOY_USER_AGENT = `codex-envoy/${CODEX_PACKAGE_VERSION}`
 
 export function codexDispatchClient(
@@ -204,10 +168,6 @@ export function codexDispatchClient(
   })
 }
 
-/** The Dispatch client this Codex session acts through, read from the session's Dispatch settings
- *  at each use and bounded to `ms`, or undefined while nothing configures Dispatch: the router
- *  accepts a person's message through it, and the channel reads a card's cut body whole through
- *  it (`ChannelSessionOptions.dispatch`). */
 export function codexSessionDispatch(
   configFile: SessionConfigFile,
   cwd: string,
@@ -220,9 +180,6 @@ export function codexSessionDispatch(
   }
 }
 
-/** Where the channel writes a Codex session's cards: the session's inbox (`deliver`), each naming
- *  the Dispatch message it delivers as `cardDispatchMessageId`, which tags the card's row on the
- *  live view without changing the inbox's wording. */
 export function codexCardNotifier(
   deliver: (item: CodexInboxItem) => Promise<void>,
 ): ChannelNotifier {
@@ -237,14 +194,9 @@ export function codexCardNotifier(
   }
 }
 
-/**
- * The Codex thread whose turn made a tool call, from the request's `_meta.threadId`.
- * No session record, inherited environment or alternate metadata field can supply its author.
- */
 export function callingThread(meta: unknown): string | undefined {
   if (typeof meta !== "object" || meta === null || !("threadId" in meta)) return undefined
   const thread = meta.threadId
-  // Checked once here: everything downstream (CODEX_THREAD_ID, the transcript search) takes it.
   return typeof thread === "string" && threadIdShape(thread) ? thread : undefined
 }
 
@@ -271,37 +223,9 @@ export function dispatchToolDefinition() {
   }
 }
 
-/** How long the plugin lets its `dispatch` command run before it kills it: 13 min 20 s. The
- *  command's client starts a write within its default deadline, and a write Dispatch may still be
- *  running extends that deadline once, to Dispatch's run window and the last answer's silence
- *  bound (`DISPATCH_WRITE_RETRY`); the default deadline once more is the room the process has to
- *  start before its first request and to exit after its last. A kill sooner ends a write Dispatch
- *  still runs, and the agent cannot tell whether it landed. */
 const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs
 
-/**
- * How one `dispatch` CLI subcommand stands under the four host-boundary rules that govern what
- * Codex's pre-approved `dispatch` MCP tool may run outside the sandbox:
- * - `process`: starts a host process whose program, argv or shell text the caller names;
- * - `signIn`: changes the machine's shared sign-in;
- * - `hostFile`: writes a host file at a path the caller names, or replaces a shared credential's
- *   file with another sign-in. The routine refresh of the existing device login is not this; see
- *   `SESSION_COMMAND`;
- * - `secret`: prints a live credential of this machine's, which the tool's answer would carry
- *   into the model's context.
- * Each field is `null` when the command stays inside that rule, or the one-sentence reason it
- * leaves it. The fixed helpers an ordinary command starts keep the `process` rule. The tmux pane
- * lookup and git remote lookups (`../envoy-client/src/dispatch-cwd.ts`) use fixed argv, the calling
- * thread's turn directory and this server's filtered `PATH` (`dispatchCommandEnv`). The `!` token
- * command of the session's own envoy.json (`../envoy-client/src/envoy-config.ts`) runs under
- * `/bin/sh -c` in that file's directory, so `!./get-token` resolves there. This server chooses the
- * file (`ENVOY_CONFIG_FILE`) and sets the environment; no tool argument reaches these helpers.
- * `tests/codex-dispatch-tool.test.ts` lists each one in the bundle with why. The tool runs
- * only a command named in {@link DISPATCH_TOOL_COMMANDS} whose four fields are each `null`, and
- * refuses any option listed in `refusedOptions` (for a command that stays inside the rules on its
- * own, except when that option leaves the calling session or a rule).
- */
 export interface DispatchToolCommand {
   readonly process: string | null
   readonly signIn: string | null
@@ -310,15 +234,6 @@ export interface DispatchToolCommand {
   readonly refusedOptions?: Readonly<Record<string, string>>
 }
 
-/**
- * A spec command that calls Dispatch as this session, starts no process the caller names, changes
- * no shared sign-in, writes no file the caller names and prints no credential. Besides this session's Dispatch state
- * directory, the one file it may write outside the plugin's own state is the machine's device
- * login, where the configured identity is one (`AGENT_SECRETS_MACHINE_IDENTITY=device-login`):
- * the routine refresh of that existing sign-in rewrites its file, `AGENT_SECRETS_DEVICE_LOGIN_FILE`
- * or `~/.config/legion/device-login.json` (`saveDeviceLogin` in
- * `@legion/cipher-client/device-login`), under its lock beside it, keeping the same sign-in.
- */
 const SESSION_COMMAND: DispatchToolCommand = {
   hostFile: null,
   process: null,
@@ -331,12 +246,6 @@ const API_WRITE_REASON =
 const JOB_RESULT_REASON =
   "it records a CI job result outside the calling session; omit --project to record an issue check result as this session"
 
-/**
- * Every subcommand of the bundled `dispatch.js`, classed under the three host-boundary rules. The
- * tool runs a subcommand only when it is listed here with all three rules `null` (so an unknown or
- * newly added subcommand is refused by default). `tests/codex-dispatch-tool.test.ts` holds this
- * table to every subcommand `dispatch.js --help` lists.
- */
 export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand>> = {
   "accept-suggestion": SESSION_COMMAND,
   answer: SESSION_COMMAND,
@@ -357,6 +266,7 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   ask: SESSION_COMMAND,
   claim: SESSION_COMMAND,
   comment: SESSION_COMMAND,
+  config: SESSION_COMMAND,
   constraint: SESSION_COMMAND,
   constraints: SESSION_COMMAND,
   "delete-comment": SESSION_COMMAND,
@@ -409,7 +319,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   "premortem-convert": SESSION_COMMAND,
   priorities: SESSION_COMMAND,
   project: SESSION_COMMAND,
-  "project-update": SESSION_COMMAND,
   projects: SESSION_COMMAND,
   proposed: SESSION_COMMAND,
   proxy: {
@@ -447,7 +356,6 @@ export const DISPATCH_TOOL_COMMANDS: Readonly<Record<string, DispatchToolCommand
   whoami: SESSION_COMMAND,
 }
 
-/** Whether `entry` is allowed to run through Codex's `dispatch` tool. */
 export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
   return (
     entry.process === null &&
@@ -457,13 +365,6 @@ export function dispatchCommandAllowed(entry: DispatchToolCommand): boolean {
   )
 }
 
-/**
- * The subcommand `args` names, and the words after it: a name of more than one word whose words
- * begin `args` (`commandAt`), and otherwise the first word. Words that begin such a name
- * (`MULTI_WORD_COMMANDS`) but for its last word (`issue blocker`, `issue blocker move`) name that
- * unfinished subcommand, the words given up to the one that differs, which no entry holds, so the
- * tool refuses it as unknown rather than run it as the one-word command its first word is.
- */
 function toolSubcommand(args: readonly string[]): {
   readonly subcommand: string
   readonly rest: readonly string[]
@@ -480,12 +381,6 @@ function toolSubcommand(args: readonly string[]): {
   return { subcommand: args.slice(0, length).join(" "), rest: args.slice(length) }
 }
 
-/**
- * Checks `args` against {@link DISPATCH_TOOL_COMMANDS} before running `dist/dispatch.js`. Returns
- * the refusal line to answer with when the subcommand is not allowed, is unknown, or carries a
- * refused option, and `undefined` when the call may run. Empty `args` and a leading `--help` only
- * print the command list and are allowed.
- */
 export function dispatchToolRefusal(args: readonly string[]): string | undefined {
   const [first] = args
   if (first === undefined || first === "--help") return undefined
@@ -518,15 +413,6 @@ export function dispatchToolRefusal(args: readonly string[]): string | undefined
   return undefined
 }
 
-/**
- * File and directory settings that must keep this server's meaning after the child changes cwd.
- * `true` means the owning reader trims the path; `false` means its bytes are the path.
- * Broker paths come from cipher-client's BROKER_VARIABLES (held to this list by the tests);
- * Dispatch/Envoy token files, session state and TLS trust files are read directly by the CLI or Bun.
- * `XDG_CONFIG_HOME` and an inherited `ENVOY_CONFIG_FILE` are left as given: their readers refuse a
- * relative value (`neutralConfig` and `handedConfigPath` in `@legion/envoy-client/envoy-config`),
- * as this server's own `sessionConfigFile` does, so the child refuses where the server did.
- */
 const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   AGENT_SECRETS_DEVICE_LOGIN_FILE: true,
   AGENT_SECRETS_KEY_DIR: true,
@@ -546,28 +432,13 @@ const DISPATCH_TOOL_PATHS: Readonly<Record<string, boolean>> = {
   XDG_STATE_HOME: false,
 }
 
-/** The `PATH` the `dispatch` child gets when no entry of this server's own is absolute. */
 const DISPATCH_TOOL_DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
 
-/**
- * The absolute entries of `path`, in order, else {@link DISPATCH_TOOL_DEFAULT_PATH}. An empty or
- * relative entry names a directory of the child's working directory, the calling thread's turn
- * directory, which a checkout fills: there it would choose which `tmux`, `jj` or `git` the CLI's
- * fixed helpers start, outside Codex's sandbox.
- */
 function absolutePathEntries(path: string | undefined): string {
   const entries = (path ?? "").split(delimiter).filter((entry) => isAbsolute(entry))
   return entries.length > 0 ? entries.join(delimiter) : DISPATCH_TOOL_DEFAULT_PATH
 }
 
-/**
- * The environment handed to `dist/dispatch.js` for a `dispatch` tool call of `sessionId`. Drops
- * every variable a `dispatch` command reads a session id from (`SESSION_VARIABLES`) so attribution
- * comes only from `sessionId` (Codex's calling thread), and sets `DISPATCH_HOST=codex` and
- * `CODEX_THREAD_ID`. Credential and state paths resolve from this server's directory, never from
- * the checkout the child runs in, and `PATH` keeps only its absolute entries
- * (`absolutePathEntries`), so no program of the checkout runs as one of the CLI's helpers.
- */
 export function dispatchCommandEnv(
   baseEnv: Readonly<Record<string, string | undefined>>,
   options: {
@@ -595,19 +466,6 @@ export function dispatchCommandEnv(
   return env
 }
 
-/**
- * Pins the Dispatch server of a `dispatch` tool call to the one this server's own configuration
- * names, so no file in the directory the command runs in chooses it. The command reads a
- * checkout's `.envoy/envoy.json` in its working directory, and no directory above it
- * (`readEnvoyConfig` in `@legion/envoy-client/envoy-config`), and takes that file's server, its
- * token and its `enabled` only while DISPATCH_URL is unset (`dispatchTarget` in
- * `@legion/envoy-client/dispatch-config`). A DISPATCH_URL this server's environment sets is kept;
- * otherwise the one `configFile` and the environment name (`sessionDispatchUrl`), read from
- * `ownDirectory`, is set, which leaves every other source as it was: the chosen file's token goes
- * with its own server's origin. Answers whether a server is pinned; none is where that
- * configuration turns Dispatch off, names none or cannot be located, and the caller then runs the
- * command in `ownDirectory`.
- */
 async function pinOwnDispatchServer(
   env: Record<string, string>,
   configFile: SessionConfigFile,
@@ -621,10 +479,6 @@ async function pinOwnDispatchServer(
   return true
 }
 
-/** Runs the plugin's own `dispatch` command (`dist/dispatch.js`) with this server's Bun, outside
- *  Codex's sandbox, and answers its exit code and everything it printed, in order. Bun reads a
- *  `bunfig.toml` (whose `preload` runs code) and `.env` files from the working directory, which is
- *  the calling thread's and so a checkout's: `--config=/dev/null` and `--no-env-file` read neither. */
 export function runDispatchCommand(
   script: string,
   args: readonly string[],
@@ -659,16 +513,11 @@ export function runDispatchCommand(
         output: signal === null ? output : `${output}dispatch: stopped by ${signal}\n`,
       })
     })
-    // A command that exits without reading all of a long stdin raises EPIPE here, which
-    // would otherwise end this server; the command's own exit code is the answer.
     child.stdin.on("error", () => undefined)
     child.stdin.end(stdin)
   })
 }
 
-/** The plugin's state directory: the one Codex names (`pluginDataDirectory`), else the one it
- *  hands its hooks, worked out from where it installed the plugin, else a directory of the
- *  plugin's own under the person's state home. */
 function stateDirectoryFor(pluginRoot: string): string {
   return (
     pluginDataDirectory(process.env, "codex") ??
@@ -681,26 +530,13 @@ function stateDirectoryFor(pluginRoot: string): string {
   )
 }
 
-/** Where a plugin server or standby runs its build from, once it has started (`runningBuild`). */
 interface CodexBuild {
-  /** Where Codex installed the build. */
   readonly installRoot: string
-  /** The bundle there, whose path names the build (`installedPluginVersion`). */
   readonly installedBundle: string
-  /** The directory the build runs from, and this process's working directory: `installRoot`, or
-   *  its copy (`./codex-runtime`). Its `dist/dispatch.js` serves the `dispatch` tool. */
   readonly directory: string
-  /** The bundle this process runs, in `directory`, which a standby it starts runs too. */
   readonly runningBundle: string
 }
 
-/**
- * Where this process runs its build from from now on, given `installRoot`, where Codex installed
- * the build. A process started where Codex installed the build in its plugin cache, which Codex
- * deletes when it installs another version, makes and holds a copy of the build there
- * (`codexRuntime`) and works in it; a standby a server started in that copy holds it too. A build
- * anywhere else runs where it is, as does one whose copy cannot be made, which `warn` says.
- */
 async function runningBuild(
   installRoot: string,
   stateDirectory: string,
@@ -743,8 +579,6 @@ async function runningBuild(
   }
 }
 
-/** What a plugin server or standby runs with, given `installRoot`, where Codex installed its build
- *  (`runningBuild`). */
 async function codexRuntimeOptions(
   installRoot: string,
   codexPid: number,
@@ -760,8 +594,6 @@ async function codexRuntimeOptions(
   }
 }
 
-/** Resolves with the record once the `SessionStart` hook has written it for a session that has not
- *  ended, polling the file. */
 function waitForRecord(
   file: string,
   pid: number,
@@ -772,15 +604,11 @@ function waitForRecord(
     const look = (): void => {
       void readCodexSessionRecord(file)
         .then(async (record) => {
-          // A record an earlier process with the same id left behind names no session of this
-          // one, and a session that has ended is not registered again (a takeover after `/new`,
-          // before the new thread's first prompt).
           if (record === undefined || !recordOfProcess(record, pid)) return
           if (await ended(record.session_id)) return
           unwatchFile(file, look)
           done(record)
         })
-        // A read that failed is tried again at the next poll.
         .catch(() => undefined)
     }
     watchFile(file, { interval: RECORD_POLL_MS }, look)
@@ -798,20 +626,14 @@ export async function runCodexEnvoyServer(): Promise<void> {
   let legacy: CodexThreadRuntime | undefined
   let notReady = "this session's Envoy side starts at its first prompt"
   const stopping = new AbortController()
-  // The server's tell gate over its stop (`stop`, R24 of dispatch://INFRA-3589): once the stop
-  // has begun, a warning of its own is written nowhere. The session reads the same stop from
-  // `startSignal`, and the client's stop gate from `stopping.signal` too.
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
-  // Codex starts the server in the directory it installed the plugin in (`"cwd": "./"`).
   const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
   const { build, configFile, stateDirectory } = options
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
-  /** This server's entry, once `waitForOwnership` published it. */
   let self: CodexServerEntry | undefined
   let recheck: ReturnType<typeof setInterval> | undefined
-  /** Whether session `sessionId` of this process has ended (`SessionEnd`'s marker). */
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
 
@@ -844,13 +666,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
     return mcpResult(await legacy.call(name, args))
   })
 
-  /** Runs the plugin's `dispatch` command in a child process, as `thread`, the Codex thread
-   *  `_meta.threadId` names, and answers what it printed and its exit code. The child runs where
-   *  that thread's newest turn ran (else its own session record's directory, else the current
-   *  record's, else the person's home) once its Dispatch server is pinned to this server's own,
-   *  and in the plugin's own directory when none is. Codex names the thread on every tool call
-   *  (`callingThread`), so a fork or a second session of the same process acts as itself and never
-   *  as the session Envoy registered. */
   const runDispatchTool = async (
     raw: unknown,
     thread: string | undefined,
@@ -869,8 +684,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
         text: "dispatch: this call names no Codex thread in _meta.threadId, so the dispatch tool ran nothing: it acts only as the thread Codex names there, never as a session a record or an argument names\n[exit 2]",
       }
     }
-    // The record, read now when the server has not seen it yet: the hook writes it before the turn's
-    // first request, and the server reads it on a poll.
     const read = shared
       ? await readCodexSessionRecord(sharedCodexRecordFile(stateDirectory, codexPid, thread))
       : await readCodexSessionRecord(recordFile)
@@ -883,10 +696,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
       home,
       sessionId,
     })
-    // The command runs where the thread's newest turn ran, for its relative paths and its
-    // repository, only once its Dispatch server is this server's own; with none, it runs in the
-    // plugin's own directory, where no checkout's envoy.json can turn Dispatch on, and no
-    // transcript is read for it.
     const pinned = await pinOwnDispatchServer(env, configFile, build.directory)
     const turnCwd = pinned
       ? ((await latestTurnCwd(own?.transcript_path ?? (await findTranscript(home, sessionId)))) ??
@@ -910,9 +719,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
 
   try {
     await server.connect(new StdioServerTransport())
-    // One server per codex process owns its Envoy session (`./codex-owner`): Codex starts one per
-    // thread, and the others stand by, serving their thread's `dispatch` calls, until every server
-    // older than them is gone.
     notReady = STANDBY_NOTE
     const owning = await waitForOwnership(
       serversDirectory,
@@ -924,14 +730,11 @@ export async function runCodexEnvoyServer(): Promise<void> {
       },
       undefined,
       undefined,
-      // The tell gate: a look that fails once the stop has begun writes no warning.
       warn,
     )
     if (owning === undefined) return
     notReady =
       "this session's Envoy side starts once Codex records the session at its first prompt; a fork or an ephemeral session, which keeps no transcript, is never registered"
-    // The owner looks again every few seconds and warns if it finds another owner, which the order
-    // of publication rules out while every entry is readable.
     const owned = owning
     recheck = setInterval(() => {
       void stillOwner(serversDirectory, owned).then(
@@ -965,8 +768,6 @@ export async function runCodexEnvoyServer(): Promise<void> {
   }
 }
 
-/** A shared app server can stop its sole MCP child while other threads are loaded. The detached
- *  standby leaves MCP stdio to Codex's own children and takes over the existing owner election. */
 export async function runCodexEnvoyStandby(
   codexPid: number,
   appServerStart: string,
@@ -983,13 +784,10 @@ export async function runCodexEnvoyStandby(
   const { stateDirectory } = options
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
   if (!appServerRuns(codexPid, appServerStart)) {
-    // A stop can overtake a standby's start: the app server unloaded every thread, and the owner
-    // may not have lived to deregister them.
     await deregisterAfterAppServerExit(options, appServerStart)
     return
   }
   if (fromHook) {
-    // SessionStart can run while Codex is still starting its normal MCP server.
     await delay(RECORD_POLL_MS)
     if ((await acceptingCodexOwner(serversDirectory)) !== undefined) return
     if (!appServerRuns(codexPid, appServerStart)) {
@@ -1032,7 +830,6 @@ export async function runCodexEnvoyStandby(
           stop()
       }
     } catch {
-      // A read failure does not establish that Codex unloaded its threads.
     } finally {
       checking = false
     }
@@ -1063,17 +860,10 @@ export async function runCodexEnvoyStandby(
   }
 }
 
-/** Whether app server `codexPid`, started at `started`, still runs. Its command is read too: a
- *  dead, unreaped Linux process can still report its old start time. Its command is gone. */
 function appServerRuns(codexPid: number, started: string): boolean {
   return processStarted(codexPid) === started && sharedAppServer(codexPid)
 }
 
-/** A stopped app server unloaded every thread. An owner that stopped while it still ran kept its
- *  loaded threads' registrations for the standby, and the standby is the only process that
- *  outlives the app server: one guarded DELETE each, as a runtime's own shutdown sends. A standby
- *  whose app server still runs, or that cannot read whether it exited, leaves them: the threads
- *  may still be loaded. */
 async function deregisterAfterAppServerExit(
   options: CodexRuntimeOptions,
   appServerStart: string,
@@ -1141,16 +931,11 @@ async function runSharedCodexOwner(
   let creatingStandby: Promise<void> | undefined
   let idleExit = false
   const provisionStandby = async (shutdown = false): Promise<void> => {
-    // Shutdown gets one fresh attempt after any normal provision operation finishes.
     if (shutdown && creatingStandby !== undefined) {
-      await creatingStandby.catch(() => {
-        // The normal poll reports its failure. Shutdown still needs its own attempt.
-      })
+      await creatingStandby.catch(() => {})
     }
     if ((standbyFor !== undefined && !idleExit) || standby?.published === true) return
     creatingStandby ??= (async () => {
-      // A sibling plugin server can take over while the app server runs, but it stops with the
-      // app server: only a separate standby outlives it to deregister the threads.
       if (await hasSeparateStandby(serversDirectory, owner)) {
         standbyBackoff.ended(serversDirectory)
         if (standby !== undefined) standby.published = true
@@ -1159,7 +944,6 @@ async function runSharedCodexOwner(
       if (standby !== undefined || (!shutdown && !standbyBackoff.mayStart(serversDirectory))) return
       if (processStarted(codexPid) !== started) return
       const failed = (text: string): void => {
-        // Only publication clears startup failures, not a spawn or time spent unpublished.
         const wait = standbyBackoff.failed(serversDirectory, started, performance.now())
         warn(`${text}; trying again in ${Math.round(wait / 1000)} s`)
       }
@@ -1210,16 +994,9 @@ async function runSharedCodexOwner(
     if ((!signal.aborted && !idleExit) || !appServerRuns(codexPid, started)) return false
     if (standbyFor !== undefined && !idleExit)
       return await hasStandbyServer(serversDirectory, owner)
-    // A sibling plugin server stops with the app server; only a separate standby outlives it to
-    // deregister the threads.
     if (await hasSeparateStandby(serversDirectory, owner)) return true
 
-    // The stopping marker must precede this final scan: a hook that already saw us accepting
-    // left its record for this scan; a later hook sees the marker and prepares a successor.
-    // An idle standby must also replace itself when that earlier hook wrote a new thread.
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
-    // Even one recorded thread needs a successor: Codex can stop this MCP process for an
-    // unrecorded ephemeral thread while the recorded thread remains loaded.
     if (live.size === 0) return false
     const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
     await provisionStandby(true)
@@ -1237,9 +1014,8 @@ async function runSharedCodexOwner(
     process.stderr.write(
       `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
     )
-    // The standby still starting, or a sibling, is trusted only once the app server outlives the
-    // deadline. Either registers the loaded threads anew when it takes over, so a DELETE now would
-    // leave them unregistered until then.
+    // The standby or a sibling registers the loaded threads anew when it takes over; a DELETE
+    // now would leave them unregistered until then.
     return (
       appServerRuns(codexPid, started) &&
       (standby !== undefined || (await hasStandbyServer(serversDirectory, owner)))
@@ -1258,8 +1034,6 @@ async function runSharedCodexOwner(
           !(await sharedCodexRecordActive(file, generation))
         )
           return false
-        // An unloaded thread must still leave the registry. A loaded sibling keeps its route
-        // until the standby re-registers it with a fresh client instance.
         return (
           (await shutdownStandby) === true &&
           processStarted(codexPid) === started &&
@@ -1287,7 +1061,6 @@ async function runSharedCodexOwner(
         }
         backoff.forgetChanged(state.live)
         for (const [thread, record] of state.live) {
-          // A new load of the same id waits until the old runtime releases its relay and inbox.
           if (threads.has(thread)) continue
           if (!backoff.mayStart(thread)) continue
           const startedAt = performance.now()
@@ -1369,16 +1142,11 @@ async function runSharedCodexOwner(
   }
 }
 
-/** A successor cleans registrations the previous owner left when a thread was still loaded, and
- *  a standby that reads that its app server exited, including one that starts after the exit,
- *  cleans every thread's (`deregisterAfterAppServerExit`). Each DELETE names the recorded
- *  instance, so a late cleanup cannot remove a resumed thread. */
 export async function cleanEndedSharedRegistrations(
   registrations: SharedCodexState["endedRegistrations"],
   { configFile, warn }: Pick<CodexRuntimeOptions, "configFile" | "warn">,
   backoff: ThreadStartBackoff,
 ): Promise<void> {
-  // Registration files name individual client instances, not thread loads.
   backoff.forgetChanged(
     new Map(
       registrations.map(({ file, clientInstanceID }) => [file, { generation: clientInstanceID }]),
@@ -1399,7 +1167,6 @@ export async function cleanEndedSharedRegistrations(
           credential: envoy.credential,
           fetch,
         })
-        // Allow a fresh credential while leaving time for the Agents roster's five-second cache.
         await client.unregisterSession({
           sessionID: record.session_id,
           clientInstanceID,
@@ -1415,8 +1182,6 @@ export async function cleanEndedSharedRegistrations(
   )
 }
 
-/** One registration, relay, transcript and queue target. Only the legacy process runtime can
- *  change thread id via a `/new` hand-off. */
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
   { stateDirectory, codexPid, configFile, build, warn }: CodexRuntimeOptions,
@@ -1431,7 +1196,6 @@ function startCodexThreadRuntime(
   let stopNatsKeeper: () => void = () => undefined
   let stopWatchingRecord: () => void = () => undefined
   let follower: TranscriptFollower | undefined
-  /** Records when this server stopped following the session it follows (`recordFollowing`). */
   let endFollowing: () => void = () => undefined
   let delivery: ReturnType<typeof createCodexDelivery> | undefined
   const stopping = new AbortController()
@@ -1457,20 +1221,10 @@ function startCodexThreadRuntime(
   }
 
   const run = async (): Promise<void> => {
-    /** Whether the session the record names has ended, as its marker last said. */
     let recordEnded = false
-    // Lines an earlier owner of this session left waiting: that server is gone, so no write waits on
-    // them, and Envoy sends each one's frame again.
     await discardWaiting(codexInboxDirectory(stateDirectory, bound.session_id))
-    /** Whether the session code, the live view and the transcript follower have started; a `/new`
-     *  before then is applied once they have. */
     let ready = false
-    /** Moves this server's Codex parts to the session `next` names (`/new`): the delivery's turn
-     *  state and waiting lines, the live view, and the transcript followed. The Envoy session code
-     *  follows the hand-off file the hook wrote beside the record on its own. */
     let moveTo: (next: CodexSessionRecord) => void = () => undefined
-    // Watched from now, so a `/new` while the session starts is seen, and read once at once, so an
-    // end marked between the bind's own read and this watch is seen too.
     if (legacy !== undefined)
       stopWatchingRecord = watchRecord(
         legacy.recordFile,
@@ -1478,8 +1232,6 @@ function startCodexThreadRuntime(
         legacy.endedNow,
         (next, ended) => {
           if (next.session_id === record.session_id) {
-            // The same session ended (`SessionEnd`), or runs again (`/resume`). Before the delivery
-            // exists, its creation reads `recordEnded` instead.
             if (ended !== recordEnded) {
               recordEnded = ended
               if (ended) delivery?.sessionEnded()
@@ -1522,7 +1274,6 @@ function startCodexThreadRuntime(
 
     const command = (): CodexCommand => ({
       codexHome: record.codex_home,
-      // Codex's own environment, not this server's: Codex gave this server only `env_vars`.
       env: codexProcessEnv(codexPid, process.env),
       executable: record.codex_executable ?? "codex",
     })
@@ -1531,22 +1282,15 @@ function startCodexThreadRuntime(
       credential: envoy.credential,
       noCredential: envoy.noCredential,
       fetch: globalThis.fetch,
-      // A listener that asks for no credential answers a request without one as it answers any
-      // other, so the only record that this thread's calls carry none is this line.
       withoutCredential: withoutCredentialOncePerSession(
         (line) => {
           warn(`dispatch: ${line}`)
         },
         () => id.id,
       ),
-      // The stop gate: once `stop` has begun, no call of the session's registration or role
-      // state is sent, the DELETE of the stop apart.
       stopping: () => stopping.signal.aborted,
     })
     const clientInstanceID = newClientInstanceID()
-    /** The session the `codex` process runs now, as its record names it: what a queued line and the
-     *  inbox are addressed by, which moves at `/new` before the Envoy session code adopts the new
-     *  id from the hand-off file. */
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
@@ -1569,8 +1313,6 @@ function startCodexThreadRuntime(
             await current?.read(signal)
             if (legacy === undefined) await requireActive()
             signal.throwIfAborted()
-            // A /new may replace the follower while this one reads. Classify only after a fresh
-            // read of the follower of the session the record names now, under the same bound.
             if (bindingCurrent()) return bindingCurrent
           }
         }
@@ -1607,13 +1349,8 @@ function startCodexThreadRuntime(
     })
     delivery = codexDelivery
     const deliver = codexDelivery.deliver
-    // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session `sessionId` into the delivery's turn state, the takes
-     *  and the live view, from its first line, naming each row it delivered from that session's
-     *  own inbox; the live view answers "Load earlier turns" from it. A `/new` starts this again on
-     *  the new session's transcript and inbox. */
     const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
@@ -1621,8 +1358,6 @@ function startCodexThreadRuntime(
       endFollowing = () => undefined
       following = sessionId
       if (path === null) return
-      // Kept with the session's delivery records: a line queued while this server follows the
-      // session and named by none of them is a person's hand-run `codex queue`.
       const started = processStarted(process.pid)
       try {
         if (started === undefined) throw new Error("this process's start cannot be read")
@@ -1672,18 +1407,11 @@ function startCodexThreadRuntime(
         stopping: () => stopping.signal.aborted,
       })
     } else {
-      // Dialled as the Claude Code session's connection is (`dialChannelInbound`): NATS with a
-      // seed, no credential, or the session's broker token, which is then kept renewed and, at a
-      // `/new`, moved to the new session's (`followSession`) before that session's subjects are
-      // taken; or the listener's relay socket, opened again for the new session at a `/new`. A
-      // connection that closes for good is replaced as the Claude Code one is (`channelReopener`):
-      // Codex starts no plugin server again for a thread whose server lost its connection.
       const natsName = channelConnectionName(
         `codex-envoy-channel-${id.id}`,
         build.installedBundle,
         CODEX_PACKAGE_NAME,
       )
-      // Stopping during the token or dial wait ends this runtime's start without failure.
       const dialled = await dialChannelInbound(
         inbound,
         envoy.url,
@@ -1692,15 +1420,11 @@ function startCodexThreadRuntime(
         warn,
         connect,
         stopping.signal,
-        // The relay socket opens no socket again once the server's stop has begun.
         () => stopping.signal.aborted,
       )
       connection = dialled.connection
       stopNatsKeeper = dialled.stop
       await requireActive()
-      // Which id the connection is admitted as, where its broker token admits one session at a
-      // time: the dial's, then each `/new`'s once its move lands. The live view takes a new id's
-      // control subject only then (`CodexAgentStreamOptions.admitted`).
       const admission = dialled.followSession === undefined ? undefined : sessionAdmission(id.id)
       const admitting = admittingMoves(admission, id)
       const followSession = admitting(dialled.followSession)
@@ -1733,7 +1457,6 @@ function startCodexThreadRuntime(
           : { admitted: (next: string) => admission.admitted(next) }),
         ...(codexStarted === undefined ? {} : { codexStarted }),
       })
-      // Learn the turn state before accepting forwarded deliveries through the listener.
       follow(bound.session_id, bound.transcript_path)
       if (generation !== undefined) {
         const published =
@@ -1784,7 +1507,6 @@ function startCodexThreadRuntime(
             warn,
           }),
         reopen,
-        // Cancel a start still flushing through connection redials when this runtime stops.
         startSignal: stopping.signal,
         stateDirectory,
         title,
@@ -1798,7 +1520,6 @@ function startCodexThreadRuntime(
     if (following === undefined) follow(bound.session_id, bound.transcript_path)
 
     ready = true
-    // A `/new` the record watcher saw while the session was starting.
     if (record.session_id !== following) moveTo(record)
     await stopped.promise
   }
@@ -1813,7 +1534,6 @@ function startCodexThreadRuntime(
       endFollowing()
       stream?.stop()
       stopNatsKeeper()
-      // Finish both teardowns before this owner's successor can drain the inbox.
       const settled = await Promise.allSettled([
         delivery?.stop(),
         session?.shutdown(retainRegistration),

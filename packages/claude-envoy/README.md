@@ -922,16 +922,16 @@ every third-party package they inline, written from Bun's metafile by
   `release-push.sh check-built` over it, the member checks a build must pass before the job
   extracts it into the checkout it packs. It writes no file of the checkout, so running it on a
   pull request's tree changes
-  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`. The jobs that
-  run it are named in its header, and the jobs that extract the checked tar into their own CI
-  checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
+  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`.
+  Pull-request CI runs `//packages/claude-envoy:verify_build`. The release job extracts the
+  checked tar with `release-push.sh extract-built`. This means a skill
   file that is executable but no script a skill runs by its path, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. Pull-request CI runs the private-name check of the build public-only in
   the `//packages/claude-envoy:pack` target (`tests/pack-check.sh`, in the `test-arm64` leg), over
   the tarball that target packs; the release runs it with the deployment's term list in
   `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list (`verify-build.sh`'s header names both).
+  dependency code holds that list.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

@@ -56,19 +56,12 @@ import {
   viewer,
 } from "./codex-history-harness"
 
-// "Load earlier turns" for a Codex session: the host follows a rollout of every kind of the
-// committed fixture, then more rows than a replay holds, and a viewer that opens after them asks
-// for the older rows through the control subject, page by page, as the Agents page does.
-
 const MOVED = "codex-history-moved"
 const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
-/** Characters in another agent's long message: an event's words have no part cap of their own,
- *  so two such rows fit in a replay's byte budget and a third does not. */
 const LARGE_CHARS = 190_000
 const LARGE = ["large-1", "large-2", "large-3"] as const
 
-/** Another agent's long message, `name`, the `index`th dated line after the committed rollout. */
 function large(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -77,15 +70,11 @@ function large(name: string, index: number): string {
   })
 }
 
-/** A compaction an older Codex wrote with no timestamp, no ordinal and no id of its own: its row
- *  takes its identity from its words and its place from the row before it, in every process. */
 const UNDATED = JSON.stringify({
   type: "compacted",
   payload: { message: "An undated compaction." },
 })
 
-/** `value` with each cursor a host minted for a picture's bytes as one word: each host signs its
- *  cursors with a key of its own. */
 function minted(value: unknown): unknown {
   return JSON.parse(
     JSON.stringify(value, (key, field) =>
@@ -94,7 +83,6 @@ function minted(value: unknown): unknown {
   )
 }
 
-/** What the last frame of each row shows, by the row, in the order the rows were first shown. */
 function shownByKey(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(rows(frames).map((frame): [string, unknown] => [keyOf(frame), shown(frame)]))
 }
@@ -111,19 +99,15 @@ const directories = temporaryDirectories("codex-history-")
 
 describe("a Codex rollout whose older rows are past the replay", () => {
   const directory = temporaryDirectory("codex-history-long")
-  /** The committed rollout, a row with no date or number, three rows too long to share one page,
-   *  then more replies than a replay holds. */
   const lines = [
     ...kinds,
     UNDATED,
     ...LARGE.map((name, index) => large(name, index)),
     ...padding(450, LARGE.length),
   ]
-  /** What the live view showed of each row while a viewer watched from the rollout's start. */
   let live: Map<string, unknown>
   let replay: AgentStreamReplay
   let pages: AgentStreamHistoryPage[]
-  /** The same pages asked again once the rollout had left its path. */
   let movedPages: AgentStreamHistoryPage[]
   let restartedReplay: AgentStreamReplay
   let restartedPages: AgentStreamHistoryPage[]
@@ -149,14 +133,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await watching.stop()
     }
-    // A host started again reads the same rollout and the same inbox, and a viewer opens after.
     const restarted = viewer()
     try {
       await restarted.follow(path, directory)
       await restarted.watch()
       restartedReplay = await restarted.ask<AgentStreamReplay>(replayRequest)
-      // The cursor the host before signed: its refusal settles within microtasks, long before
-      // the next page, which reads the rollout.
       restarted.send(historyRequest(replay.earlier ?? ""), "_INBOX.old-cursor")
       restartedPages = await restarted.pages(restartedReplay.earlier)
       await settle()
@@ -195,25 +176,19 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     )
     expect(committed.filter((key) => !paged.has(key))).toEqual([])
     for (const key of [
-      // Bundled context, each item its own row.
       "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
       "e:user-bundle:1",
-      // What the hook and `codex queue` delivered, named from the session's inbox.
       "inbox-wrapper:0",
       "e:inbox-wrapper:1",
       "idle-dispatch",
       "e:idle-envoy",
-      // A tool call and its result, and a code-mode script's nested call and its result.
       "fc_20",
       "t:call_20",
       "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
       "t:exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
-      // The thread goal's objective, an output Codex writes with no call.
       "e:fco_01a28853-b463-7010-8651-6be8fe1bbeea",
-      // Codex's notes for a local file, held until the UserMessage that tells them apart.
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
-      // A whole delegation-shaped message with no client id has no recorded sender.
       "e:realtime-delegation",
     ]) {
       expect(paged.has(key)).toBe(true)
@@ -294,8 +269,6 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
-/** A line of the session's rollout of the type `type`, dated `seconds` past 23:59 of the committed
- *  rollout's day, before the rows after it start (`AFTER_KINDS`). */
 function turnLine(seconds: number, type: string, payload: object): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS - 30_000 + seconds * 1_000).toISOString(),
@@ -304,8 +277,6 @@ function turnLine(seconds: number, type: string, payload: object): string {
   })
 }
 
-/** A turn whose `exec_command` `sleep 600` has no output, and that Codex ended with its record of
- *  the turn's abort where `aborted`. */
 function unansweredTurn(aborted: boolean): string[] {
   return [
     turnLine(26, "event_msg", { type: "task_started", turn_id: "turn-cut" }),
@@ -328,14 +299,9 @@ function unansweredTurn(aborted: boolean): string[] {
   ]
 }
 
-/** When the Codex process of a host taken up after the turns of these rollouts started, and when
- *  the host itself began to follow the session. */
 const RESUMED_CODEX = 1_800_000_000_000
 const RESUMED_HOST = RESUMED_CODEX + 1_000
 
-// A call with no result ends `incomplete` at the turn boundary its owner recorded: the rollout's
-// record of the turn's end, or the end of the earlier Codex process that wrote the turn and no
-// end of it. A page past the ring reads it so, as the session's rows do.
 const unansweredForms = [
   ["after its turn's end record", true, NOW, undefined],
   ["after the earlier process that wrote its turn ended", false, RESUMED_HOST, RESUMED_CODEX],
@@ -381,9 +347,6 @@ test("reads a call an earlier process left with no result as incomplete on the s
   }
 })
 
-// The earlier process is Codex's, never this plugin's: a plugin started again, or handed the
-// session, while one Codex process runs a turn follows that turn, its call with no result and its
-// command that runs on alike.
 test("keeps a turn the Codex process began before the plugin started again running", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
@@ -424,9 +387,6 @@ test("keeps a turn the Codex process began before the plugin started again runni
   }
 })
 
-// The same whole block keeps its words and place in the live view and on a page, after a host
-// restart too. The first and later no-id blocks name no sender; a terminal's client id keeps the
-// person's row, and queued delivery records keep the Dispatch tag or Envoy sender.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],
@@ -480,12 +440,9 @@ test.each([
         userMessage(6, "envoy", queueClientId(queuedAt + 1_040)),
         userMessage(7, "later-delegation"),
         line(8, "event_msg", { type: "task_complete", turn_id: "settings-turn" }),
-        // Enough newer rows that these reach a viewer only on a history page, not in its replay.
         ...padding(210),
       ]),
     )
-    /** What a host draws: live, where a viewer watches from the rollout's start, and on the
-     *  pages before its replay. */
     const drawn = async (watchFirst: boolean) => {
       const host = viewer()
       try {
@@ -504,7 +461,6 @@ test.each([
       }
     }
     const first = await drawn(true)
-    // A host started again reads the same rollout and inbox, and a viewer opens after it has.
     const restarted = await drawn(false)
     const keys = ["e:first-delegation", "typed", "dispatch", "e:envoy", "e:later-delegation"]
     expect(first.live.map(keyOf)).toEqual(keys)
@@ -560,14 +516,11 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
     await host.watch()
     const old = await host.ask<AgentStreamReplay>(replayRequest)
     if (typeof old.earlier !== "string") throw new Error("the replay named no cursor")
-    // A page of the old session asked as the session moves, which the move overtakes.
     host.send(historyRequest(old.earlier), "_INBOX.late")
     host.stream.rebind(MOVED)
     await host.follow(after, directory, MOVED)
     await host.watch(MOVED)
     const replay = await host.ask<AgentStreamReplay>(replayRequest, MOVED)
-    // The old session's cursor, signed for a rollout the moved session no longer reads: its
-    // refusal settles within microtasks, long before the next page, which reads the rollout.
     host.send(historyRequest(old.earlier), "_INBOX.old-cursor", MOVED)
     const pages = await host.pages(replay.earlier, MOVED)
     await settle()
@@ -582,7 +535,6 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   }
 })
 
-/** Changes the rollout at `path` under the live view that read it. */
 const changes: readonly (readonly [
   string,
   (path: string, followerRead: () => Promise<void>) => Promise<void>,
@@ -591,7 +543,6 @@ const changes: readonly (readonly [
   [
     "written over",
     async (path) => {
-      // The same number of bytes, so only the words of one row the page reads change.
       const words = Buffer.from("Reply PADDING-5:")
       const at = (await readFile(path)).indexOf("Reply padding-5:")
       const file = await open(path, "r+")
@@ -605,8 +556,6 @@ const changes: readonly (readonly [
   ],
   [
     "replaced",
-    // A byte-identical copy renamed onto the path: the follower moves to it and finds nothing new
-    // in it, so the page's own check of the file it reads is what refuses.
     async (path, followerRead) => {
       await writeFile(`${path}.next`, await readFile(path))
       await rename(`${path}.next`, path)
@@ -641,8 +590,6 @@ test.each(changes)(
         host.warnings.find((warning) => warning.includes("was refused")),
       )
       expect(refusal).toContain(reason)
-      // The refusal is the page's last step that waits on anything: the answer it would have
-      // sent comes within the microtasks a settle drains.
       await settle()
       expect(host.nats.repliesOn("_INBOX.changed")).toEqual([])
     } finally {
@@ -651,8 +598,6 @@ test.each(changes)(
   },
 )
 
-/** How the cut `write_stdin`, the command it polled and the `write_stdin` that waited for its own
- *  command's end read in `frames`. */
 function interruptStatuses(frames: readonly RowFrame[]) {
   return {
     command: resultStatusIn(frames, CUT_COMMAND),
@@ -661,9 +606,6 @@ function interruptStatuses(frames: readonly RowFrame[]) {
   }
 }
 
-// A person's stop cuts the call that runs and writes its output as Codex's own fixed words, which
-// are all that says so: the call it cut reads incomplete, while the command it polled runs on
-// until its record ends it, and a call its command answered reads completed.
 test("reads a write_stdin a person's stop cut as incomplete, live and in a replay, while the command it polled runs and once that command ended", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
@@ -715,8 +657,6 @@ test("reads a write_stdin a person's stop cut as incomplete on a page of earlier
   }
 })
 
-// Only the whole output is Codex's mark of a stopped call: the same words a command printed
-// after its own header say nothing of the call.
 test("reads a write_stdin whose command printed Codex's words for a stopped call as completed", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
@@ -743,8 +683,6 @@ test("reads a write_stdin whose command printed Codex's words for a stopped call
   }
 })
 
-// Codex writes those words in one exact form: an output close to them, in the turn the stop
-// ended, is the call's own and says nothing of a stop.
 test.each(NEAR_STOPPED_OUTPUTS)(
   "reads %s's whole output %p, close to but not Codex's words for a stopped call, as completed",
   async (toolName, output) => {
@@ -779,33 +717,22 @@ test.each(OTHER_STOPPED_OUTPUTS)(
   },
 )
 
-/** The words of a turn's error, as Codex's own test of a turn that failed on a model at capacity
- *  writes them (app-server-protocol/src/protocol/thread_history.rs:5461-5463 at rust-v0.171.0). */
 const MODEL_ERROR = "Selected model is at capacity. Please try a different model."
 
-/** `INTERRUPT`'s line at `index`, from 0, with the fields of `payload` over its own. */
 function interruptLine(index: number, payload: object): string {
   const line = JSON.parse(INTERRUPT[index] ?? "{}")
   return JSON.stringify({ ...line, payload: { ...line.payload, ...payload } })
 }
 
-/** The first turn's end (line 21) as Codex writes it for a turn that failed on a model error: the
- *  error in the record of its end and no last message (protocol/src/protocol.rs:2474-2501,
- *  core/src/tasks/mod.rs:1062-1080 at rust-v0.171.0). */
 const FAILED_END = interruptLine(20, {
   error: { codex_error_info: "server_overloaded", message: MODEL_ERROR },
   last_agent_message: null,
 })
 
-/** `INTERRUPT` with its second turn stopped for `reason`: Codex writes the marker of an
- *  interrupted turn (line 37) only for a person's interrupt (core/src/tasks/mod.rs:1265-1272 at
- *  rust-v0.171.0). */
 function stoppedAs(reason: string): string[] {
   return [...INTERRUPT.slice(0, 36), interruptLine(37, { reason }), ...INTERRUPT.slice(38)]
 }
 
-/** The rows of `INTERRUPT`'s first turn up to its final answer: the person's message, the
- *  `exec_command` call and its result, Codex's words, the `write_stdin` call and its result. */
 const FIRST_TURN = [
   "01a2907b-8977-7473-ac58-6a65af383934",
   "fc_07c8bc1dd84b9607016b27091a940487d19e77facdd345dc05",
@@ -815,7 +742,6 @@ const FIRST_TURN = [
   "t:call_75cCV4VK0CstipqJkZHBPZI8",
 ]
 const FIRST_ANSWER = "msg_07c8bc1dd84b9607016b270a48cd4087d195a746ab95c9c007"
-/** The rows of `INTERRUPT`'s second turn up to its end, of the same kinds. */
 const SECOND_TURN = [
   "01a29082-d12b-7e40-b243-31e2541afb85",
   "fc_07c8bc1dd84b9607016b270af7ce3c87d1ac8fa51c6bb5d3e9",
@@ -827,13 +753,10 @@ const SECOND_TURN = [
 const INTERRUPTED_MARKER = "e:msg_01a29084-0896-77c3-9379-21cc8e990a78"
 const SUBAGENT_NOTICE = "e:msg_01a29085-c8d1-7840-9e12-b09eda012d3a"
 
-/** The rows of `frames` that are not padding, each as its last frame shows it. */
 function turnRows(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return shownByKey(rows(frames).filter((frame) => !keyOf(frame).startsWith("padding-")))
 }
 
-// A turn that failed or that Codex stopped shows Codex's error in the place of the turn's end,
-// after the words and calls it wrote, under Codex; a person's interrupt is no error.
 const turnEnds: readonly (readonly [
   string,
   readonly string[],
@@ -877,8 +800,6 @@ test.each(turnEnds)(
     const directory = directories()
     const path = join(directory, "rollout.jsonl")
     await writeFile(path, rollout([...turn, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]))
-    /** What a host draws: live, where a viewer watches from the rollout's start, and on the pages
-     *  before its replay. */
     const drawn = async (watchFirst: boolean) => {
       const host = viewer()
       try {
@@ -896,7 +817,6 @@ test.each(turnEnds)(
       }
     }
     const first = await drawn(true)
-    // A host started again reads the same rollout, and a viewer opens after it has.
     const restarted = await drawn(false)
     expect([...first.live.keys()]).toEqual([...keys])
     if (error !== undefined) {
@@ -916,9 +836,6 @@ test.each(turnEnds)(
   },
 )
 
-/** The frames a watched host publishes for `INTERRUPT` with its first turn ended on a model error
- *  after its words and calls, and its second turn interrupted by a person: the agent view's render
- *  test draws them. */
 const FAILED_TURN_FRAMES = join(FIXTURES, "failed-turn.frames.json")
 
 test("publishes the committed frames of a turn that failed after its words and calls, then of a turn a person interrupted", async () => {
@@ -935,8 +852,6 @@ test("publishes the committed frames of a turn that failed after its words and c
   }
 })
 
-/** A person's message of `words` whose item is `id`, under the client id `clientId`, `seconds`
- *  into the rows before those after the committed rollout (`turnLine`). */
 function userLine(seconds: number, id: string, words: string, clientId: string): string {
   return turnLine(seconds, "event_msg", {
     type: "item_completed",
@@ -949,14 +864,9 @@ function userLine(seconds: number, id: string, words: string, clientId: string):
   })
 }
 
-// Codex's recorder reopens the rollout's path after a write fails (rollout/src/recorder.rs:
-// 1843-1904 at rust-v0.171.0), which makes a file of new lines alone there, and the follower reads it from its first line (`followTranscript`). A
-// row of that file is named as a process started on it would name it, and never by an answer
-// given for the same byte of the file read before.
 test("names a row of a new file that took the rollout's path as a restart names it, not by the answer given at its byte before", async () => {
   const state = directories()
   const path = join(state, "rollout.jsonl")
-  // The record main's plugin kept of a line it queued with a take (`readQueuedTakes`).
   const queued = queuedTakesDirectory(state, SESSION)
   await mkdir(queued, { recursive: true })
   await writeFile(
@@ -999,9 +909,6 @@ test("names a row of a new file that took the rollout's path as a restart names 
   }
 })
 
-/** An `update_plan` call `id` whose list is `plan`, each `[step, status]`, `seconds` into the rows
- *  before those after the committed rollout (`turnLine`), and its output a second later, the words
- *  Codex 0.171.0 answers it with (core/src/tools/handlers/plan.rs:22). */
 function planUpdate(
   seconds: number,
   id: string,
@@ -1023,7 +930,6 @@ function planUpdate(
   ]
 }
 
-/** The view of each `update_plan` result among `frames`, as its last frame shows it, by its call. */
 function planViews(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(
     rows(frames).flatMap((frame): [string, unknown][] =>
@@ -1034,11 +940,6 @@ function planViews(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   )
 }
 
-// A to-do update's result says what it changed in the session's list before it, so a page that
-// holds no earlier update says it too, and a list whose every entry is done leaves the `plan`
-// frame when the session's next turn starts, live and as a restart reads the rollout again.
-// `update_plan` as Codex 0.171.0 declares it (protocol/src/plan_tool.rs:6-29), built from its
-// source: no recorded session turned the tool on.
 test("draws each to-do update's result with what it changed in the list before it, live, on a page and after a restart, and lets a done list go when the next turn starts", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
@@ -1126,15 +1027,8 @@ test("draws each to-do update's result with what it changed in the list before i
   expect([...first.warnings, ...restarted.warnings]).toEqual([])
 })
 
-/** The subagent the recorded notice of `INTERRUPT` names (line 39, `SUBAGENT_NOTICE`), which
- *  Codex writes once the subagent ended, starting no turn of the session's
- *  (core/src/agent/control.rs:583-585, core/src/codex_thread.rs:1097-1103 at rust-v0.171.0). */
 const NOTIFIED = "01a29061-1b0b-7261-9ec5-bbe9416a28b4"
 
-/** `INTERRUPT` with its first turn starting `NOTIFIED` with `spawn_agent` and its second turn's
- *  `wait_agent` reading it completed, before the notice of its end: the spawn is the recorded one
- *  of `rollout-0.171.0-nested-task.jsonl` (lines 8, 10, 11) for this thread, and the wait the
- *  recorded one of `rollout-kinds.jsonl` (lines 133 and 135), each at a time of its turn. */
 async function notifiedSession(): Promise<string[]> {
   const nested = (await readFile(join(FIXTURES, "rollout-0.171.0-nested-task.jsonl"), "utf8"))
     .trimEnd()
@@ -1181,23 +1075,17 @@ async function notifiedSession(): Promise<string[]> {
   ]
 }
 
-/** The session's next turn, after the notice. */
 const AFTER_NOTICE = JSON.stringify({
   timestamp: "2026-12-19T22:58:00.000Z",
   type: "event_msg",
   payload: { turn_id: "turn-after-notice", type: "task_started" },
 })
 
-/** What the last `subagents` frame among `frames` lists, each child's id and state. */
 function pinnedStates(frames: readonly AgentStreamFrame[]): unknown {
   const listed = frames.findLast((frame) => frame.kind === "subagents")
   return listed?.kind === "subagents" ? listed.subagents.map(({ id, state }) => [id, state]) : []
 }
 
-// A subagent's notice names the subagent it is about by the id the `subagents` frame names it by,
-// from the notice's JSON body, live, on a page and after a restart. Codex writes the notice with
-// no turn of the session's, so the ended subagent stays pinned until the session's next turn
-// starts, and then leaves; its spawn call's row keeps it.
 test("names the subagent a recorded notice is about, live, on a page and after a restart, and keeps it pinned until the next turn starts", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
@@ -1245,9 +1133,6 @@ test("names the subagent a recorded notice is about, live, on a page and after a
   }
 })
 
-// A multi-agent V2 subagent's final answer to its parent is an `agent_message` that holds no
-// notice's tags: its author, the subagent's place in the tree of agents, names the subagent it is
-// from, as the V2 activity that started the subagent gave that place.
 test("names the V2 subagent a recorded final answer to its parent is from, by its author", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")

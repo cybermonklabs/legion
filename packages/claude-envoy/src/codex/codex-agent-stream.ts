@@ -53,67 +53,13 @@ import {
 } from "./codex-tool-kinds"
 import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
 
-/**
- * The Agents page's live view of a Codex session.
- *
- * Every conversation row comes from the session's rollout (`./codex-transcript`), including
- * runtime context, hook deliveries, Envoy cards, other agents' words, Codex's own notes for a
- * local picture or sound it could not attach and why a turn failed, each named as the rollout
- * reader named it, a delivered row from the session's inbox. Both a live read and a restart use
- * the rollout's identities and order. The shared publisher turns these rows into the version-1
- * frames the page already draws, only while a viewer watches. The viewer's control subject is
- * answered as the Claude Code and Oh My Pi sessions answer it, "Load earlier turns" included: the
- * shared publisher builds each page from the rollout this stream draws (`attachRollout`,
- * `./codex-history`), and each row of a page is drawn again by the one projection the live view
- * draws it with (`codexRow`, `./codex-rows`).
- *
- * Each call carries its kind, title, status, times and view from the table of kinds
- * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
- * a code-mode script's nested call, which Codex records only as such a record, is a call row and
- * a result row of its own at the record's place, keyed by the record's id, and a hosted call's
- * record, which comes first, is read by the hosted call's own rows. The work the session and its
- * subagents start is mapped to the lifecycle events its states are derived from
- * (`./codex-subagents`): each subagent, a subagent's own included, and each command whose output
- * says its process runs on, in a rollout that records every command's end, until that record. A
- * call that started such work reads as the work does, and its result is drawn again each time
- * that status moves; any command's result drawn before its record is drawn again by it. The
- * rollout's records of a turn's end, and the end of the earlier process whose records this
- * process found (`caughtUp`), are the turn boundaries by which the shared publisher gives each
- * call with no result before them `incomplete` (`turnEnded`); a subagent's page does once it has
- * ended. The session's to-do list goes out in the `plan` state frame, from its
- * `update_plan` calls, each of whose results says what it changed in the list before it, and the
- * subagents it and they start in the `subagents` state frame, each with a cursor for a page of
- * its own rows, read from its rollout by the same reader and projection. When the session's next
- * turn starts, a done list leaves the `plan` frame, and each subagent whose end came before that
- * turn leaves the `subagents` frame (`agentStreamSubagentPinned`): Codex writes a subagent's
- * notice to its parent without starting a turn (core/src/agent/control.rs:582-587 at
- * rust-v0.171.0), so an ended subagent stays until a later turn starts. A result that lists
- * subagents shows each as its row does, and goes out again each time one of them changes; a
- * subagent's notice names the subagent it is about. A picture a row holds is listed by its row
- * and part, and its bytes are read again from the row's line when a viewer asks (`imageData`).
- */
 export interface CodexAgentStream {
-  /** Takes the session's next event, in rollout order, with where the rollout's reader read it
-   *  (`read`), which a history page reads the row's words from again. */
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  /** Takes the next event of the rollout at `path` of the subagent `thread` that the session's
-   *  work holds, read from its first line on (`followRollout`, `./codex-history`). */
   childEvent(thread: string, path: string, event: CodexTranscriptEvent): void
-  /** Whether the session's work holds the subagent `thread` as ended (`CodexSubagents.ended`). */
   childEnded(thread: string): boolean
-  /** Draws the conversation of `rollout`, which its follower hands this stream from its first
-   *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
-   *  it. What was drawn before goes. */
   attachRollout(rollout: CodexRollout): void
-  /** The rollout's follower has read every line the attached rollout held when it began to follow
-   *  it (`followRollout`): those written before the Codex process that writes the session's
-   *  records started are an earlier process's, whose turn under way ended with it
-   *  (`CodexAgentStreamOptions.codexStarted`). */
   caughtUp(): void
   rebind(sessionId: string): void
-  /** The session's NATS connection closed for good and the server opened `connection` in its
-   *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
-   *  on it again once the connection is admitted as the session (`admitted`). */
   useConnection(connection: ChannelConnection): void
   stop(): void
 }
@@ -123,49 +69,28 @@ export interface CodexAgentStreamOptions {
   readonly sessionId: string
   readonly now?: () => number
   readonly warn?: (text: string) => void
-  /**
-   * Settles once the session's NATS connection is admitted as `session`, where the connection is
-   * admitted as one session at a time: under its broker token a `/new`'s new id is the
-   * connection's only once the move lands (`followSession`), and a subscribe before then is
-   * refused and closed by the server. Where this is absent the connection may take every id's
-   * subjects, and the new control subject is taken at once (`AgentStreamOptions.admitted`, the
-   * Claude Code live view's).
-   */
   readonly admitted?: (session: string) => Promise<void>
-  /** Whether a viewer can take this session: false over the listener's relay socket, which
-   *  carries no agent stream (`ControlSubscriptionOptions.liveView`). True by default. */
   readonly liveView?: boolean
-  /** When the Codex process that writes the session's records started (`processStartedAt`): a
-   *  plugin started again, or handed the session, while that process runs follows the turn it
-   *  runs. Where it is absent, this stream's own start stands in for it. */
   readonly codexStarted?: number
 }
 
-/** The most commands this stream keeps redrawing once Codex completes their records: Codex keeps
- *  that many processes open at once (core/src/unified_exec/mod.rs:77 at rust-v0.171.0). */
+// Codex keeps at most this many processes open at once (core/src/unified_exec/mod.rs:77 at
+// rust-v0.171.0).
 const RUNNING_COMMANDS = 64
 
-/** The most results that list subagents this stream draws again as one of their children
- *  changes, the newest: the session's work keeps that many children, each started by one call,
- *  and a result past them still goes out again when its call's status moves (`moved`). */
 const LISTED_RESULTS = AGENT_STREAM_TOOL_LIMITS.subagents
 
-/** An event of the rollout, with where the rollout's reader read it. */
 interface Taken<T extends CodexTranscriptEvent = CodexTranscriptEvent> {
   readonly event: T
   readonly read: RolloutRead | undefined
 }
 
-/** A row as the live view drew it, which a later record of its call draws again in its place
- *  and with what the session knew then. */
 interface Drawn<T extends CodexTranscriptEvent> {
   readonly taken: Taken<T>
   readonly place: number
   readonly context: CodexRowContext
 }
 
-/** A result that lists subagents, as it was last drawn: its children, and each as its row showed
- *  it (`CodexSubagents.startedChild`), as JSON, or undefined for one the work no longer kept. */
 interface Listed {
   readonly children: readonly string[]
   drawn: readonly (string | undefined)[]
@@ -192,13 +117,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
   })
   const mint = (body: string): string | undefined => publisher.mintCursor(body)
-  /** When the Codex process that writes the session's records started, else this stream: a record
-   *  written before it is an earlier process's, whose turn under way, and whose work that ends
-   *  with no record of its end, ended with that process. */
   const since = options.codexStarted ?? now()
-  /** The calls whose status the session's work moved, or one of whose listed children changed,
-   *  while the stream took its latest event, each drawn again once that event is taken
-   *  (`redrawMoved`), but one whose result it drew anew, which reads the work as it is. */
   const moved = new Set<string>()
   const subagents = new CodexSubagents(since, {
     callsMoved: (toolCallIds) => {
@@ -209,19 +128,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   })
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: (sessionID, body) => answerCursor(sessionID, body),
-    // A card that delivers a person's Dispatch message names it on its row (`deliveredRow`).
     dispatchCards: true,
     describeTools: codexToolDescriber(subagents),
     imageData: (_sessionID, locator) => imageData(locator),
     now,
     publish: (subject, payload) => control.publish(subject, payload),
   })
-  /** The rollout keeps the record of every call Codex completes (`history`). */
   let paginated = false
-  /** The rollout this stream draws, whose index answers "Load earlier turns", once one is
-   *  attached. */
   let rollout: CodexRollout | undefined
-  /** Preserve rollout order even when two rows share a timestamp or a timestamp moves back. */
   let allocated = 0
   let context: CodexRowContext = { model: undefined, paths: [] }
   const learn = (values: readonly unknown[]): void => {
@@ -234,47 +148,23 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (paths !== undefined) context = { ...context, paths }
   }
   const toolNames = new Map<string, string>()
-  /** The calls drawn that have no result yet: a record Codex completed for one waits for its
-   *  result, and one that asked for tasks and failed is drawn again with its record. No result
-   *  comes after its turn's end, which lets them go. */
   const calls = new Map<string, Drawn<ToolCallEvent>>()
-  /** The record Codex completed for a call of the model's own, held until the call's output. */
   const items = new Map<string, Taken<CodexToolItemEvent>>()
-  /** A command's result drawn before Codex completed its record, running or, where its process
-   *  exited, final, which that record draws again with its exit code. Its output is the record's. */
   const running = new Map<string, Drawn<ToolResultEvent> & { readonly toolName: string }>()
-  /** The session's newest to-do list, from its last `update_plan` call, and where the rollout
-   *  holds that call: the next update's result says what it changed against this list. */
   let plan: { readonly plan: AgentStreamPlan; readonly call: RolloutEvent | undefined } | undefined
-  /** Each `update_plan` call drawn that has no result yet: the list it wrote and the list before
-   *  it, which its result's view compares, and where the rollout holds both calls. */
   const updates = new Map<
     string,
     { readonly update: CodexPlanUpdate; readonly source: CodexRowSource["plan"] }
   >()
-  /** When the session's newest turn started: the `subagents` frame holds no child that ended
-   *  before it (`agentStreamSubagentPinned`). */
   let turnStartedAt: number | undefined
-  /** Each result drawn that lists subagents, by its call, the newest `LISTED_RESULTS`. */
   const listing = new Map<string, Listed>()
-  /** A person's message with an item shaped as Codex's note for a local file, and every event
-   *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
-   *  place in the rollout. */
   let held:
     | {
         readonly message: Taken<Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>>
         readonly later: Taken[]
       }
     | undefined
-  /** A turn's rows from its start until it writes anything else, held so that each is hidden with
-   *  every path the turn names. Codex writes a turn's context before its `turn_context`
-   *  (core/src/session/mod.rs:4340-4355), and a developer message, such as the permissions one
-   *  that lists the writable roots, before the environment item that names them
-   *  (core/src/context_manager/updates.rs:32-60, core/src/session/world_state.rs:161-241). */
   let opening: Taken[] | undefined
-  /** Where the newest row read from a record an earlier process wrote (`since`) stands in the
-   *  conversation order (`newestPlace`): that process's end is a turn boundary there
-   *  (`caughtUp`). */
   let earlier: number | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
@@ -282,15 +172,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     allocated = Math.max(wanted, allocated + 1)
     return allocated
   }
-  /** Each child of `children` as the row of a result that lists it shows it now, as JSON;
-   *  undefined for one the session's work no longer keeps. */
   const startedNow = (children: readonly string[]): (string | undefined)[] =>
     children.map((id) => {
       const child = subagents.startedChild(id)
       return child === undefined ? undefined : JSON.stringify(child)
     })
-  /** Records `row`, and keeps where the rollout holds it (`source`) in the attached rollout's
-   *  index, which a page reads the row's words from again. */
   const draw = (row: CodexRow, source: CodexRowSource | undefined): void => {
     if (!publisher.record(framesSubject(), row.message, false, row.dispatchMessageId)) return
     rollout?.drawn(row, source)
@@ -305,10 +191,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       }
     }
   }
-  /** Where the rollout holds a row read at `read`, drawn with `drawnContext`: the event `pick`
-   *  names, the line of the record Codex completed for its call, where it did, and the lines of
-   *  the `update_plan` calls whose lists a to-do update's result compares; and the children a
-   *  subagent's notice named. */
   const sourceOf = (
     read: RolloutRead | undefined,
     drawnContext: CodexRowContext,
@@ -332,10 +214,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       ...(facts.subagentIds !== undefined && { subagentIds: facts.subagentIds }),
     }
   }
-  /** Sends the subagents the `subagents` frame lists now, each but those that ended before the
-   *  session's newest turn started, and names to be drawn again each result one of whose
-   *  children changed, though its call's status stays (`listing`). `listed` is the work's list,
-   *  where the caller read it. */
+  // Codex writes a subagent's notice to its parent without starting a turn
+  // (core/src/agent/control.rs:582-587 at rust-v0.171.0), so a subagent that ended stays listed
+  // until the next turn starts.
   const publishSubagents = (listed = subagents.list()): void => {
     const pinned = listed.list.filter((child) => agentStreamSubagentPinned(child, turnStartedAt))
     publisher.setSubagents(framesSubject(), pinned, listed.omitted, listed.runningOmitted)
@@ -346,8 +227,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (changed) moved.add(toolCallId)
     }
   }
-  /** Draws again each result whose status the session's work moved, or one of whose listed
-   *  children changed (`moved`). */
   const redrawMoved = (): void => {
     for (const toolCallId of moved) {
       publisher.redrawResult(framesSubject(), toolCallId)
@@ -386,10 +265,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
-  /** Runs `use` with the rollout of the subagent `thread` the session holds: the file the attached
-   *  rollout's follower holds for it (`CodexRollout.withChildFile`), which it reads on where it left
-   *  its path, as the session's own rollout is read; a stream handed events with no rollout reads
-   *  the file at the path its events named. */
   const withChildFile = async <T>(
     thread: string,
     use: (file: FileHandle) => Promise<T>,
@@ -405,15 +280,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     }
   }
 
-  /** The rows of the rollout of the subagent `thread` the session holds, as it is now. */
   const childRows = async (thread: string): Promise<CodexChildRow[] | undefined> => {
     const body = await withChildFile(thread, fileBody)
     return body === undefined ? undefined : codexChildRows(body, thread)
   }
 
-  /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
-   *  line of its row alone: in the session's rollout, or in a subagent's, where its page kept that
-   *  line (`CodexSubagents.pictureRow`), else where its rollout holds that row now. */
   const imageData = async (locator: string): Promise<string | undefined> => {
     const named = readCodexImageLocator(locator)
     if (named === undefined) return undefined
@@ -438,9 +309,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return line === undefined ? undefined : lineImage(line, named.part)?.data
   }
 
-  /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now, each
-   *  call with no result `incomplete` once the subagent has ended. Where each row of the page
-   *  that holds a picture is in that rollout is kept, so a picture it lists is read from its line. */
   const childPage = async (
     sessionID: string,
     cursor: CodexCursor,
@@ -472,7 +340,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   control.start()
   publishSettings()
 
-  /** Draws a code-mode script's nested call: a call row and a result row from its record. */
   const nested = ({ event, read }: Taken<CodexCallItemEvent>): void => {
     draw(
       codexRow({ item: event, kind: "item-call" }, at(event.at), context),
@@ -484,11 +351,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     )
   }
 
-  /** Takes the record Codex completed for a call: a nested call's rows, or the record of a call
-   *  of the model's own, which its result reads, or draws a command's result again with. A hosted
-   *  call's record comes before the call's own response item, which reads it in turn. A subagent's
-   *  activity is the record of the call it names, where that call has no result yet, and draws
-   *  nothing of its own. */
   const recorded = (taken: Taken<CodexToolItemEvent>): void => {
     const { event } = taken
     const { item } = event
@@ -514,13 +376,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (changed) publishSubagents()
   }
 
-  /** Draws a call's result with the record Codex completed for the call, where it did, or with
-   *  the lists a to-do update compares, and the call again with that record where it says a call
-   *  that asked for tasks failed, so that it asks for none (`codexCallFields`). A command whose
-   *  output says its process runs on, in a rollout that keeps every command's record, starts work
-   *  its record ends (`CodexSubagents.command`), before its result reads that work's status. A
-   *  command's result drawn before its record is kept for that record to draw again
-   *  (`codexCommandRecordComes`). */
   const result = ({ event, read }: Taken<ToolResultEvent>): void => {
     const toolName = toolNames.get(event.callId)
     const call = calls.get(event.callId)
@@ -635,9 +490,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       case "user":
       case "assistant":
       case "reasoning": {
-        // A row outside a turn's opening, such as one of a world-state change Codex writes
-        // mid-turn (core/src/session/mod.rs:3416-3448), may be the first to name a path; so may
-        // an opening row of a turn that writes no `turn_context`.
         if (event.kind === "event" && event.paths !== undefined) learn(event.paths)
         const named =
           event.kind === "event" && event.agentPath !== undefined
@@ -654,9 +506,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         return
     }
   }
-  /** Shows the held message's rows in item order, each candidate as Codex's note where the
-   *  UserMessage `user` shows it is one and dropped where not or where no UserMessage came, then
-   *  applies the events held after it in the order they came. */
   const release = (
     user: Taken<Extract<CodexTranscriptEvent, { kind: "user" }>> | undefined,
   ): void => {
@@ -686,9 +535,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     for (const taken of later) apply(taken)
   }
 
-  /** Applies `taken`'s event in its place in the rollout, the rows of a turn's opening once they
-   *  are let go among them, holding a person's message that may hold Codex's note for a local
-   *  file until its UserMessage (`held`). */
   const take = (taken: Taken): void => {
     const { event } = taken
     if (held !== undefined) {
@@ -696,7 +542,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         case "user":
           release({ event, read: taken.read })
           break
-        // A message's UserMessage follows it within its turn, before any newer message.
         case "turn-started":
         case "turn-ended":
         case "attachment-notes":
@@ -714,8 +559,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     apply(taken)
   }
 
-  /** Forgets the conversation drawn so far: its places, the paths, tools, calls and subagents it
-   *  named, the rows it holds and the rollout it was drawn from; whether it named any subagent. */
   const forget = (): boolean => {
     toolNames.clear()
     calls.clear()
@@ -747,8 +590,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         }
         const rows = opening
         opening = undefined
-        // Each opening row is hidden with every path the turn names: its `turn_context`'s, and
-        // those its context items name, for a turn that writes none.
         if (event.kind === "paths") learn(event.values)
         for (const row of rows) {
           if (row.event.kind === "event" && row.event.paths !== undefined) learn(row.event.paths)
@@ -778,8 +619,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (forget()) publishSubagents()
       publisher.resetConversation()
       rollout = next
-      // Every row of the rollout comes through the ring, from its first line on, so a row is
-      // outside the ring only once the ring evicted it, which the publisher keeps track of.
       publisher.attachHistory(session, next)
     },
     rebind(next) {
@@ -788,13 +627,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.reset()
       forget()
       publishSettings()
-      // The old id's control subject goes at once, and the new id's is taken once the connection
-      // may take it (`CodexAgentStreamOptions.admitted`): a later `/new` before then takes its own.
       control.moved()
     },
     useConnection(next) {
-      // A `/new` whose move had not landed when the connection closed is still not admitted, so
-      // the subject is taken on the new connection through the gate.
       control.useConnection(next)
     },
     stop() {
