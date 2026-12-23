@@ -217,7 +217,9 @@ def _store_batches(batches, end, query):
 def _event(kind, line, ts, record=None, **fields):
     event = dict(kind=kind, line=line, ts=ts, **fields)
     if record and record.get('entry_id'):
-        event.update(entry_id=record['entry_id'], parent_id=record.get('parent_id'))
+        event['entry_id'] = record['entry_id']
+        if 'parent_id' in record:
+            event['parent_id'] = record['parent_id']
     return event
 
 
@@ -501,6 +503,7 @@ def _skill_patch_targets(kind, data, ids, observed):
             ('message' not in p or _patch_fields(p['message'], _MESSAGE_PATCH_CHECKS)) for p in patches):
         return
     replacements = {}
+    pruned = set()
     for patch in patches:
         entry_id = patch['entryId']
         target, _ = observed.get(entry_id, (None, None))
@@ -509,14 +512,25 @@ def _skill_patch_targets(kind, data, ids, observed):
         entry_fields, message_fields = patch.get('entry', {}), patch.get('message', {})
         if 'tool_call_id' in target:
             content = message_fields.get('content')
-            if (isinstance(content, list) and 'content' not in entry_fields and
-                    not any(key in entry_fields for key in _COMPACTION_PATCH_FIELDS) and
-                    not any(key in message_fields for key in _ASSISTANT_PATCH_FIELDS)):
+            if ('content' in entry_fields or
+                    any(key in entry_fields for key in _COMPACTION_PATCH_FIELDS) or
+                    any(key in message_fields for key in _ASSISTANT_PATCH_FIELDS) or
+                    ('content' in message_fields and not isinstance(content, list))):
+                continue
+            # A prune marker withholds the result even if this record also
+            # writes the original body back. No valid patch can clear it.
+            if 'prunedAt' in message_fields:
+                pruned.add(entry_id)
+                replacements.setdefault(entry_id, None)
+            elif 'content' in message_fields:
                 replacements[entry_id] = _raw_tool_text(content)
         elif ('content' in entry_fields and 'message' not in patch and
               not any(key in entry_fields for key in _COMPACTION_PATCH_FIELDS)):
             replacements[entry_id] = _raw_tool_text(entry_fields['content'])
     for entry_id, text in replacements.items():
+        if entry_id in pruned:
+            yield entry_id
+            continue
         target, path = observed[entry_id]
         if 'tool_call_id' in target:
             patched = _skill_result(target['file'], text, target['line'], target['ts'])
@@ -588,9 +602,9 @@ def _raw_events(stream, session_id, end, anchors, turn_times, skill_attempts, fu
             raise SourceError(f'raw journal {reason}')
         errors[reason] += 1
         skipped.add(line)
-        # An unreadable row may have changed the base prompt. The store can
-        # prove a turn position without proving that turn's delivered text.
-        events.append(_event('prompt_gap', line, None))
+        # An unreadable row may have revised an earlier entry on any branch.
+        # A stored turn position does not prove what that turn received.
+        events.append(_event('history_gap', line, None))
         if line in turn_times:
             events.append(_event('turn', line, turn_times[line], experiment_unresolved=True))
 
@@ -829,6 +843,20 @@ def _legion(key, source, parse):
     return parse(io.BytesIO(text.encode()))
 
 
+def _missing_store_ancestry(events):
+    # The store omits some journal entries. A parent must have a chain
+    # reaching an explicit root, and each link must be on an earlier line.
+    linked = {}
+    for event in events:
+        line = event['line']
+        entry_id, parent = event.get('entry_id'), event.get('parent_id')
+        if entry_id and 'parent_id' in event and (not parent or linked.get(parent, line) < line):
+            linked.setdefault(entry_id, line)
+        elif event['kind'] in ('prompt', 'digest', 'skill', 'turn'):
+            return True
+    return False
+
+
 def _source_gaps(events):
     gaps, known, active = set(), set(), False
     for event in events:
@@ -842,6 +870,9 @@ def _source_gaps(events):
         elif kind == 'prompt_gap':
             active = False
             gaps.add('prompt')
+        elif kind == 'history_gap':
+            active = False
+            gaps.add('history')
         elif kind == 'turn' and not active:
             gaps.add('prompt')
         elif kind == 'compaction' and event.get('first_kept_line') is None:
@@ -920,6 +951,8 @@ def sessions(start, end, hosts, *, local_host=None, local_root=None, local_read_
             events.sort(key=lambda event: event['line'])
             source, complete = 'transcript-store', False
             gaps = _source_gaps(events)
+            if _missing_store_ancestry(events):
+                gaps.add('ancestry')
             local = host == local_host and root is not None
             if key not in inventory:
                 gaps.add('inventory')

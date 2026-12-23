@@ -1,9 +1,12 @@
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import instruction_analysis
 import ledger_inputs
 from sources import SourceError
 
@@ -101,6 +104,104 @@ class Store:
 
 
 class LedgerInputsTest(unittest.TestCase):
+    def build(self, root, store, *options):
+        with patch('sources.stream_rows', side_effect=lambda argv, _: store(argv[2])), \
+                redirect_stdout(io.StringIO()):
+            status = instruction_analysis.main([
+                'ledger', 'build', '--start', START, '--end', END, '--host', HOST,
+                '--out-dir', str(root), *options,
+            ])
+        self.assertEqual(status, 0)
+        receipt = json.loads((root / 'receipt.json').read_text())
+        turns = [json.loads(line) for line in (root / 'turns.jsonl').read_text().splitlines()]
+        return receipt, turns
+
+    def test_build_recovers_a_skill_without_store_ancestry_only_with_an_opted_in_route(self):
+        path = '/fixture/example/SKILL.md'
+        text = f'[Skill file: {path}]\nUse the receipt.'
+        store = Store(inventory=[row(1, path=FILE)], context_rows=[
+            context(2, 'system-prompt', {'digest': 'd'}, entry_id='prompt'),
+            context(2, 'system-prompt', 'recorded prompt', index=0, entry_id='prompt'),
+            context(3, 'assistant-tools', {}, entry_id='read', parent_id='prompt'),
+            context(5, 'assistant-tools', {}, entry_id='answer', parent_id='result'),
+        ], messages=[turn(3), result('call', 4, text), turn(5)],
+            calls=[read_call('call', 3, 4, False)])
+        entries = [header(), raw_prompt(), skill_call('read', 'call', 'prompt'),
+                   skill_result('result', 'call', 'read', text),
+                   assistant('answer', 'result')]
+        journal = ''.join(json.dumps(item) + '\n' for item in entries)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(ledger_inputs, 'stream_rows', return_value=iter([
+                    {'start_offset': 0, 'content': journal},
+                ])) as postgres:
+            root = Path(tmp)
+            services = root / 'services.json'
+            services.write_text(json.dumps({HOST: 'fixture-reader'}))
+            _, stored_turns = self.build(root / 'without-route', store)
+            postgres.assert_not_called()
+            self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'])
+                              for t in stored_turns],
+                             [(3, 'transcript-store', False), (5, 'transcript-store', False)])
+            receipt, remote_turns = self.build(root / 'with-route', store, '--legion-services', str(services))
+        self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed'])
+                          for t in remote_turns],
+                         [(3, 'legion-postgres', False), (5, 'legion-postgres', True)])
+        self.assertEqual(receipt['source_gaps']['store_gaps'], {'ancestry': 1})
+        postgres.assert_called_once()
+        argv, name = postgres.call_args.args
+        self.assertEqual((argv[:-1], name, postgres.call_args.kwargs['env']['PGSERVICE']),
+                         (['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c'],
+                          'Legion Postgres', 'fixture-reader'))
+        self.assertIn(f"WHERE path IN ('{FILE}')", argv[-1])
+        self.assertIn('sum(octet_length(content)) <= ', argv[-1])
+
+    def test_build_only_probes_remote_for_missing_chronological_store_ancestry(self):
+        prompt = [
+            context(2, 'system-prompt', {'digest': 'd'}, entry_id='prompt'),
+            context(2, 'system-prompt', 'recorded prompt', index=0, entry_id='prompt'),
+        ]
+        answer = context(6, 'assistant-tools', {}, entry_id='answer', parent_id='prompt')
+        # Other evidence has usable ancestry in every case. The digest refers to
+        # the known body so a missing-text gap cannot account for the probe.
+        detached_prompt = [{**item, 'raw_line': 3, 'entry_id': ''} for item in prompt]
+        digest = context(4, 'system-prompt-digest', 'd', parent_id='omitted')
+        cases = [
+            ('linked', [*prompt, answer], [], False),
+            ('prompt without identity', [*prompt, *detached_prompt, answer], [], True),
+            ('digest without parent', [*prompt, digest, answer], [], True),
+            ('digest with later parent', [*prompt, {**digest, 'parent_id': 'answer'}, answer], [], True),
+            ('digest with same-line parent', [*prompt,
+                context(4, 'experiments', {}, entry_id='same-line', parent_id='prompt'),
+                {**digest, 'parent_id': 'same-line'}, answer], [], True),
+            ('assistant without identity', prompt, [], True),
+            ('assistant without parent metadata', [*prompt, {
+                key: value for key, value in answer.items() if key != 'parent_id'
+            }], [], True),
+            ('assistant without an earlier parent', [*prompt, {**answer, 'parent_id': 'omitted'}], [], True),
+            ('assistant with an incomplete parent chain', [*prompt,
+                context(4, 'experiments', {}, parent_id='omitted'), {**answer, 'parent_id': 'e4'}
+            ], [], True),
+            ('skill without identity', [*prompt, answer], [
+                row(3, kind='system', role='custom:skill-prompt', text='Use the receipt.'),
+            ], True),
+        ]
+        for case, events, deliveries, probe in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(ledger_inputs, 'stream_rows', return_value=iter(())) as postgres:
+                root = Path(tmp)
+                services = root / 'services.json'
+                services.write_text(json.dumps({HOST: 'fixture-reader'}))
+                store = Store(inventory=[row(1, path=FILE)], context_rows=events,
+                              messages=[turn(6), *deliveries])
+                receipt, [turn_row] = self.build(root / 'out', store, '--legion-services', str(services))
+                self.assertEqual(turn_row['source'], 'transcript-store')
+                self.assertEqual(receipt['source_gaps']['store_gaps'], {'ancestry': 1} if probe else {})
+                if probe:
+                    postgres.assert_called_once()
+                    self.assertEqual(sum(receipt['source_gaps']['raw_error'].values()), 1)
+                else:
+                    postgres.assert_not_called()
+
     def test_prompt_metadata_is_not_text_and_blocks_are_indexed(self):
         data = [context(2, 'system-prompt', 'second\n', index=1, digest='d', parent_id='p'),
                 context(2, 'system-prompt', {'digest': 'd', 'skills': ['roster only']},
@@ -347,8 +448,44 @@ class LedgerInputsTest(unittest.TestCase):
         self.assertFalse(full['complete'])
         self.assertEqual([(e['kind'], e['line']) for e in full['events'] if e['kind'] in
                           {'prompt', 'turn'}], [('prompt', 2), ('turn', 3), ('prompt', 6), ('turn', 7)])
-        self.assertIn(('prompt_gap', 5), [(e['kind'], e['line']) for e in full['events']])
+        self.assertEqual([e['line'] for e in full['events'] if e['kind'] == 'history_gap'], [4, 5])
         self.assertTrue(full['source_stats'].get('raw_error'))
+
+    def test_build_skipped_oversized_patch_cannot_load_old_skill_on_restored_branch(self):
+        old_path, new_path = '/fixture/old/SKILL.md', '/fixture/new/SKILL.md'
+        old = f'[Skill file: {old_path}]\nUse the old receipt.'
+        new = f'[Skill file: {new_path}]\nUse the new receipt.'
+        entries = [header(), raw_prompt(), skill_call('old-read', 'old-call', 'prompt'),
+                   skill_result('old-result', 'old-call', 'old-read', old),
+                   assistant('before', 'old-result'),
+                   entry('custom', 'rewrite', 'before', customType='entry_patch', data={'patches': [
+                       {'entryId': 'old-result', 'message': {
+                           'content': [{'type': 'text', 'text': '[shaken]' + 'x' * 1024}]}},
+                   ]}),
+                   assistant('restore-old', 'old-result'),
+                   skill_call('new-read', 'new-call', 'restore-old'),
+                   skill_result('new-result', 'new-call', 'new-read', new),
+                   assistant('after', 'new-result')]
+        store = Store(inventory=[row(1, path=FILE)], messages=[turn(n) for n in (3, 5, 7, 8, 10)])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local_journal(root, entries)
+            for limit in (2048, 512):
+                with self.subTest(limit=limit), patch.object(ledger_inputs, '_MAX_JOURNAL_LINE', limit):
+                    out = root / f'out-{limit}'
+                    receipt, turns = self.build(out, store, '--local-host', HOST, '--local-root', str(root),
+                                                '--local-read-rate', '100000000')
+                    self.assertEqual([(t['raw_line'], t['source'], t['skill_text_observed']) for t in turns],
+                                     [(3, 'local-journal', False), (5, 'local-journal', True),
+                                      (7, 'local-journal', False), (8, 'local-journal', False),
+                                      (10, 'local-journal', True)])
+                    self.assertEqual(turns[2]['skill_default'], 'unknown')
+                    passages = [json.loads(line) for line in (out / 'passages.jsonl').read_text().splitlines()]
+                    self.assertEqual({(p['turn'], p['file']) for p in passages
+                                      if p['file'] in {old_path, new_path} and p['state'] == 'loaded'},
+                                     {(2, old_path), (5, new_path)})
+                    self.assertEqual(bool(receipt['source_gaps']['raw_error']), limit == 512)
+                    self.assertEqual(receipt['source_gaps']['raw_gaps'].get('history', 0), int(limit == 512))
 
     def test_local_receipt_can_attest_no_reads_when_the_store_cannot(self):
         store = Store(context_rows=[
@@ -582,6 +719,25 @@ class LedgerInputsTest(unittest.TestCase):
             [raw] = Store(messages=[turn(8)]).sessions(target_files={KEY}, local_host=HOST, local_root=root)
         self.assertEqual([(e['kind'], e['line']) for e in raw['events'] if e['kind'].startswith('skill')],
                          [('skill', 4), ('skill', 5)])
+
+    def test_build_pruned_at_only_patch_stops_counting_unchanged_skill_text(self):
+        path = '/fixture/example/SKILL.md'
+        text = f'[Skill file: {path}]\nUse the receipt.'
+        prune = {'entryId': 'result', 'message': {'prunedAt': 0}}
+        rewrite = {'entryId': 'result', 'message': {'content': [{'type': 'text', 'text': text}]}}
+        for patches in ([prune], [prune, rewrite]):
+            with self.subTest(patches=patches), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                local_journal(root, [
+                    header(), raw_prompt(), skill_call('read', 'call', 'prompt'),
+                    skill_result('result', 'call', 'read', text), assistant('before', 'result'),
+                    entry('custom', 'prune', 'before', customType='entry_patch', data={'patches': patches}),
+                    assistant('after', 'result'),
+                ])
+                store = Store(inventory=[row(1, path=FILE)], messages=[turn(3), turn(5), turn(7)])
+                _, turns = self.build(root / 'out', store, '--local-host', HOST, '--local-root', str(root))
+                self.assertEqual([(t['raw_line'], t['skill_text_observed'], t['skill_default']) for t in turns],
+                                 [(3, False, 'not_loaded'), (5, True, 'not_loaded'), (7, False, 'unknown')])
 
     def test_tool_result_prune_requires_the_named_observed_read_entry(self):
         notice = '[Superseded by a newer read of this file]'

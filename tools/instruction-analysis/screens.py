@@ -43,7 +43,9 @@ METHOD = {
     'version': "Use seven days on each side of the incoming version's exact Git commit time when supported, "
                'otherwise its first recorded exposure in the incoming run on a discovery host.',
     'comparison': 'Compare hosts that switch versions with hosts that keep one version on every discovery turn '
-                  'in the same periods. Include unlabelled ledger turns and dated decisive actions without a ledger join.',
+                  'in the same periods. Check unlabelled ledger turns and decisive actions from every failure kind. '
+                  'A missing dated ledger turn leaves exposure unknown; no action date leaves host chronology unknown. '
+                  'Both periods must fit the ledger and analysis dates.',
     'limitations': [
         'Known outcomes and exposure are not assumed representative of missing outcomes and exposure.',
         'The propensity model does not control for unmeasured differences or effects of exposure on earlier turns.',
@@ -688,7 +690,8 @@ def _slot_history(slots, origins, catalog, ledger):
     return histories, covered
 
 
-def _version_change(cases, dated, dates, exceptions, slot, presence, pids, change, full_turn_scope):
+def _version_change(cases, action_gaps, dated, dates, exceptions, slot, presence, pids, change,
+                    full_turn_scope, coverage_window):
     previous, current, boundary = change.previous, change.current, change.boundary
     start, end = boundary - CHANGE_WINDOW, boundary + CHANGE_WINDOW
     periods = ('before', 'after')
@@ -711,26 +714,29 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
             state = turn.default(scope)
         by_host[host][period][state] += 1
 
-    by_action = defaultdict(lambda: {period: [] for period in periods})
     undated_hosts = set()
-    for case in cases:
-        missing = case.turn.ts is None
-        ts = case.action.ts if missing else case.turn.ts
-        host = case.identity[0]
+    for key, ts in action_gaps.items():
+        host = key[0]
         if ts is None:
             undated_hosts.add(host)
         elif start <= ts < end:
             period = 'before' if ts < boundary else 'after'
-            by_action[host][period].append(case)
-            if missing:
-                by_host[host][period]['unknown'] += 1
+            by_host[host][period]['unknown'] += 1
+
+    by_action = defaultdict(lambda: {period: [] for period in periods})
+    for case in cases:
+        ts = case.turn.ts if case.turn.ts is not None else action_gaps[case.action.key]
+        if ts is not None and start <= ts < end:
+            period = 'before' if ts < boundary else 'after'
+            by_action[case.identity[0]][period].append(case)
     coverage = {group: {period: Counter() for period in periods}
                 for group in ('treated', 'comparison', 'unclassified')}
     cohorts = {group: {period: [] for period in periods} for group in ('treated', 'comparison')}
     hosts = {group: [] for group in cohorts}
     exclusions = Counter()
     window_supported = change.window_witnesses is None
-    for host, observed_periods in sorted(by_host.items()):
+    for host in sorted(by_host.keys() | undated_hosts):
+        observed_periods = by_host[host]
         before, after = (versions[host][period] for period in periods)
         group = 'unclassified'
         if host in undated_hosts:
@@ -782,6 +788,8 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
     }
     if not full_turn_scope:
         result['status'] = 'partial_ledger_turn_scope'
+    elif coverage_window is None or not (coverage_window[0] <= start and end <= coverage_window[1]):
+        result['status'] = 'partial_version_window'
     elif not hosts['treated']:
         result['status'] = 'no_changing_series'
     elif not hosts['comparison']:
@@ -793,7 +801,8 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, chang
     return result
 
 
-def _versions(cases, slots, dated, dates, exceptions, covered, exposed, full_turn_scope):
+def _versions(cases, action_gaps, slots, dated, dates, exceptions, covered, exposed, full_turn_scope,
+              coverage_window):
     comparisons = defaultdict(list)
     for slot, (revisions, changes, unclear) in sorted(slots.items()):
         pids = {pid for pid, _ in revisions}
@@ -801,8 +810,8 @@ def _versions(cases, slots, dated, dates, exceptions, covered, exposed, full_tur
             continue
         compared = set()
         for change in changes:
-            result = _version_change(cases, dated, dates, exceptions, slot, covered.get(slot, {}), pids,
-                                     change, full_turn_scope)
+            result = _version_change(cases, action_gaps, dated, dates, exceptions, slot, covered.get(slot, {}), pids,
+                                     change, full_turn_scope, coverage_window)
             if result is None:
                 continue
             compared.update((change.previous, change.current))
@@ -819,7 +828,8 @@ def _versions(cases, slots, dated, dates, exceptions, covered, exposed, full_tur
     return comparisons
 
 
-def _kind_screens(cases, catalog, slots, dated, dates, exceptions, covered, action_phrases, full_turn_scope):
+def _kind_screens(cases, catalog, slots, dated, dates, exceptions, covered, action_phrases, action_gaps,
+                  full_turn_scope, coverage_window):
     baseline = {scope: Counter((case.turn.default(scope), case.outcome) for case in cases)
                 for scope in CATALOG_SCOPES}
     explicit = defaultdict(list)
@@ -829,7 +839,8 @@ def _kind_screens(cases, catalog, slots, dated, dates, exceptions, covered, acti
         for pid, state in (case.turn.states or {}).items():
             if pid in catalog:
                 explicit[pid].append((case, state))
-    versions = _versions(cases, slots, dated, dates, exceptions, covered, explicit.keys(), full_turn_scope)
+    versions = _versions(cases, action_gaps, slots, dated, dates, exceptions, covered, explicit.keys(),
+                         full_turn_scope, coverage_window)
     passages = []
     for pid in sorted(explicit.keys() | versions.keys()):
         passage = catalog[pid]
@@ -1023,6 +1034,18 @@ def _read_discovery(path, receipt, discovery, window, decisive, counts):
     return actions, scoped, first_seen, histories, dated, [ts for ts, _, _ in dated], exceptions, covered
 
 
+def _version_coverage_window(receipt, analysis_window):
+    try:
+        start, end = _timestamp(receipt.get('start')), _timestamp(receipt.get('end'))
+    except (ValueError, OverflowError):
+        return None
+    if start is None or end is None:
+        return None
+    if analysis_window is not None:
+        start, end = max(start, analysis_window[0]), min(end, analysis_window[1])
+    return start, end
+
+
 def _run(args):
     if bool(args.start) != bool(args.end):
         raise SourceError('specify both --start and --end, or neither')
@@ -1033,13 +1056,23 @@ def _run(args):
     discovery, held = split_sessions((key[:2] for key in episodes.values()), args.seed)
     joined, exclusions = _actions(args.episodes, args.labels, episodes, discovery, window, counts)
     receipt = verify_artifacts(args.ledger_dir, LEDGER_FILES)
-    decisive = {key for actions in joined.values() for key in actions}
+    # The exact join already excludes held-out sessions. Use one date per
+    # action for coverage, even if several failure kinds label that action.
+    action_dates = {}
+    for actions in joined.values():
+        for key, (action, _) in actions.items():
+            prior = action_dates.setdefault(key, action.ts)
+            if action.ts is not None and (prior is None or action.ts < prior):
+                action_dates[key] = action.ts
+    decisive = action_dates.keys()
     if decisive:
         ledger, catalog, first_seen, slots, dated, dates, exceptions, covered = _read_discovery(
             args.ledger_dir, receipt, discovery, window, decisive, counts)
     else:
         ledger, catalog, first_seen, slots, exceptions, covered = {}, {}, {}, {}, {}, {}
         dated, dates = [], []
+    action_gaps = {key: ts for key, ts in action_dates.items() if key not in ledger or ledger[key].ts is None}
+    coverage_window = _version_coverage_window(receipt, window)
     reconstruction = _reconstructions(args.reconstruction, decisive)
     kinds, all_cases, action_phrases = {}, {}, {}
     for kind in sorted(exclusions):
@@ -1049,7 +1082,7 @@ def _run(args):
             all_cases[case.action.key] = case
         outcomes = Counter(case.outcome for case in cases)
         passages = _kind_screens(cases, catalog, slots, dated, dates, exceptions, covered, action_phrases,
-                                 receipt.get('turn_scope') == 'all')
+                                 action_gaps, receipt.get('turn_scope') == 'all', coverage_window)
         suspects = [r['passage_id'] for r in passages if r['evidence_level'] == 'suspect']
         if not cases:
             status = 'no_exact_decisive_actions'

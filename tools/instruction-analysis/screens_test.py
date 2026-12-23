@@ -78,7 +78,8 @@ class Fixture:
                          observed_at=observed_at or ts, evidence='recorded') for scope in scopes
                 ]))
 
-    def run(self, *, window=(), corrupt=None, turn_scope='all', compressed=False):
+    def run(self, *, window=(), corrupt=None, turn_scope='all', compressed=False,
+            receipt_bounds=('2025-12-01', '2026-02-01')):
         import screens
 
         with TemporaryDirectory() as directory:
@@ -97,7 +98,10 @@ class Fixture:
                         files[filename]['compression'] = 'gzip'
                         filename += '.gz'
                 (root / filename).write_bytes(data)
-            (root / 'receipt.json').write_text(json.dumps({'files': files, 'turn_scope': turn_scope}))
+            receipt = {'files': files, 'turn_scope': turn_scope}
+            if receipt_bounds is not None:
+                receipt['start'], receipt['end'] = receipt_bounds
+            (root / 'receipt.json').write_text(json.dumps(receipt))
             if corrupt is not None:
                 corrupt(root)
             parser = argparse.ArgumentParser()
@@ -390,9 +394,9 @@ class ScreensTest(unittest.TestCase):
         f.case(2, ts=LATE, turn=3, states=[('new', 'loaded')])
         f.case(3, ts=EARLY, states=[('old', 'loaded')])
         f.case(3, ts=LATE, turn=3, states=[('old', 'unknown')])  # not an unchanged control
-        f.case(0, ts='2026-01-10T00:00:00Z', turn=6, states=[('new', 'loaded')])
+        f.case(0, ts='2026-01-11T00:00:00Z', turn=6, states=[('new', 'loaded')])
         f.case(0, ts=EARLY, held_out=True, states=[('new', 'loaded')])
-        report, _, _ = f.run(window=('--start', '2026-01-03', '--end', '2026-01-06'))
+        report, _, _ = f.run(window=('--start', '2025-12-28', '--end', '2026-01-11'))
         [change] = result(report, 'new')['version_changes']['comparisons']
         self.assertEqual(change['first_observed'], LATE)
         self.assertEqual(change['status'], 'estimated')
@@ -453,6 +457,9 @@ class ScreensTest(unittest.TestCase):
     def test_late_cross_session_switch_uses_clean_host_windows_after_overlap(self):
         f, boundary = cross_session_version_fixture()
 
+        held_switching_host = next(i for i, (host, _) in enumerate(f.held_out) if host == 'box-a')
+        f.case(held_switching_host, ts=boundary, kind='other', ledger=False, held_out=True)
+
         report, _, _ = f.run()
         changes = result(report, 'b')['version_changes']['comparisons']
         self.assertEqual([c['status'] for c in changes], ['estimated', 'insufficient_chronology'])
@@ -469,12 +476,42 @@ class ScreensTest(unittest.TestCase):
         self.assertEqual(uncertain['observed_versions'],
                          [{'passage_id': 'a', 'version': 'hash-a'}, {'passage_id': 'b', 'version': 'hash-b'}])
 
+    def test_cross_session_switch_does_not_estimate_with_partial_date_coverage(self):
+        f, boundary = cross_session_version_fixture()
+        complete_bounds = ('2026-01-01', '2026-01-20')
+        report, _, _ = f.run(receipt_bounds=complete_bounds)
+        passage = result(report, 'b')
+        self.assertEqual(passage['version_changes']['comparisons'][0]['status'], 'estimated')
+
+        # A ledger ending Jan 15 contains the apparent switch but cannot show
+        # a Jan 16 return. An analysis cutoff can hide the same observed turn.
+        short_bounds = ('2026-01-01', '2026-01-15')
+        short_ledger, _, _ = f.run(receipt_bounds=short_bounds)
+        no_receipt_bounds, _, _ = f.run(receipt_bounds=None)
+        host, session = f.selected[2]
+        f.turn(dict(host=host, session_id=session, raw_file=f'{session}.jsonl'),
+               90, 3, '2026-01-16T00:00:00Z', states=[('a', 'loaded')])
+        short_analysis, _, _ = f.run(window=('--start', short_bounds[0], '--end', short_bounds[1]),
+                                    receipt_bounds=complete_bounds)
+        for source, limited in (('ledger', short_ledger), ('missing bounds', no_receipt_bounds),
+                                ('analysis', short_analysis)):
+            with self.subTest(source=source):
+                screened = result(limited, 'b')
+                changes = screened['version_changes']['comparisons']
+                [change] = [c for c in changes if c.get('boundary_at') == boundary]
+                self.assertEqual(change['status'], 'partial_version_window')
+                self.assertIsNone(change['risk_difference'])
+                self.assertEqual(screened['echo'], passage['echo'])
+                self.assertEqual(screened['exposure']['propensity'], passage['exposure']['propensity'])
+
     def test_late_cross_session_switch_requires_a_clean_window_on_the_switching_host(self):
         for extra in (
             dict(index=3, ts='2026-01-07T00:00:00Z', states=[('b', 'loaded')]),
             dict(index=3, ts='2026-01-13T00:00:00Z', states=[('a', 'loaded')]),
             dict(index=2, turn=3, ts='2026-01-13T00:00:00Z', ledger=False),
             dict(index=2, turn=3, ts=None, ledger=False),
+            dict(index=2, turn=3, ts='2026-01-13T00:00:00Z', kind='other', ledger=False),
+            dict(index=2, turn=3, ts=None, kind='other', ledger=False),
         ):
             with self.subTest(extra=extra):
                 f, _ = cross_session_version_fixture()
@@ -482,6 +519,35 @@ class ScreensTest(unittest.TestCase):
                 report, _, _ = f.run()
                 changes = result(report, 'b')['version_changes']['comparisons']
                 self.assertEqual([c['status'] for c in changes], ['insufficient_chronology'])
+
+    def test_version_change_counts_cross_kind_gaps_once_without_mixing_outcomes(self):
+        for dated, duplicate_dated in ((True, True), (True, False), (False, False)):
+            with self.subTest(dated=dated, duplicate_dated=duplicate_dated):
+                f, boundary = cross_session_version_fixture()
+                comparison = next(i for i, (host, _) in enumerate(f.selected) if host == 'box-b')
+                episode, label = f.case(comparison, turn=4, ts=boundary if dated else None,
+                                        kind='other', ledger=False)
+                duplicate_ts = boundary if duplicate_dated else None
+                duplicate, duplicate_label = f.case(comparison, turn=4, ts=duplicate_ts, kind='another',
+                                                    outcome='UNKNOWN', ledger=False)
+                duplicate['before'] = [dict(episode['before'][1], ts=duplicate_ts)]
+                duplicate_label['decisive_raw_line'] = label['decisive_raw_line']
+
+                report, _, _ = f.run()
+                change = result(report, 'b')['version_changes']['comparisons'][0]
+                self.assertEqual(change['status'], 'no_comparison_series')
+                self.assertIsNone(change['risk_difference'])
+                self.assertEqual(change['hosts'], {'treated': ['box-a'], 'comparison': []})
+                reason = 'unknown_or_absent_slot' if dated else 'undated_action'
+                self.assertEqual(change['excluded_hosts'], {reason: 1})
+                after = change['coverage']['unclassified']['after']
+                self.assertEqual(after['unknown'], int(dated))
+                self.assertEqual(after['known_outcome'], {'yes': 0, 'no': 1})
+                self.assertEqual(after['unknown_outcome'], 0)
+                kinds = report['kinds']
+                self.assertEqual(kinds['mistake']['outcomes'], {'yes': 4, 'no': 3, 'UNKNOWN': 0})
+                self.assertEqual(kinds['other']['outcomes'], {'yes': 1, 'no': 0, 'UNKNOWN': 0})
+                self.assertEqual(kinds['another']['outcomes'], {'yes': 0, 'no': 0, 'UNKNOWN': 1})
 
     def test_version_changes_include_return_to_an_already_observed_version(self):
         f = fixture()

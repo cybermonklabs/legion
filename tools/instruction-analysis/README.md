@@ -28,7 +28,8 @@ The ledger writes five files:
 - `receipt.json` counts sessions, turns, passage rows and gaps. It records the byte size and SHA-256 of each output. Only a completed build produces it.
 Use `--gzip` to write the four JSON Lines files with a `.gz` suffix. The receipt names their logical files and verifies the compressed bytes; both commands accept this format.
 
-To load a completed ledger, run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --endpoint <HTTPS writer URL> --user <writer user>` with `PASSAGE_WRITER_PASSWORD_FILE` or `PASSAGE_WRITER_PASSWORD` supplied by the writer's credential source.
+Run `instruction_analysis.py ledger load --passages <passages.jsonl or passages.jsonl.gz> --endpoint <HTTPS origin>/v2/passages-write/ --token-file <projected token file>` in the authorized analysis job.
+Use its projected token for the `transcript-store` audience. The store proxy verifies the identity and selects the writer login; the job does not receive a database password.
 This command only inserts into the passages table; it does not make an incomplete store import complete.
 The loader validates the data file against the adjacent completion receipt before sending any bytes.
 

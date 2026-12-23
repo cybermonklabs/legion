@@ -17,7 +17,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
-from sources import (NoRedirect, SourceError, credential, incomplete_instruction_text, instant,
+from sources import (NoRedirect, SourceError, incomplete_instruction_text, instant,
                      read_rows, redact_credentials, write_json)
 
 LOADED = 'loaded'
@@ -289,6 +289,12 @@ def replay(session, catalog, overrides, donors, select_turn):
         elif kind == 'prompt_gap':
             base = None
             prompt_since_turn = False
+        elif kind == 'history_gap':
+            # An unreadable record may have changed any earlier context,
+            # including the state of branches that later become active.
+            branch_states.clear()
+            base, prompt_since_turn, skills, gaps = None, False, (), (line,)
+            last_entry = None
         elif kind == 'skill':
             records = catalog.observe(event['file'], event['text'], 'skill', ts)
             if records:
@@ -560,12 +566,17 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
     return receipt
 
 
-def load_passages(path, endpoint, username, password):
-    """Stream the exact JSON Lines schema to the scoped ClickHouse writer."""
+def load_passages(path, endpoint, token_file):
+    """Write the verified ledger through the workload-identity route."""
     url = urlsplit(endpoint)
     if (url.scheme != 'https' and not (url.scheme == 'http' and url.hostname in {'127.0.0.1', '::1', 'localhost'})) or (
             not url.hostname or url.username or url.password or url.query or url.fragment):
         raise SourceError('Passage writer URL must be HTTPS without credentials or query parameters')
+    if url.path != '/v2/passages-write/':
+        raise SourceError('Passage writer URL must use /v2/passages-write/')
+    token = Path(token_file).read_text(encoding='utf-8').strip()
+    if not token or not token.isascii() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
+        raise SourceError('A projected transcript-store token is required')
     query = urlencode({'query': 'INSERT INTO transcripts.passages FORMAT JSONEachRow',
                        'wait_end_of_query': '1', 'async_insert': '0'})
     path = Path(path)
@@ -588,11 +599,11 @@ def load_passages(path, endpoint, username, password):
         size = actual['bytes']
         if not size:
             raise SourceError('Empty passage ledger cannot be inserted')
-        headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size),
-                   'X-ClickHouse-User': username, 'X-ClickHouse-Key': password}
+        headers = {'Content-Type': 'application/x-ndjson', 'Content-Length': str(size)}
         if compression:
             headers['Content-Encoding'] = compression
         request = Request(urlunsplit(url._replace(query=query)), data=data, method='POST', headers=headers)
+        request.add_unredirected_header('Authorization', 'Bearer ' + token)
         try:
             handlers = (ProxyHandler({}), NoRedirect) if url.scheme == 'http' else (NoRedirect,)
             with build_opener(*handlers).open(request, timeout=120) as response:
@@ -630,7 +641,8 @@ def configure(parser):
     load = commands.add_parser('load', help='Insert a completed ledger with the scoped writer')
     load.add_argument('--passages', type=Path, required=True)
     load.add_argument('--endpoint', required=True)
-    load.add_argument('--user', required=True)
+    load.add_argument('--token-file', type=Path, required=True,
+                      help='File holding the projected transcript-store token for the analysis job')
     reconstruction = commands.add_parser('reconstruct', help='Write Git candidates without asserting loaded context')
     reconstruction.add_argument('--session-baselines', type=Path, required=True)
     reconstruction.add_argument('--git-mappings', type=Path, required=True)
@@ -641,7 +653,7 @@ def configure(parser):
 def run(args):
     try:
         if args.action == 'load':
-            result = load_passages(args.passages, args.endpoint, args.user, credential('PASSAGE_WRITER_PASSWORD'))
+            result = load_passages(args.passages, args.endpoint, args.token_file)
         elif args.action == 'reconstruct':
             import ledger_reconstruct
 

@@ -252,11 +252,12 @@ class LoadedLedgerTest(unittest.TestCase):
             def do_POST(self):
                 targets.append(self.path)
                 payload = self.rfile.read(int(self.headers['Content-Length']))
-                seen.append((parse_qs(urlsplit(self.path).query), self.headers['X-ClickHouse-User'],
-                             self.headers['X-ClickHouse-Key'], self.headers.get('Content-Encoding'), payload))
+                seen.append((parse_qs(urlsplit(self.path).query), self.headers['Authorization'],
+                             self.headers.get('X-ClickHouse-User'), self.headers.get('X-ClickHouse-Key'),
+                             self.headers.get('Content-Encoding'), payload))
                 self.send_response(200)
                 self.end_headers()
-                if self.path.startswith('/refuse?'):
+                if self.headers['Authorization'] == 'Bearer fixture-refused':
                     self.wfile.write(b'Code: 497. DB::Exception: ACCESS_DENIED')
 
         with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
@@ -266,27 +267,34 @@ class LoadedLedgerTest(unittest.TestCase):
                 root = Path(tmp)
                 ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
                 path = root / 'passages.jsonl'
-                endpoint = f'http://127.0.0.1:{server.server_port}'
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-refused\n')
                 with self.assertRaisesRegex(ledger.SourceError, 'did not confirm'):
-                    ledger.load_passages(path, endpoint + '/refuse', 'fixture-writer', 'fixture-value')
-                receipt = ledger.load_passages(path, endpoint, 'fixture-writer', 'fixture-value')
+                    ledger.load_passages(path, endpoint, token_file)
+                token_file.write_text('fixture-job-token\n')
+                receipt = ledger.load_passages(path, endpoint, token_file)
                 self.assertEqual(receipt['inserted_bytes'], path.stat().st_size)
-                query, user, value, encoding, actual = seen[-1]
+                query, auth, user, key, encoding, actual = seen[-1]
                 self.assertEqual(query['query'], ['INSERT INTO transcripts.passages FORMAT JSONEachRow'])
                 self.assertEqual(query['wait_end_of_query'], ['1'])
-                self.assertEqual((user, value, actual), ('fixture-writer', 'fixture-value', path.read_bytes()))
+                self.assertEqual((auth, user, key, actual),
+                                 ('Bearer fixture-job-token', None, None, path.read_bytes()))
                 self.assertIsNone(encoding)
                 with self.assertRaisesRegex(ledger.SourceError, 'Only passages.jsonl'):
-                    ledger.load_passages(root / 'catalog.jsonl', endpoint, 'fixture-writer', 'fixture-value')
+                    ledger.load_passages(root / 'catalog.jsonl', endpoint, token_file)
+                with self.assertRaisesRegex(ledger.SourceError, '/v2/passages-write/'):
+                    ledger.load_passages(path, endpoint.replace('/passages-write/', '/'), token_file)
                 self.assertEqual(len(seen), 2)
                 compressed = root / 'compressed'
                 ledger.build_ledger(planted(), compressed, start='2026-01-01', end='2026-01-02', compress=True)
                 compressed_path = compressed / 'passages.jsonl.gz'
-                ledger.load_passages(compressed_path, endpoint, 'fixture-writer', 'fixture-value')
+                ledger.load_passages(compressed_path, endpoint, token_file)
                 self.assertEqual(seen[-1][-2:], ('gzip', compressed_path.read_bytes()))
                 with patch.dict(os.environ, {'http_proxy': endpoint, 'no_proxy': '', 'NO_PROXY': ''}):
-                    ledger.load_passages(path, endpoint, 'fixture-writer', 'fixture-value')
+                    ledger.load_passages(path, endpoint, token_file)
                 self.assertEqual(urlsplit(targets[-1]).netloc, '')
+                self.assertEqual(urlsplit(targets[-1]).path, '/v2/passages-write/')
             finally:
                 server.shutdown()
                 worker.join()
@@ -546,6 +554,25 @@ class LoadedLedgerTest(unittest.TestCase):
             self.assertEqual({catalog[r['passage_id']] for r in loaded if r['turn'] == 2},
                              {PROMPT_FILE, 'skill://other'})
             self.assertEqual(rows(root / 'turns.jsonl')[1]['skill_default'], 'unknown')
+
+    def test_unreadable_history_cannot_revive_older_evidence_but_allows_a_new_delivery(self):
+        ledger = module(self)
+        one = dict(next(planted()), complete=False, source='local-journal')
+        one['events'] = [
+            event(1, 'prompt', blocks=[PROMPT], entry_id='p', parent_id=None),
+            event(2, 'skill', file=SKILL_FILE, text=SKILL, entry_id='s', parent_id='p'),
+            event(3, 'turn', entry_id='before', parent_id='s'),
+            event(4, 'history_gap'),
+            event(5, 'turn', entry_id='after', parent_id='s'),
+            event(6, 'skill', file=SKILL_FILE, text=SKILL, entry_id='new', parent_id='after'),
+            event(7, 'turn', entry_id='again', parent_id='new'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+            turns = rows(root / 'turns.jsonl')
+            self.assertEqual([t['skill_text_observed'] for t in turns], [True, False, True])
+            self.assertEqual(turns[1]['skill_default'], 'unknown')
 
 
 if __name__ == '__main__':
