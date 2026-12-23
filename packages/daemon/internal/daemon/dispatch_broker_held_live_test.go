@@ -306,7 +306,7 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 		run := startHeldBridge(t, legion, role.session, role.home, env)
 		first := testwait.Until(t, "the "+step+" bridge's start-up held report", func() (proxyRecord, bool) {
 			run.alive("its start-up held report")
-			reports := heldReportsTo(r.proxy.since(mark), sessionRoute)
+			reports := heldReportsTo(r.proxy.since(t, mark), sessionRoute)
 			if len(reports) == 0 {
 				return proxyRecord{}, false
 			}
@@ -320,7 +320,7 @@ func TestAPaneBearerProvesNoBridgeSessionToHeldReports(t *testing.T) {
 			})
 		}
 		run.hangUp()
-		reports := heldReportsTo(r.proxy.since(mark), sessionRoute)
+		reports := heldReportsTo(r.proxy.since(t, mark), sessionRoute)
 		for i, record := range reports {
 			require(fmt.Sprintf("%s, report %d of %d", step, i+1, len(reports)), sessionRoute, record, scheme, status, code)
 			row(fmt.Sprintf("%s, report %d of %d", step, i+1, len(reports)), credential, on, record)
