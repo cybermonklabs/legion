@@ -665,11 +665,11 @@ func TestTypedArchitectWaitKeepsClaimChecksWithoutAnOpenPhase(t *testing.T) {
 		if woke, err := record.ResolveEngineWait(ctx, tx, attemptID, key.WaitID, deadline); err != nil || !woke {
 			t.Fatalf("could not resolve the deadline-only wait: %t, %v", woke, err)
 		}
-		wake, found, err := record.PendingEngineWake(ctx, tx)
-		if err != nil || !found {
-			t.Fatalf("deadline-only wake was not owed: %t, %v", found, err)
+		wakes, err := record.PendingEngineWakes(ctx, tx)
+		if err != nil || len(wakes) != 1 || wakes[0].AttemptID != key.AttemptID || wakes[0].ID != key.WaitID {
+			t.Fatalf("deadline-only wake was not owed: %+v, %v", wakes, err)
 		}
-		return record.DeliverEngineWake(ctx, tx, wake, deadline)
+		return record.DeliverEngineWake(ctx, tx, wakes[0], deadline)
 	}); err != nil {
 		t.Fatal(err)
 	}
