@@ -63,43 +63,40 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if before.Status == "done" {
 		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
 	}
-	var conflict *parentStatusConflict
-	if s.deps.ParentStatusRule.holds(issue.Project) {
-		plan := issueWritePlan{steps: []issueWriteStep{{
-			key: issue.Key, title: before.Title, project: issue.Project, parentBefore: before.Parent,
-			statusBefore: before.Status, statusAfter: new("done"),
-		}}}
-		conflict, err = parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, projectOfWorkActor(actor))
-		if err != nil {
-			return zero, err
-		}
+	children, err := s.engineOpenChildren(ctx, tx, issue)
+	if err != nil {
+		return zero, err
 	}
-	if result == "verified" || conflict != nil {
-		basis, err := s.engineCloseBasisWithPlacement(ctx, tx, issue, revision, closeWork.placement[issue.Key])
+	if result == "verified" || len(children) != 0 {
+		basis, err := s.engineCloseBasisForChildren(ctx, tx, issue, revision, closeWork.placement[issue.Key], children)
 		if err != nil {
 			return zero, err
 		}
-		if conflict != nil {
-			if len(conflict.issues) == 0 {
-				// Report the blocked close without disclosing hidden descendants.
-				basis.miss("open_child", issue.Key)
+		// A durable basis belongs to the issue's architect. A reply can further restrict
+		// that audience and cancellation needs only the open-descendant conditions.
+		var unmet []engineevent.EngineCloseCondition
+		if result == "verified" {
+			for _, item := range basis.Unmet {
+				if item.Condition != "open_child" {
+					unmet = append(unmet, item)
+				}
 			}
-			for _, child := range conflict.issues {
-				basis.miss("open_child", child.Key)
-			}
+			fact.basis = &basis
 		}
-		if len(basis.Unmet) != 0 {
+		unmet = append(unmet, openChildItems(children, func(child parentStatusConflictIssue) bool {
+			return seesAnswerProject(ctx, projectOfWorkActor(actor), child.project, child.private)
+		})...)
+		if len(unmet) != 0 {
 			if refused, ok := ctx.Value(refusedCloseContextKey{}).(*refusedEngineClose); ok {
 				*refused = refusedEngineClose{issue, basis}
 			}
 			answer := engineAnswerRefused("close_basis_unmet")
-			answer.Result, err = encodeJSON(engineevent.EngineRequestCloseBasisUnmetResult{Unmet: basis.Unmet})
+			answer.Result, err = encodeJSON(engineevent.EngineRequestCloseBasisUnmetResult{Unmet: unmet})
 			return answer, err
 		}
-		if !canCommit {
-			return engineAnswerRefused("writer_not_permitted"), nil
-		}
-		fact.basis = &basis
+	}
+	if !canCommit {
+		return engineAnswerRefused("writer_not_permitted"), nil
 	}
 	if result == "cancelled" {
 		fact.reason = "cancelled_by_parent"

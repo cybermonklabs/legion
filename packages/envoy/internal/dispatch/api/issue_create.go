@@ -411,6 +411,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	var parentProject string
+	var basisParents map[string]string
 	var parentAssignee *string
 	boardParent := ""
 	if parentKey != "" {
@@ -427,6 +428,18 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			}
 			if conflict := createParentConflict(chain, rule); conflict != nil {
 				s.writeHandlerError(w, r, conflict)
+				return
+			}
+			basisParents = make(map[string]string)
+			owners := make([]store.Owner, 0, len(chain))
+			for _, row := range chain {
+				if rule.holds(row.project) {
+					basisParents[row.key] = row.project
+					owners = append(owners, store.IssueOwner(row.key))
+				}
+			}
+			if err := store.LockOwners(r.Context(), tx, owners...); err != nil {
+				s.writeHandlerError(w, r, err)
 				return
 			}
 		}
@@ -745,6 +758,11 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
+	var refreshed []*model.Event
+	if err := s.queueParentCloseBases(r.Context(), tx, ledger, basisParents, actor, &refreshed); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := ledger.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -754,6 +772,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// transaction is durable.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	s.publish(r.Context(), *event)
+	s.publish(r.Context(), appendedEvents(refreshed...)...)
 	if outageComment != nil {
 		s.publish(r.Context(), *outageComment)
 	}

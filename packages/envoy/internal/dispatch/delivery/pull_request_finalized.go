@@ -85,7 +85,7 @@ const bindingFitsAttribution = `exists (
 const finalizationBindingJoin = `
 	from work_pr_bindings b join issues i on i.key=b.issue_key
 	left join issues carrier on carrier.key=b.carrier_issue
-	where b.repo=h.repo and b.number=h.number and b.claims_receipt`
+	where b.repo=h.repo and b.number=h.number`
 
 // LockDeliverySet holds every issue a binding can move a receipt to or from before
 // taking repository locks, matching the merge and promotion writers.
@@ -162,7 +162,7 @@ func StorePullRequestBinding(ctx context.Context, tx pgx.Tx, issue string, pr en
 	var claims bool
 	var occupied *bool
 	err := tx.QueryRow(ctx, `select coalesce(`+bindingFitsAttribution+`, false),
-		(select coalesce(`+bindingFitsAttribution+`,false) `+finalizationBindingJoin+` and b.issue_key<>$3)
+		(select coalesce(`+bindingFitsAttribution+`,false) `+finalizationBindingJoin+` and b.claims_receipt and b.issue_key<>$3)
 		from (values ($1::text,$2::bigint,$3::text,$4::text)) b(repo,number,issue_key,carrier_issue)
 		join issues i on i.key=b.issue_key
 		left join issues carrier on carrier.key=b.carrier_issue
@@ -276,7 +276,12 @@ func readFinalizationForAttribution(ctx context.Context, tx pgx.Tx, repo string,
 		from (select lower(repo) as repo,number,state,base_ref,merge_commit_sha,case when $4 then $3::text else issue_key end as issue_key
 		      from pull_request_heads where lower(repo)=$1 and number=$2 and read_via is null
 		      order by (repo=$1) desc,repo limit 1) h
-		left join lateral (select b.issue_key,b.task_id `+finalizationBindingJoin+` and `+bindingFitsAttribution+`) b on true
+		left join lateral (
+			select candidate.issue_key,candidate.task_id from (
+				select b.issue_key,b.task_id,b.claims_receipt,count(*) over () as fits
+				`+finalizationBindingJoin+` and `+bindingFitsAttribution+`
+			) candidate where candidate.claims_receipt or candidate.fits=1
+		) b on true
 		left join work_pr_finalized f on f.repo=$1 and f.number=$2`, strings.ToLower(repo), number, attribution, replace).
 		Scan(&f.issue, &f.task, &f.state, &f.base, &f.commit, &f.previousIssue)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -372,6 +377,23 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	case "closed":
 	default:
 		return nil, nil
+	}
+	// Rejudge old proposals under the repository lock. An effective existing claimant
+	// keeps the slot; a unique newly effective proposal can claim it. If there are
+	// multiple unclaimed matches, keep Dispatch's own attribution instead.
+	var claimant *string
+	if task != nil {
+		claimant = issue
+	}
+	if _, err := tx.Exec(ctx, `update work_pr_bindings set claims_receipt=false
+		where repo=$1 and number=$2 and claims_receipt and issue_key is distinct from $3`, repo, number, claimant); err != nil {
+		return nil, err
+	}
+	if claimant != nil {
+		if _, err := tx.Exec(ctx, `update work_pr_bindings set claims_receipt=true
+			where repo=$1 and number=$2 and issue_key=$3 and not claims_receipt`, repo, number, claimant); err != nil {
+			return nil, err
+		}
 	}
 	var previous, previousBase string
 	var previousIssue, previousTask, previousCommit, previousObligation *string

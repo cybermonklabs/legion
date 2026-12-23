@@ -93,7 +93,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := PutProtectedBases(ctx, tx, "acme/widgets", bases); err != nil {
+		if _, _, err := PutProtectedBases(ctx, tx, broker, "acme/widgets", bases); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -319,7 +319,7 @@ func TestAnUnattributedMergeKeepsItsProtectionUntilTheFirstBinding(t *testing.T)
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, _, err := PutProtectedBases(ctx, tx, "acme/widgets", branches); err != nil {
+		if _, _, err := PutProtectedBases(ctx, tx, broker, "acme/widgets", branches); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {

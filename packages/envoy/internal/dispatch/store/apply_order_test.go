@@ -671,6 +671,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
 	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
+	"engine_requests.issue_key":    {meets: "the seed records an issue-scoped request", literal: "(select key from issues order by key limit 1)"},
+	"engine_requests.repository":   {meets: "engine_request_scope, an issue-scoped request names no repository", literal: "null"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},

@@ -152,8 +152,10 @@ Use `dispatch work report --issue KEY --file report.json` to report the outcome 
 After a write loses its reply, resend the same JSON body and request ID.
 
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
-If Dispatch refuses the close, it lists each unmet condition. A managing parent's architect
-can cancel its child with `--child CHILD --result cancelled --reason TEXT`.
+If Dispatch refuses a verified close, it lists each unmet condition. A managing parent's architect
+can cancel its child with `--child CHILD --result cancelled --reason TEXT`. A close-basis refusal
+of a cancellation lists only open descendants. `open_child` with ref `hidden` means an open
+descendant blocks the close but is outside the caller's view.
 The reply includes the request ID. If Dispatch does not return an answer, repeat the same command
 with the printed `--request-id` from the same Dispatch state directory. The CLI resends the original
 request without reading new revisions.

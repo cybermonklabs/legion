@@ -128,7 +128,7 @@ func TestProtectedMergePromotionReservesBothProjectSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, _, err := PutProtectedBases(ctx, tx, "acme/widgets", []string{"main"}); err != nil {
+	if _, _, err := PutProtectedBases(ctx, tx, events.NewBroker(), "acme/widgets", []string{"main"}); err != nil {
 		t.Fatal(err)
 	}
 	var projects, merges int
@@ -138,6 +138,38 @@ func TestProtectedMergePromotionReservesBothProjectSequences(t *testing.T) {
 		first, second).Scan(&projects, &merges)
 	if err != nil || projects != 2 || merges != 2 {
 		t.Fatalf("sequence reservations=%d promoted merges=%d (%v); want two of each", projects, merges, err)
+	}
+}
+
+func TestProtectedBasesRejudgesStoredBindings(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 635)
+	const repo = "acme/widgets"
+	broker := events.NewBroker()
+	if err := UpsertPullRequestHead(ctx, pool, broker, PullRequestHead{
+		Repo: repo, Number: 635, HeadSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		State: "merged", BaseRef: "main", MergeCommitSHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		IssueKey: &issue, AttributionSource: "branch", AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue,claims_receipt)
+		values ($1,635,$2,'ship',$2,false)`, repo, issue); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, _, err := PutProtectedBases(ctx, tx, broker, repo, []string{"main"}); err != nil {
+		t.Fatal(err)
+	}
+	var task string
+	if err := tx.QueryRow(ctx, `select coalesce(task_id,'') from work_pr_finalized
+		where repo=$1 and number=635 and issue_key=$2 and protected_base`, repo, issue).Scan(&task); err != nil || task != "ship" {
+		t.Fatalf("promoted receipt task=%q (%v); want ship from the stored effective binding", task, err)
 	}
 }
 

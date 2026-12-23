@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -28,7 +29,30 @@ func (s *server) currentEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue e
 }
 
 func (s *server) engineCloseBasisWithPlacement(ctx context.Context, tx pgx.Tx, issue engineIssue, recordRevision int64, placement *closeCheckPlacement) (engineCloseBasis, error) {
+	children, err := s.engineOpenChildren(ctx, tx, issue)
+	if err != nil {
+		return engineCloseBasis{}, err
+	}
+	return s.engineCloseBasisForChildren(ctx, tx, issue, recordRevision, placement, children)
+}
+
+func (s *server) engineOpenChildren(ctx context.Context, tx pgx.Tx, issue engineIssue) ([]parentStatusConflictIssue, error) {
+	if !s.deps.ParentStatusRule.holds(issue.Project) {
+		return nil, nil
+	}
+	rows, err := readRuleSubtrees(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	return openBelow(issue.Key, childrenOf(rows)), nil
+}
+
+func (s *server) engineCloseBasisForChildren(ctx context.Context, tx pgx.Tx, issue engineIssue, recordRevision int64, placement *closeCheckPlacement, children []parentStatusConflictIssue) (engineCloseBasis, error) {
 	basis := engineCloseBasis{RecordRevision: recordRevision, Unmet: []engineevent.EngineCloseCondition{}}
+	audience := access.Credential{Listed: []string{issue.Project}}
+	basis.Unmet = append(basis.Unmet, openChildItems(children, func(child parentStatusConflictIssue) bool {
+		return access.CredentialCovers(audience, child.project, child.private)
+	})...)
 	artifact, held, err := s.verificationDocument(ctx, tx, issue.Key, "")
 	if err != nil {
 		return basis, err
@@ -93,6 +117,20 @@ func (s *server) engineCloseBasisWithPlacement(ctx context.Context, tx pgx.Tx, i
 	}
 	err = s.checkEngineCloseBasis(ctx, tx, artifact, issue.Key, latest, reviewID, set, merges, placement, &basis)
 	return basis, err
+}
+
+func openChildItems(children []parentStatusConflictIssue, visible func(parentStatusConflictIssue) bool) []engineevent.EngineCloseCondition {
+	var items []engineevent.EngineCloseCondition
+	for _, child := range children {
+		if visible(child) {
+			items = append(items, engineevent.EngineCloseCondition{Condition: "open_child", Ref: child.Key})
+		}
+	}
+	if len(children) != 0 && len(items) == 0 {
+		// The rule still blocks the close. This is not an issue key and reveals no child's identity.
+		items = append(items, engineevent.EngineCloseCondition{Condition: "open_child", Ref: "hidden"})
+	}
+	return items
 }
 
 func readCloseDeliverySet(ctx context.Context, q queryer, key string) (set engineevent.EngineWorkDeliverySet, invalidated, present bool, err error) {

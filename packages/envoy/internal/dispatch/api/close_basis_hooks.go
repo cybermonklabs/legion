@@ -3,12 +3,15 @@ package api
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -73,12 +76,12 @@ func (s *server) captureCloseBasis(ctx context.Context, tx pgx.Tx, key string, a
 }
 
 func (s *server) refreshEngineCloseBasis(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
-	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, key))
-	if err != nil || issue.Mode != "a2" {
-		return err
-	}
+	var issue engineIssue
 	var revision int64
-	err = tx.QueryRow(ctx, `select record_revision from work_records where issue_key=$1`, key).Scan(&revision)
+	err := tx.QueryRow(ctx, `select `+engineIssueColumns+`, w.record_revision
+		from issues join work_records w on w.issue_key=issues.key
+		where key=$1 and status <> 'done' and mode='a2'`, key).
+		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -90,4 +93,51 @@ func (s *server) refreshEngineCloseBasis(ctx context.Context, tx pgx.Tx, key str
 		return err
 	}
 	return s.persistEngineCloseBasis(ctx, tx, issue, actor, basis, false)
+}
+
+// closeBasisParents reads both old and proposed ancestor chains under the deployment
+// dependency lock. Callers add these owners to their existing sorted lock set.
+func (s *server) closeBasisParents(ctx context.Context, tx pgx.Tx, issue string, proposed *string) (map[string]string, error) {
+	chain, err := readRuleChain(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	if len(chain) > 0 {
+		chain = chain[1:]
+	}
+	if proposed != nil {
+		next, err := readRuleChain(ctx, tx, *proposed)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, next...)
+	}
+	parents := make(map[string]string)
+	for _, row := range chain {
+		if s.deps.ParentStatusRule.holds(row.project) {
+			parents[row.key] = row.project
+		}
+	}
+	return parents, nil
+}
+
+func (s *server) queueParentCloseBases(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, parents map[string]string, actor model.Actor, appended *[]*model.Event) error {
+	if len(parents) == 0 {
+		return nil
+	}
+	return ledger.AfterWrites(func(*store.WriteBatch) error {
+		if err := events.LockEngineProjects(ctx, tx, slices.Collect(maps.Values(parents))); err != nil {
+			return err
+		}
+		for _, key := range slices.Sorted(maps.Keys(parents)) {
+			written, err := s.captureCloseBasis(ctx, tx, key, actor)
+			if err != nil {
+				return err
+			}
+			for _, event := range written {
+				*appended = append(*appended, &event)
+			}
+		}
+		return nil
+	})
 }

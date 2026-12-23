@@ -113,6 +113,10 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 		"check": "files", "verdict": "pass", "commit": commit, "observed": "Delivered files were present.",
 	}, "alice")
 	requireTaken(t, "record the after-merge check", record, http.StatusCreated)
+	var holds bool
+	if err := rig.database.Pool.QueryRow(ctx, `select holds from issue_close_basis where issue_key=$1`, key).Scan(&holds); err != nil || !holds {
+		t.Errorf("the check result did not refresh close basis: holds=%t (%v)", holds, err)
+	}
 	if _, err := rig.database.Pool.Exec(ctx, `update work_session_requests set state='running' where request_id=$1`, request); err != nil {
 		t.Fatal(err)
 	}

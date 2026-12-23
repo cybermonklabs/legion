@@ -534,7 +534,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
-		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
+		dependencyWrite = dependencyWrite || ruleStatus
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -599,6 +599,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	// rank reads below are plain reads of issues whose locks it holds, and a move's check of the
 	// issues above its new parent is a plain read under the dependency lock taken above.
 	named := make([]string, 0, 3+len(inheriting))
+	var basisParents map[string]string
+	if s.deps.ParentStatusRule.On() && (input.Status != nil || parentProvided) {
+		basisParents, err = s.closeBasisParents(ctx, tx, key, parent)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		for key := range basisParents {
+			named = append(named, key)
+		}
+	}
 	if parent != nil {
 		named = append(named, *parent)
 		if checkStatusRights {
@@ -1306,8 +1316,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 			return issueWriteResult{}, err
 		}
 	}
-	if len(above.moves) > 0 {
+	if len(above.moves) > 0 || len(basisParents) > 0 {
 		projects := []string{after.Project}
+		for _, project := range basisParents {
+			projects = append(projects, project)
+		}
 		for _, move := range above.moves {
 			projects = append(projects, move.before.Project)
 		}
@@ -1454,6 +1467,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 			return call.outageEnd.queue(ctx, b)
 		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	if statusChanged || parentChanged {
+		if err := s.queueParentCloseBases(ctx, tx, ledger, basisParents, actor, &appended); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
