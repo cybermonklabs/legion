@@ -94,9 +94,8 @@ go run ./cmd/dispatch-modules lint
 dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 ```
 
-`go run ./cmd/dispatch-modules lint` is the boundary lint ("Dispatch reaches Envoy through public packages"): `check`, then golangci-lint at the pinned release, which it builds from `tools/pinned/golangci-lint` unless `--golangci-lint <path>` names one, with a copy of `.golangci-boundaries.yml` whose module rules and baseline exclusions it fills from the module notes and `cmd/dispatch-modules/baseline.txt`.
-CI runs the same command, with `--exact` where `.github/scripts/dispatch-modules-mode.sh` chooses it, and then `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
-The committed file holds nothing between those markers, so `golangci-lint run -c .golangci-boundaries.yml` alone loads no module rule.
+Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
+`go run ./cmd/dispatch-modules lint` checks the separate module-order rules. It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release. CI also runs `prove`; pass `--exact` locally after a change that can change `write`'s outputs.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
@@ -113,23 +112,20 @@ findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets
 sets against the source build constraints.
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
-of the repository, whatever Go module holds it, by its syntax. Each Bazel package that holds a Go
-file, in its own directory or in a subdirectory with no BUILD file, has a Bazel test
-`:go_sleep_test` that judges the package's files against its lines of
-`internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
-judges the list itself. A sleep that stays is a line of the list with its reason; a change that
-removes one lowers or deletes its line. Run the list's test with
-`--repo_env=LEGION_BASE_SHA=<commit>` to compare the list with that commit's; without a base it
-judges the list against `seed.txt` alone. `sleeplist check -root <checkout>` makes both judgments
-over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census
-`seed.txt` is held to.
-
-When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
-base commit, and `sleeps.txt` must equal the merged tree's census.
-Recount after merging that base, keep existing reasons, and give each new or increased entry
-a reason grounded in its source; the test does not read the base's census, so compare
-`sleeplist census` over a checkout of that base with `seed.txt`.
-After the first expansion, both inventories keep their shrink-only rules.
+of the repository, whatever Go module holds it, by its syntax. A Bazel package whose Go tests keep
+a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each
+file and category, `<path> <count> <category> <reason>`, with the path relative to that
+directory. Each Bazel package that holds a Go file, in its own directory or in a subdirectory with
+no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against
+its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and
+`seed.txt` by their form and against those at the change's base. A sleep that stays is a line with
+its reason. A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or
+deletes the lines of the files that lost them, and deletes a list left with no line, and commits
+the lists it rewrote; no change adds a line or raises a count. Run the lists' test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it
+judges them against `seed.txt` alone. `sleeplist check -root <checkout> [-base <commit>]` makes the
+same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints
+the census `seed.txt` is held to.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -140,8 +136,14 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image), `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory` (`cmd/dispatch/README.md`, "Tests").
+Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
+The `natsgrant` live suite uses an in-process broker. The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies. For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
+The startgate and listener image smoke tests still need Docker to run their release images.
 The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the test legs of `.github/workflows/ci.yaml` at the repository root.
+
+`bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the
+listener image and checks its notices without Docker. On a host with Docker, run
+`bazel test //packages/envoy/internal/smoke:smoke_test` to load that image and exercise it.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -221,7 +223,9 @@ The worker has no authentication of its own, so its deployment admits Dispatch's
 `run` in `cmd/merge-window/main.go` reads the settings `MERGE_WINDOW_LISTEN`, `MERGE_WINDOW_GIT_DIR`, `MERGE_WINDOW_ORIGIN` and `MERGE_WINDOW_PARALLEL` (the comparisons that run at once), and gives each its default.
 
 The release publishes it as `ghcr.io/cybermonklabs/legion/envoy-merge-window`, built from
-`docker/merge-window.Dockerfile`; CI builds that file too, in its image target `//packages/envoy:merge_window_image`, which runs when a change reaches a file the build reads.
+`docker/merge-window.Dockerfile`. To build the worker image without Docker, run
+`bazel build //packages/envoy:merge_window_image`. Bazel builds the executable and adds it to
+digest-pinned Debian with the checksum-pinned Git packages in `bazel/deb/packages.lock.json`.
 The `envoy-infra:gcp:Dispatch` input `mergeWindowImage` runs it beside Dispatch and sets the app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`).
 The release's first push creates the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential, so an organization owner sets that package public after that first push.
 

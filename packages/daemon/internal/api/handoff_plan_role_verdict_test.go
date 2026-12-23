@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedProberStep records LEGION-208, at generation 1, at the step of prober under the owner's plan
-// `implementer prober`, whose role block defines prober of the type testing: the implementer's
-// step is done and task a stands at step 2, which the agent prober runs. The store writes the plan
-// directly, as register_plan would store it.
 func seedProberStep(t *testing.T, h *harness) {
 	t.Helper()
 	const key = "LEGION-208"

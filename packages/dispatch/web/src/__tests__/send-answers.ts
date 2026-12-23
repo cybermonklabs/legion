@@ -1,4 +1,5 @@
 import { type Mock, mock, spyOn } from "bun:test";
+import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
 import {
   ApiError,
@@ -114,11 +115,16 @@ export function answerRoute<F extends RouteAnswer>(method: WriteMethod, path: st
   return answer;
 }
 
-export const answerIssuePatches = () =>
-  answerRoute<(key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>>(
-    "PATCH",
-    "/api/v1/issues/*"
-  );
+/** What `PATCH /api/v1/issues/{key}` (`issuePatchRequest`) is called with: the key, the change and
+ *  the bounds. */
+export type IssuePatchRoute = (
+  key: string,
+  input: UpdateIssueInput,
+  bounds: WriteBounds
+) => Promise<Issue>;
+
+/** `PATCH /api/v1/issues/{key}` (`issuePatchRequest`). */
+export const answerIssuePatches = () => answerRoute<IssuePatchRoute>("PATCH", "/api/v1/issues/*");
 
 export const answerPriorityPatches = () =>
   answerRoute<(id: string, input: PatchPriorityInput, bounds: WriteBounds) => Promise<Priority>>(
@@ -234,6 +240,14 @@ export const answerArtifactComments = () =>
   answerRoute<(id: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>>(
     "POST",
     "/api/v1/artifacts/*/comments"
+  );
+
+/** `PUT /api/v2/comments/{id}/body` (`commentBodyRequest`): the save of a comment's edit, called
+ *  with the comment's id, the body with the block ids its editor carried, and the bounds. */
+export const answerCommentBodies = () =>
+  answerRoute<(id: string, input: CommentBodyInput, bounds: WriteBounds) => Promise<CommentBodyV2>>(
+    "PUT",
+    "/api/v2/comments/*/body"
   );
 
 export const answerAgentMessages = () =>

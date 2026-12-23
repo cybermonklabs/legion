@@ -6,13 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roundReportKeys is the two keys shapedAnswersContract added to each claim view, as the wire
-// names them.
 var roundReportKeys = []string{"updateState", "wake"}
 
-// roundReportServed is how many claim views of a state body carry each of those two keys, and
-// how many views the body holds: the two are read apart so a body that carries no claim view at
-// all cannot pass for one whose keys were stripped.
 func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views int) {
 	t.Helper()
 	carried = map[string]int{}
@@ -46,9 +41,6 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
-	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds. Every row served
-	// the round report is served this daemon's own body, and every other row is below that contract.
 	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
