@@ -97,6 +97,29 @@ theorem persistentDeliveredDutySelectsReplacement (r : Runner Original) (n id : 
   obtain ⟨k, later, owner, selected⟩ := service id attempt atDue recur
   exact missing ⟨k, Nat.le_trans lower later, owner, selected⟩
 
+/-- An actual selected replacement leaves the same debt, nudge and slot;
+it ends the exact attempt named by the handler. -/
+theorem selectedReplacementEndsAttempt (r : Runner Original) (k id : Nat) (attempt : SessionId)
+    (selected : r.event k = .replaceSilent id attempt) :
+    ∃ d nudge, (world (r.state k)).dispatch.obligations id = some d ∧
+      (world (r.state (k + 1))).dispatch.obligations id = some d ∧
+      (world (r.state k)).daemon.nudged id = some nudge ∧
+      (world (r.state (k + 1))).daemon.nudged id = some nudge ∧
+      (fleet (r.state (k + 1))).occupied = (fleet (r.state k)).occupied ∧
+      (world (r.state (k + 1))).daemon.attempts attempt = some ⟨d.key, .architect, .ended⟩ := by
+  have actual := r.nativeStepAt k _ selected (by intro _ impossible; cases impossible)
+  have pinned : r.policy k = Original := by simp [Runner.policy]
+  rw [pinned] at actual
+  generalize pre : r.state k = s at actual ⊢
+  generalize post : r.state (k + 1) = t at actual ⊢
+  clear pre post selected
+  cases actual with
+  | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ =>
+    refine ⟨d, nudge, stored, stored, nudged, nudged, rfl, ?_⟩
+    change put _ attempt (some ⟨d.key, .architect, .ended⟩) attempt = _
+    simp [put]
+
+#print axioms selectedReplacementEndsAttempt
 #print axioms persistentDeliveredDutySelectsReplacement
 #print axioms persistentUnreadWorkGetsReceipt
 
