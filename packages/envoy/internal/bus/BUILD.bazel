@@ -357,11 +357,14 @@ go_test(
         anchored(CENSUS),
     ],  # keep
     data = glob(["testdata/**"]),  # keep
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":bus"],
     race = "on",  # keep
     # bus_census_test runs this test's inner with args of its own, compiled and linked once.
     shared_inner = True,  # keep
+    # CI can run the shards in separate legs. They use the same race binary.
+    shards = 8,  # keep
+    size = "medium",  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
     # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1500"],  # keep
@@ -441,7 +444,7 @@ go_test_part(
         "//packages/envoy:go.mod",
         "//packages/envoy:go_tree",
     ],
-    deadline = 600,
+    deadline = 300,
     shared = True,
 )
 
