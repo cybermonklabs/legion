@@ -74,7 +74,9 @@ func newBlockSpeller(block *Node, first bool) *blockSpeller {
 }
 
 // newBlockSpellerIn is the blockSpeller of block spelled in budget, which counts what its walk and
-// its ladders judge as it is built and every render and reading of it after.
+// its ladders judge as it is built and every render and reading of it after. They judge nothing
+// past the budget's work bound or its place's deadline (spellBudget.judges): a block whose
+// judgements alone pass the bound stops there, not after them at its first check (spellAt).
 func newBlockSpellerIn(block *Node, first bool, budget *spellBudget) *blockSpeller {
 	w := spellWalk{origin: map[*Node]*Node{}, shapes: map[*Node][]string{}, spelling: budget}
 	spelled := w.block(block, blockContext{topLevel: true, first: first, spelling: budget})

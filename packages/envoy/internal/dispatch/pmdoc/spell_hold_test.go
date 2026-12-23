@@ -93,6 +93,57 @@ func TestASlowedSpellingStoresTheFirstChoiceTheReaderTakes(t *testing.T) {
 	}
 }
 
+// holdsHTMLValue reports whether doc holds an HTML node of value.
+func holdsHTMLValue(doc *Node, value string) bool {
+	held := false
+	Walk(doc, func(node *Node) bool {
+		held = held || node.Type == "html" && attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value() == value
+		return !held
+	})
+	return held
+}
+
+// The hold path's bytes depend on no verdict of its walk, which past the deadline probes nothing:
+// it writes every node at its first choice, an HTML value as written. A block of HTML alone in a
+// paragraph in a quote, which is no one inline construct and so reads back only where it stands,
+// as a probe there finds, held past its place's deadline, stores the first choice, the value as
+// written, as the spelling with no place does; it loses what that spelling loses, and the parse of
+// its bytes holds the value as that spelling's does.
+//
+//nolint:paralleltest // SlowSpellingsForTest slows every spelling within a place in the process.
+func TestAHeldSpellingWritesAnHTMLValueItsWalkDidNotProbeAsWritten(t *testing.T) {
+	const value = "<div>\n</div>"
+	if oneHTMLConstruct(value, nil) {
+		t.Fatalf("%q reads back after text on its line, want a value only a probe where it stands keeps", value)
+	}
+	tree := roundTripDoc(seededQuote(seededParagraph(seededHTML(value))))
+	EnsureBlockIDs(tree)
+	unheld, _, _ := spelledWith(t, tree, 0)
+	held, _, _, _, err := heldWithin(t, tree, 50*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, _ := ValidateDocument(tree, "test")
+	firstChoice, err := valid.FirstChoice()
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch {
+	case held.Held == nil:
+		t.Fatal("the spelling did not take the hold path")
+	case held.Markdown != firstChoice || held.Markdown != unheld.Markdown:
+		t.Fatalf("the hold path stored %q, want the first choice %q, which the spelling with no place stores (%q)", held.Markdown, firstChoice, unheld.Markdown)
+	case !slices.Equal(held.Losses, unheld.Losses):
+		t.Fatalf("the hold path lost %v, want what the spelling with no place loses, %v", held.Losses, unheld.Losses)
+	}
+	for _, spelling := range []DocumentSpelling{unheld, held} {
+		parsed, err := ParseRendering(spelling.Markdown)
+		if err != nil || !holdsHTMLValue(parsed, value) {
+			t.Fatalf("ParseRendering(%q) holds no HTML value %q (%v)", spelling.Markdown, value, err)
+		}
+	}
+}
+
 // A slowed spelling whose first choice the reader refuses takes the crafted paragraph's candidate
 // nodes to the last rungs of their ladders, reads the document once more, stores bytes both parses
 // read, and names that paragraph; the paragraph after it reads back.

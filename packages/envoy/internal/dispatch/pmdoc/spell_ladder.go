@@ -111,7 +111,8 @@ type ladderNode struct {
 	// bound first took it, so it stays a node the stop cut (Loss.Cut).
 	bound, cutWhenBound bool
 	// untried reports that each faithful rung of the node writes a line no paragraph keeps
-	// (holdsUnkeptLine): it starts at its first lossy rung, and no restore tries a faithful one.
+	// (holdsUnkeptLine), or that the walk stopped judging before it judged them (spellBudget.judges):
+	// it starts at its first lossy rung, and no restore tries a faithful one.
 	untried bool
 	// trimmed reports that the node's removal took out the whitespace it exposed (removeEntry),
 	// which its loss names.
@@ -628,7 +629,9 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 	n.ladder = append(n.ladder, rungFallback)
 	// A value the walk keeps where it stands (nearestHTML) reads back there, a block of HTML alone on
 	// its line among them, which is no one inline construct and whose later lines no paragraph holds.
-	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling)))
+	// Once the walk stops judging, one it did not keep starts untried with no parse, at the spelling
+	// the stop leaves it at (leaveUnread).
+	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !context.spelling.judges() || !oneHTMLConstruct(value, context.spelling)))
 	return n
 }
 

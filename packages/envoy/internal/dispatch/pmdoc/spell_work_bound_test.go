@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/alonetest"
 )
@@ -442,4 +443,191 @@ func TestASpellingCountsEveryByteItRendersAndParses(t *testing.T) {
 		}
 	}
 	alonetest.Measured(t, "%d spellings counted every byte their renders and parses count", spellings)
+}
+
+// quotedHTMLValues is a tree only a room writes, nested past what a parse reads: a paragraph of
+// values distinct inline HTML values, a space between each two, inside depth nested quotes. The
+// walk probes each value inside every quote around it (htmlProbeReadsBack), so each probe writes
+// and reads two bytes for each quote, which the first choice writes once for the whole paragraph.
+func quotedHTMLValues(depth, values int) *Node {
+	children := make([]*Node, 0, 2*values)
+	for index := range values {
+		if index > 0 {
+			children = append(children, roundTripText(" "))
+		}
+		children = append(children, roundTripHTML(fmt.Sprintf("<x%d>", index)))
+	}
+	block := roundTripParagraph(children...)
+	for range depth {
+		block = seededQuote(block)
+	}
+	doc := roundTripDoc(block)
+	EnsureBlockIDs(doc)
+	return doc
+}
+
+// requireValuesCut fails unless spelling loses each of its values HTML values, and only those, with
+// cause=work-bound and reported cut, and answers how many it loses as their text, which a value the
+// walk did not probe takes (nearestHTML), as one whose probe refused it does. A value whose removal
+// took out the whitespace beside it names that whitespace as well.
+func requireValuesCut(t *testing.T, spelling DocumentSpelling, values int) (asText int) {
+	t.Helper()
+	lost := 0
+	for _, loss := range spelling.Losses {
+		if loss.Writer != WriterHTML || loss.Cause != CauseWorkBound || !loss.Cut {
+			t.Fatalf("loss %+v, want an HTML value's with cause %s, reported cut", loss, CauseWorkBound)
+		}
+		switch loss.Shape {
+		case "whitespace":
+			continue
+		case "not-one-construct":
+			asText++
+		}
+		lost++
+	}
+	if lost != values {
+		t.Fatalf("%d values lost, want each of the %d", lost, values)
+	}
+	return asText
+}
+
+// The work bound stops a spelling's walk at its probes, which a room's tree can make cost several
+// times the bound before the spelling reads a block: a thousand distinct HTML values inside 990
+// nested quotes, each probed inside every quote around it, stop at the first check past the bound
+// of their first choice by no more than one probe, and every value is lost with cause=work-bound
+// and reported cut, those the walk never probed among them.
+func TestTheWorkBoundStopsAWalksProbes(t *testing.T) {
+	t.Parallel()
+	doc := quotedHTMLValues(990, 1000)
+	first := firstChoiceSize(t, doc)
+	spelling, s, _ := spelledWith(t, doc, 0)
+	requireStoppedAtTheBound(t, "quoted values", spelling, s, first)
+	requireValuesCut(t, spelling, 1000)
+}
+
+// A walk the work bound stops stores what its bytes read: a thousand distinct HTML values inside 99
+// nested quotes, which a parse reads, spelled within a bound that probing a quarter of them passes
+// (each probe writes and reads at least two bytes for each quote), stop at the first check past it
+// by no more than one probe. Each value the walk probed before the stop read back there and takes
+// its nearest lossy spelling, as each node of a block the bound reaches before its first reading
+// does (leaveUnread), and each it never probed takes its text; each is lost with cause=work-bound
+// and reported cut, and the tree stored is what both parses read its bytes as.
+func TestAWalkTheWorkBoundStopsStoresWhatItsBytesRead(t *testing.T) {
+	t.Parallel()
+	const depth, values = 99, 1000
+	doc := quotedHTMLValues(depth, values)
+	first := firstChoiceSize(t, doc)
+	bound := uint64(values * depth)
+	spelling, budget := spelledWithin(t, doc, bound)
+	if !spelling.Stopped || budget.under > bound || spelling.Work <= bound || spelling.Work-budget.under > workBoundSlack(first) {
+		t.Fatalf("Stopped=%v Work=%d, last checked within it at %d, want stopped at the first check past %d by a step within %d",
+			spelling.Stopped, spelling.Work, budget.under, bound, workBoundSlack(first))
+	}
+	if asText := requireValuesCut(t, spelling, values); asText == 0 || asText == values {
+		t.Fatalf("%d of %d values lost as their text, want those the walk did not probe, and not those it probed", asText, values)
+	}
+	requireReadsBack(t, spelling.Markdown, spelling.Tree)
+	requireTreeIsTheWriteParse(t, "quoted values", spelling)
+}
+
+// longLineCode is a paragraph whose code span's later lines each open a heading, after a line of a
+// thousand bytes: the walk judges each line feed of the span after the line it ends
+// (codeFeedsKept), up to a thousand bytes of it, so each judgement parses about a thousand bytes
+// twice, where the first choice writes two.
+func longLineCode(lines int) *Node {
+	doc := roundTripDoc(roundTripParagraph(roundTripText(strings.Repeat("a", 1000)), roundTripCode("x"+strings.Repeat("\n#", lines))))
+	EnsureBlockIDs(doc)
+	return doc
+}
+
+// The work bound stops a walk at its judgements of a code span's lines as at its probes: a span of
+// ten thousand lines after a long line, each judged at about a thousand times its bytes, stops at
+// the first check past the bound of its first choice by no more than one judgement, its loss is
+// named with cause=work-bound and reported cut, and the tree stored is what both parses read its
+// bytes as.
+func TestTheWorkBoundStopsAWalksLineJudgements(t *testing.T) {
+	t.Parallel()
+	doc := longLineCode(10_000)
+	first := firstChoiceSize(t, doc)
+	spelling, s, _ := spelledWith(t, doc, 0)
+	requireStoppedAtTheBound(t, "long line code", spelling, s, first)
+	for _, loss := range spelling.Losses {
+		if !loss.Cut {
+			t.Fatalf("loss %+v is not reported cut", loss)
+		}
+	}
+	requireReadsBack(t, spelling.Markdown, spelling.Tree)
+	requireTreeIsTheWriteParse(t, "long line code", spelling)
+}
+
+// requireUnprobed fails unless block holds values HTML values, none of which its walk probed: a
+// probe reads each back where it stands, and a value the walk does not probe takes its text there
+// (nearestHTML), so its ladder holds that spelling (rungNearest), and starts untried.
+func requireUnprobed(t *testing.T, b *blockSpeller, values int) {
+	t.Helper()
+	count := 0
+	for _, n := range b.nodes {
+		if n.kind != ladderHTML {
+			continue
+		}
+		count++
+		if !slices.Contains(n.ladder, rungNearest) || !n.untried {
+			t.Fatalf("HTML value %d stands on ladder %v, untried %v, want the walk's spelling of a value it did not probe", count, n.ladder, n.untried)
+		}
+	}
+	if count != values {
+		t.Fatalf("the block holds %d HTML values, want %d", count, values)
+	}
+}
+
+// A walk probes nothing past its place's deadline: a thousand distinct HTML values inside 99 nested
+// quotes, each of which reads back where a probe judges it, spelled within a place whose deadline
+// has passed. A write's spelling takes the hold path, whose walk probes no value, and counts less
+// work than a probe of each value writes, so its walk before the hold path probed none either. A
+// write's search stops, leaves every value unprobed at its nearest spelling, its text, and names
+// each with cause=work-bound, reported cut.
+func TestAWalkProbesNothingPastItsPlacesDeadline(t *testing.T) {
+	t.Parallel()
+	const depth, values = 99, 1000
+	passed := func() *testPlace { return &testPlace{deadline: time.Now().Add(-time.Second)} }
+	t.Run("spelling", func(t *testing.T) {
+		t.Parallel()
+		valid, err := ValidateDocument(quotedHTMLValues(depth, values), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spelling, s, _, err := spellWithBudget(valid.Node(), 0, newSpellBudget(passed()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spelling.Held == nil {
+			t.Fatal("the spelling did not take the hold path")
+		}
+		requireUnprobed(t, s.blocks[0], values)
+		if spelling.Work >= values*depth*2 {
+			t.Fatalf("Work=%d, want less than the %d bytes a probe of each value writes", spelling.Work, values*depth*2)
+		}
+	})
+	t.Run("search", func(t *testing.T) {
+		t.Parallel()
+		s, err := settledWithin(passed(), quotedHTMLValues(depth, values), maxSpanCells)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := s.blocks[0]
+		if !s.budget.stopped || !b.cut {
+			t.Fatalf("Stopped=%v, the block cut %v, want the search stopped and its block cut", s.budget.stopped, b.cut)
+		}
+		requireUnprobed(t, b, values)
+		for _, n := range b.nodes {
+			if n.at != n.nearestLossy() {
+				t.Fatalf("an HTML value stands at rung %d, want its nearest spelling %d", n.at, n.nearestLossy())
+			}
+		}
+		for _, loss := range s.losses() {
+			if loss.Cause != CauseWorkBound || !loss.Cut {
+				t.Fatalf("loss %+v, want cause %s, reported cut", loss, CauseWorkBound)
+			}
+		}
+	})
 }

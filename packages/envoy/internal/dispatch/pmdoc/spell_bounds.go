@@ -420,6 +420,17 @@ func (u *spellBudget) atDeadline() error {
 	return nil
 }
 
+// judges reports whether a spelling's walk and ladders (spellWalk, ladderNodes) may still render or
+// parse to judge a node: neither its place's deadline nor its work bound has passed. Once passed,
+// either stays passed, so each node met after takes its spelling unjudged: a stop at the work bound,
+// or at the deadline of a search that stops there (stopsAtDeadline), leaves its block unread
+// (spellAt), and past the deadline any other spelling's next reading takes the hold path
+// (atDeadline), which writes each node at its first choice. The deadline is read first, so the
+// hold path, which runs past it, records no stop at the bound (over) by judging.
+func (u *spellBudget) judges() bool {
+	return u == nil || !u.pastDeadline() && !u.over()
+}
+
 // reading is budget, a parse's, made for the spelling u, which then counts the bytes the parse
 // reads (spellingKey).
 func (u *spellBudget) reading(budget *WriteBudget) *WriteBudget {

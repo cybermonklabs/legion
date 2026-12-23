@@ -25,7 +25,10 @@ import (
 //
 // This is the line judgement's prediction, never the proof: Spell takes each replacement as a
 // node's nearest spelling (rungNearest) only where the node as written misreads where it stands,
-// and reads every spelling back (blockSpeller.check).
+// and reads every spelling back (blockSpeller.check). Past the work bound or the place's deadline
+// the walk renders and parses nothing more (spellBudget.judges): it writes each HTML value it has
+// not probed as its text, and each code span's line feed it has not judged as a space, as it writes
+// those a judgement refused.
 type spellWalk struct {
 	// html is each HTML value's verdict (htmlReadsBack), by htmlKey, so a document repeating one
 	// tag parses it once.
@@ -774,7 +777,10 @@ func (w *spellWalk) nearestHTML(value string, place htmlPlace, line htmlLine) (w
 // (whose line the writer judges, indentHTMLLine and writeInlineHTML), with text after it on its
 // line (a complete tag alone on its line opens a block), after the nodes before it on its line
 // (line), inside the containers around it (whose markers, laziness and fences decide what its
-// later lines open).
+// later lines open). A value it has not probed by the time the walk stops judging
+// (spellBudget.judges) reads back nowhere: each probe writes and reads every container around the
+// value, which a room's tree can nest so deep that its probes pass the work bound before any
+// reading does.
 func (w *spellWalk) htmlReadsBack(value string, place htmlPlace, line htmlLine) bool {
 	key := htmlKey{value: value, place: place}
 	if depth := len(w.containers); depth > 0 {
@@ -785,6 +791,9 @@ func (w *spellWalk) htmlReadsBack(value string, place htmlPlace, line htmlLine) 
 	}
 	if verdict, held := w.html[key]; held {
 		return verdict
+	}
+	if !w.spelling.judges() {
+		return false
 	}
 	verdict := htmlProbeReadsBack(value, place, line.before, w.containers, w.indexes, w.spelling)
 	if w.html == nil {
@@ -918,7 +927,8 @@ func paragraphLinesAsRead(text string) string {
 // codeLineReadsOn reports whether a code span's line, written raw after a line feed as the render
 // writes it, reads on as the code's: it is not blank, it is indented four columns or more (indented
 // code interrupts no paragraph), or it opens no block after before, the line ahead of it
-// (paragraphLineOpens).
+// (paragraphLineOpens). Once the walk stops judging (spellBudget.judges), a line its columns do not
+// decide reads on nowhere: before can be a thousand bytes for a line of two, each parsed twice.
 func codeLineReadsOn(before func() string, line string, context blockContext) bool {
 	trimmed := strings.TrimLeft(line, " \t")
 	spellScanWork.Add(uint64(len(line)))
@@ -928,6 +938,9 @@ func codeLineReadsOn(before func() string, line string, context blockContext) bo
 	spellCopyWork.Add(uint64(len(line) - len(trimmed)))
 	if columnOf([]byte(line[:len(line)-len(trimmed)])) >= 4 {
 		return true
+	}
+	if !context.spelling.judges() {
+		return false
 	}
 	return !paragraphLineOpens(before, trimmed, context.inList || context.inQuote || context.inTyped || context.inFootnote, context.spelling)
 }
