@@ -1391,15 +1391,17 @@ private theorem pendingIntentPrefix (merge : OpaqueMerge.State) :
     readCurrent rfl (by intro _ observed; cases observed)
   exact .next (.next (trackedGrantPrefix merge) caughtUp) write
 
+private theorem pendingPauseEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (pendingBeforePause merge) .daemon
+      (.gap (.fleet (.beginRelease 1))) (pendingPaused merge) := by
+  have begins : TimedFleet.Step (pendingBeforePause merge).fleet .daemon (.beginRelease 1) (pendingPaused merge).fleet :=
+    .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
+  exact trackedDaemon rfl rfl rfl rfl begins trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
+    (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
+
 private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (pendingReleased merge) := by
-  let s := pendingBeforePause merge
   let t := pendingPaused merge
-  have begins : TimedFleet.Step s.fleet .daemon (.beginRelease 1) t.fleet :=
-    .beginRelease _ _ _ _ (Or.inr (Or.inl rfl)) (.releaseBegan _ 0 1 rfl (by decide))
-  have on : RuleRunner.Step Original s .daemon (.gap (.fleet (.beginRelease 1))) t :=
-    trackedDaemon rfl rfl rfl rfl begins trivial ⟨trivial, Or.inl ⟨rfl, Or.inl (by decide)⟩⟩
-      (quietFleetDoesNotTouchDrain (Or.inr (Or.inl ⟨1, rfl⟩)) rfl)
   have offer : RuleRunner.Step Original t .daemon (.releaseEndInput 1) (pendingGotEnd merge) :=
     .releaseEndInput _ _
   have concludes : TimedFleet.Step (pendingGotEnd merge).fleet .daemon (.finishRelease 1) (pendingReleased merge).fleet :=
@@ -1407,7 +1409,21 @@ private theorem pendingReleasePrefix (merge : OpaqueMerge.State) :
   have off : RuleRunner.Step Original (pendingGotEnd merge) .daemon (.gap (.fleet (.finishRelease 1))) (pendingReleased merge) :=
     trackedDaemon rfl rfl rfl rfl concludes trivial ⟨trivial, rfl⟩
       (quietFleetDoesNotTouchDrain (Or.inr (Or.inr ⟨1, rfl⟩)) rfl)
-  exact .next (.next (.next (pendingIntentPrefix merge) on) offer) off
+  exact .next (.next (.next (pendingIntentPrefix merge) (pendingPauseEdge merge)) offer) off
+
+theorem pausedTimedStepCurrentUnsentWitness (merge : OpaqueMerge.State) :
+    ∃ (s : RuleRunner.State) (t : TimedFleet.State) (ticket : StartClock),
+      RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) s ∧
+      TimedFleet.Step s.fleet .daemon .tick t ∧ s.fleet.fleet.release = .active 1 ∧
+      s.fleet.pending 3 ticket ∧ s.fleet.sent 3 = none ∧ s.fleet.current ticket.key ∧
+      s.native.limits = some ({} : Limits) ∧ Original.permitsNativeFleet s .tick t := by
+  let s := pendingPaused merge
+  refine ⟨s, { s.fleet with now := s.fleet.now + 1 }, pendingTicket, ?_, .tick _,
+    rfl, ⟨rfl, rfl, rfl⟩, rfl, ?_, rfl, ⟨trivial, trivial⟩⟩
+  · exact .next (pendingIntentPrefix merge) (pendingPauseEdge merge)
+  · exact ⟨{ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }, rfl, rfl, Or.inl rfl⟩
+
+#print axioms pausedTimedStepCurrentUnsentWitness
 
 private def pendingOffline (merge : OpaqueMerge.State) : OfflineWindow where
   state := disconnected (pendingReleased merge) (grantCursor merge)
@@ -3388,34 +3404,37 @@ private theorem phaseReleaseDebt (w : OfflineWindow) (p : Nat) :
 
 private theorem retryTailFrame {α : Type} (merge : OpaqueMerge.State) (n : Nat)
     (read : RuleRunner.State → α)
-    (frame : ∀ w p, read (phaseState w p) = read w.state) :
+    (frame : ∀ w p, read (phaseState w p) = read w.state)
+    (recovers : ∀ w, read (recoveredState w) = read (lostState w)) :
     read ((retryTail merge).state n) = read (retryWindows merge 0).state := by
   have windows (k : Nat) : read (retryWindows merge k).state = read (retryWindows merge 0).state := by
     induction k with
     | zero => rfl
-    | succ k ih => exact (frame (retryWindows merge k) 4).trans ih
+    | succ k ih =>
+      let w := retryWindows merge k
+      exact (recovers w).trans ((frame w 4).trans ih)
   exact (frame (retryWindows merge (n/5)) (n%5)).trans (windows _)
 
 private theorem retryTailStarts (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).fleet.starts = (retryIntentCut merge).fleet.starts :=
   retryTailFrame merge n (fun s => s.fleet.starts)
-    (fun w p => congrArg QuietFiles.starts (phaseFiles w p))
+    (fun w p => congrArg QuietFiles.starts (phaseFiles w p)) (fun _ => rfl)
 
 private theorem retryTailSent (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).fleet.sent = (retryIntentCut merge).fleet.sent := by
-  apply retryTailFrame merge n (fun s => s.fleet.sent)
+  apply retryTailFrame merge n (fun s => s.fleet.sent) _ (fun _ => rfl)
   intro w p
   rcases p with _ | _ | _ | _ | _ <;> rfl
 
 private theorem retryTailResults (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).fleet.results = (retryIntentCut merge).fleet.results := by
-  apply retryTailFrame merge n (fun s => s.fleet.results)
+  apply retryTailFrame merge n (fun s => s.fleet.results) _ (fun _ => rfl)
   intro w p
   rcases p with _ | _ | _ | _ | _ <;> rfl
 
 private theorem retryTailDebt (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).native.releaseDebt = (retryIntentCut merge).native.releaseDebt := by
-  have kept := retryTailFrame merge n (fun s => s.native.releaseDebt) phaseReleaseDebt
+  have kept := retryTailFrame merge n (fun s => s.native.releaseDebt) phaseReleaseDebt (fun _ => rfl)
   have initial : (retryWindows merge 0).state.native.releaseDebt = (retryIntentCut merge).native.releaseDebt := by
     change (disconnected (retryIntentCut merge) (grantCursor merge)).native.releaseDebt = _
     exact repairReleaseDebt (retryIntentCut merge) .disconnect _ (Or.inl rfl)
