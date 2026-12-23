@@ -67,32 +67,36 @@ refuse() { echo "refused: $*" >&2; exit 1; }
 bad=$(tar -tvf "$git" | awk '$1 !~ /^[-d]/'); test -z "$bad" || refuse "$git holds $bad"
 bad=$(tar -tvf "$tree" | awk '$1 !~ /^[-dl]/'); test -z "$bad" || refuse "$tree holds $bad"
 cd "$(mktemp -d)"
-id= packed_refs=
-for g in $(tar -tf "$git" | grep -Ex 'worktrees/[^/]*/gitdir|packed-refs'); do
-  if test "$g" = packed-refs; then
-    packed_refs=$g
-  else
-    case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
-  fi
-done
-test -n "$id" || refuse "no worktree record names $ws"
-base=$(tar -xOf "$git" "$id/HEAD")
-case "$base" in '' | *[!0-9a-f]*) refuse "$id/HEAD is not a commit id" ;; esac
-# Ask Git for the ID width of each format without reading configuration from the pod.
-pod_git=
-for fmt in sha1 sha256; do
-  candidate=pod-$fmt.git
-  git init -q --bare --object-format="$fmt" "$candidate"
-  example=$(git -C "$candidate" hash-object --stdin </dev/null)
-  if test "${#base}" -eq "${#example}"; then pod_git=$candidate; break; fi
-done
-test -n "$pod_git" || refuse "$id/HEAD is not a commit id"
-tar -C "$pod_git" --exclude=objects/info -xf "$git" objects refs ${packed_refs:+"$packed_refs"}
-git -C "$pod_git" update-ref refs/rescue-base "$base"
-git init -q --object-format="$fmt" work && cd work
-git fetch -q "../$pod_git" 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
-  'refs/remotes/origin/*:refs/remotes/origin/*' refs/rescue-base:refs/rescue-base
-git symbolic-ref HEAD "refs/heads/rescue-$K" && git reset -q "$base"
+# Keep the format inside the temporary workspace setup. Only the checkout is used below.
+(
+  id= packed_refs=
+  for g in $(tar -tf "$git" | grep -Ex 'worktrees/[^/]*/gitdir|packed-refs'); do
+    if test "$g" = packed-refs; then
+      packed_refs=$g
+    else
+      case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
+    fi
+  done
+  test -n "$id" || refuse "no worktree record names $ws"
+  base=$(tar -xOf "$git" "$id/HEAD")
+  case "$base" in '' | *[!0-9a-f]*) refuse "$id/HEAD is not a commit id" ;; esac
+  # Ask Git for the ID width of each format without reading configuration from the pod.
+  pod_git=
+  for fmt in sha1 sha256; do
+    candidate=pod-$fmt.git
+    git init -q --bare --object-format="$fmt" "$candidate"
+    example=$(git -C "$candidate" hash-object --stdin </dev/null)
+    if test "${#base}" -eq "${#example}"; then pod_git=$candidate; break; fi
+  done
+  test -n "$pod_git" || refuse "$id/HEAD is not a commit id"
+  tar -C "$pod_git" --exclude=objects/info -xf "$git" objects refs ${packed_refs:+"$packed_refs"}
+  git -C "$pod_git" update-ref refs/rescue-base "$base"
+  git init -q --object-format="$fmt" work && cd work
+  git fetch -q "../$pod_git" 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
+    'refs/remotes/origin/*:refs/remotes/origin/*' refs/rescue-base:refs/rescue-base
+  git symbolic-ref HEAD "refs/heads/rescue-$K" && git reset -q "$base"
+)
+cd work
 tar -xf "$tree"
 git -c core.excludesFile=/dev/null add -A
 git status --short
@@ -112,6 +116,7 @@ git push origin "refs/remotes/rescue/$K:refs/heads/legion/$K"
 A working copy's git worktree record (`<clone>/.git/worktrees/<id>/HEAD`, the entry whose `gitdir` names the copy's `.git`, absolute or relative) names the parent of jj's working-copy commit as of jj's last command there, or a commit a role made with `git commit` since;
 the files carry everything after it, snapshotted or not.
 Step 2 names that commit with a ref of its own in the bare repository, so the fetch reaches it and every unpushed commit below it, bookmarked or not.
+The object format selects only how Git makes the temporary checkout. This is an operator procedure; it does not decide whether an issue runs or a pod can be replaced.
 The rebuild resets the index to that commit and lays the files over it, so a file the repository tracks stays as the tree holds it even when a `.gitignore` names it, a submodule's gitlink stays, and every new file the tree holds that no `.gitignore` names is added, those over jj's `snapshot.max-new-file-size` included, while a new file a `.gitignore` names stays out of the bundle and remains in `$K-tree.tar`.
 `objects/info` stays out of the bare repository, so no alternates file borrows objects from elsewhere.
 `git status --short` prints the edits left out of a commit, and the next log the unpushed commits on other branches, which the bundle leaves out (another working copy's branch among them, which that copy's own run carries); none of either and `Refusing to
