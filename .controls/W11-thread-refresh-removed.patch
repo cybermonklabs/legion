@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 6f6b08ad0dca2cbfb4087f8b7db84617ff7e709c..be55698c2e3f5c6b6b006444637f0fde22e10d73 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -442,7 +442,6 @@ function commentThreadRefresh(event: DispatchEvent): RefreshTarget {
+ }
+ 
+ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
+-  targets.push(commentThreadRefresh(event));
+   const id =
+     event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
+   if (id !== undefined) {
+@@ -455,10 +454,6 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
+   if (root !== undefined) {
+     targets.push({ queryKey: ["comment", root] });
+   }
+-  const askID = payloadString(event, "ask_id");
+-  if (askID !== undefined) {
+-    targets.push({ queryKey: ["ask", askID] }, { queryKey: ["ask-thread", askID] });
+-  }
+   appendRepliedBlock(targets, event);
+ }
+ 

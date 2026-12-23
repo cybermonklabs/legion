@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+index 01511cc22ad8ef3658a20253863bf955eba959fd..6daf9dc06dca2e6efab3fa93fe1f29414e5fd5f8 100644
+--- a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
++++ b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+@@ -499,7 +499,6 @@ export function useAskAnswerForm({
+         setQuestionChoice(false);
+         setBackLanded(true);
+       }
+-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+       invalidateOwnerReads(queryClient, press.ask);
+     },
+     request: (press: ClarificationPress) => askCommentRequest(press.ask, press.text),

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -825,7 +825,7 @@
+     : base
+       ? basePlacementCause(press)
+       : candidateBoundCause(press, mark);
+-  const boundClass = boundRun
++  const boundClass = boundRun && cannotComplete === undefined
+     ? base && boundCause !== null
+       ? "late content"
+       : boundClassOf(press)

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/lib/browser-timings.ts
++++ b/packages/dispatch/web/src/lib/browser-timings.ts
+@@ -490,7 +490,7 @@
+     if (press.marked || !isCurrent() || !stillHere(press.visit)) return;
+     press.marked = true;
+     const { request } = press;
+-    const out = request === undefined ? (press.requestOut ?? readOut()) : undefined;
++    const out = undefined;
+     rumMark(press.name, {
+       over_bound_ms: PRESS_LIMIT_MS,
+       ...namedPressContext(press),

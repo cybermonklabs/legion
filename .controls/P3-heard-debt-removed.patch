@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/api/event-feed.ts b/packages/dispatch/web/src/api/event-feed.ts
+index 60783580537863afcadb45a030307508e7d0083a..2f344794835886c5df90ae5b553dc0f203b74852 100644
+--- a/packages/dispatch/web/src/api/event-feed.ts
++++ b/packages/dispatch/web/src/api/event-feed.ts
+@@ -167,7 +167,6 @@ export function useEventFeed({
+     };
+ 
+     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+-      hearRefresh(queryClient, targets);
+       if (!pendingAll) {
+         pending.push(...targets);
+       }
