@@ -147,8 +147,11 @@ private theorem a2ConclusionWritesExactDuties (r : Runner Original) {whereAt iss
     (configured : (r.state whereAt).native.limits = some limits)
     (cutover : CutoverConclusion r whereAt issue (old + 1) .a2 target abort) :
     (r.state (whereAt + 1)).native.dutyDrain =
-      (r.state whereAt).native.dutyDrain.conclude (timed (r.state whereAt)) issue .a2 old
-        (if abort then .a2 else target) (if abort then old + 2 else old + 1) := by
+      let pre := (r.state whereAt).native.dutyDrain
+      let generation := if abort then old + 2 else old + 1
+      let concluded := pre.conclude (timed (r.state whereAt)) issue .a2 old
+        (if abort then .a2 else target) generation
+      pre.installWorkerNudges concluded (timed (r.state whereAt)) issue (old + 1) generation := by
   obtain ⟨_, label, phase, stamp, _⟩ := cutover
   unfold IssueDrainPhase at phase
   have uniform : r.policy whereAt = Original := by simp [Runner.policy]
