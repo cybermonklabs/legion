@@ -50,9 +50,6 @@ const decideAnswer = `{
   "usage": {"input_tokens": 400, "output_tokens": 60}
 }`
 
-// A decision posts the model, the state and the questions as the caller wrote them to the
-// System One path, authorized with the endpoint's token as a bearer token, and reads every shape
-// of answer back with its own fields, priced at the model's prices.
 func TestDecideSendsTheQuestionsAndReadsEveryAnswerShape(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, reply{body: []byte(decideAnswer)})
@@ -136,8 +133,6 @@ func asJSON(t *testing.T, v any, into any) {
 	}
 }
 
-// A decision retries a server error once: a second failure is a provider error after two
-// requests, and an answer to the retry is the decision's answer, also after two requests.
 func TestDecideReportsAProviderErrorAfterOneRetry(t *testing.T) {
 	t.Parallel()
 	failed := reply{
@@ -170,8 +165,6 @@ func TestDecideReportsAProviderErrorAfterOneRetry(t *testing.T) {
 	}
 }
 
-// A request a decision cannot be made from at all is an error rather than a fault: nothing comes
-// back in the result and nothing reaches the wire.
 func TestDecideRefusesARequestItCannotRun(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t)
@@ -203,8 +196,6 @@ func TestDecideRefusesARequestItCannotRun(t *testing.T) {
 	}
 }
 
-// An answer that is not the shape the API answers in is malformed, whether it is no JSON at all
-// or a body that holds no answers and no usage.
 func TestDecideReportsAMalformedBody(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -229,11 +220,6 @@ func TestDecideReportsAMalformedBody(t *testing.T) {
 	}
 }
 
-// A decision reads a bounded answer: an endpoint that answers with more than the cap is
-// malformed, the detail names the cap, and the caller is not made to hold the body. The same
-// answer within the cap is read as the answer it is, so it is the length and nothing else that
-// the fault reports. An oversized body that came with a failing status is that status, since
-// what the caller must be told of an error page is the error.
 func TestDecideRefusesAnAnswerPastTheCap(t *testing.T) {
 	t.Parallel()
 	padded := func(padding int) []byte {

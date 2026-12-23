@@ -81,12 +81,6 @@ func streamInfoUnder(t *testing.T, ctx context.Context, live *liveStore, key str
 	}
 }
 
-// A key of the bucket holding a value that is not its own record is refused for that key, naming
-// the key and the value's sequence, and the sentinel's key holding one is malformed: a
-// well-formed record of key X copied whole under key Y, and the server's STREAM.INFO answer stored
-// under a session key and under the sentinel's through a request's reply subject. Ensure creates
-// nothing for the refused key, and another key is served. The control of each is today's decode,
-// json.Unmarshal into a Record or a StoreState, which takes every one of them.
 func TestAKeyHoldingNoRecordOfItsOwnIsRefusedNamingTheKeyAndItsSequence(t *testing.T) {
 	_, uri := testnats.Start(t)
 	live := newLiveStore(t, uri, &StoreState{Cutover: CutoverDone, Boundary: 1})

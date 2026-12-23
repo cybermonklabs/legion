@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// ProjectP0BoundRequest is the controller's POST /legion/v1/project/p0-bound: its grant, the bound
-// to set, either `bound`, a whole number from 1 to 2147483647, or `unbounded`, true for no bound,
-// exactly one of the two, and why.
 type ProjectP0BoundRequest struct {
 	GrantID   string `json:"grantId"`
 	Bound     *int   `json:"bound,omitempty"`
@@ -23,42 +20,27 @@ type ProjectP0BoundRequest struct {
 	Reason    string `json:"reason"`
 }
 
-// ProjectP0BoundClearRequest is the controller's POST /legion/v1/project/p0-bound/clear: its grant
-// and why.
 type ProjectP0BoundClearRequest struct {
 	GrantID string `json:"grantId"`
 	Reason  string `json:"reason"`
 }
 
-// OperatorP0BoundRequest is the operator's POST /legion/v1/operator/project/p0-bound: the bound to
-// set, `bound` or `unbounded` as the controller's request names it, and why.
 type OperatorP0BoundRequest struct {
 	Bound     *int   `json:"bound,omitempty"`
 	Unbounded bool   `json:"unbounded,omitempty"`
 	Reason    string `json:"reason"`
 }
 
-// OperatorP0BoundClearRequest is the operator's POST /legion/v1/operator/project/p0-bound/clear:
-// why.
 type OperatorP0BoundClearRequest struct {
 	Reason string `json:"reason"`
 }
 
-// P0BoundView is the P0 bound as the state's `admission.p0Bound` and the P0 bound routes' answer
-// carry it: `bound`, the bound in force, how many P0 issues may hold a slot at once, or null for
-// none; `configured`, legion.yaml's admission_p0_bound, null where the file gives none, which is the
-// bound in force while no live value stands, read at the daemon's boot (`daemon.startedAt`); and
-// `live`, the value the controller or the operator set while the daemon runs and that stands, with
-// who set it, when and why, absent where none was set or the newest change cleared it.
 type P0BoundView struct {
 	Bound      *int             `json:"bound"`
 	Configured *int             `json:"configured"`
 	Live       *P0BoundLiveView `json:"live,omitempty"`
 }
 
-// P0BoundLiveView is a P0 bound set while the daemon runs that stands: `bound`, the number it set,
-// or null where it set none; `setBy`, who set it, a pause's actor view; `setAt`, when; and
-// `reason`, why.
 type P0BoundLiveView struct {
 	Bound  *int           `json:"bound"`
 	SetBy  PauseActorView `json:"setBy"`
@@ -170,12 +152,6 @@ func (s *server) changeP0Bound(w http.ResponseWriter, r *http.Request, answer An
 	s.writeAnswer(w, r, answer, http.StatusOK, view)
 }
 
-// P0BoundStateTx is, through tx, the state's `admission.p0Bound` and a P0 bound route's answer:
-// the bound in force, legion.yaml's, and the live value that stands, where one does. configured is
-// legion.yaml's admission_p0_bound, nil where the file gives none, and project the Dispatch key.
-// The bound in force is store.EffectiveP0Bound of the project's newest change, the reading every
-// admission pass makes (admit's p0BoundAt), so the state says the bound the passes admit under and
-// no other.
 func P0BoundStateTx(ctx context.Context, tx pgx.Tx, project string, configured *int) (P0BoundView, error) {
 	newest, found, err := store.P0BoundTx(ctx, tx, project)
 	if err != nil {

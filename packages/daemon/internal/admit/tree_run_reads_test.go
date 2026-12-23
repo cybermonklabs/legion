@@ -82,12 +82,6 @@ func startsAt(starts []record.SuperviseRequest) []string {
 	return named
 }
 
-// A root's next change raises the root's own generation and leaves its tree's run, which its
-// architect runs on, so the sweep owes that architect no start for it. The sweep sends a root's
-// architect the entry its phases row names only where no start of the role is queued
-// (workflow.OwedEntry, ArchitectStartPending), and it reads the queued starts from the architect's
-// run (readSlotHolders, record.Store.RoleRuns). A start of the tree's run queued before the change
-// and not yet run is such a start, and the sweep writes none beside it.
 func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -107,10 +101,6 @@ func TestTheSweepWritesNoSecondStartForARootArchitectWhoseStartOfTheTreesRunIsQu
 	}
 }
 
-// The boot's report of the claims nothing will wake leaves out a failed root architect whose start
-// is queued: StartFor counts it, from the architect's run (workflow.Stranded, record.Store.RoleRuns).
-// After the root's next change that run is still the tree's run, so a start of it queued before
-// the change is the start that wakes the claim, and the report names nothing.
 func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAfterItsRootsNextChange(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,12 +118,6 @@ func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAft
 	}
 }
 
-// A stop of a root's architect serves the root's own generation (the outbox's supervise fence
-// holds every supervise row but an architect's start to it), and one queued after a start undoes
-// that start (workflow's actingStop). So the run of a root's architect after the root's next change
-// holds its starts of the tree's run and its stops of the root's own generation together. A failed
-// architect whose queued start a newer suspend undoes is one nothing will wake, and the report
-// names it.
 func TestStrandedNamesAFailedRootArchitectWhoseStartOfTheTreesRunAStopOfTheRootsGenerationUndoes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

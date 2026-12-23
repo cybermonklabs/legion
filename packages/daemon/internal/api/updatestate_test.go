@@ -35,9 +35,6 @@ func inRound(token claim.Token, set func(c *supervise.Claim)) supervise.Claim {
 	return c
 }
 
-// The four states, each read from the claim's own update columns and from nothing else. The
-// order of the questions is what the last row holds: an answer stands whatever the ask clock
-// holds.
 func TestUpdateStateOfAnswersOneOfTheFourStates(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

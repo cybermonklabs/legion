@@ -6,7 +6,6 @@ import (
 	"time"
 )
 
-// A single idle answer near the start of the hour must not move its last-minute reading.
 func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 	for _, anomaly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "control", true: "one anomaly at +2m"}[anomaly], func(t *testing.T) {

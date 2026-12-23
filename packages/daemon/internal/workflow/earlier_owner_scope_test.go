@@ -46,24 +46,6 @@ func (s projectScope) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key strin
 	return s.own(all), err
 }
 
-// A give of a plan before an issue's first step, the wait of a plan given at generation 0, and
-// that first step judge an earlier owner by one read of the issue's tree: the engine's store, which
-// the daemon scopes to its project (projectScope), as the routes and the owner's judgement under
-// the fact lock read it. Here the tree LEGION-208 holds LEGION-209, a record of the project OTHER,
-// whose architect gave version 1 of LEGION-210's plan while the engine read every project's
-// records; the engine then reads LEGION's alone, so that architect owns LEGION-210 no more, and its
-// version is an earlier owner's to all three:
-//   - the root's architect's give of version 1 sets it aside and stores the root's own version;
-//   - the first step passes it over and runs the default steps;
-//   - a plan the root's architect gives at generation 0 waits for the first step, which passes
-//     the version over and runs the plan of generation 0.
-//
-// The faults it catches are a judgement through a read of its own, each in its row: the give's
-// (its control: versionRefusal judging through record.NewStore(), under which version 1 names both
-// architects), the first step's (its control: record.PlansOfEarlierOwners judging through
-// record.NewStore(), under which the first step runs version 1 of LEGION-209's architect, in the
-// second and the third row), and the wait's (its control: waitsAtZero judging through
-// record.NewStore(), under which the plan of generation 0 is refused PLAN_STALE_GENERATION).
 func TestTheGiveAndTheFirstStepJudgeAnEarlierOwnerByOneRead(t *testing.T) {
 	t.Parallel()
 	root, other := architectOf(t), claim.Token(treeRoleToken(t, "LEGION-209", claim.RoleArchitect))
