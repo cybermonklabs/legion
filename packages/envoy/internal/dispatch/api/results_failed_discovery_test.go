@@ -46,27 +46,6 @@ var (
 	notKnownPass   = model.PassStandsUnknown + " (" + model.PassStandsReasonReadFailed + ")"
 )
 
-// TestAFailedDiscoveryLeavesTheCheckNotKnown reads, for each way the discovery of a result's
-// commit can fail, an issue whose pull request 41 is open at headCommit, where k1 holds a pass and
-// k3 a fail, and whose k1 holds passes at commits no head names. Each row runs on a Dispatch of its
-// own, for a writer and for a read-only caller, and asserts what the HTTP answer and the stand-in's
-// requests show: the result at a commit whose discovery failed, and every other result of its check
-// at a commit no basis names, reads unknown for read_failed, never other_commit; each result at a
-// head stands there; and each `before_merge` check whose heads the discovery could add to reads
-// unknown for read_failed, from yes and from no alike, each subject keeping its own state. The rows
-// of an `after_merge` or `default_branch` check (d1, m1) hold the branch rule: with no known merge
-// a failed discovery in any repository leaves every result and the pass unknown for read_failed
-// and keeps every basis, and with a known merge only the results of the repository whose discovery
-// failed read unknown, the pass following the newest result that counts. The rows named controls
-// hold the answers no failed discovery changes. Where every read answers, one read asks GitHub
-// once for a linked repository that two results' rows spell in two cases and once for the pull
-// requests of their commit in it, each result standing where a read of one spelling places it and
-// naming the repository as its row does, and once in each repository for the pull requests of a
-// commit the issue's own repository and a linked one share. Two results of a branch check (k5, k4)
-// at one commit of a linked repository their rows spell in two cases ask GitHub once for the
-// repository and once for the comparison of its branch with the commit, whether GitHub answers
-// that comparison or answers it 404, each result answering as a read of its own spelling alone
-// answers it and naming the repository as its row does.
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	t.Parallel()
@@ -627,8 +606,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			other := issueInRepository(t, rig.stack.rig.handler, "FDA", parityRepo, "Work a commit older than the newest 250 names").Key
 			baseline, _ := rig.read(t, discoveryReadOnly, "the read before GitHub names the pull request")
 			rig.namesUnattributedPull()
-			// The newest 250 commits name the rig's issue and an older one names the other: the cut
-			// list would credit the rig's issue, and the whole history credits the other.
 			rig.answersLongHistory(func(i int) string {
 				switch i {
 				case 10:
@@ -707,10 +684,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			{"attributed to this issue by an earlier write and written since from a read missing a source is a basis and keeps the check's answer", func(t *testing.T, rig *discoveryRig) {
 				storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				rig.storeHead(t, parityRepo, 62, "", false)
-				// The incomplete write took the row's whole-read marker, so the read reads the pull
-				// request's history again before it takes the row as this issue's head. GitHub answers
-				// that history whole, updated after the incomplete write, or the read's answer would
-				// be older than the row and not apply.
 				rig.answersOneCommit("Tidy the build\n\nDispatch: "+rig.issue, rig.clock.now().Add(time.Minute))
 			}, atRow},
 			{"written from a read missing a source in a repository the check does not read changes nothing", func(t *testing.T, rig *discoveryRig) {
@@ -1158,16 +1131,6 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	})
 }
 
-// TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo holds TestAFailedDiscoveryLeavesTheCheckNotKnown's
-// rule for the checks whose Verification document names a ci_repo: a check CI proves whose heads
-// the failed discovery could add to reads unknown for read_failed, its subject keeping its runs'
-// answer, while one whose ci_repo names another repository keeps its answer; a branch check
-// scoped by ci_repo with no known merge reads unknown for read_failed when the discovery of a
-// repository that could hold its merge fails, a result of a linked repository whose discovery
-// failed naming that repository; a default_branch check scoped to the issue's own repository keeps
-// its answer when only a linked discovery fails; and a default_branch check scoped to a linked
-// repository keeps the check's spelling of that repository when the result's row spells it in
-// another case.
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
@@ -1253,8 +1216,6 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 			rig.linksTools(t)
 			rig.recordLinked(t)
 			rig.recordOfLinked(t, linkedTrunkPass, "d1", linkedUnheadedCommit)
-			// The linked main carries the commit, so only the merge the failed discovery may have
-			// missed leaves the result unknown.
 			rig.github.answer(parityLinkedCall(parityCompare), discoveryAnswered(`{"status":"behind"}`))
 			rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
 
@@ -1312,14 +1273,6 @@ const (
 	linkedTrunkPass = "d1's pass at a commit of the linked repository"
 )
 
-// TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails reads, through the real route, a result's
-// commit GitHub names an open pull request of the issue for, headed at that commit, while the
-// test's own database refuses the write of that pull request's row: once with no row of the answer
-// written before it, and once after an earlier row of the same answer is written. The read whose
-// store failed answers from what GitHub answered it, as the read whose store succeeds answers, and
-// lets the commit go with no claim, failed mark or settle, so the next read, a writer's or a
-// read-only caller's, asks GitHub at once and answers the same; the row written before the failure
-// stays stored. Each failure's control is a Dispatch of its own whose store succeeds.
 // If this test fails because it is brittle, delete it.
 func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 	t.Parallel()
@@ -1379,14 +1332,6 @@ func TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails(t *testing.T) {
 	}
 }
 
-// TestCancelledClaimedDiscoveryReleasesTheClaimImmediately cancels a writer's results read while
-// the read holds a commit's claim and waits on GitHub for that commit's pull requests, on the path
-// where the read claims the commit after its speculative reads: a claim another read holds makes
-// those reads pass the commit over, and the results clock moves past that claim's span while the
-// read waits between the two (server.resultsPrefetched), so the read's own claim is granted and it
-// asks GitHub itself. Once the cancelled read has returned, no claim, failed mark or settle holds
-// the commit, and the next read asks GitHub at once and stands its result at the head GitHub names.
-// TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers holds the speculative reads' own path.
 func TestCancelledClaimedDiscoveryReleasesTheClaimImmediately(t *testing.T) {
 	t.Parallel()
 	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FDX")
@@ -1758,15 +1703,10 @@ func (r *discoveryRig) namesPullPast() {
 
 const longHistoryBase = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 
-// answersLongHistory makes GitHub answer pull request 62 of parityRepo open at unheadedCommit
-// (namesUnattributedPull), as answersHistoryAt answers it.
 func (r *discoveryRig) answersLongHistory(message func(i int) string, compared *discoveryAnswer) {
 	answersHistoryAt(r, unheadedCommit, "", message, compared)
 }
 
-// answersOneCommit makes GitHub answer pull request 62 of parityRepo, open at unheadedCommit
-// (namesUnattributedPull) and updated at updated, as a pull request of one commit, unheadedCommit,
-// whose message is message: its read naming that one commit, and its commit list that commit.
 func (r *discoveryRig) answersOneCommit(message string, updated time.Time) {
 	r.github.answer(messagesKey(parityRepo, 62), discoveryAnsweredJSON([]map[string]any{{"sha": unheadedCommit, "commit": map[string]any{"message": message}}}))
 	r.github.answer(parityPull+" of "+parityRepo, discoveryAnsweredJSON(map[string]any{
@@ -2008,14 +1948,6 @@ func allowHeadWrites(t *testing.T, database *store.Store) {
 	}
 }
 
-// TestARecheckFailureLeavesTheSecondCheckNotKnown: k1 holds a pass and k3 a fail at
-// unheadedCommit, for which GitHub names pull request 62, open and headed there, whose title, body
-// and branch name no issue and whose commit list GitHub answers 500, so its attribution stays
-// incomplete. The read-through of the commit, made once for both checks, stores or lays the row,
-// and readThroughHead's recheck of the stored heads finds it unattributed for the issue: the
-// discovery fails for 62's history read, the recheck's cause. Both results, the one the read reads
-// through and the second check's at the same commit, read not known for read_failed, and the line
-// of 62's history read names both checks among those it served.
 func TestARecheckFailureLeavesTheSecondCheckNotKnown(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -2040,31 +1972,18 @@ func TestARecheckFailureLeavesTheSecondCheckNotKnown(t *testing.T) {
 	})
 }
 
-// storedKeysRead is a part of the text of the statement a commit-pulls read sends to read the
-// stored rows of the pull requests GitHub named for the commit (delivery's storedHistoryKeys), and
-// of no other statement of a read that reads no unproven row again.
 const storedKeysRead = "left join history_keys k on k.repo = h.repo"
 
-// TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase: GitHub names pull request 62,
-// open and headed at unheadedCommit, where k1 holds a pass, and Dispatch's read of the stored rows
-// that pull request is judged by fails, as a statement the database does not answer fails. k1 reads
-// not known for a cause that names that read of Dispatch's own (dependencyAttributionRows), and the
-// read's line of the failed read names the database. The control is a rate limit GitHub answers
-// for 62's commit list inside the same read, whose line is that of a read of the commit's pull
-// requests that failed (discoveryGitHubMessage).
 func TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	commit := map[string]any{"repo": parityRepo, "commit": unheadedCommit}
 	for _, row := range []struct {
 		name, project string
-		// stored is whether the read of the stored rows fails.
-		stored bool
-		// limited is whether GitHub answers 62's commit list a rate limit.
-		limited bool
-		want    causeWant
-		// line is the message of the read's line of the failed read, and not the one it does not write.
-		line, not string
+		stored        bool
+		limited       bool
+		want          causeWant
+		line, not     string
 	}{
 		{name: "the read of the stored rows fails", project: "DBF", stored: true,
 			want: causeWant{dependencyAttributionRows, commit, "canceled"}, line: discoveryDatabaseMessage, not: discoveryGitHubMessage},

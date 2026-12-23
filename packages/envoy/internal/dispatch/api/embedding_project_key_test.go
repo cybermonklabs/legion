@@ -20,16 +20,6 @@ import (
 
 var embeddingProjectKinds = []string{"comment_block", "document_block", "message_block", "ask_part", "issue"}
 
-// A write of each kind, and then no row of any of them carries a null project_key. This is what
-// holds every write path to the column: the two enqueue functions migration 20261109120000
-// replaced (embeddings_enqueue and embeddings_enqueue_window, which every window and every
-// issue row goes through) and the coverage pass's own insert (embedqueue's insertMissingIssues).
-// A path added later that writes a row by hand, or an enqueue that stops setting the column,
-// fails here with the kind it left behind.
-//
-// It also reads the value, not merely its presence: a window labelled with another project's
-// key would be as invisible to the project that owns it as a null one, and no count of nulls
-// would say so.
 func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	t.Parallel()
 	const project = "LABL"
@@ -86,16 +76,6 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	}
 }
 
-// The fill labels the rows stored before the column existed, which is every row of a database
-// that has had both migrations applied under an earlier release's writes. The rows are
-// unlabelled here the only way a test can make them so - the column is set back to null - and
-// the pass is then run as the boot runs it (store.FillEmbeddingProjectKeys,
-// cmd/dispatch/startup_store_loops.go).
-//
-// What it holds: the pass labels every row it can, in batches whose number is the rows over
-// store.EmbeddingProjectKeyBatch, it records itself finished, and a second run of it reads the
-// one progress row and writes nothing. A pass that stopped at its first batch, or one whose
-// cursor did not move, fails on the rows it left null.
 func TestTheFillLabelsEveryEmbeddingRowStoredBeforeTheColumn(t *testing.T) {
 	t.Parallel()
 	const project = "FILL"
@@ -158,21 +138,6 @@ func anotherFillTry(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(armed[0])
 }
 
-// The fill is one to two hours of labelling on a deployment of a million vectors, so the two
-// processes of a rolling update must never both make it: the second would walk the same keyset
-// behind the first's commits and label nothing the first had not already labelled. The lease is
-// what keeps them apart, and duty.Exclusive makes one attempt, so the process that skipped used
-// to do nothing about the fill for the rest of its life: measured on this change's own head,
-// two processes racing left the loser silent and three rows unlabelled after the winner died
-// (INFRA-988). A project-scoped meaning search keeps the owner-joined predicate for as long as
-// that lasts, so "until something next boots" is the recall the older read serves.
-//
-// So this is the other process's whole life in one test. Another process - a pool of its own on
-// the same database, as the deployment's second process is - takes the lease and stands inside a
-// pass of its own. While it stands there this process labels nothing and moves no cursor,
-// however many times it tries. Then that process dies without finishing, and this one takes the
-// lease at its next try, labels every row and returns for good: a fill nothing has to boot to
-// finish.
 func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolderDies(t *testing.T) {
 	t.Parallel()
 	const project = "LEAS"
@@ -271,30 +236,11 @@ func TestTheEmbeddingProjectKeyFillIsFinishedByTheProcessThatSkippedWhenTheHolde
 	}
 }
 
-// The retry loop exists for a holder that dies mid-pass, and it stops on the one row that says
-// the labelling is over (store.EmbeddingProjectKeyFillDone). A database without that row
-// answers neither: the pass fails reading it, the loop's own check fails reading it, and the
-// process logged both errors and took the lease again every five minutes for the rest of its
-// life, for a row that is not coming back. Nothing deletes it - migration 20261109120100
-// inserts it and no statement of this release removes it - so such a database is one somebody
-// repaired by hand, one restored from a dump taken before that migration, or one somebody is
-// moving, and the loop says so once and stops.
-//
-// What it holds is the stopping and the saying once: the loop returns, and over many retry
-// intervals it writes one error line and no more. A loop that still tried would write one per
-// interval and never return.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	fillStopsWhenItsProgressIsGone(t, "delete from embeddings_project_key_backfill")
 }
 
-// The same stop for the same reason, the table gone rather than the row in it. Postgres answers
-// the whole statement SQLSTATE 42P01 there where it answers no row here, and the store names
-// both absences with one sentinel (store.ErrEmbeddingProjectKeyProgressGone), because the fill
-// wants the same thing of both: nothing it can do brings either back. Until this was matched,
-// the loop stopped on the row and tried the table every interval for the life of the process.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault, fillStopsWhenItsProgressIsGone).
 func TestTheEmbeddingProjectKeyFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	fillStopsWhenItsProgressIsGone(t, "drop table embeddings_project_key_backfill")

@@ -128,12 +128,6 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 	}
 }
 
-// A held batch proves concurrency by arrival order rather than a wall-clock speed threshold. Each
-// read is held to eight calls (server.resultsCallSlots), the batch the row waits for, and its
-// caller leaves once the batch has arrived. A writer's fetches of commits' pull requests in flight
-// then run on: their eight answers land whole and are kept and recorded for every process, while
-// the nine commits whose fetch had not started are neither asked about nor claimed. A branch
-// compare's fetches end with the caller and leave no claims or stored answers.
 func TestACancelledResultsPrefetchKeepsOnlyTheCommitAnswersItHadInFlight(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {

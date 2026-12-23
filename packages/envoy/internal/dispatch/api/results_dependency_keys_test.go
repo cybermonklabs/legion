@@ -42,8 +42,6 @@ const (
 	tokenRow         = "the installation's token"
 )
 
-// historyPages is the most pages of a comparison one history read fetches: delivery's
-// maxHistoryCommits over its comparePageSize, at 250 commits a page.
 const historyPages = 40
 
 const pageAttempts = 3
@@ -67,9 +65,6 @@ var dependencyKeys = []dependencyRow{
 			return messagesKey(standInRepo(r), number)
 		},
 	},
-	// Keyed by the repository, the number and the head the caller holds the pull request at:
-	// delivery.CommitMessageReads, whose history read compares the pull request's base and head,
-	// 250 commits a page, up to historyPages pages.
 	{
 		name: historyRow, route: parityCompare,
 		pages: historyPages, attempts: pageAttempts,
@@ -181,12 +176,6 @@ func rowOf(route string, r *http.Request) (string, string) {
 	return "", route + " " + r.URL.Path
 }
 
-// TestEveryGitHubRouteOfTheResultsReadHasAKeyRow reads the fixture newKeyedFixture builds as a
-// writer. The installation's grant is asked only where the grant cache is cold while the
-// repository's installation is still cached and its token has lapsed: the stand-in mints tokens
-// that lapse at once, and the test lets the grant go cold by a mint GitHub refuses for another
-// repository, which forgets that repository and the grant alone (githubapp.Client.token), before
-// the read. That read asks the grant once, however many tokens it mints.
 func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	t.Parallel()
 	fixture := newKeyedFixture(t, true)
@@ -203,28 +192,6 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 	}
 }
 
-// TestOneResultsReadAsksGitHubEachKeyOnce reads the fixture newKeyedFixture builds, in which each
-// key of the key table is asked from two places, on a Dispatch process of its own whose GitHub
-// client and caches are cold, once by a writer and once by a read-only caller, each on a Dispatch
-// of its own, and asserts for each row that the read fetched each key it asked once, each fetch
-// inside its route's bounds, and each key the fixture asks from two places among them
-// (keyedTwice). GitHub answers the first read of keyedUnheaded's pull requests 502, so its one
-// fetch is two requests. Pull request 62, which both those commits name, is past the 250 commits
-// GitHub lists, so the read fetches its commit list, its read and its comparison once each.
-//
-// A process that reads after a writer's read stored what it learned fetches no key a stored fact
-// answers. A read whose merge-time refresh of a pull
-// request (refreshMerge) and whose discovery of a result's commit both attribute that pull request
-// from its commit messages pages its commits once, a writer's and a read-only caller's alike
-// (newRefreshedPullFixture): the refresh reads them through the read's own memo
-// (comparisonReader.messages).
-//
-// The controls are the reader's memos: without the commits memo (onBranch), a read-only read
-// fetches whether main carries keyedOnMain twice, where a writer's second ask reads the
-// branch_commits row its first stored; and without the speculative read the walk already holds
-// (readThroughHead's reads), each read fetches the pull requests of keyedUnheaded and keyedBehind
-// twice. The reader's askedPulls alone is no control here: within one issue's read its readThroughs
-// memo, a writer's claim and the speculative read each hold the second fetch of the pair off.
 func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 	t.Parallel()
 	for _, caller := range discoveryCallers {
@@ -254,8 +221,6 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 			{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
 			{row: pullCommitsRow, key: messagesKey(parityRepo, 52)},
 		}},
-		// The refresh and the history read each need the read of the pull request, which carries
-		// the count of its commits, its base and its head: they ask it once between them.
 		{"a merge-time refresh and a discovery that name one merged pull request past the 250 commits GitHub lists", true, []keyedKey{
 			{row: pullRow, key: pullKey(parityRepo, "52")},
 			{row: commitPullsRow, key: pullsKey(parityRepo, refreshedResultCommit)},
@@ -383,12 +348,10 @@ func dependencyRowNamed(name string) *dependencyRow {
 }
 
 type keyedGitHub struct {
-	url    string
-	mu     sync.Mutex
-	pulls  map[string]string
-	merged map[string]linkedMerge
-	// histories is the open pull requests past the 250 commits GitHub lists, by pullKey: their
-	// read, their commit list (the newest 250) and the compare of their base and head.
+	url       string
+	mu        sync.Mutex
+	pulls     map[string]string
+	merged    map[string]linkedMerge
 	histories map[string]keyedHistory
 	carries   map[string]bool
 	runs      map[string][]map[string]any
@@ -403,10 +366,6 @@ type standInRequest struct {
 	page, status    int
 }
 
-// keyedHistory is one pull request of parityRepo past the 250 commits GitHub lists, titled with no
-// issue's key, from the branch legion/x into main: its base commit and its commits, oldest first,
-// the last its head, none of whose messages names an issue. It is open, or merged as merge says
-// where merge is set.
 type keyedHistory struct {
 	number  int
 	base    string
@@ -414,8 +373,6 @@ type keyedHistory struct {
 	merge   *linkedMerge
 }
 
-// keyedCommitsJSON is the commits of shas as GitHub lists them, each with a message that names no
-// issue.
 func keyedCommitsJSON(shas []string) []any {
 	commits := make([]any, len(shas))
 	for i, sha := range shas {

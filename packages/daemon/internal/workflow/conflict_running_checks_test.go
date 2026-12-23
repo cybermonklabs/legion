@@ -17,18 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A head that conflicts with its base can still have checks running, and a merge pushed onto it
-// while they run cancels them. So where the base's rules decide a
-// confirmed conflict - implementing, an acceptance a step of the task follows (the plan
-// `implementer acceptance:owner reviewer`, whose line is implementing, accepting, reviewing,
-// retro, merging), and held from implementing - a required check with no pass asks for nothing
-// while the read shows a check of the head running (record.HeadChecksRunning): the conflict is on
-// record, no merge-forward row is queued and the record holds no ask. The settlement of the
-// head's checks owes a read of its merge state (Config.ReadMergeState), and that read of the
-// same head, with nothing pushed to the head or the base in between, decides again on the checks
-// as they ended: one ask of required-check-not-green that names the required check that failed,
-// and not the one that passed, on the record's ask and on its row, whose message names it;
-// and nothing where every required check passed.
 func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	t.Parallel()
 	rules := &record.BaseRules{Required: []string{"ci", "lint"}}
@@ -111,22 +99,6 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 	}
 }
 
-// A read of the merge state can be in flight across the last CI settlement of the head: it read
-// GitHub's rollup while ci still ran, and it applies its fact only once the settlement has
-// committed. So the settlement owes a read of the merge state (Config.ReadMergeState) wherever the
-// decision on the head's conflict reads the head's checks, whatever the record holds of them: a
-// first conflicting read waiting for its second, whose confirming read is the one in flight, in
-// implementing and in reviewing after the reviewer's technical handoff at the head; and a
-// confirmed conflict whose record holds the checks concluded, every required check passed, before
-// ci is run again and fails. The stale read in flight asks nothing either way: applied first, it
-// confirms the conflict and puts it off for the check it saw running (classify.ConflictNeedsMerge);
-// applied after the owed read, it was read before the read the record holds
-// (record.PullRequest.StateReadAt) and is dropped. The owed read, made after the settlement,
-// decides the conflict on the checks as they ended. In implementing that is one ask of
-// required-check-not-green naming ci, on the record and on its row. In reviewing after the
-// technical handoff it is the review's own decision, which asks a merge only for a required check
-// with no result at the head: ci failed there, so nothing is asked, and the issue stays in
-// reviewing with the handoff at the conflicting head.
 func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 	t.Parallel()
 	rules := &record.BaseRules{Required: []string{"ci"}}

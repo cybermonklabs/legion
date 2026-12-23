@@ -76,12 +76,6 @@ func acceptanceFirstWaiting(t *testing.T, attests bool) (*pgxpool.Pool, *Engine,
 	return pool, engine, root.Key
 }
 
-// The sign-off before X's join is refused SIGNOFF_JOIN_WAITING, naming the reason, changes nothing
-// (X waits for its join, its row acts, nothing of X starts), writes no sign-off mark, and writes one
-// log line naming the issue and the task: the fact's refusal one, and the route's read-only
-// judgement of the same sign-off one more. The control, the sign-off once X's join landed, is taken
-// and moves X past its acceptance: on a plan that does not attest into merging, and on a plan that
-// attests with its joined head as its passed head.
 func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, attests := range []bool{false, true} {

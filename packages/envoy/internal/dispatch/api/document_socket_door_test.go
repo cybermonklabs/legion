@@ -98,19 +98,6 @@ func credentialsIn(headers http.Header) []string {
 	return credentials
 }
 
-// TestADocumentSocketRefusesEachCredentialItDoesNotAdmit sends GET /ws/doc/{room} each credential
-// the socket does not admit, alone, as a websocket upgrade: no credential; a cookie whose session
-// ended, alone and with the shared bearer beside it; a cookie whose lapsed confirmation the
-// sign-in issuer cannot renew, alone and with the shared bearer beside it; the shared bearer, with
-// and without X-Dispatch-Actor; a personal token that writes and one that only reads; a
-// service-account token on a server that verifies them; each limited token the broker issued,
-// which the socket answers as GET /ws/live does: a read-only one, a read-only one that carries a
-// cut, a results token and an approve-only token; each broker-issued token the API refuses, and a
-// broker-issued token on a server with no broker. Each is refused before the upgrade: no socket
-// opens, the answer is the row's status with the row's code as JSON, it names the process that
-// server's document service named on the 101 it answered a signed-in person's cookie with
-// (openedDoor), and it repeats nothing of the credential. The empty bucket's refusal carries
-// Retry-After too.
 func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

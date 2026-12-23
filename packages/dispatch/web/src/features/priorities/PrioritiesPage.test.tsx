@@ -23,19 +23,22 @@ import {
 import { BeforeEffectsOfRead, stepBeforeEffects } from "../../__tests__/before-effects";
 import { controlBar } from "../../__tests__/chips-line";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { recordedEditors, writeAtEnd } from "../../__tests__/recorded-editors";
 import {
   answerPriorityPatches,
   PRIORITY_DESCRIPTION_CHANGED,
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
-import { ApiError, api, priorityPatchRequest } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { PrioritiesPage } from "./PrioritiesPage";
 
@@ -707,6 +710,41 @@ test("the first priority added from the empty page leaves the keyboard focus on 
   await screen.findByRole("row", { name: "#1 First" });
   expect(screen.queryByText("No priority has been written yet.")).toBeNull();
   expect(document.activeElement).toBe(tableNewPriority());
+});
+
+test("a first priority whose Add the reader stopped, read made after it, leaves the keyboard focus on the table's New priority", async () => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const view = page(EMPTY);
+    const { client, create, priorities } = view;
+    create.mockRejectedValue(new NetworkError("/api/v1/priorities", new TypeError("Failed")));
+    await tick(100);
+    act(() => emptyNewPriority().focus());
+    await user.keyboard("{Enter}");
+    const title = screen.getByRole("textbox", { name: "Title of the new priority" });
+    act(() => title.focus());
+    await user.type(title, "First{Enter}");
+    expect(create).toHaveBeenCalled();
+    expect(document.activeElement).toBe(emptyNewPriority());
+    await tick(SEND_DEADLINE_MS + 1_000);
+    const read = Promise.withResolvers<Priorities>();
+    priorities.mockImplementation(() => read.promise);
+    const [late] = writesOf(client).rows();
+    expect(late?.status).toBe("late");
+    act(() => {
+      writesOf(client).stop(late?.id ?? 0);
+    });
+    await tick(2_000);
+    expect(writesOf(client).rows()[0]?.status).toBe("refused");
+    await act(async () =>
+      read.resolve(body({ priorities: [priority("first", { title: "First" })] }))
+    );
+    await tick(1_000);
+    expect(screen.getByRole("row", { name: "#1 First" })).toBeDefined();
+    const focused = document.activeElement;
+    const named = focused === document.body ? "the body" : focused?.textContent;
+    expect(focused === tableNewPriority(), `Focus was ${named}`).toBe(true);
+  });
 });
 
 test("a first priority Dispatch refuses leaves the empty page and the keyboard focus on its New priority, and another person's first priority then moves no focus", async () => {

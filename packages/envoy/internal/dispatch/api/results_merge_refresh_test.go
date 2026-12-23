@@ -41,8 +41,6 @@ func (s parityScript) answersDetail(number int, detail string) {
 	})
 }
 
-// The first head read learns the merge. The later, unreadable detail read must stamp that
-// request's current head, not replay the old physical row over it.
 func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)
@@ -74,8 +72,6 @@ func TestAnUnreadableMergeRefreshKeepsTheRequestsLearnedHead(t *testing.T) {
 	}
 }
 
-// A rule refresh can move the newest merge to another issue. The subject snapshot and the CI
-// derivation must both use the remaining attributed head, including in a read-only request.
 func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	t.Parallel()
 	pair := mergeRefreshParityPair(t)

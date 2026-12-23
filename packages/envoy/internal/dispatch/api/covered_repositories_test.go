@@ -30,13 +30,6 @@ func readCoveredRepositories(t *testing.T, handler http.Handler, target, token s
 	return decodeBody[page[coveredRepository]](t, response)
 }
 
-// The covered repositories are the distinct repositories of the stored heads, open, merged and
-// closed alike, and of the projects' default repositories, a project with none adding nothing.
-// Each is answered once, in lower case and as stored, sorted by name: Acme/Gadgets, a head, and
-// acme/gadgets, another head and a project's default, are one repository; acme/Old-Widgets, a
-// head, and acme/old-widgets, a project's default, are one repository; acme/widgets, a closed head,
-// is another; beta/merged-only and zeta/closed-only are named by a merged and a closed head alone,
-// and omega/defaults-only by a default alone.
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -70,12 +63,6 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 	}
 }
 
-// The covered repositories page as every list of /api/v2 does: 50 where the request names no
-// limit, any limit from 1 to 200, an offset of 0 or more, and an offset past the end answers no
-// item and the whole total. A limit of 0 or 201, or one that is no integer, is 400 INVALID_LIMIT, a
-// negative offset 400 INVALID_OFFSET, and a key the route does not declare 400 QUERY_KEY_UNKNOWN
-// naming it and the keys the route declares, limit and offset and the session every route of the
-// decoder takes, at /api/v1 as at /api/v2.
 func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -154,17 +141,6 @@ func firstOf(repos []string) string {
 	return repos[0]
 }
 
-// The route answers two callers and no other: a verified service-account token and an account
-// entry's broker token, which names a service (system:serviceaccount:<namespace>:<name>) and no
-// person under the project scope named with no project, read the set, which holds a private
-// project's default repository. A person signed in at a browser, a personal token, a session's
-// broker token acting for its person, the deployment's shared token, the broker token of a machine
-// nobody signed in on, which names its fleet as its service and no person under the project scope
-// person, a job's broker token under the project scope named with its one project, a job's broker
-// token under the project scope public, and the read entry's broker token under the project scope
-// none, each of the last four naming a service and no person, are each 403
-// SERVICE_CALLER_REQUIRED, and a request with no credential is 401 NO_IDENTITY, as on every route.
-// No refusal names the private project: not its key, its name or its repository.
 func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)

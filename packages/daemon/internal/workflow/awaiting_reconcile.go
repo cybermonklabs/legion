@@ -17,26 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ReconcileAwaiting moves each admitted root of project that now waits only on a person into
-// awaiting_person, or, when a person already acted after its wait would begin, gives its
-// architect the resume task where it stands. It also answers each root waiting on a person whose
-// design gate is open (answerOpenGates). It reads only the record, so the same record gives the
-// same decision, and admission calls it on every pass (admit.operation.promoteHolds): a guard that
-// clears on any path — a member leaving, a claim released, the label put back, the architect's
-// start taken — is seen at the next fact. issues is the caller's snapshot of project's records
-// (admission's LiveIssues, which names the project), and held names each root the caller still
-// holds for the Dispatch consumer to catch up (nil holds none): a root whose listing is ahead of
-// the record decides nothing until the consumer has reached it, so a question already answered on
-// Dispatch does not start a wait here first. It returns the roots that entered awaiting_person,
-// which keep the slots they hold, and whether it wrote any issue of the snapshot, which the caller
-// then reads again.
-//
-// It reads the slot rows once for the pass, because a root waits on a person only while the
-// daemon has started it, which is what its slot row says (record.CanWaitOnPerson,
-// decideAwait's rule 0); the wait itself keeps that row (record.KeepsSlot). For an admitted
-// root the work it hands over is the architect writing the spec, before
-// the design gate first opens. That is the spec's own condition, and the boot's catch-up reads
-// the roots this pass can move (record.CatchesUp) by that same predicate.
 func (e *Engine) ReconcileAwaiting(ctx context.Context, tx pgx.Tx, project string, issues []record.Issue, held func(string) bool) ([]string, bool, error) {
 	changed, err := e.answerOpenGates(ctx, tx, issues, held)
 	if err != nil {
@@ -415,54 +395,6 @@ func (e *Engine) tellInPlace(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return e.ResumeAwaitedRoot(ctx, tx, root, waiting)
 }
 
-// ResumeAwaitedRoot gives the architect's live claim a task telling it what answered its wait,
-// how the document of the step in question stands now (stepInQuestion), and what of the root is
-// still with the person or waits on it. It is a handout (Store.StartHandout): what the architect
-// handed back before it is answered or listed here, and only a hand-back after it starts the
-// next wait. The members an open gate releases are not started here: each is an issue the cap
-// counts, so each takes its own place in the waiting line and starts at its own slot
-// (record.Waiting's LineFirstPhase), in the same admission pass that resumed this root.
-//
-// The start carries the wait it answers (record.SuperviseRequest.Awaiting) and no text: the task
-// is rendered where it is sent (ResumeAwaitedRootTask, through the daemon's rootTask), from the
-// gate and the asks as the record holds them then, because a person can review the document again
-// between this write and that send, and every send of a held task is that moment again.
-//
-// The resume hands the architect work it was not on, so it raises the architect's phase entry and
-// writes the task as the work of that entry (EnterArchitect), rendered now by the same rule
-// (ResumeAwaitedRootTask), and the start carries the number (record.SuperviseRequest.Entry) as a
-// phase worker's start does. That is what makes a resume survivable: the entry and its work live
-// on the record, so a start row that reaches no claim leaves the architect's claim below that
-// entry, and the entry sweep sends it that entry's work. The raise keeps on the entry the wait it
-// answers (record.PhaseRow.EntryAwaiting), which is what this start is built from, and the sweep's
-// send builds the same start from it (SendArchitectStart), so that send renders the task at its
-// send as this start's does. The text the entry holds is the record as it stands at this raise,
-// and is never sent again by this release: a person who approves the reviewed version after this
-// raise has answered the changes request it names. It is rendered and written all the same for its
-// one reader, a rollback to the release before this change's entry, 20261125181104: the rollback
-// block in docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md (contract entry 20261125181104) marks each entry that holds a wait,
-// and that release sends a marked entry's task as written (record.PhaseRow.EntryTask), so the
-// render goes only with that block. The root's own record cannot stand in for the kept wait,
-// since it holds the wait no longer once the root resumes (the promotion clears it, and
-// tellInPlace never writes one). Both callers get it — the promotion of an answered root (admit's
-// record.LineAnswered branch) and tellInPlace, which gives a live architect this task where it
-// stands.
-//
-// The resume starts the root's architect, which is a movement of the issue
-// (record.Store.MarkIssueMoved, the rule in dispatchIssue). It is marked here rather than at
-// either caller, so that both of them carry it: the promotion of a root a person answered
-// (admit's promoteHolds) and the root whose person had already acted, which keeps its phase and
-// is told where it stands (tellInPlace). Nothing else writes the mark for either of them. The
-// act that answered the wait was recorded on Dispatch and is read from the record rather than
-// carried by a fact of this issue; the start below is queued through Engine.enqueue, which waits
-// for no slot and so never reaches StartOrOwe, where a phase worker's start marks one; and the
-// architect's claim stands idle through the resume, which the quiet measure counts as no work
-// (record's restingStates). Unmarked, the root would keep the moved_at of its last real
-// movement, which is where it stood when it handed the question to the person, while it stands
-// at admitted holding a slot: the next pass would read that stamp, find no wait of the daemon's
-// own and tell the controller that a tree the daemon has just resumed has stopped. The resume
-// and that rule run in the one admission pass (admit's ReconcileAwaiting and tellStalledTrees),
-// so the pass that resumes the root is itself a pass that could tell it stopped.
 func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.Issue, waiting record.Awaiting) error {
 	if err := e.store.StartHandout(ctx, tx, root.Key); err != nil {
 		return err
@@ -483,13 +415,6 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 	return e.store.MarkIssueMoved(ctx, tx, root.Key, e.now())
 }
 
-// ResumeAwaitedRootTask is the resume task of root key's architect for the wait waiting it
-// answers, as tx reads the record now: the root's gates, from which the step in question is taken
-// (stepInQuestion) under steps, the design-gate steps the deployment gates (none is the gate off),
-// and the root's ask mirror rows (resumeTaskFor). The daemon's rootTask renders it at each send
-// of the task ResumeAwaitedRoot
-// queued, and ResumeAwaitedRoot renders it once for the entry it raises; the reads are here so that
-// every caller reads the rows the same way.
 func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
 	gates, err := store.GatesOf(ctx, tx, key)
 	if err != nil {
@@ -522,9 +447,6 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 	return record.TreeGate{Steps: steps, Rows: gates}.Required()[0]
 }
 
-// DesignApprovedWake is the phrase a resume task carries when the root's design gate is open at
-// the resume. The daemon sends no design-approved notice to a root waiting on a person
-// (applyArtifact, gateRegistered), so this resume is that root's design-approved wake.
 const DesignApprovedWake = "this resume is your design-approved wake"
 
 func designApprovedAt(gate *record.DesignGate) bool {

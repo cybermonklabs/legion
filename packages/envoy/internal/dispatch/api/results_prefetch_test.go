@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// Each stand-in waits for all three distinct commits before answering any. A serial fetch
-// cannot finish this row; duplicates would also change the exact counts. Both credentials run
-// against fresh equivalent stacks, with parityPair checking whole bodies and all read-only state.
 func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
@@ -72,8 +69,6 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 	}
 }
 
-// Fetches complete in the reverse of the document's order. Only the document's first answer
-// may claim and store the newly discovered head; the other fetch is discarded, not applied.
 // If this test fails because it is brittle, delete it.
 func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	t.Parallel()

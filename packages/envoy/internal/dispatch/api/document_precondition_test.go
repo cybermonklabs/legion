@@ -203,9 +203,6 @@ func guardedDocumentEdit(t *testing.T, handler http.Handler, artifactID, find, w
 	return decodeBody[documentEditResult](t, response)
 }
 
-// A chain of guarded edits reads the document once: each edit returns the token of the tree its
-// own transaction wrote, which is the next edit's precondition, so no edit re-reads the document
-// to learn a token the edit before it just minted.
 func TestDocumentEditReturnsTheTokenItProduced(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -415,10 +412,6 @@ func TestDocumentEditPreconditionRejectsWriterAfterDurableAppendRace(t *testing.
 	}
 }
 
-// A `replace` that writes blocks is a conditional edit like any other (INFRA-1520 R9): a `blocks`
-// precondition naming the matched block's current token takes it, the blocks it adds need no token
-// of their own, having no earlier version to name, and a stale token for that block refuses it with
-// nothing written. A `replace` that parses to one paragraph answers the same way.
 func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, with, want string }{
@@ -463,16 +456,6 @@ func TestDocumentEditBlockPreconditionCoversAReplaceThatWritesBlocks(t *testing.
 	}
 }
 
-// A delete whose find opens with a list marker removes the whole item it selects, the items
-// nested in it included. A block guard must name what it always had to, the item's paragraph,
-// whose text the find matched, and a guard on that paragraph alone leaves out the nested list the
-// delete removes. The caller lists the item's paragraph and its nested list, and another writer
-// then changes the nested item. The delete guarded on the paragraph alone is refused 409
-// PRECONDITION_FAILED with nothing written: its unguarded_blocks names the nested list at the
-// token it carries now, which differs from the one the caller listed, and its error names the
-// list's id. The caller then adds the list to its guard at the token its own read listed, the
-// only token the refusal ever has it send, and the delete is refused again on that list's stale
-// token, with the other writer's change still in the document.
 func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedChangeIsRefusedThenStaleWithTheListAsRead(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -512,13 +495,6 @@ func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedChangeIsRefusedThenS
 	}
 }
 
-// A marker delete guarded on the item's paragraph alone, read while the item held only that
-// paragraph, is refused 409 PRECONDITION_FAILED with nothing written after another writer added a
-// list under the item: its unguarded_blocks names the added list at the token it carries now, a
-// block the caller's read listed no token for, and its error says that such a block was changed
-// or added by another writer since that read, so the caller reads the document again rather than
-// send the refusal's token. That read lists the added list, and the other writer's list is still
-// in the document.
 func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedListWasAddedIsRefusedThenReadAgain(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -567,11 +543,6 @@ func TestAMarkerDeleteGuardedOnItsParagraphAloneAfterANestedListWasAddedIsRefuse
 	}
 }
 
-// A marker delete guarded on the item's paragraph alone, with no other writer about, is refused
-// too, with nothing written: the refusal names the nested list the delete would remove at the
-// token it carries now, the same token the caller's own read listed for it. Sent again with the
-// list added to the guard at the token that read listed, the delete is taken, removes the item
-// with its nested item, and its answer names no block.
 func TestAMarkerDeleteGuardedOnItsParagraphAloneIsRefusedThenTakenWithTheListAsRead(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -602,8 +573,6 @@ func TestAMarkerDeleteGuardedOnItsParagraphAloneIsRefusedThenTakenWithTheListAsR
 	}
 }
 
-// A marker delete under no guard removes the whole item it selects, its nested item with it: an
-// edit naming no precondition is taken unchecked, as it always was.
 func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -620,11 +589,6 @@ func TestAMarkerDeleteUnderNoGuardRemovesTheWholeItem(t *testing.T) {
 	}
 }
 
-// A delete of an item's whole text with no list marker, under a guard on that paragraph alone, is
-// taken, with the nested list as it was read and after another writer changed a nested item: the
-// item's one nested list takes its place, so the delete removes the item's text alone and keeps
-// every nested item, the other writer's change included, and its answer names no
-// block.
 func TestATextDeleteThatHoistsANestedListIsTakenUnderAGuardOnItsParagraph(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, change, want string }{
@@ -713,10 +677,6 @@ func refusedUnguarded(t *testing.T, response *httptest.ResponseRecorder, documen
 		strings.Contains(conflict.Error, strconv.Quote(removed.ID))
 }
 
-// A guard that names the nested list a marker delete takes is held to that list's token, as to any
-// block it names: a guard on the item's paragraph and its nested list, read before another writer
-// changed a nested item, is stale, and nothing is written; a guard on both read after that change
-// takes the delete.
 func TestAMarkerDeleteIsGuardedOnTheWholeItemItRemoves(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)
@@ -751,13 +711,6 @@ func TestAMarkerDeleteIsGuardedOnTheWholeItemItRemoves(t *testing.T) {
 	}
 }
 
-// A typed block a delete removes is held to the tokens its guard names, as a list item is. After
-// another writer changed each typed block's second paragraph, `delete {block}` under the block's
-// own guard read before that change is stale, and its first paragraph's guard alone does not name
-// the block the delete names. A marker delete of the item holding a typed block under the item's
-// paragraph and the typed block read before the change is stale, and under the item's paragraph
-// alone it is refused naming the typed block it would remove, with the token it carries now, the
-// changed one. Each refusal writes nothing.
 func TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := preconditionTestHandler(t)

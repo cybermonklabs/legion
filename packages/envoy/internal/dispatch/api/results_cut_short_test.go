@@ -110,9 +110,6 @@ func cutShort(t *testing.T, handler http.Handler, request *http.Request, held <-
 	return sent
 }
 
-// passTheDeadline moves clock, the clock of a process on onTheClock's options that has not moved
-// from historyClockStart, to the GitHub deadline of the results read it serves, once the read has
-// armed it.
 func passTheDeadline(t *testing.T, clock *clocktest.Fake) {
 	t.Helper()
 	awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
@@ -128,11 +125,6 @@ func cutShortIssue(t *testing.T, handler http.Handler, served *server, project s
 	return issue.Key, commits, ids
 }
 
-// A writer's read whose caller leaves while GitHub holds every ask starts no fetch and no other
-// call after the cut, in the handler or in any work it leaves running: no read-through of the walk
-// and no CI read. Its fetches in flight at the cut run on to its GitHub deadline, where GitHub
-// still holds them, so Dispatch sends GitHub nothing more. A read-only caller's fetches end with it
-// (TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline's read-only row).
 func TestACutReadStartsNoFetchOrOtherCallOnceItsCallerHasGone(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -151,16 +143,7 @@ func TestACutReadStartsNoFetchOrOtherCallOnceItsCallerHasGone(t *testing.T) {
 	}
 }
 
-// A writer's read cut short after GitHub answered eight of its commits and while it held eight
-// more keeps the sixteen answers, those eight among them that GitHub gives only after the cut and
-// before the read's GitHub deadline, where every process reads them, and starts no fetch after the
-// cut: a second process on the same database, whose own claims start empty as another pod's do,
-// asks GitHub nothing about those sixteen commits, asks about the seventeenth once, and finishes
-// inside the daemon's ten-second bound. The cut read stores pull request 97's attributed head
-// before the second process starts; the second process compares the check with that head too.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the second read measures the daemon's ten-second HTTP client deadline (deadlineResults).
@@ -220,9 +203,6 @@ func TestAReadCutShortKeepsWhatItFetchedAndWhatLandsWithinItsDeadlineForEveryPro
 	}
 }
 
-// readOnlyCutShortRig is a Dispatch reading the stand-in's GitHub, for a read held to
-// resultsReadConcurrency calls, whose read-only caller presents parityReadOnlyToken through pair's
-// caller, and the key of an issue of project that cutShortIssue made.
 func readOnlyCutShortRig(t *testing.T, project string) (*brokerTokenRig, readThroughStandIn, *parityPair, string) {
 	t.Helper()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -239,8 +219,6 @@ func readOnlyCutShortRig(t *testing.T, project string) (*brokerTokenRig, readThr
 	return rig, standIn, pair, issue
 }
 
-// A read-only caller's read cut short keeps nothing: it stores no answer, no answered read and no
-// claim, before the cut or after it (plan D32), so a later read asks GitHub as before.
 func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	t.Parallel()
 	rig, standIn, pair, issue := readOnlyCutShortRig(t, "NARROW")
@@ -256,11 +234,6 @@ func TestAReadOnlyReadCutShortKeepsNothing(t *testing.T) {
 	}
 }
 
-// A fetch the read's GitHub deadline interrupts is no answer to keep: GitHub named the commit's
-// pull request, but the read of that pull request's commit messages, which its attribution needs,
-// was still under way when the caller left, and GitHub held it past the deadline. The read records
-// no answered read for every process, stores no attributed head and leaves no claim, so the next
-// read asks GitHub about each commit again rather than taking the cut for GitHub's answer.
 func TestAFetchTheReadsDeadlineInterruptedIsNotKept(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -306,32 +279,13 @@ func TestAFetchTheReadsDeadlineInterruptedIsNotKept(t *testing.T) {
 	}
 }
 
-// cutReadSlots and cutReadCommits are the call slots of the writer's read of
-// TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline and the results it plans, each at a
-// commit of its own: more commits than slots, so the read leaves commits unstarted while GitHub
-// holds the asks it started.
 const (
 	cutReadSlots   = 2
 	cutReadCommits = 4
 )
 
-// cutQuietSpan is how long TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline watches,
-// once the released ask's fetch has landed and freed its call slot, for an ask about a commit the
-// cut read had not started.
 const cutQuietSpan = 500 * time.Millisecond
 
-// TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline: a writer's read plans more commits
-// than its call slots, GitHub holds the two asks of a commit's pull requests it starts, and its
-// caller leaves at 10 s. GitHub then answers the first ask, before the read's GitHub deadline,
-// naming pull request 97, whose attribution reads the pull request's history. The read stores that
-// answer whole, attributed and with its whole-answer marker (answered_whole_at), and fails no claim
-// on its commit, so a second process asks GitHub nothing about it. The deadline cuts the second ask:
-// its commit holds no marker and its claim is released, not failed, so the second process asks
-// about it again, as about each commit the cut read never started, since no fetch starts once its
-// caller has gone: between the landing of the first ask and the deadline, GitHub is asked about no
-// commit the read had not started. The fetches run on a context whose own end comes
-// keepFetchedBound after the read's GitHub deadline. A read-only caller's read asks GitHub for no
-// page once its caller has gone.
 func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 	t.Parallel()
 	t.Run("a writer's read", func(t *testing.T) {
@@ -461,11 +415,6 @@ func TestACutReadStoresTheWholeAnswersThatLandWithinItsDeadline(t *testing.T) {
 	})
 }
 
-// Kept answers follow the walk's order and recheck stored heads as the walk does. The first
-// planned answer names the second result's commit as its head; the second answer is an older
-// same-second observation of that pull request and is discarded once the first stores its head.
-// Each fetch is held from the moment it lands until the cut (server.resultsFetched), so the walk
-// applies neither answer and the keep pass has both.
 func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -482,8 +431,6 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 		}
 		return openPullAt(97, issue)(repo, head)
 	})
-	// GitHub holds 97 at the first answer's head, commits[0], and lists its commits up to it, so
-	// the older observation's view of 97 is the one whose history reads short.
 	standIn.fake.listsCommits(func(string, string) string { return commitListAt(commits[0]) })
 	holds := newCutShortHolds(t)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -518,8 +465,6 @@ func TestKeptAnswersDiscardAFetchedAnswerAtAHeadTheyAlreadyStored(t *testing.T) 
 	}
 }
 
-// A completed empty answer stands for every process until the five-minute claim span ends, at
-// which moment a new read asks GitHub again.
 func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
 	t.Parallel()
 	standIn := newReadThroughStandIn(t, parityRepo)
@@ -550,8 +495,6 @@ func TestACompletedEmptyAnswerHoldsEveryProcessUntilItsSpanEnds(t *testing.T) {
 	}
 }
 
-// A holder that returns after its claim lapsed cannot publish a shared completion over the
-// replacement holder's failure, even where its own old answer named a pull request.
 func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 	t.Parallel()
 	handler, database, served, fake := readThroughGitHub(t, parityRepo)
@@ -586,8 +529,6 @@ func TestALateHolderCannotRecordAnAnswerOverAReplacementFailure(t *testing.T) {
 	}
 }
 
-// Once storing an answer succeeds, cancellation cannot discard the shared completion. A second
-// process asks nothing about the pair even when the caller leaves between the store and record.
 func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"settled head", "completed empty"} {
@@ -628,14 +569,6 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 	}
 }
 
-// TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim: a writer's read whose own GitHub
-// deadline cuts its ask of a result commit's pull requests, the ask itself or the read of the commit
-// list of a pull request GitHub names for the commit, headed past it or at it, reads the result not
-// known for the deadline's cause, records nothing for other processes and leaves no failed claim, so
-// a second read on the same server asks GitHub for the commit at once; so does a read whose store of
-// GitHub's answer fails beside the cut. GitHub's own failure, of the ask, 502 at every try, or of the
-// commit list of a pull request named past the commit beside a cut one, headed past the commit or at
-// it, 500, fails the claim, and the second read asks GitHub nothing about the commit.
 func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -643,18 +576,11 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	pastDeadline := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}
 	for _, row := range []struct {
 		name, project string
-		// plant makes GitHub answer the first read, and answers the key of the request GitHub holds
-		// until the read's deadline cuts it, "" where GitHub fails the ask itself.
-		plant func(rig *diagnosticsRig) string
-		// before waits, once the held request arrived, for what the first read must have done
-		// before its deadline passes; nil where it waits for nothing more.
-		before func(t *testing.T, rig *diagnosticsRig, mark int)
-		// refused is the pull request whose head row the database refuses to write during the first
-		// read, 0 for none.
-		refused int
-		wants   []causeWant
-		// failed is whether a failed claim holds the commit after the first read.
-		failed bool
+		plant         func(rig *diagnosticsRig) string
+		before        func(t *testing.T, rig *diagnosticsRig, mark int)
+		refused       int
+		wants         []causeWant
+		failed        bool
 	}{
 		{name: "the commit's pull requests held past the deadline", project: "CPA",
 			plant: func(*diagnosticsRig) string { return pulls },
@@ -772,9 +698,6 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	}
 }
 
-// failedHistoryLine waits, from mark, for the read's line that names pull request number of
-// parityRepo and the 500 GitHub answered its history with: GitHub names number first, so the read
-// writes that line before it waits on the history of the pull request it names after it.
 func failedHistoryLine(number int) func(t *testing.T, rig *diagnosticsRig, mark int) {
 	return func(t *testing.T, rig *diagnosticsRig, mark int) {
 		testwait.Eventually(t, fmt.Sprintf("the line of #%d's history the first read could not read", number), func() bool {

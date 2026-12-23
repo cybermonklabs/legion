@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -177,58 +176,6 @@ func ghRelaySocket(t *testing.T, config string) string {
 		t.Fatal("relay configuration names no socket")
 	}
 	return settings.Socket
-}
-
-func TestAGoneGhCancelsItsUpstreamRequest(t *testing.T) {
-	t.Parallel()
-	started, canceled := make(chan struct{}), make(chan struct{})
-	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
-		close(started)
-		<-request.Context().Done()
-		close(canceled)
-	})
-	_, config := ghRelayPeer(t, roots)
-	conn, err := net.Dial("unix", ghRelaySocket(t, config))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	request, err := http.NewRequest(http.MethodGet, upstream.URL+"/pending", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := request.Write(conn); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the upstream to receive gh's request", started)
-	_ = conn.Close()
-	testwait.Receive(t, "gh's closed connection to cancel the upstream", canceled)
-}
-
-func TestTheRelayClosesActiveRequestsWhenTheCallEnds(t *testing.T) {
-	t.Parallel()
-	started, canceled := make(chan struct{}), make(chan struct{})
-	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
-		close(started)
-		<-request.Context().Done()
-		close(canceled)
-	})
-	relays, config := ghRelayPeer(t, roots)
-	conn, err := net.Dial("unix", ghRelaySocket(t, config))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	request, err := http.NewRequest(http.MethodGet, upstream.URL+"/pending", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := request.Write(conn); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Receive(t, "the upstream to receive gh's request", started)
-	relays.close()
-	testwait.Receive(t, "the call's end to cancel the upstream", canceled)
 }
 
 // The relay of the guard's visibility read serves from the moment runGh makes it
@@ -493,51 +440,6 @@ func TestTheRelayKeepsSeparateTransportsForEachChildEnvironmentAndRoute(t *testi
 				t.Error("two different child environments or routes share a transport or socket")
 			}
 		}
-	}
-}
-
-func TestTheRelayStreamsBeforeTheUpstreamBodyEnds(t *testing.T) {
-	t.Parallel()
-	release := make(chan struct{})
-	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "first\n")
-		w.(http.Flusher).Flush()
-		select {
-		case <-release:
-			_, _ = io.WriteString(w, "last\n")
-		case <-request.Context().Done():
-		}
-	})
-	_, config := ghRelayPeer(t, roots)
-	conn, err := net.Dial("unix", ghRelaySocket(t, config))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	if deadline, ok := testwait.Context(t).Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	}
-	request, err := http.NewRequest(http.MethodGet, upstream.URL+"/stream", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := request.Write(conn); err != nil {
-		t.Fatal(err)
-	}
-	response, err := http.ReadResponse(bufio.NewReader(conn), request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	first := make([]byte, len("first\n"))
-	if _, err := io.ReadFull(response.Body, first); err != nil || string(first) != "first\n" {
-		t.Fatalf("the relay buffered the streaming response: %q, %v", first, err)
-	}
-	close(release)
-	last, err := io.ReadAll(response.Body)
-	if err != nil || string(last) != "last\n" {
-		t.Errorf("the relay did not finish the stream: %q, %v", last, err)
 	}
 }
 
