@@ -900,12 +900,16 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   ∀ m ≥ n, ∀ attempt,
     (∀ k ≥ m, ∃ j ≥ k, DeliveryOpportunity r j key duty attempt) → DeliveryOutcome r b m key duty
 
+/-- This edge removes the currency of the same reader, regardless of
+whether another reader is already running afterwards. -/
+def ReaderDepartsAt (before after : RuleRunner.State) (key : EscalationKey) (attempt : SessionId) : Prop :=
+  (world before).currentArchitect key attempt ∧ ¬ (world after).currentArchitect key attempt
+
 /-- Actual loss of a live reader before its first read of this duty keeps
 the same debt and clock with its replacement or its admitted person wait. -/
 def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
-  (world (r.state m)).currentArchitect key attempt ∧
-    ¬ (world (r.state (m + 1))).currentArchitect key attempt ∧
+  ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
     (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
     (ArchitectOwed (r.state (m + 1)) key ∨
@@ -1411,10 +1415,17 @@ def SilentDutyCutover {rules : Rules} (r : Runner rules) (n : Nat) (key : Escala
                   (r.owner j = .dispatch ∧ (world (r.state (j + 1))).dispatch.decided id ≠ none) ∨
                   CutoverTerminalExit r j key installed res)))))
 
+/-- Ending this reader for another duty leaves the queried duty with the
+replacement. Same-duty silence replacement has its own clock guard. -/
+def SilenceDepartureAction (event : RuleRunner.Event) (id : Nat) (attempt : SessionId) : Prop :=
+  timedEvent event = some (.base (.engine (.engine (.attemptEnded attempt)))) ∨
+  timedEvent event = some (.base (.engine (.failedAttempt attempt))) ∨
+  ∃ other, other ≠ id ∧ event = .replaceSilent other attempt
+
 def ArchitectDepartedWithDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n id : Nat)
     (owed : OwedRecord) (attempt : SessionId) : Prop :=
-  (Seen r n (.base (.engine (.engine (.attemptEnded attempt)))) ∨
-    Seen r n (.base (.engine (.failedAttempt attempt)))) ∧
+  SilenceDepartureAction (r.event n) id attempt ∧
+  ReaderDepartsAt (r.state n) (r.state (n + 1)) owed.key attempt ∧
   NativeSilentArchitect (r.state n) owed.key attempt ∧
   (world (r.state (n + 1))).daemon.attempts attempt = some ⟨owed.key, .architect, .ended⟩ ∧
   (world (r.state n)).dispatch.obligations id = some owed ∧
