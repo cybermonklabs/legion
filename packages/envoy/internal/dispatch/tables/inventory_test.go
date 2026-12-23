@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"os/exec"
 	"path"
 	"slices"
@@ -18,9 +19,9 @@ import (
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 
-// dispatchRoot is the repository whose notes and source tree the tests read. go test -args
+// dispatchRoot is the repository whose architecture notes the tests read. go test -args
 // -dispatch-root=<checkout> points them at another checkout.
-var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
+var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes the tests read")
 
 // repositoryRoot is -dispatch-root as the tests read it, a relative one from the checkout's own
 // directory of this package (testcheckout): under Bazel the runfiles tree holds only the files the
