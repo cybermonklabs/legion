@@ -1,31 +1,3 @@
-// Command merge-groups splits approved pull requests into rounds that merge cleanly together, for
-// a merge train that tests a group together and resolves no merge conflict. It runs
-// internal/dispatch/mergebot/cleangroups against a local clone and pushes nothing.
-//
-// Usage:
-//
-//	merge-groups --repo <clone> --base <commit> [--main <commit>] [--default-branch <name>]
-//	             --candidates <file> --open <file> [--first <n>[,<n>...]] [--landed <file>]
-//	             [--migrations <pattern>] [--workers <n>]
-//
-// --base is the commit the rounds land on. --main defaults to --base; give the default branch's
-// tip explicitly when --base is a synthetic chain. --default-branch defaults to main.
-// --candidates is a JSON array of the ready pull requests, - for standard input:
-//
-//	[{"number": 11806, "head": "<40 hex>", "rank": 1, "required": true, "after": [11349],
-//	  "hold": "<reason>", "base_branch": "main", "head_branch": "<branch>"}]
-//
-// A missing rank is the candidate's place in the file. Mark required candidates in JSON or
-// list their numbers with --first. A candidate whose base branch is another candidate's head
-// branch is a layer of a stack on it. --open takes the JSON array from
-// `gh pr list --json number,headRefOid`. --landed takes a JSON array of chain links
-// (number, head, head_branch, commit) for the pull requests already squashed into the base.
-// Each approved head and each landed squash commit must be in the clone.
-// --migrations sets the pattern for a migration path; capture the directory and then the stamp.
-//
-// It prints the plan as JSON on standard output, a summary on standard error, and writes round 1's
-// chain of commits into the clone, whose head the plan names. Exit statuses: 0 a plan printed, 1
-// git or the plan failed, 2 the arguments or the input are wrong.
 package main
 
 import (
@@ -55,7 +27,6 @@ func main() {
 	os.Exit(code)
 }
 
-// usageError is an error of the arguments or the input, exit status 2.
 type usageError struct{ error }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -228,9 +199,6 @@ func readInput(path string, stdin io.Reader) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-// parseCandidates reads the candidates file, refusing a field it does not know, a head that is no
-// whole commit id and text after the array, which would drop the candidates it lists unread. A
-// candidate without a rank takes its place in the file.
 func parseCandidates(data []byte) ([]cleangroups.Candidate, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -291,7 +259,6 @@ func decodeRows[T any](data []byte, rows *[]T) error {
 	return nil
 }
 
-// parseOpen reads gh pr list's JSON of numbers and heads, refusing a number listed twice.
 func parseOpen(data []byte) (map[int]string, error) {
 	var rows []struct {
 		Number     int    `json:"number"`
@@ -316,7 +283,6 @@ func parseOpen(data []byte) (map[int]string, error) {
 	return open, nil
 }
 
-// summarize writes the plan in short for a person.
 func summarize(w io.Writer, g cleangroups.Grouping) {
 	riding := 0
 	for _, round := range g.Rounds {

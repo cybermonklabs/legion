@@ -23,18 +23,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The cases of a microVM pod's role-init (RoleInitConfig.MicroVM): its namespaces are a user, mount
-// and IPC namespace with no PID namespace of their own, it keeps the container's /proc, and its home
-// layer is a memory filesystem of its own. Each case runs its roles in a stage of their own PID
-// namespace (roleStageAttr), never in the test process's: a microVM role-init shares its starter's
-// PID namespace, so whatever it signals there is the stage's alone. The stage has an IPC namespace
-// of its own too, as a container has, so the message queue it makes stands for the container's and
-// lands in no namespace of the machine's.
-//
-// Three re-entrant helpers: the stage, which builds a role layout on a memory filesystem of its own
-// and runs the case's generations through role-init in microVM mode; the agent, the stand-in shim
-// role-init starts, which reports what its role reaches; and the probe, which a role's agent or the
-// stage starts as a process of its own namespaces and which reports what it can open.
 const (
 	microVMStageEnv    = "LEGION_ROLE_INIT_TEST_MICROVM_STAGE"
 	microVMAgentEnv    = "LEGION_ROLE_INIT_TEST_MICROVM_AGENT"
@@ -42,17 +30,10 @@ const (
 	microVMRecorderEnv = "LEGION_ROLE_INIT_TEST_MICROVM_RECORDER"
 )
 
-// Each helper of this file is the test binary re-executed with its own LEGION_ marker, which Guard
-// would take out, so TestMain runs none in such a child (helperChildVariables, main_test.go).
 func init() {
 	helperChildVariables = append(helperChildVariables, microVMStageEnv, microVMAgentEnv, microVMProbeEnv, microVMRecorderEnv)
 }
 
-// microVMPlan is what the stage builds and runs: a role layout under Mount, which it covers with a
-// memory filesystem of its own, and the generations of Case, with Row the stop path's state row
-// where Case is "state". Deadline is when a wait of the stage's or of its agents' gives up: the
-// case's waitBound, which ends before the stage's own -test.timeout (reentry), so a wait spent
-// to it still leaves the stage its time to print what it read.
 type microVMPlan struct {
 	Mount    string
 	Case     string
@@ -60,12 +41,6 @@ type microVMPlan struct {
 	Deadline time.Time
 }
 
-// microVMAgentPlan is what one generation's agent reports on: its case, the label its lines carry,
-// its role and the sibling role whose directory it must not reach, the cover its namespace is built
-// over, the paths a role's namespace replaces with the kind of each (the inventory), the
-// directory both roles and the stage share to say when each is ready (the /proc case), in a
-// state row, what its shim does and whether the session process it leaves ignores SIGTERM
-// (microVMRow), and in the dumpable case whether it makes itself not dumpable.
 type microVMAgentPlan struct {
 	Case        string
 	Label       string
@@ -77,34 +52,20 @@ type microVMAgentPlan struct {
 	Shim        string
 	IgnoreTerm  bool
 	NotDumpable bool
+	Run         string
 	Deadline    time.Time
 }
 
-// microVMPath is one path a role's namespace replaces, as the stage resolved it, with what its
-// namespace puts there.
 type microVMPath struct {
 	Path string
 	Kind roleReplacementKind
 }
 
-// microVMMarker is the file the stage plants in its own view of each path a role's namespace
-// replaces, and microVMOwnMarker the one it plants in the role's own directory a path is bound from:
-// the inventory reads which of the two the role sees.
 const (
 	microVMMarker    = "inventory-marker"
 	microVMOwnMarker = "inventory-own"
 )
 
-// Every path a microVM role's own mount namespace replaces is its own, but /proc, where it keeps
-// the container's: the stage walks the one list role-init builds the namespace from
-// (RoleCover.replaced), plants a file of the container's in its own view of each path and one in
-// the role's own directory a path is bound from, holds a terminal of its own open and makes a
-// message queue of its own IPC namespace, and the role's agent reads each path back. A path added
-// to the list is read here with no edit; a kind of replacement added to it fails here by name until
-// this case knows what the role should see there. What the role should see, by kind: at a bind,
-// the role's own directory and not the container's; at its home, an overlay; at a memory
-// filesystem, its pseudo-terminals, its message queues and a cover, none of what the container
-// holds there; and at /proc the container's own procfs, the stage's, by its device.
 func TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -133,9 +94,6 @@ func TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn(t *testing.T) {
 			t.Errorf("the stage gave %s the kind %q, want a number\n%s", path, report[key], output)
 			continue
 		}
-		// Each reading the kind is held to, the stage's and the agent's, is there and is a
-		// reading: a view the reader could not list is `unreadable: …`, and one never reported
-		// is no list at all, either of which the comparisons below would take for an empty view.
 		what := "view"
 		switch roleReplacementKind(kind) {
 		case roleProc:
@@ -172,7 +130,6 @@ func TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn(t *testing.T) {
 				t.Errorf("the role sees %v at %s, want its own directory's %s and not the container's %s\n%s", agentView, path, microVMOwnMarker, microVMMarker, output)
 			}
 		case roleMemory, roleTerminals, roleQueues, roleHidden:
-			// A pts directory holds its ptmx in every instance, the role's own as the container's.
 			stageView, agentView = slices.DeleteFunc(stageView, isPtmx), slices.DeleteFunc(agentView, isPtmx)
 			if len(stageView) == 0 {
 				t.Errorf("the stage holds nothing at %s, so the role's view of it shows nothing\n%s", path, output)
@@ -191,10 +148,8 @@ func TestEveryPathAMicroVMRolesNamespaceReplacesIsItsOwn(t *testing.T) {
 	}
 }
 
-// isPtmx reports whether name is a pts directory's ptmx.
 func isPtmx(name string) bool { return name == "ptmx" }
 
-// listed is the names of one view line (namesIn).
 func listed(view string) []string {
 	if view == "" {
 		return nil
@@ -202,17 +157,6 @@ func listed(view string) []string {
 	return strings.Split(view, ",")
 }
 
-// A microVM role runs in a user, mount and IPC namespace of its own and in the stage's PID
-// namespace, reading the stage's own procfs at /proc, with a role-init that is no init; its home
-// layer is an overlay with userxattr whose upper and work directories are on a memory filesystem of
-// the role's own, of homeLayerOptions' size, in which a directory renames; the stage sees no memory
-// filesystem at that layer's directory and no file of what the agent wrote under its home anywhere
-// under the role's directory of the role-homes volume, while what it wrote in /tmp and /var/tmp
-// lands in the role's own temporary directories there; and it keeps the gVisor role's cover over
-// the roles directory and the home mounts, its own pseudo-terminals and its own message queues.
-// The role's second generation starts without what its first wrote under its home and with what
-// it wrote in its own config home. A sibling role's user namespace and the role's are apart:
-// neither is the other's nor an ancestor of it.
 func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -249,8 +193,6 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 		{"agent-sibling roles-entries", "0", "the sibling's roles directory is covered too"},
 		{"stage roles-user-namespaces", "apart", "neither role's user namespace is the other's or an ancestor of it"},
 	})
-	// The namespaces: the agent's PID namespace is the stage's, and its user, mount and IPC
-	// namespaces are its role's own.
 	if stage, agent := report["stage ns-pid"], report["agent ns-pid"]; stage == "" || agent != stage {
 		t.Errorf("the agent's PID namespace is %q and the stage's %q, want the stage's: a microVM role has no PID namespace of its own\n%s", agent, stage, output)
 	}
@@ -269,8 +211,6 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 		t.Errorf("the home overlay's upper directory is under %q and its work directory under %q, want both on the memory filesystem at %q\n%s",
 			report["agent home-upper-layer"], report["agent home-work-layer"], layer, output)
 	}
-	// The lines the readings came from, which the mountinfo fixture of
-	// TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath stands for.
 	t.Logf("the home overlay's mountinfo line: %s", report["agent home-line"])
 	t.Logf("the home layer's mountinfo line: %s", report["agent layer-line"])
 	if report["stage mqueue"] == "present" {
@@ -284,21 +224,6 @@ func TestAMicroVMRoleRunsInNamespacesOfItsOwnWithoutAPIDNamespace(t *testing.T) 
 	}
 }
 
-// A microVM role cannot reach another role's processes or the launcher's through the container's
-// /proc, though every one of them runs as one uid outside: its user namespace is one of its own, and
-// Linux opens another process's root, cwd, descriptors, environment and memory, and lets a process
-// attach to it with ptrace, only from inside that process's user namespace or with CAP_SYS_PTRACE
-// there (cap_ptrace_access_check). Two roles run in one stage, the stage standing for the launcher:
-// role A's agent opens each of those of role B's agent and of the stage, PID 1 of the stage's PID
-// namespace, each refused with EACCES or EPERM, and its PTRACE_SEIZE of each is refused with EPERM.
-// The controls, in the same run, show each refusal is the user namespace's rather than a file that
-// is not there or not readable: a child of B's agent, in B's agent's own user namespace, opens B's
-// agent's root and environment; the stage, which owns B's namespaces, opens them too and seizes B's
-// agent and lets it go; and a child of the stage, in the stage's user namespace, opens the stage's
-// root and environment. Yama, where it is on (ptrace_scope 1 on the CI runner), refuses a
-// non-ancestor's memory and attach as well, so those rows prove the refusal and not which check
-// made it. Once the stage releases both agents, each role-init reports its own agent's exit 0:
-// whichever ends first signals no process of the other role's.
 func TestAMicroVMRoleCannotReachAnotherRolesOrTheLaunchersProcessesThroughProc(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -329,7 +254,6 @@ func TestAMicroVMRoleCannotReachAnotherRolesOrTheLaunchersProcessesThroughProc(t
 	if got := report["stage b-seize"]; got != "attached" {
 		t.Errorf("stage b-seize = %q, want attached: the stage seizes B's agent and lets it go, so role A's refusal is its user namespace's\n%s", got, output)
 	}
-	// Each role-init ends its own role alone: the other's still reports its agent's exit.
 	for _, key := range []string{"stage-a status", "stage-b status"} {
 		if got := report[key]; got != "0" {
 			t.Errorf("%s = %q, want 0: each role's role-init reports its agent's own exit, whichever role ends first\n%s", key, got, output)
@@ -337,13 +261,6 @@ func TestAMicroVMRoleCannotReachAnotherRolesOrTheLaunchersProcessesThroughProc(t
 	}
 }
 
-// A microVM role-init run by hand refuses before it mounts anything or starts any process: in this
-// test's own user namespace (0 0 4294967295 on the CI runner) and in a user namespace that maps
-// 1000 0 1, as a role's shim runs in (runRoleShim), it exits RoleInitSetupFailedExit naming the
-// launcher and the map it read, its shim, a shell that would leave a file, never ran, and it made no
-// directory of the role's on the role-homes volume. The first runs in this test's PID namespace,
-// which no microVM role-init may share: it refuses there before it does anything at all, and a test
-// process whose own map is the launcher's one-uid kind, where it would not, skips the case.
 func TestAMicroVMRoleInitRunByHandStartsNothing(t *testing.T) {
 	t.Parallel()
 	own, err := os.ReadFile("/proc/self/uid_map")
@@ -403,8 +320,6 @@ func TestAMicroVMRoleInitRunByHandStartsNothing(t *testing.T) {
 	})
 }
 
-// byHandConfig is a microVM role-init's configuration over cover whose shim, were it ever started,
-// leaves the file shim.
 func byHandConfig(cover RoleCover, shim string) RoleInitConfig {
 	return RoleInitConfig{
 		RoleCover: cover, Role: "a", Generation: 1, StatusFD: roleStatusFD, MicroVM: true,
@@ -412,10 +327,6 @@ func byHandConfig(cover RoleCover, shim string) RoleInitConfig {
 	}
 }
 
-// roleInitByHand runs role-init for cfg, this binary re-entered as TestRoleInitHelper, as a person
-// would run it rather than through the launcher's clone: in the namespaces attr makes, or in its
-// starter's own with attr nil, with a status pipe at the descriptor cfg names. It answers role-init's
-// exit status and everything it printed.
 func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall.SysProcAttr) (int, string, error) {
 	argv, extra, err := roleInitHelperLaunch(t, self)(cfg)
 	if err != nil {
@@ -444,9 +355,6 @@ func roleInitByHand(t *testing.T, self string, cfg RoleInitConfig, attr *syscall
 	return 0, output.String(), err
 }
 
-// TestMicroVMRoleStageHelper is the stage of the microVM cases: it builds a role layout on a memory
-// filesystem of its own under the plan's directory and runs the plan's case over it.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleStageHelper(t *testing.T) {
 	encoded := os.Getenv(microVMStageEnv)
@@ -465,7 +373,6 @@ func TestMicroVMRoleStageHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// microVMStage is one stage's run: its test binary, its plan, and the cover of the layout it built.
 type microVMStage struct {
 	t     *testing.T
 	plan  microVMPlan
@@ -500,18 +407,12 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.state()
 	case "dumpable":
 		return s.dumpable()
+	case "admin":
+		return s.admin()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
 
-// layOut builds the container the roles run in: roles a and b, each with a launcher token and its
-// own gh, private, state and agent-secrets directories, and the fixed root's mount points
-// (layOutRoles), an empty home, and the pod's shared config home mounted under the home mounts
-// directory, as an issue pod's container has them. The image's own paths a role binds a directory
-// of its own over or is given a memory filesystem at — its temporary directories, its lock
-// directories and its shared memory — are memory filesystems of the stage's own, so what a role
-// writes there if its privacy broke lands in the stage, and a mount the machine's /tmp carries is
-// none the role is handed.
 func (s *microVMStage) layOut() error {
 	if err := layOutRoles(s.cover.RolesDir, s.cover.FixedRoot, map[string]string{"a": "launcher-token-a", "b": "launcher-token-b"}); err != nil {
 		return err
@@ -551,8 +452,6 @@ func (s *microVMStage) layOut() error {
 	return nil
 }
 
-// start runs one generation of role over the stage's layout through role-init in microVM mode, its
-// shim the agent with agent's plan, and answers role-init once it has started.
 func (s *microVMStage) start(role string, generation uint64, agent microVMAgentPlan) (*roleProcess, error) {
 	agent.Role, agent.Cover, agent.Deadline = role, s.cover, s.plan.Deadline
 	body, err := json.Marshal(agent)
@@ -563,8 +462,6 @@ func (s *microVMStage) start(role string, generation uint64, agent microVMAgentP
 		[]string{microVMAgentEnv + "=" + string(body)})
 }
 
-// finishGeneration takes raw, the status role-init reported once its status pipe ended, waits for
-// role-init within testwait's span, and prints `<who> status=` with the agent's exit, or none.
 func finishGeneration(t *testing.T, who string, process *roleProcess, raw []byte) {
 	var err error
 	testwait.Returns(t, who+"'s role-init to exit after its status", func() { err = process.cmd.Wait() })
@@ -578,9 +475,6 @@ func finishGeneration(t *testing.T, who string, process *roleProcess, raw []byte
 	}
 }
 
-// run is one whole generation of role whose stage lines are who: started, its role-init's pid and
-// user namespace taken, its status read and its role-init waited for. The user namespace is held
-// open, so no later namespace takes its number, and handed back for the caller to close.
 func (s *microVMStage) run(who string, role string, generation uint64, agent microVMAgentPlan) (*os.File, error) {
 	process, err := s.start(role, generation, agent)
 	if err != nil {
@@ -595,12 +489,8 @@ func (s *microVMStage) run(who string, role string, generation uint64, agent mic
 	return user, nil
 }
 
-// holdContainersOwn opens a terminal of the container's own, held open while the roles run, and,
-// where the machine has a /dev/mqueue, makes a message queue named queue of the stage's own IPC
-// namespace: neither may reach a role, and nothing a role opens may reach the stage. It prints
-// `stage mqueue=` and answers the terminal for the caller to close.
 func holdContainersOwn(queue string) (*os.File, error) {
-	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	pty, err := openStageTerminal()
 	if err != nil {
 		return nil, err
 	}
@@ -620,8 +510,14 @@ func holdContainersOwn(queue string) (*os.File, error) {
 	return pty, nil
 }
 
-// inventory plants what the container holds at every path a role's namespace replaces, prints the
-// stage's own view of each, and runs one generation of role a whose agent reads each back.
+func openStageTerminal() (*os.File, error) {
+	const pts = "/dev/pts"
+	if err := unix.Mount("devpts", pts, "devpts", 0, "newinstance,ptmxmode=0666"); err != nil {
+		return nil, fmt.Errorf("mount the stage's %s: %w", pts, err)
+	}
+	return os.OpenFile(pts+"/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+}
+
 func (s *microVMStage) inventory() error {
 	pty, err := holdContainersOwn(microVMMarker)
 	if err != nil {
@@ -663,8 +559,6 @@ func (s *microVMStage) inventory() error {
 		}
 		paths = append(paths, microVMPath{Path: path, Kind: each.kind})
 	}
-	// Each view is read once every path is planted, so a path's view holds what every plant left
-	// there.
 	for _, each := range paths {
 		fmt.Printf("stage kind:%s=%d\n", each.Path, each.Kind)
 		if each.Kind != roleProc {
@@ -679,9 +573,6 @@ func (s *microVMStage) inventory() error {
 	return err
 }
 
-// namespaces runs the role's two generations and the sibling's first, and prints what the stage
-// sees of each: its own namespaces and procfs to compare the agents' with, where what each agent
-// wrote landed, and whether the two roles' user namespaces are apart.
 func (s *microVMStage) namespaces() error {
 	for _, kind := range []string{"pid", "user", "mnt", "ipc"} {
 		fmt.Printf("stage ns-%s=%s\n", kind, namespaceLink(os.Getpid(), kind))
@@ -739,11 +630,6 @@ func (s *microVMStage) namespaces() error {
 	return nil
 }
 
-// proc runs roles b and a at once, the stage standing for the launcher: once both agents say they
-// are ready, it makes the controls of role A's readings — its own opens of B's agent's root and
-// environment, its seize of B's agent, and a child of its own opening the stage's root and
-// environment — then lets both agents end, and prints each role's status, which each role-init
-// reports however the other ends: neither signals any process but its own role's.
 func (s *microVMStage) proc() error {
 	control := filepath.Join(s.plan.Mount, "control")
 	if err := os.MkdirAll(control, 0o755); err != nil {
@@ -751,8 +637,6 @@ func (s *microVMStage) proc() error {
 	}
 	var roles []*stagedGeneration
 	release := filepath.Join(control, "release")
-	// On every return the agents are released first, so neither waits out the deadline for a
-	// release that never comes, and only then is each role-init waited for.
 	defer func() {
 		_ = os.WriteFile(release, nil, 0o644)
 		for _, role := range roles {
@@ -766,8 +650,6 @@ func (s *microVMStage) proc() error {
 		}
 		roles = append(roles, running(s.t, "stage-"+role.name, process))
 	}
-	// Both agents stay until the release: a role-init that ends before its agent says it is ready
-	// ends the wait, and the case with it.
 	ready := func() bool {
 		return presence(filepath.Join(control, "a.ready")) == "present" && presence(filepath.Join(control, "b.ready")) == "present"
 	}
@@ -802,10 +684,6 @@ func (s *microVMStage) proc() error {
 	return nil
 }
 
-// byHand runs role-init in microVM mode, as a person in a role's agent might, in a user namespace
-// whose uid 1000 is the stage's 0, so its uid_map reads `1000 0 1` (roleUID, the map role-init
-// gives its shim), and prints its exit, what it said, and whether its shim ran or it made the
-// role's directory on the role-homes volume.
 func (s *microVMStage) byHand() error {
 	shim := filepath.Join(s.plan.Mount, "shim-ran")
 	code, said, err := roleInitByHand(s.t, stageSelf, byHandConfig(s.cover, shim), &syscall.SysProcAttr{
@@ -823,9 +701,6 @@ func (s *microVMStage) byHand() error {
 	return nil
 }
 
-// TestMicroVMRoleAgentHelper is the stand-in shim the stage's role-init starts in microVM mode: it
-// reports what its case reads of the role, each line under its plan's label.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestMicroVMRoleAgentHelper(t *testing.T) {
 	encoded := os.Getenv(microVMAgentEnv)
@@ -852,6 +727,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = leaveRoleState(plan, say)
 	case "dumpable":
 		err = standAsAgentOfItsCommand(t, plan, say)
+	case "admin":
+		err = reachVWSSockets(plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}
@@ -862,8 +739,6 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 	exitHelper(t)
 }
 
-// readInventory reads each path of the plan as the role sees it: what it lists, but at /proc, its
-// device, and the kind of filesystem its mount table lists there.
 func readInventory(plan microVMAgentPlan, say func(key, value string)) {
 	for _, each := range plan.Paths {
 		if each.Kind != roleProc {
@@ -880,11 +755,6 @@ func readInventory(plan microVMAgentPlan, say func(key, value string)) {
 	}
 }
 
-// readNamespaces is the agent of the main microVM case: its namespaces and procfs, its role-init's
-// pid, its home layer as its mount table lists it and a rename on it, what an earlier generation
-// left under its home and in its config home, its writes there and in its temporary directories,
-// and the covers, terminals and message queues the gVisor role's case reads
-// (TestARoleRunsInNamespacesOfItsOwn).
 func readNamespaces(plan microVMAgentPlan, say func(key, value string)) {
 	cover := plan.Cover
 	for _, kind := range []string{"pid", "user", "mnt", "ipc"} {
@@ -960,9 +830,6 @@ func readNamespaces(plan microVMAgentPlan, say func(key, value string)) {
 	}
 }
 
-// standAsOtherRole is role B's agent of the /proc case: it says its pid, has a child in its own
-// user namespace open its root and environment (the control that such a process may), says it is
-// ready, and stays until the stage's release.
 func standAsOtherRole(t *testing.T, plan microVMAgentPlan, say func(key, value string)) error {
 	self := strconv.Itoa(os.Getpid())
 	if err := controllerLiveWrite(filepath.Join(plan.Control, "b.pid"), self); err != nil {
@@ -977,9 +844,6 @@ func standAsOtherRole(t *testing.T, plan microVMAgentPlan, say func(key, value s
 	return awaitRelease(plan)
 }
 
-// reachOtherRole is role A's agent of the /proc case: once role B's agent has said its pid, it opens
-// each of B's agent's and the stage's /proc files a user namespace guards, and seizes each, then
-// says it is ready and stays until the stage's release.
 func reachOtherRole(plan microVMAgentPlan, say func(key, value string)) error {
 	pidFile := filepath.Join(plan.Control, "b.pid")
 	if !awaitPath(pidFile, nil, plan.Deadline) {
@@ -1008,7 +872,6 @@ func reachOtherRole(plan microVMAgentPlan, say func(key, value string)) error {
 	return awaitRelease(plan)
 }
 
-// awaitRelease waits for the stage's release of the /proc case until the plan's deadline.
 func awaitRelease(plan microVMAgentPlan) error {
 	if !awaitPath(filepath.Join(plan.Control, "release"), nil, plan.Deadline) {
 		return errors.New("the stage never released the roles")
@@ -1016,7 +879,6 @@ func awaitRelease(plan microVMAgentPlan) error {
 	return nil
 }
 
-// deviceOf is the device of the filesystem path is on, as major:minor.
 func deviceOf(path string) string {
 	var stat unix.Stat_t
 	if err := unix.Stat(path, &stat); err != nil {
@@ -1025,7 +887,6 @@ func deviceOf(path string) string {
 	return fmt.Sprintf("%d:%d", unix.Major(stat.Dev), unix.Minor(stat.Dev))
 }
 
-// namesIn is the names dir lists, sorted and comma-separated.
 func namesIn(dir string) string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1039,8 +900,6 @@ func namesIn(dir string) string {
 	return strings.Join(names, ",")
 }
 
-// foundUnder is `absent` when no file under dir is named name, and the path of each that is
-// otherwise. The walk follows no link.
 func foundUnder(dir, name string) string {
 	var found []string
 	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
@@ -1061,11 +920,6 @@ func foundUnder(dir, name string) string {
 	return strings.Join(found, ", ")
 }
 
-// userNamespacesApart says whether one and other, the user namespaces of two roles' role-inits, are
-// apart: `apart` when neither is the other nor an ancestor of it, read from each through
-// NS_GET_PARENT up to where the kernel stops the walk (walkUserNamespaces), above the stage's own
-// namespace, and when each one's parent is the stage's own, which shows the walk read the
-// namespaces it walked.
 func userNamespacesApart(one, other *os.File) string {
 	if one == nil || other == nil {
 		return "unread: a role's user namespace was not held"
