@@ -187,10 +187,27 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx, commit stri
 		owners[i].Payload = project
 	}
 	appended := make([]model.Event, 0, len(owners))
+	settings, err := tx.Query(ctx, `select project from legion_settings`)
+	if err != nil {
+		return nil, err
+	}
+	withSetting, err := pgx.CollectRows(settings, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	twice := map[string]bool{}
+	for _, key := range withSetting {
+		twice[key] = true
+	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for _, event := range owners {
+		for i, event := range owners {
 			if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = append(appended, written) }); err != nil {
 				return err
+			}
+			if twice[projects[i]] {
+				if err := s.deps.Events.QueueAppend(batch, event, func(written model.Event) { appended = append(appended, written) }); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
