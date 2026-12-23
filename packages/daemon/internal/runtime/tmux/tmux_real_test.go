@@ -1993,7 +1993,6 @@ func TestRealTmuxVerifiesAPaneByItsConfiguredHarnessesMarkers(t *testing.T) {
 	}
 	// Claude Code, under the bridge under the shim, runs with the role's gh bundle exactly as a pane's
 	// Oh My Pi does (TestRealTmuxLifecycle): the same gh variables, and the default owner's directory
-	// holding the role App's token.
 	env := procEnviron(t, standinClaudePID(t, pid, r.workspace(spec.Issue), spec))
 	secrets := filepath.Join(r.stateDir, "secrets")
 	for name, want := range map[string]string{

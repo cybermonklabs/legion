@@ -63,8 +63,6 @@ func sameIncarnation(a, b runtime.Locator) bool {
 	return a.Claim == b.Claim && a.Incarnation == b.Incarnation
 }
 
-// Relabel the real replacement's live report. A suite that only counts
-// live claims misses the old incarnation.
 type unfencedRuntime struct{ trackedRuntime }
 
 func (r *unfencedRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
@@ -109,8 +107,6 @@ func (r *staleStopRuntime) Probe(ctx context.Context, loc runtime.Locator) (runt
 	if err != nil || !r.pending || !sameIncarnation(loc, r.replacement) {
 		return obs, err
 	}
-	// The first probe can still report the snapshot it read before shutdown.
-	// Gate delivery on that read so a slow host cannot change the test's order.
 	r.pending = false
 	if err := r.Runtime.Suspend(ctx, loc); err != nil {
 		return obs, fmt.Errorf("stale-stop control could not end the replacement: %w", err)
