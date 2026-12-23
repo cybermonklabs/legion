@@ -179,7 +179,9 @@
 #             named-job dispatch). A lost remote-cache input is recovered inside that one command
 #             (.bazelrc's build:ci --rewind_lost_inputs), and Bazel's restart of the whole command
 #             after one is off (--experimental_remote_cache_eviction_retries=0), since each restart
-#             truncates the BEP file and would erase a test that failed before it. It records
+#             truncates the BEP file and would erase a test that failed before it. It reruns an
+#             incomplete cached browser PASS only for a target missing an alone project's report
+#             or row count, keeping the other targets' evidence under the same deadline. It records
 #             Bazel's exit status in leg/ordinary/status, and succeeds unless the run was cut: the
 #             verdict judges the run. It cuts the run itself at the leg's deadline, 60 s
 #             (CI_LEG_DEADLINE_MARGIN_SECONDS) before the step's limit, the entry's step_minutes,
@@ -228,9 +230,15 @@
 #             part, so a FLAKY summary or any failed attempt fails it. A non-empty part whose
 #             ordinary run left no BEP fails by name. Where a daily pair is owed, it also judges the
 #             run from nothing the same way, and requires leg/fresh/cache-hits.txt empty and the
-#             comparator's status 0.
+#             comparator's status 0. The reader is the tree under test's bazel-cache, built under
+#             the frozen rc in the leg's own Bazel server. Where that build fails (a member broke a
+#             package the reader depends on), the leg builds the reader from the change base through
+#             base-tool.sh beside this file and judges with it, so the leg still has a verdict.
 #   failed-targets
-#             After a failed verdict: leg-failed-targets.sh beside this file, under the frozen rc.
+#             After a failed verdict: leg-failed-targets.sh beside this file. Its queries run under
+#             the frozen rc; merge-bot-check failed-targets is built from the change base
+#             (base-tool.sh), except in a run outside GitHub Actions with no change base
+#             (CI_COMPARISON_KIND=none), which builds it from the checkout.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
@@ -953,8 +961,90 @@ forward_cut() {
   cut="${cut:+$cut, then }$1"
   if [ "$signals" -lt 2 ]; then
     signals=$((signals + 1))
-    kill -INT "$pid" 2> /dev/null || true
+    [ -z "$pid" ] || kill -INT "$pid" 2> /dev/null || true
   fi
+}
+
+# A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
+# then once more for the client's own exit, which bash keeps for a reaped child.
+await_ordinary_client() {
+  local last
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    kill -0 "$pid" 2> /dev/null || break
+  done
+  last=0
+  wait "$pid" || last=$?
+  status=$last
+  pid=''
+}
+
+# Use the same project and test.log path as the browser row reader and evidence collector.
+missing_browser_cache_outputs() {
+  local bep=$1 expected=$RUNNER_TEMP/ci-targets/browser-expected.json rows label project uri outputs
+  [ -f "$expected" ] && [ -f "$bep" ] || return 0
+  rows=$(jq -Rrn --slurpfile expected "$expected" --rawfile part "$part" '
+    def canonical: sub("^@@?(?=//)"; "");
+    ($part | split("\n")) as $requested
+    | ($expected[0].targets | map(select(.project != null and (.label | endswith("_alone")))
+      | {key: (.label | canonical), value: .project}
+      | select(.key as $label | $requested | index($label))) | from_entries) as $alone
+    | [inputs | fromjson? |
+        ((.id.testResult // .id.testSummary).label // "" | canonical) as $label
+        | select($alone[$label] != null) | {label: $label, result: .testResult, summary: .testSummary}]
+    | group_by(.label)[]
+    | (map(.result // empty)) as $results
+    | select((map(.summary.overallStatus // empty)) == ["PASSED"])
+    | select(($results | length) > 0 and all($results[]; .status == "PASSED" and
+        (.cachedLocally == true or .executionInfo.cachedRemotely == true)))
+    | .[0].label as $label
+    | [$label, $alone[$label], (first($results[].testActionOutput[]? | select(.name == "test.log") | .uri) // "")]
+    | @tsv
+  ' "$bep") || return
+  while IFS=$'\t' read -r label project uri; do
+    [ -n "$label" ] || continue
+    case "$uri" in
+      file://*/testlogs/*/test.log)
+        outputs=${uri#file://}
+        outputs=${outputs%/test.log}/test.outputs
+        if [ -f "$outputs/blob-report/report-alone-$project.zip" ] && [ -f "$outputs/rows/alone-$project.txt" ]; then
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\n' "$label"
+  done <<< "$rows"
+}
+
+# A retry that did not finish cannot borrow the first invocation's completion marker.
+merge_browser_retry() {
+  local first=$1 retry=$2 targets=$3
+  [ -f "$retry" ] || : > "$retry"
+  jq -Rrn --rawfile retry "$retry" --rawfile targets "$targets" '
+    def event_label: (.id | .targetConfigured // .targetCompleted // .targetSummary //
+      .testResult // .testSummary // .testProgress).label // "" | sub("^@@?(?=//)"; "");
+    def infrastructure_exit: . != 0 and . != 1 and . != 3;
+    ($targets | split("\n") | map(select(length > 0))) as $wanted
+    | ($retry | split("\n") | map(select(length > 0) | try fromjson catch null)) as $events
+    | ([ $events[] | select(.id.buildFinished != null) ][0]) as $finished
+    | ($events[-1].lastMessage == true and $finished.finished.exitCode != null and all($events[]; . != null)) as $ended
+    # Numeric file-set IDs from the two invocations can collide.
+    | inputs as $line
+    | ($line | try fromjson catch null) as $event
+    | if $event.id.buildFinished != null then
+        ($events[] | select(.id.actionCompleted != null or (event_label as $label | $wanted | index($label))) |
+          del(.completed.outputGroup) | tojson),
+        (($event.finished.exitCode.code // 0) as $first_exit
+         | ($finished.finished.exitCode.code // 0) as $retry_exit
+         | if ($first_exit | infrastructure_exit | not)
+             and (($retry_exit | infrastructure_exit) or $first_exit == 0)
+             and $finished.finished.exitCode != null
+           then ($event | .finished = $finished.finished | tojson) else $line end)
+      elif ($event | event_label) as $label | $wanted | index($label) then empty
+      elif $event.lastMessage == true and ($ended | not) then $event | del(.lastMessage) | tojson
+      else $line end
+  ' "$first"
 }
 
 cmd_ordinary() {
@@ -1019,7 +1109,7 @@ cmd_ordinary() {
       machine_line || true
     done
   ) &
-  local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer
+  local watch=$! status=0 started=$SECONDS pid signals=0 cut='' timer
   # One command, never restarted: a restart after a lost input truncates the BEP file, so a test
   # that failed before it would leave no trace; build:ci --rewind_lost_inputs recovers the input.
   # A subshell's exec starts the client with this shell's own dispositions, where a background
@@ -1044,16 +1134,42 @@ cmd_ordinary() {
     kill -USR1 "$$" 2> /dev/null || true
   ) < /dev/null > /dev/null 2>&1 &
   timer=$!
-  # A wait a trap interrupts returns 128 and the signal's number; wait again while the client runs,
-  # then once more for the client's own exit, which bash keeps for a reaped child.
-  while :; do
-    status=0
-    wait "$pid" || status=$?
-    kill -0 "$pid" 2> /dev/null || break
-  done
-  last=0
-  wait "$pid" || last=$?
-  status=$last
+  await_ordinary_client
+  local first_status=$status recovery_error='' needed='' first=$legdir/ordinary/bep.json
+  if [ "$job" = test-browser ] && [ "${#fresh[@]}" -eq 0 ] && [ -z "$cut" ] &&
+    [ "$status" -ne 8 ] && [ "$status" -ne 130 ] && [ "$status" -ne 143 ]; then
+    needed=$(missing_browser_cache_outputs "$first") || recovery_error='could not read cached browser results'
+  fi
+  if [ -n "$needed" ] && [ -z "$recovery_error$cut" ]; then
+    local retry_dir=$legdir/ordinary/cache-recovery retry_part retry_bep
+    retry_part=$retry_dir/targets.txt retry_bep=$retry_dir/rerun.json
+    mkdir -p "$retry_dir"
+    printf '%s\n' "$needed" > "$retry_part"
+    if ! cp -- "$first" "$retry_dir/first.json" ||
+      ! bash "$script_dir/leg-evidence.sh" snapshot "$job" "$leg" "$retry_part"; then
+      recovery_error='could not keep browser evidence before the uncached rerun'
+    elif [ -z "$cut" ]; then
+      echo "ci-leg: $job leg $leg: rerunning incomplete cached PASS: $(paste -sd ' ' "$retry_part")"
+      (exec bazel --bazelrc="$rc" test --config=ci --nocache_test_results "${fast[@]}" --experimental_remote_cache_eviction_retries=0 \
+        --build_event_json_file="$retry_bep" --nobuild_event_json_file_path_conversion \
+        --nozip_undeclared_test_outputs --target_pattern_file="$retry_part") &
+      pid=$!
+      [ -z "$cut" ] || kill -INT "$pid" 2> /dev/null || true
+      await_ordinary_client
+      echo "ci-leg: $job leg $leg: the uncached rerun exited $status"
+      if ! merge_browser_retry "$first" "$retry_bep" "$retry_part" > "$retry_dir/merged.json" ||
+        ! mv -- "$retry_dir/merged.json" "$first"; then
+        recovery_error='could not merge the uncached browser results'
+      fi
+    fi
+  fi
+  case "$first_status" in
+    0) ;;
+    1 | 3)
+      case "$status" in 0 | 1 | 3) status=$first_status ;; esac
+      ;;
+    *) status=$first_status ;;
+  esac
   # The client has ended, so a SIGUSR1 still on its way is no cut: the trap goes first, then the
   # timer and the watch are ended and reaped. A kill of this shell ends them with it.
   trap '' USR1
@@ -1085,6 +1201,7 @@ cmd_ordinary() {
   # The verdict step compares uncached attempt work with this wall time.
   printf '%s\n' "$((SECONDS - started))" > "$legdir/ordinary/wall-seconds"
   echo "ci-leg: $job leg $leg: the ordinary run exited $status; the verdict step judges its BEP"
+  [ -z "$recovery_error" ] || fail "$recovery_error"
   case "$cut" in
     '') ;;
     deadline*)
@@ -1157,7 +1274,11 @@ report_ordinary_work() {
 # judge <run> <requested labels file>: reads bazel-cache verdict's judgment of leg/<run>/bep.json
 # over the labels, kept as leg/<run>/verdict.json, and names each reason it is not a pass. Each
 # failed build's log line comes from leg/<run>/action-stderr, where leg-evidence.sh kept each
-# failed action's stderr before a later Bazel command of the output base emptied it.
+# failed action's stderr before a later Bazel command of the output base emptied it. The reader is
+# built from the tree under test in the leg's own server, which costs that server one warm build.
+# Where a member broke a package the reader depends on, that build fails, and the leg would have no
+# verdict and no failed-target file. Then, on that path alone, the reader is built from the change
+# base in a worktree of its own (base-tool.sh), which costs a second, cold Bazel server.
 judge() {
   local run=$1 requested=$2
   local bep=$legdir/$run/bep.json verdict=$legdir/$run/verdict.json
@@ -1166,8 +1287,12 @@ judge() {
     if [ "$run" = ordinary ]; then report_ordinary_work unknown; fi
     return 0
   fi
-  local status=0
-  bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache -- verdict --command test \
+  local status=0 reader=(bazel --bazelrc="$rc" run --config=ci //tools/bazelci/cmd/bazel-cache --)
+  if ! bazel --bazelrc="$rc" build --config=ci //tools/bazelci/cmd/bazel-cache >&2; then
+    echo "ci-leg: $job leg $leg: the verdict reader does not build from the tree under test, so it is built from the change base ${LEGION_BASE_SHA:-(none: CI_COMPARISON_KIND=${CI_COMPARISON_KIND:-unset})}"
+    reader=(bash "$script_dir/base-tool.sh" "$rc" //tools/bazelci/cmd/bazel-cache)
+  fi
+  "${reader[@]}" verdict --command test \
     --requested "$requested" --action-logs "$legdir/$run/action-stderr" "$bep" > "$verdict" || status=$?
   if [ "$status" -ne 0 ]; then
     problem "the verdict reader failed on the $run run's BEP: it exited $status"
