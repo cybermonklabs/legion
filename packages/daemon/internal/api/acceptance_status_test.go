@@ -332,11 +332,11 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	setBackQueued(t, h, "LEGION-208", "retro", "needs_review", 7)
 }
 
-// KEY_COMMITTED says a transaction of the key's request committed, which a close's settlement of
-// its documents does before its status. Where the issue's event log after the request's sequence
-// shows no status change of the daemon's, the status may still commit, so the request is answered
-// unsettled and its set-back stands, for the outbox's fence to settle; where it shows the daemon's
-// change, the write landed and the act goes on.
+// KEY_COMMITTED says a transaction of the key's request committed, not which one, so the status
+// may not be among them. Where the issue's event log after the request's sequence shows no status
+// change of the daemon's, the request is answered unsettled and its set-back stands, for the
+// outbox's fence to settle; where it shows the daemon's change, the write landed and the act goes
+// on.
 func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

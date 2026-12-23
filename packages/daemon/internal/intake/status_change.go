@@ -94,10 +94,10 @@ func statusChanged(typ string, changed []string) bool {
 // daemon made where byDaemon is true, or that it did not make where byDaemon is false
 // (StatusChange.DaemonActor); nil for none. An acceptance or a close answered KEY_COMMITTED asks
 // it for the daemon's change, to tell whether its own status write is among what its key
-// committed (a close settles its documents in a transaction of its own first): under the issue's
-// lock no other write of the daemon's changes that issue's status. An acceptance whose record has
-// not taken the status Dispatch shows, and the outbox's set-back, ask it for a person's or a
-// session's move. An event it cannot read is StatusChangeOf's error.
+// committed, since KEY_COMMITTED does not say which of the request's transactions committed:
+// under the issue's lock no other write of the daemon's changes that issue's status. An acceptance
+// whose record has not taken the status Dispatch shows, and the outbox's set-back, ask it for a
+// person's or a session's move. An event it cannot read is StatusChangeOf's error.
 func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, error) {
 	for _, raw := range events {
 		change, err := StatusChangeOf(raw)

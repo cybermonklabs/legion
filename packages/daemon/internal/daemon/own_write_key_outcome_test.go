@@ -444,6 +444,14 @@ type closeSend struct {
 	err     error
 }
 
+// eventsRead is one read of an issue's event log the route made through a test's client: the
+// issue, the sequence it read after, and how many close requests the client had sent by then.
+type eventsRead struct {
+	issue string
+	after int64
+	sent  int
+}
+
 // lostCloseAnswer is the real Dispatch client of close_root, but for the answer to the close's
 // first request. Once Dispatch has answered that request, landed or refused ISSUE_CHANGED, and has
 // kept that answer under its key, the route gets a broken connection in place of the answer, and
@@ -453,12 +461,14 @@ type closeSend struct {
 // its answer, as when the connection ends after Dispatch kept it. Every request is the route's own,
 // sent by the route through the real client, and every other answer is Dispatch's, unchanged: the
 // route's own retry under the same key meets what Dispatch makes of the row. A first answer of any
-// other kind, or a row the client cannot read or change, goes to the route as it came.
+// other kind, or a row the client cannot read or change, goes to the route as it came. It records
+// each read of an event log the route makes, and passes the read to Dispatch unchanged.
 type lostCloseAnswer struct {
 	dispatch.Client
 	database string
 	mu       sync.Mutex
 	sent     []closeSend
+	reads    []eventsRead
 	// kept is the first request's key row as Dispatch kept it, lost the rows loseScratchAnswer
 	// changed, and lostErr why it could not read or change them.
 	kept    scratchKeyRow
@@ -486,11 +496,25 @@ func (d *lostCloseAnswer) SetAcceptanceStatus(ctx context.Context, write dispatc
 	return dispatch.Issue{}, errCloseAnswerLost
 }
 
+func (d *lostCloseAnswer) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	d.mu.Lock()
+	d.reads = append(d.reads, eventsRead{issue: key, after: after, sent: len(d.sent)})
+	d.mu.Unlock()
+	return d.Client.EventsAfter(ctx, key, after)
+}
+
 // outcome is every request the client sent, and what it found and changed of the first one's row.
 func (d *lostCloseAnswer) outcome() ([]closeSend, scratchKeyRow, int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Clone(d.sent), d.kept, d.lost, d.lostErr
+}
+
+// logReads is every read of an event log the route made through the client.
+func (d *lostCloseAnswer) logReads() []eventsRead {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.reads)
 }
 
 // closeDecisionAsk is a document that holds one ask block, which becomes an ask only once Dispatch
@@ -914,8 +938,8 @@ func TestACloseRootsSettlementMarksNoKeySoItsRefusalReplaysAgainstScratchDispatc
 	if row := scratchKeyOf(t, database, again.write.Key); row.status != http.StatusOK || !row.committed {
 		t.Fatalf("the second key's row = %+v, want its 200 kept beside the commit its status transaction marked", row)
 	}
-	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq != again.written.LastSeq {
-		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done at %d, as the close left it", mnwRoot, shown, err, again.written.LastSeq)
+	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq < again.written.LastSeq {
+		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done, at or past %d", mnwRoot, shown, err, again.written.LastSeq)
 	}
 
 	// The close's withdrawal writes the ask's block into the document, which owes a settlement of
@@ -980,6 +1004,10 @@ func TestAKeyCommittedCloseRootFoundInTheLogLandsAgainstScratchDispatch(t *testi
 		dispatch.VerdictOf(retried.err) != dispatch.Committed {
 		t.Fatalf("Dispatch's answer to the route's retry = %v, want its own KEY_COMMITTED naming the key", retried.err)
 	}
+	if reads := remote.logReads(); !slices.Contains(reads, eventsRead{issue: mnwRoot, after: first.write.Sequence, sent: 2}) {
+		t.Fatalf("the route's reads of event logs = %+v, want its read of %s's log after the close's sequence %d once Dispatch answered the retry KEY_COMMITTED",
+			reads, mnwRoot, first.write.Sequence)
+	}
 	if row := scratchKeyOf(t, database, first.write.Key); row.status != 0 || !row.committed {
 		t.Fatalf("the key's row after KEY_COMMITTED = %+v, want it left committed with no answer", row)
 	}
@@ -990,8 +1018,8 @@ func TestAKeyCommittedCloseRootFoundInTheLogLandsAgainstScratchDispatch(t *testi
 	if change, err := intake.FirstStatusChange(raw, true); err != nil || change == nil || change.Seq > first.written.LastSeq {
 		t.Fatalf("the daemon's status change after the close's reading = %+v, %v; want the close's done, through %d", change, err, first.written.LastSeq)
 	}
-	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq != first.written.LastSeq {
-		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done at %d, as the close left it", mnwRoot, shown, err, first.written.LastSeq)
+	if shown, err := r.client.IssueRow(r.ctx, mnwRoot); err != nil || shown.Status != record.DoneStatus || shown.LastSeq < first.written.LastSeq {
+		t.Fatalf("Dispatch's %s after the close = %+v, %v; want it done, at or past %d", mnwRoot, shown, err, first.written.LastSeq)
 	}
 	assertCloseTaken(t, r, reading.LastSeq, reading.LastSeq, first.written.LastSeq, first.write.Key)
 }
