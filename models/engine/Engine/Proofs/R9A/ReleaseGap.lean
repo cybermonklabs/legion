@@ -1,5 +1,6 @@
 import Engine.Contracts
 import Engine.TimedFleetWitness
+import Engine.Proofs.R9A.ReleasePhase
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
@@ -92,6 +93,50 @@ theorem protectedGapTicketCannotExpire (r : Runner Original) (input : InputTrace
   · exact marked (outside move).1
   · exact (outside move).2 inherited
 
+theorem pendingOwesReleaseStart {s : RuleRunner.State} {id : SessionId} {ticket : StartClock}
+    (pending : PendingStart s id ticket) (current : (timed s).current ticket.key) :
+    (timed s).unsentStartOwed :=
+  Or.inl ⟨id, ticket, ⟨pending.1, pending.2.2.1, pending.2.2.2⟩, pending.2.1, current⟩
+
+theorem dueArchitectOwesReleaseStart {s : RuleRunner.State} {key : EscalationKey}
+    (owed : ArchitectOwed s key)
+    (due : ((fleet s).engine.retries key |>.getD {}).nextAt ≤ (timed s).now) :
+    (timed s).unsentStartOwed := by
+  obtain ⟨wanted, unique, row, found, current, stepless, _⟩ := owed
+  exact Or.inr (Or.inl ⟨key, ⟨row, found, current, stepless⟩, wanted, unique, due⟩)
+
+theorem workerOwesReleaseStart {s : RuleRunner.State} {key : EscalationKey} {id : SessionId}
+    (owed : WorkerOwed s key id) : (timed s).unsentStartOwed := by
+  obtain ⟨current, slot, fresh, ⟨row, found, same, stepless, _⟩, request, work, recorded, epoch, chosen, _⟩ := owed
+  exact Or.inr (Or.inr ⟨key, request, work, ⟨row, found, same, stepless⟩, current, slot,
+    recorded, epoch, chosen.symm ▸ fresh⟩)
+
+#print axioms pendingOwesReleaseStart
+#print axioms dueArchitectOwesReleaseStart
+#print axioms workerOwesReleaseStart
+
+/-- An owed eligible start holds the exact completed release gap open.
+The interval includes the first step at which the launch may occur. -/
+theorem owedStartHoldsReleaseInterval (r : Runner Original) (begin finish episode : Nat)
+    (nonzero : 0 < episode)
+    (ready : (fleet (r.state begin)).release = .ready episode)
+    (owed : ∀ k, begin ≤ k → k < finish →
+      (timed (r.state k)).drainReleaseStarts = true ∧ (timed (r.state k)).unsentStartOwed) :
+    ∀ k, begin ≤ k → k ≤ finish → (fleet (r.state k)).release = .ready episode := by
+  intro k lower upper
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le lower
+  have advance (d : Nat) (within : begin + d ≤ finish) :
+      (fleet (r.state (begin + d))).release = .ready episode := by
+    induction d with
+    | zero => exact ready
+    | succ d old =>
+      have due := owed (begin + d) (by omega) (by omega)
+      have still := old (by omega)
+      exact readyReleasePersistsUntilPause r (begin + d) episode still
+        (fun next => laterPauseCannotOvertakeOwedStart r (begin + d) episode next nonzero still due.1 due.2)
+  exact advance d upper
+
+#print axioms owedStartHoldsReleaseInterval
 #print axioms protectedGapTicketCannotExpire
 
 #print axioms laterPauseCannotOvertakeOwedStart

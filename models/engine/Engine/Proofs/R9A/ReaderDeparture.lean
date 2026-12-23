@@ -76,12 +76,13 @@ theorem readyReaderCanDepartBeforeFirstRead (merge : OpaqueMerge.State) :
       rintro ⟨ask, intent, absent, _⟩
       cases absent
     · rintro ⟨id, a, known, _, _, phase⟩
-      change put (put (fun _ : SessionId => (none : Option Attempt)) reader
-        (some ⟨key, .architect, .running⟩)) reader (some ⟨key, .architect, .ended⟩) id = some a at known
+      change put (put (put (fun _ : SessionId => (none : Option Attempt)) reader
+        (some ⟨key, .architect, .pending⟩)) reader (some ⟨key, .architect, .running⟩))
+        reader (some ⟨key, .architect, .ended⟩) id = some a at known
       by_cases same : id = reader
       · subst id
-        simp only [put, if_true] at known
-        have exactAttempt := Option.some.inj known
+        have exactAttempt : (⟨key, .architect, .ended⟩ : Attempt) = a :=
+          Option.some.inj (by simpa only [put, if_pos rfl] using known)
         subst a
         cases phase <;> contradiction
       · simp [put, same] at known

@@ -175,6 +175,54 @@ theorem sentBitPersists (r : Runner Original) (n id : Nat) (sent : (timed (r.sta
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
   exact preserve offset
 
+private theorem sendEstablishesMode {s t : RuleRunner.State} {p event id}
+    (step : RuleRunner.Step Original s p event t) (seen : timedEvent event = some (.send id)) :
+    t.keepsMode t.fleet := by
+  cases step <;> try contradiction
+  case fleet =>
+    cases Option.some.inj seen
+    exact (by assumption : s.keepsModeAt (.fleet (.send id)) _)
+  case admission => assumption
+  case parent => assumption
+  case gap =>
+    cases ‹GapControls.Event› <;> try contradiction
+    cases Option.some.inj seen
+    exact (by assumption : s.keepsModeAt (.gap (.fleet (.send id))) _)
+  case dutyInput => cases ‹NativeDuties.Duty› <;> cases seen
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try cases seen
+    cases ‹NativeDuties.Duty› <;> cases seen
+  case eligibility =>
+    simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+
+/-- An actual runtime send establishes attached-mode agreement, and later
+composed edges preserve it without relying on another send. -/
+theorem sentKeepsMode (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (sent : (timed (r.state n)).sent id = some ()) : (r.state n).keepsMode (timed (r.state n)) := by
+  obtain ⟨m, earlier, _, _, sentAt⟩ := sendOrigin r boot n id sent
+  have seen := sentAt.1
+  have edge := r.nativeStepAt m (r.event m) rfl (by
+    intro action bad
+    change timedEvent (r.event m) = some (.send id) at seen
+    rw [bad] at seen
+    cases seen)
+  have original : r.policy m = Original := by simp [Runner.policy]
+  rw [original] at edge
+  have established := sendEstablishesMode edge seen
+  obtain ⟨offset, eq⟩ := Nat.exists_eq_add_of_le (show m + 1 ≤ n by omega)
+  have stays (d : Nat) : (r.state (m + 1 + d)).keepsMode (timed (r.state (m + 1 + d))) := by
+    induction d with
+    | zero => exact established
+    | succ d prior =>
+      cases tag : r.senderEvent (m + 1 + d) with
+      | some action => rwa [((r.senderMoveAt (m + 1 + d) action).mp tag).2.1]
+      | none =>
+        have valid := r.valid (m + 1 + d)
+        rw [tag] at valid
+        exact (RuleRunner.Step.preservesModeAttachment valid.1).2 prior
+  exact eq.symm ▸ stays offset
+
+#print axioms sentKeepsMode
 #print axioms unusedTicketNeverSent
 #print axioms sentBitPersists
 #print axioms startSendOrigin

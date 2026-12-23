@@ -6,7 +6,7 @@ open Engine.V6 TimedFleet
 
 private theorem timedSlots {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t)
     (old : s.fleet.slotsAgree) : t.fleet.slotsAgree :=
-  Fleet.slotsAgreePreserved step.projectsFleet old
+  Fleet.slotsAgreePreserved (TimedFleet.projectsFleet step) old
 
 private theorem observedSlots {s t : TimedFleet.State} {e} (step : AdmissionControls.DispatchObservation s e t)
     (old : s.fleet.slotsAgree) : t.fleet.slotsAgree := by
@@ -67,7 +67,9 @@ private theorem nativeSlots {s t : RuleRunner.State} {p e} (step : RuleRunner.St
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact old
     case delivery => contradiction
-    case finalized => exact finalizationSlots (‹NativeFinalization.Step _ _ _ _ _ _›) old
+    case finalized =>
+      expose_names
+      exact finalizationSlots recorded old
   case finalization => exact finalizationSlots (by assumption) old
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
