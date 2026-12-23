@@ -40,8 +40,11 @@
  *     `dispatch message --in-reply-to`, and the answers list its `dispatch answers` read.
  *
  * Every timer the host arms runs on Bun's fake clock, which no order moves: a deadline of the
- * Dispatch client, the command's still-running reply, the tmux Stop's bounds. The Stop's answer
- * window is the turn state's own clock, which `expireStopAnswerWindow` moves.
+ * Dispatch client, the command's still-running reply, the tmux Stop's bounds. The time of day is
+ * one clock apart from those timers, read both as the turn state's clock and as Bun's fake `Date`,
+ * from which the channel takes a frame's wait start, and so the Send's bound. It moves only where
+ * the reference's own steps pass a stretch of time: `expireStopAnswerWindow` moves it past the
+ * Stop's answer window, and a restart past the bound of each Send the dead process handed over.
  *
  * The pieces another host's driver of this package runs the same way are exported for it
  * (`./attempt-orders-codex-driver`): the relay's frames (`personSend`, `enqueueRelayFrame`), a
@@ -49,7 +52,7 @@
  * the flush's and settlement's rules (`turnsUntilQuiet`, `WriteChainWatch`, `Continuations`).
  */
 
-import { jest } from "bun:test"
+import { jest, setSystemTime } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import {
@@ -106,6 +109,7 @@ import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-rout
 import {
   readUserTurnState,
   restoredNativeCandidates,
+  UNKNOWN_SEND_BOUND_MS,
   type UserTurnState,
   userTurnState,
   userTurnStateFile,
@@ -498,7 +502,8 @@ export class ClaudeOrderDriver implements HostDriver {
   /** The attempts of the message the session showed a frame of as a card. */
   readonly #carded = new Set<number>()
   #commandRuns = 0
-  /** The turn state's clock, on which a withdrawal's Stop answer becomes owed. */
+  /** The time of day the host reads, the turn state's clock and the fake `Date` alike
+   *  (`#moveClock`). */
   #now = 1_760_000_000_000
   #stopping: Promise<void> | undefined
   #stopFailure: unknown
@@ -522,6 +527,7 @@ export class ClaudeOrderDriver implements HostDriver {
     try {
       resetUserTurnAcceptsForTests()
       const driver = new ClaudeOrderDriver(variant, directory)
+      setSystemTime(driver.#now)
       // A live Claude session already has a native transcript, even before this Send arrives.
       const transcript = join(directory, "claude-config", "projects", "project", `${SESSION}.jsonl`)
       mkdirSync(dirname(transcript), { recursive: true })
@@ -529,6 +535,7 @@ export class ClaudeOrderDriver implements HostDriver {
       driver.#processes.push(await driver.#startProcess())
       return driver
     } catch (error) {
+      setSystemTime()
       jest.useRealTimers()
       throw error
     }
@@ -852,9 +859,16 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** The process dies, and a new one starts on the same state file once the bound of each Send the
+   *  dead one handed over has passed. The reference keeps no clock, and answers a restored Send whose
+   *  write cannot be told at the new process's first frame or pass, where the plugin posts that
+   *  answer at the Send's bound; every wait start the dead process saved is at most this clock, so
+   *  the bound past it covers them all. It stays inside the Stop's answer window, which the
+   *  reference keeps across a restart. */
   async restart(): Promise<void> {
     this.#live.dead = true
     resetUserTurnAcceptsForTests()
+    this.#moveClock(UNKNOWN_SEND_BOUND_MS)
     this.#processes.push(await this.#startProcess())
   }
 
@@ -872,8 +886,14 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   expireStopAnswerWindow(): Promise<void> {
-    this.#now += STOP_ANSWER_WINDOW_MS + 1
+    this.#moveClock(STOP_ANSWER_WINDOW_MS + 1)
     return Promise.resolve()
+  }
+
+  /** Moves the time of day `ms` on, the fake `Date` with it, and runs no timer. */
+  #moveClock(ms: number): void {
+    this.#now += ms
+    setSystemTime(this.#now)
   }
 
   /**
@@ -1000,6 +1020,7 @@ export class ClaudeOrderDriver implements HostDriver {
   close(): Promise<void> {
     for (const process of this.#processes) process.dead = true
     jest.clearAllTimers()
+    setSystemTime()
     jest.useRealTimers()
     return Promise.resolve()
   }

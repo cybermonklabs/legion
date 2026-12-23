@@ -47,6 +47,7 @@ import {
   NativeRowUnsyncedError,
   type RecordTurnState,
   readUserTurnState,
+  UNKNOWN_SEND_BOUND_MS,
   userTurnStateFile,
 } from "../src/user-turn-state"
 import {
@@ -831,7 +832,8 @@ test("in a pane whose bridge takes no receipts, a live row of the words of a Sen
 /** A pane whose released bridge takes no receipts and writes each line's row under an id of its
  *  own (rows `message`), over a new `directory` whose transcript Claude Code has begun and that
  *  holds no row yet, with the sync of a Send's row its server makes and, where given, the clock
- *  `now` its router reads. */
+ *  `now` its router reads. `start` starts the pane again over the same directory, on the clock it
+ *  is given, or else on `now`. */
 async function releasedPane(fake: DispatchFake, now?: () => number) {
   const directory = scratch()
   const transcript = transcriptOf(directory)
@@ -839,17 +841,22 @@ async function releasedPane(fake: DispatchFake, now?: () => number) {
   await writeFile(transcript, "")
   const bridge = await bridgeStandIn(transcript, false, true)
   const rowSync = (path: string) => claudeTranscriptRowSync(async () => path, failingFsyncs(0))
-  const start = () =>
+  const start = (clock = now) =>
     paneProcess({
       directory,
       fake,
       bridge,
       inboxRows: "message",
       rowSync,
-      ...(now === undefined ? {} : { now }),
+      ...(clock === undefined ? {} : { now: clock }),
     })
   return { directory, bridge, transcript, start, pane: await start() }
 }
+
+/** The clock of a pane restarted once the bound of each Send of the process before it, its wait
+ *  start plus `UNKNOWN_SEND_BOUND_MS`, has passed: until then the released bridge may still start
+ *  the Send's line, so its cannot-tell reply waits. */
+const pastTheBound = (): number => Date.now() + UNKNOWN_SEND_BOUND_MS
 
 /** Hands `send` to `pane`'s channel as the relay does: a frame whose handoff rejects is answered
  *  nak and comes again, once. Answers how each delivery ended, in order. */
@@ -926,12 +933,12 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 
 // Two Sends of the same words in a pane whose released bridge writes each row under an id of its
 // own. Y/1 was handed over, and the bridge answered it taken, before a restart that came before its
-// row, so the restarted pane gives it the cannot-tell reply (361). Z/1 is handed over after the
-// restart, and while the bridge still holds Z/1's line, Y/1's row comes. The row is held, linked
-// to Z/1, which still writes, and when the bridge refuses Z/1 unwritten, the row is no Send's:
-// Y/1 keeps its one cannot-tell reply, and Z/1, which never ran, posts no receipt on Y/1's row.
-// Control: the first awaited Send of a row's words takes it at once, whether or not it still writes
-// (`same-words-first-match`).
+// row, so the pane restarted past Y/1's bound gives it the cannot-tell reply (361). Z/1 is handed
+// over after the restart, and while the bridge still holds Z/1's line, Y/1's row comes. The row is
+// held, linked to Z/1, which still writes, and when the bridge refuses Z/1 unwritten, the row is no
+// Send's: Y/1 keeps its one cannot-tell reply, and Z/1, which never ran, posts no receipt on Y/1's
+// row. Control: the first awaited Send of a row's words takes it at once, whether or not it still
+// writes (`same-words-first-match`).
 test("in a pane whose released bridge writes each row under an id of its own, a row of a Send's words that comes while that Send still writes posts no receipt for it once the bridge refuses it", async () => {
   const fake = dispatchFake({ body: "ship it" })
   const { bridge, start, pane } = await releasedPane(fake)
@@ -943,7 +950,7 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await pane.close()
   }
   resetUserTurnAcceptsForTests()
-  const again = await start()
+  const again = await start(pastTheBound)
   try {
     const { state, router } = again.routing()
     await router.recover()
@@ -970,10 +977,10 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 })
 
 // A restart after the released bridge answered the Send taken, before its row comes: the record is
-// handed, so the restarted pane gives the cannot-tell reply once and hands nothing over (361). The
-// Send's row that comes after the restart changes nothing: it is no awaited Send's in the new
-// process, so no receipt posts and no second reply. Control: a restart that hands the Send over
-// again (`pane-restart-hands-over`).
+// handed, so the pane restarted past the Send's bound gives the cannot-tell reply once and hands
+// nothing over (361). The Send's row that comes after the restart changes nothing: it is no awaited
+// Send's in the new process, so no receipt posts and no second reply. Control: a restart that hands
+// the Send over again (`pane-restart-hands-over`).
 test("in a pane whose released bridge writes each row under an id of its own, a restart before the Send's row comes gives the cannot-tell reply once, and the row that comes after changes nothing", async () => {
   const fake = dispatchFake()
   const { bridge, start, pane } = await releasedPane(fake)
@@ -985,7 +992,7 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     await pane.close()
   }
   resetUserTurnAcceptsForTests()
-  const again = await start()
+  const again = await start(pastTheBound)
   try {
     const { state, router } = again.routing()
     await router.recover()
@@ -1102,14 +1109,17 @@ test("in a pane whose released bridge writes each row under an id of its own, tw
 })
 
 // A lone Send the released bridge answered taken whose row never comes, as one Claude Code dropped
-// unrun: its wait ends `ROW_SYNC_WAIT_MS` after the bridge's answer (376). A pass before that posts
-// nothing; the first pass past it saves the Send's cannot-tell, cause `unguarded`, and posts it
-// once. Such a bridge writes no row under the attempt's own id, so the answer is final, and a row of
-// its words that comes after gives no receipt and hands nothing over. Control: a pass that ends
-// only groups of two or more Sends, so the lone Send's wait never ends (`lone-send-unbounded`).
+// unrun: its wait for its row ends `ROW_SYNC_WAIT_MS` after the bridge's answer (376), and its
+// cannot-tell reply waits for its own bound, its wait start plus `UNKNOWN_SEND_BOUND_MS`, since
+// Claude Code may still start its line until then. A pass before that bound posts nothing, at the
+// end of the row's wait too; the first pass past it saves the Send's cannot-tell, cause
+// `unguarded`, and posts it once. Such a bridge writes no row under the attempt's own id, so the
+// answer is final, and a row of its words that comes after gives no receipt and hands nothing
+// over. Control: a pass that ends only groups of two or more Sends, so the lone Send's wait never
+// ends (`lone-send-unbounded`).
 test("in a pane whose released bridge writes each row under an id of its own, a lone Send answered taken whose row never comes gets the cannot-tell reply once past its bound, and a later row gives no receipt", async () => {
   const fake = dispatchFake({ body: "ship it" })
-  const clock = { at: 1_000_000 }
+  const clock = { at: Date.now() }
   const pane = await releasedPane(fake, () => clock.at)
   try {
     pane.bridge.answer = () => "early"
@@ -1120,6 +1130,9 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     expect(fake.replies).toEqual([])
     clock.at += ROW_SYNC_WAIT_MS
     await Promise.allSettled([sent])
+    await pane.pane.routing().router.recover()
+    expect(fake.replies).toEqual([])
+    clock.at = pastTheBound()
     await pane.pane.routing().router.recover()
     expect(fake.replies).toEqual([
       expect.objectContaining({ key: Z1, error: NATIVE_WRITE_UNKNOWN_REPLY }),
@@ -1142,18 +1155,18 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
 
 // Two Sends of the same words answered taken, of which only the newer's row comes: with two
 // Sends in flight it can be either's, so it stays held. Each Send's sync gives up at its bound,
-// and the first pass after the group's end saves each Send's cannot-tell, cause `same-words`, and
-// posts it once each, with no receipt. Control: the first awaited Send takes the row at once
-// (`same-words-first-match`).
+// and the first pass past both Sends' own bounds, each its wait start plus `UNKNOWN_SEND_BOUND_MS`,
+// saves each Send's cannot-tell, cause `same-words`, and posts it once each, with no receipt.
+// Control: the first awaited Send takes the row at once (`same-words-first-match`).
 test("in a pane whose released bridge writes each row under an id of its own, two Sends of the same words whose rows did not both come by the group's end each get the cannot-tell reply once and no receipt", async () => {
   const fake = dispatchFake({ body: "ship it" })
-  const clock = { at: 1_000_000 }
+  const clock = { at: Date.now() }
   const pane = await releasedPane(fake, () => clock.at)
   try {
     const sends = await twoTaken(pane)
     await landRow(pane, Y)
     expect(fake.writes()).toEqual([])
-    clock.at += ROW_SYNC_WAIT_MS
+    clock.at = pastTheBound()
     await Promise.allSettled(sends)
     await pane.pane.routing().router.recover()
     expect(fake.writes()).toEqual([])
@@ -1241,7 +1254,7 @@ test("in a pane whose released bridge writes each row under an id of its own, a 
     [`${Y}#1`, row],
   ])
   resetUserTurnAcceptsForTests()
-  const again = await pane.start()
+  const again = await pane.start(pastTheBound)
   try {
     await again.routing().router.recover()
     await again.routing().router.recover()
