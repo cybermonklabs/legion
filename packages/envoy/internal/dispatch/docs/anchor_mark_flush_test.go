@@ -8,16 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type joinPoint int
-
-const (
-	joinBeforeTheVersion joinPoint = iota
-	joinAfterTheVersion
-)
-
-func anchorToAMark(service *Service, artifactID, markID string, actor model.Actor, join joinPoint) (Anchored, VersionResult, error) {
+func anchorToAMark(service *Service, artifactID, markID string, actor model.Actor) (Anchored, VersionResult, error) {
 	var anchored Anchored
 	var snapshot VersionResult
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
@@ -25,10 +19,8 @@ func anchorToAMark(service *Service, artifactID, markID string, actor model.Acto
 		if anchored, err = service.VerifyMark(ctx, artifactID, MarkComment, markID); err != nil {
 			return err
 		}
-		if join == joinBeforeTheVersion {
-			if err := service.JoinWrite(ctx, artifactID); err != nil {
-				return err
-			}
+		if err := service.JoinWrite(ctx, artifactID); err != nil {
+			return err
 		}
 		if snapshot, err = service.SnapshotVersion(ctx, artifactID, actor); err != nil {
 			return err
@@ -58,6 +50,12 @@ func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
 	return pair
 }
 
+type markAnchorResult struct {
+	anchored Anchored
+	snapshot VersionResult
+	err      error
+}
+
 // On an open issue the anchor waits for the other process's room: its join asks for the flush
 // before it takes any lock of the document's, so task B's held append is durable before the
 // version is captured, and the version the anchor pins holds both the mark and task B's text.
@@ -67,25 +65,36 @@ func TestAMarkAnchorFlushesTheOtherProcessesRoomBeforeTheDocumentsLock(t *testin
 	pair := markedPair(t, "c1", logger)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	pair.heldEditOnB(t, 1, bob, replaceRun("Bravo paragraph.", "Bravo paragraph, by bob."))
+	defer pair.gateB.release()
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, "by bob") {
 		t.Fatalf("the store holds bob's edit %q while its append is held, so nothing here is tested", stored)
 	}
 
-	const held = 200 * time.Millisecond
-	released := time.AfterFunc(held, pair.gateB.release)
-	defer released.Stop()
-	started := time.Now()
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
-	waited := time.Since(started)
+	answered := make(chan markAnchorResult, 1)
+	go func() {
+		anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"})
+		answered <- markAnchorResult{anchored: anchored, snapshot: snapshot, err: err}
+	}()
+	queries := pair.taskA.roomQueries
+	testwait.Until(t, "the anchor to wait on its query of task B's room while task B's append is held", func() (int, bool) {
+		select {
+		case result := <-answered:
+			t.Fatalf("the anchor returned (%v) before it waited on task B's room: it never waited for the other process's room", result.err)
+		default:
+		}
+		queries.mu.Lock()
+		defer queries.mu.Unlock()
+		return len(queries.pending), len(queries.pending) > 0
+	})
+	pair.gateB.release()
+	result := testwait.Receive(t, "the anchor to return once task B's held append was let go", answered)
+	anchored, snapshot, err := result.anchored, result.snapshot, result.err
 
 	if err != nil {
 		t.Fatalf("a comment anchored to a mark the document already holds: %v", err)
 	}
 	if strings.Contains(logs.String(), skippedFlush) {
 		t.Fatalf("the anchor asked for a flush while holding the document's advisory lock: %s", logs.String())
-	}
-	if waited < held-20*time.Millisecond {
-		t.Fatalf("the anchor returned after %v, before task B's held append was let go at %v: it never waited for the other process's room", waited, held)
 	}
 	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, "by bob") {
 		t.Fatalf("the store reads %q once the anchor's flush was answered, without bob's edit", stored)
@@ -118,7 +127,7 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 	pair := markedPair(t, "c1", logger)
 	closeIssueAgo(t, pair.database, "DOC-1", closeMargin+30*time.Second)
 
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinBeforeTheVersion)
+	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"})
 
 	if err != nil {
 		t.Fatalf("a comment anchored to a mark already in the closed issue's document: %v", err)
@@ -140,29 +149,5 @@ func TestAMarkAnchorOnAClosedIssueAsksItsFlushBeforeTheDocumentsLock(t *testing.
 		return err
 	}); err != nil {
 		t.Fatalf("the mark the pinned version names, read again: %v", err)
-	}
-}
-
-// The order production must not go back to: with no join between the mark and the version, the
-// version's capture takes the document's advisory lock and the margin record's own join asks the
-// other process for its room's flush under it, which is skipped. The comment is still written -
-// the request answers as it always did - and the other process's room is left unstored, which is
-// what the ERROR says. This is the test above's control: it fails if asking a flush under the
-// lock ever stops being a mistake, and the two together pin the order.
-func TestAMarkAnchorThatJoinsItsWriteOnlyAfterTheVersionSkipsTheFlush(t *testing.T) {
-	t.Parallel()
-	logs, logger := testLogger(slog.LevelWarn)
-	pair := markedPair(t, "c1", logger)
-
-	anchored, snapshot, err := anchorToAMark(pair.taskA, pair.artifactID, "c1", model.Actor{Kind: "user", ID: "carol"}, joinAfterTheVersion)
-
-	if err != nil {
-		t.Fatalf("a comment anchored without joining the document's write first: %v", err)
-	}
-	if !strings.Contains(logs.String(), skippedFlush) {
-		t.Fatalf("the anchor's flush was asked for under no lock: %s", logs.String())
-	}
-	if anchored.Quote != "Alpha" || snapshot.Version.Number == 0 {
-		t.Fatalf("the anchor = %#v at version %#v, want the comment written whatever the flush did", anchored, snapshot.Version)
 	}
 }

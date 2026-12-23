@@ -7,9 +7,9 @@
 //	go vet -vettool=<dir>/code-rules [-tags <tags>] ./...
 //	code-rules help [<analyzer>]
 //
-// The Bazel test //packages/envoy:code_rules_vet builds it and runs go vet with it in
-// packages/envoy over every package of the module, once for each linux build tag set, so each
-// package's test files are judged too. Each diagnostic is one line on standard error,
+// It runs the rules outside Bazel; non-race Bazel builds run the same analyzers in //bazel/go:nogo.
+// The Bazel test //packages/envoy:code_rules_vet fails on findings under the Linux build tag sets.
+// Each diagnostic from this command is one line on standard error,
 // "<file>:<line>:<column>: <analyzer>: <detail>", naming the file and line that break the rule
 // and the analyzer that holds it, and go vet exits non-zero. code-rules help lists the analyzers
 // by name, and code-rules help <analyzer> prints one analyzer's rule.
