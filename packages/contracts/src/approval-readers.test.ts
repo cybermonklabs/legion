@@ -44,6 +44,17 @@ test("captured artifact reads and approvals parse", () => {
   }
 });
 
+test("the artifact approval reader refuses an undeclared member", () => {
+  const approval = captured("v1-artifact.json").own?.approval as Json;
+  expect(contract.ArtifactApprovalSchema.safeParse(approval).success).toBeTrue();
+  for (const member of ["carried_from_version", "current_sha256", "digest_owed"]) {
+    expect(
+      contract.ArtifactApprovalSchema.safeParse({ ...approval, [member]: null }).success,
+      member
+    ).toBeFalse();
+  }
+});
+
 test("captured artifact creation and version payloads parse", () => {
   const created = payloadOf("draft_created");
   expect<unknown>(contract.WrittenArtifactCreatedEventPayloadSchema.parse(created)).toEqual(created);

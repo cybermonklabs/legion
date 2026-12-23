@@ -412,6 +412,58 @@ test("an issue event parses with status-write fields and without them", () => {
   ).toBe(false);
 });
 
+test("an issue event keeps a board move cause and rejects malformed causes", () => {
+  const issue = {
+    key: "ACME-4",
+    project: "ACME",
+    number: 4,
+    title: "Keep this card in place",
+    status: "todo",
+    priority: null,
+    rank: "V",
+    labels: [],
+    parent: null,
+    blocked_by: [],
+    assignee: null,
+    claim: null,
+    components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
+    external_links: [],
+    route: null,
+    repo: null,
+    resolved_repo: null,
+    created_by: null,
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-17T00:00:00Z",
+    closed_at: null,
+    primary_artifact_id: "artifact-4",
+    last_seq: 10,
+    changed: ["rank"],
+  };
+  const cause = { kind: "rank", issue: "BETA-2" };
+  const payload = { ...issue, cause };
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(payload)).toEqual(payload);
+  expect<unknown>(WrittenIssueEventPayloadSchema.parse(issue)).toEqual(issue);
+  const read = {
+    title: issue.title,
+    status: issue.status,
+    priority: issue.priority,
+    rank: issue.rank,
+    changed: issue.changed,
+  };
+  expect(IssueEventPayloadSchema.parse({ ...read, cause })).toEqual(read);
+  for (const malformed of [
+    null,
+    { kind: "other", issue: "BETA-2" },
+    { kind: "rank" },
+    { kind: "rank", issue: 2 },
+    { kind: "rank", issue: "BETA-2", other: "HIDDEN-1" },
+  ]) {
+    expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, cause: malformed }).success).toBe(
+      false
+    );
+  }
+});
+
 test("models Dispatch's announcement of its fleet's build and the subject it is published on", () => {
   expect(DISPATCH_SERVER_STARTED_SUBJECT).toBe("notifications.dispatch.server.started");
   const payload = {

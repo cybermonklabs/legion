@@ -106,6 +106,18 @@ describe("EnvelopeSchema", () => {
     }
   });
 
+  test("rejects malformed reply and sender fields", () => {
+    expectInvalidFields(
+      {
+        expects_reply: "soon",
+        sender: { session_id: "" },
+        in_reply_to: "",
+        supersedes: "",
+      },
+      ["expects_reply", "sender.session_id", "in_reply_to", "supersedes"]
+    );
+  });
+
   test("accepts dispatch-repair source", () => {
     const item = EnvelopeSchema.parse(buildEnvelope({ source: "dispatch-repair" }));
 

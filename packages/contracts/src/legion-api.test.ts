@@ -625,6 +625,29 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+test("state rejects malformed optional workflow fields", () => {
+  const negativeCap = fixture("state.json") as { admission: Record<string, unknown> };
+  negativeCap.admission.cap = -1;
+  expect(LegionStateResponse.safeParse(negativeCap).success).toBeFalse();
+
+  const malformedAdmittedAt = fixture("state.json") as {
+    issues: Record<string, { slot?: Record<string, unknown> }>;
+  };
+  const malformedIssue = malformedAdmittedAt.issues["LEGION-208"];
+  if (malformedIssue === undefined || malformedIssue.slot === undefined) {
+    throw new Error("state fixture lacks LEGION-208 or its slot");
+  }
+  malformedIssue.slot.admittedAt = "not a time";
+  expect(LegionStateResponse.safeParse(malformedAdmittedAt).success).toBeFalse();
+});
+
+test("a register response without its secret is refused", () => {
+  const mutated = fixture("register.json") as Record<string, unknown>;
+  delete mutated.secret;
+
+  expect(LegionRegisterResponse.safeParse(mutated).success).toBeFalse();
+});
+
 function fixtureBody(name: string): Record<string, unknown> {
   const body = fixture(name);
   if (!isJsonObject(body)) {

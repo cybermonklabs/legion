@@ -416,6 +416,25 @@ describe("HistoricalTreeAbsentMembers", () => {
     expect(changed({ reason: "none" })).not.toEqual([]);
   });
 
+  test("historical answers refuse extra members at the root and in nested objects", () => {
+    const steps: readonly (readonly (string | number)[])[] = [
+      [],
+      ["history"],
+      ["nodes", 0],
+      ["nodes", 0, "decision", "links", 0, "to"],
+      ["nodes", 0, "decision", "links", 0, "to", "pin"],
+      ["nodes", 6, "plan", "start"],
+      ["nodes", 7, "anchor"],
+      ["nodes", 8, "anchor", "segments", 0],
+      ["nodes", 7, "author", 0, "origin"],
+    ];
+    for (const step of steps) {
+      const shapes = answer("every-shape");
+      at(shapes.body, ...step).unknown_member = true;
+      expect(problems(shapes), JSON.stringify(step)).not.toEqual([]);
+    }
+  });
+
   test("an actor keeps every optional member it recorded, and gains none", () => {
     const shapes = answer("every-shape");
     const parsed = HistoricalIssueTreeAnswerSchema.parse(shapes);
