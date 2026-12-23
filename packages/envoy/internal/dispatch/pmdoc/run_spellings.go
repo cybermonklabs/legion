@@ -453,7 +453,7 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 func orderMarks(active, next []Mark, ahead *marksAhead, index int, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(ahead.nodes) {
-		following = spelledMarks(ahead.nodes[index+1], ahead.escapePipes, wwwBare, spelling)
+		following = spelledMarks(ahead.nodes[index+1], ahead.escapePipes, wwwBare, spelling.bareEmails)
 	}
 	switch spelling.order {
 	case marksKeptOpen:
@@ -461,14 +461,14 @@ func orderMarks(active, next []Mark, ahead *marksAhead, index int, wwwBare bool,
 		if index+1 < len(ahead.nodes) {
 			var after []Mark
 			if index+2 < len(ahead.nodes) {
-				after = spelledMarks(ahead.nodes[index+2], ahead.escapePipes, wwwBare, spelling)
+				after = spelledMarks(ahead.nodes[index+2], ahead.escapePipes, wwwBare, spelling.bareEmails)
 			}
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
-		next = byReach(active, next, ahead, index, wwwBare, spelling)
+		next = byReach(active, next, ahead, index, spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails})
 		if index+1 < len(ahead.nodes) {
-			following = byReach(next, following, ahead, index+1, wwwBare, spelling)
+			following = byReach(next, following, ahead, index+1, spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails})
 		}
 	case marksReopened:
 		next = reopening(active, next)
@@ -510,13 +510,13 @@ func sharedOpenMarks(active, marks []keyedMark) int {
 	return kept
 }
 
-// byReach orders marks, the marks ahead.nodes[index] is written under in spelling, so that a mark
+// byReach orders marks, the marks ahead.nodes[index] is written under as spelled, so that a mark
 // the texts after it carry further is opened outside one they carry less far, and is not closed
 // and opened again where the nearer one ends (`***a**b*`, never `***a****b*`): the longest run of
 // active, the marks written open before it, from the outermost, whose every mark it carries comes
 // first, as active holds them; then its other marks, the one carried over the most texts in a row
 // outermost, ties in their written order; and a code span's mark innermost (codeInnermost).
-func byReach(active, marks []Mark, ahead *marksAhead, index int, wwwBare bool, spelling runSpelling) []Mark {
+func byReach(active, marks []Mark, ahead *marksAhead, index int, spelled spelledAs) []Mark {
 	keyedActive, keyed := keyedMarks(active), keyedMarks(marks)
 	kept := sharedOpenMarks(keyedActive, keyed)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
@@ -528,7 +528,7 @@ func byReach(active, marks []Mark, ahead *marksAhead, index int, wwwBare bool, s
 	rest := make([]reach, 0, len(marks))
 	for i := range keyed {
 		if !open.has(&keyed[i]) {
-			rest = append(rest, reach{mark: keyed[i].Mark, texts: 1 + ahead.reach(index+1, &keyed[i], wwwBare, spelling)})
+			rest = append(rest, reach{mark: keyed[i].Mark, texts: 1 + ahead.reach(index+1, &keyed[i], spelled)})
 		}
 	}
 	slices.SortStableFunc(rest, func(a, b reach) int { return cmp.Compare(b.texts, a.texts) })
@@ -538,15 +538,18 @@ func byReach(active, marks []Mark, ahead *marksAhead, index int, wwwBare bool, s
 	return codeInnermost(ordered)
 }
 
+// spelledAs is how spelledMarks spells a text's marks: whether a www link is written bare, and
+// whether an email link is.
+type spelledAs struct{ wwwBare, bareEmails bool }
+
 // marksAhead is a run's texts as byReach reads them after a text: for each text and each mark it
 // is written under, how many texts in a row from it are written under that mark. It is counted
-// from the last text back once for each way spelledMarks spells the texts, which reads only
-// wwwBare and the spelling's bareEmails, so that ordering a run reads each text's marks at most
-// four times, not once for each earlier text whose marks reach it.
+// from the last text back once for each way the texts' marks are spelled, so that ordering a run
+// reads each text's marks at most four times, not once for each earlier text whose marks reach it.
 type marksAhead struct {
 	nodes       []*Node
 	escapePipes bool
-	counted     map[[2]bool]*textsAhead
+	counted     map[spelledAs]*textsAhead
 }
 
 // textsAhead is, for each text, its marks and how many texts in a row from it are written under
@@ -558,12 +561,12 @@ type textsAhead struct {
 	exact bool
 }
 
-// reach is how many texts in a row from ahead.nodes[from] are written under mark in spelling.
-func (a *marksAhead) reach(from int, mark *keyedMark, wwwBare bool, spelling runSpelling) int {
+// reach is how many texts in a row from ahead.nodes[from] are written under mark as spelled.
+func (a *marksAhead) reach(from int, mark *keyedMark, spelled spelledAs) int {
 	if from >= len(a.nodes) {
 		return 0
 	}
-	texts := a.count(wwwBare, spelling.bareEmails)
+	texts := a.count(spelled)
 	if id := mark.identity(); texts.exact && id.exact {
 		return texts.runs[from][id.key]
 	}
@@ -574,15 +577,13 @@ func (a *marksAhead) reach(from int, mark *keyedMark, wwwBare bool, spelling run
 	return reached
 }
 
-func (a *marksAhead) count(wwwBare, bareEmails bool) *textsAhead {
-	spelledAs := [2]bool{wwwBare, bareEmails}
-	if texts, ok := a.counted[spelledAs]; ok {
+func (a *marksAhead) count(spelled spelledAs) *textsAhead {
+	if texts, ok := a.counted[spelled]; ok {
 		return texts
 	}
-	spelling := runSpelling{bareEmails: bareEmails}
 	texts := &textsAhead{marks: make([][]Mark, len(a.nodes)), runs: make([]map[string]int, len(a.nodes)), exact: true}
 	for at := len(a.nodes) - 1; at >= 0; at-- {
-		marks := spelledMarks(a.nodes[at], a.escapePipes, wwwBare, spelling)
+		marks := spelledMarks(a.nodes[at], a.escapePipes, spelled.wwwBare, spelled.bareEmails)
 		runs := make(map[string]int, len(marks))
 		for _, mark := range marks {
 			id := identityOf(mark)
@@ -595,9 +596,9 @@ func (a *marksAhead) count(wwwBare, bareEmails bool) *textsAhead {
 		texts.marks[at], texts.runs[at] = marks, runs
 	}
 	if a.counted == nil {
-		a.counted = make(map[[2]bool]*textsAhead)
+		a.counted = make(map[spelledAs]*textsAhead)
 	}
-	a.counted[spelledAs] = texts
+	a.counted[spelled] = texts
 	return texts
 }
 
@@ -676,9 +677,9 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
-func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+func spelledMarks(node *Node, escapePipes, wwwBare, bareEmails bool) []Mark {
 	marks := writtenMarks(node, escapePipes, wwwBare)
-	if spelling.bareEmails && isBareEmailLink(node, marks) {
+	if bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}
 	return marks

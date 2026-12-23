@@ -158,17 +158,18 @@ func TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes(t *testing.T) {
 	}
 }
 
-// A mark holding a value of a kind no reader gives, or a core of another type than its mark type's
-// codec decodes, has a key that is not exact, and a lookup of a list holding such a mark, or one
-// seeking it, answers as containsSameMark does.
+// A mark holding a value of a kind no reader gives, or of a named type that is not Yjs's BigInt,
+// or a core of another type than its mark type's codec decodes, has a key that is not exact, and a
+// lookup of a list holding such a mark, or one seeking it, answers as containsSameMark does.
 func TestMarkLookupScansWhereAKeyIsNotExact(t *testing.T) {
 	t.Parallel()
+	type local string
 	inexact := make([]Mark, 0, 2*scannedMarks+1)
 	for i := range 2 * scannedMarks {
 		inexact = append(inexact, valued([]int{i}))
 	}
 	inexact = append(inexact, Mark{Type: "strong", Attrs: MarkAttrs{Core: LinkAttrs{}}})
-	for _, mark := range []Mark{inexact[0], inexact[len(inexact)-1], {Type: "strong", Attrs: MarkAttrs{Core: &StrongAttrs{}}}} {
+	for _, mark := range []Mark{inexact[0], inexact[len(inexact)-1], {Type: "strong", Attrs: MarkAttrs{Core: &StrongAttrs{}}}, valued(local("a"))} {
 		if identityOf(mark).exact {
 			t.Fatalf("%v's key is exact", mark)
 		}

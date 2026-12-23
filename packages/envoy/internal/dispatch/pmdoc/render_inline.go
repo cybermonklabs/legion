@@ -496,7 +496,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			var common int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), ahead, index, wwwBare, spelling)
+				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling.bareEmails), ahead, index, wwwBare, spelling)
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {

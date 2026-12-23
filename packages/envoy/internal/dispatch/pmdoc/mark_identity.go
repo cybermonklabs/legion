@@ -77,29 +77,21 @@ func (a Attr[T]) writeIdentity(b *identityWriter) bool {
 	return a.state == attrHeld || !reflect.ValueOf(&a.value).Elem().IsZero()
 }
 
-// markCoreTypes is the core type each mark type's codec decodes (markAttrCodecs).
-var markCoreTypes = func() map[string]reflect.Type {
-	types := make(map[string]reflect.Type, len(markAttrCodecs))
-	for typ := range markAttrCodecs {
-		types[typ] = reflect.TypeOf(decodeMarkAttrs(typ, map[string]any{}, false).Core)
-	}
-	return types
-}()
-
 // core writes a mark's typed fields, each as equalAttr compares it, as its type's equalMark does:
 // every field of the core. A core whose fields all equal an absent field is written as no core,
 // since comparableCore finds a nil core equal to it. A core of another type than typ's codec
-// decodes is not keyed, since comparableCore finds it equal to a nil core and to no other.
+// accepts is not keyed exactly: comparableCore finds it equal to a nil core where its fields are
+// unset, and to a core of its own type with equal fields.
 func (b *identityWriter) core(typ string, core CoreMarkAttrs) {
 	if core == nil {
 		b.tag('0')
 		return
 	}
-	value := reflect.ValueOf(core)
-	if value.Type() != markCoreTypes[typ] {
+	if codec, ok := markAttrCodecs[typ]; !ok || !codec.accepts(core) {
 		b.unknown(core)
 		return
 	}
+	value := reflect.ValueOf(core)
 	start := len(b.buf)
 	b.tag('c')
 	set := false
@@ -205,11 +197,16 @@ func (b *identityWriter) strict(v any) {
 	}
 }
 
-// scalar writes a value of any other integer, string or boolean type as reflect.DeepEqual compares
-// it: by its type, named by its package path and name, and its value. Yjs's 64-bit integer
-// (ygo's encoding.BigInt) is one.
+// scalar writes a value of a predeclared integer, string or boolean type, or Yjs's 64-bit integer
+// (ygo's encoding.BigInt), as reflect.DeepEqual compares it: by its type and its value. A value of
+// another named type is not keyed exactly, since two types declared in different functions share
+// a package path and a name.
 func (b *identityWriter) scalar(v any) {
 	value := reflect.ValueOf(v)
+	if path := value.Type().PkgPath(); path != "" && (path != yjsBigIntPackage || value.Type().Name() != "BigInt") {
+		b.unknown(v)
+		return
+	}
 	switch value.Kind() {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		b.typeOf(value)
@@ -227,6 +224,8 @@ func (b *identityWriter) scalar(v any) {
 		b.unknown(v)
 	}
 }
+
+const yjsBigIntPackage = "github.com/reearth/ygo/encoding"
 
 func (b *identityWriter) typeOf(value reflect.Value) {
 	b.tag('k')
