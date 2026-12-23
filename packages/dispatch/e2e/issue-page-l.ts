@@ -62,8 +62,6 @@ export async function sendWithKeys(page: Page, id: string, words: string): Promi
 }
 
 export async function clearOfBox(row: Locator): Promise<boolean> {
-  // Every caller reads this inside `expect.poll`, so each answer here is one try of a read the
-  // poll repeats until the row stands clear of the box.
   if (!(await onScreen(row))) return false;
   return await row.first().evaluate((element) => {
     const box = document.querySelector<HTMLElement>('[data-testid="issue-composer"]');

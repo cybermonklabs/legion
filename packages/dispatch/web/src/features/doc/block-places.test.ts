@@ -419,7 +419,6 @@ test("a queued timer does not answer a settle before the next layout", async () 
     places.settle();
 
     const nextTask = Promise.withResolvers<void>();
-    // The sentinel shares the browser task queue that Bun's fake clock does not drive.
     window.setTimeout(nextTask.resolve, 0);
     await nextTask.promise;
     expect(reports.laidOut, "no layout has reported").toBe(0);

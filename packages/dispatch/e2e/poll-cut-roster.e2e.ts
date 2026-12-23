@@ -53,7 +53,6 @@ const HEARTBEAT_MS = 90_000;
 
 async function markReading(agent: Locator): Promise<string> {
   const mark = agent.getByRole("img").first();
-  // Every caller reads this inside `expect.poll`, which asks again until the mark settles.
   return (await mark.getAttribute("title")) ?? (await mark.getAttribute("aria-label")) ?? "";
 }
 
@@ -170,10 +169,6 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
       await expect.poll(() => markReading(agent)).toMatch(/^Unresponsive · seen \d+ minutes ago/);
     }
 
-    // Step 5: `GET /api/v1/agents` asked as a deployed web app asks it (`answered` in
-    // `api/client.ts`: the page's credentials, `Dispatch-Trees: 1` and the page's build) answers
-    // every session with every field of `Agent`, each with its heartbeat, newest heartbeat first
-    // and then by id.
     const listed = await page.evaluate(
       async ({ buildHeader, entryChunk }) => {
         const entry = new RegExp(entryChunk);

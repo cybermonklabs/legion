@@ -1,23 +1,3 @@
-// packages/envoy/cmd/cipher/client.go
-//
-// client is agent-secrets's own thin HTTP client for the broker routes it needs, as the broker's
-// HTTP API reference (https://cybermonklabs.github.io/legion/broker/reference/api/) defines them. Session routes
-// — everything but enrollment issuance/revocation and launcher-credential issuance — are signed
-// per call through a Signer (proofsource.go: an agent box or pod's own key, or a machine session's
-// agent-secrets-helper), producing exactly the Proof header internal/cipher/proof.Verifier
-// expects. CreateRequest additionally needs a signed credential-request object (record.Sign)
-// embedded in its body, since the broker carries authorization_details and
-// reason inside that signed object rather than as plain top-level JSON fields; building it is
-// also a Signer responsibility (Signer.SignRequestObject), since a machine session's key never
-// leaves agent-secrets-helper.
-// Enrollment issuance/revocation and launcher-credential issuance are helper-socket operations
-// (see cmdEnrollHelper/cmdUnenrollHelper in enroll.go, cmdMachineLogin in machine.go, and
-// internal/cipher/helper): no route here ever carries a bearer launcher token, and the helper's
-// machine login (an OAuth device grant) carries no launcher credential (a launcher has none yet). The
-// operator routes (/v1/operator/*) are signed with a launcher proof the helper's sign-launcher op
-// makes (launcherSigner). Every method that a subcommand may need to print verbatim under --json
-// (request, status, self, the operator lists) returns both its decoded result and the exact raw
-// response bytes, so no command re-marshals a Go struct in place of the wire body.
 package main
 
 import (

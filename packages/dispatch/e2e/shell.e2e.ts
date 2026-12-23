@@ -177,10 +177,6 @@ test("a chunk that fails after a Download link was followed reloads the page", a
         )
         .toBe(true);
     }
-    // The browser announced the download as a navigation to another document: the case the
-    // guard has to tell apart from a page being left. The page records that navigation when it
-    // starts, before the download reaches this process, and on Firefox the poll above waited for
-    // the follow-on navigation too, so the one read holds both.
     const events = await page.evaluate<NavigationEventTrace[] | undefined>(() => {
       const eventWindow = window as Window & { seenNavigations?: NavigationEventTrace[] };
       return eventWindow.seenNavigations;
@@ -264,9 +260,6 @@ test("a tab that reloaded three times in the last five minutes does not reload f
     );
     await failBuildScript(page);
     await failed;
-    // The margin that paragraph names: a reload the handler decided on asked for the page in the
-    // task of the failure awaited above, so this window is four frames for that request to reach
-    // the counter; a reload that never happens marks nothing else to wait on.
     await sleep(250);
     expect(counts).toEqual({ documents: 1, entryRequests: 1 });
     expect(await tabReloads(page)).toEqual(spent);
@@ -303,7 +296,6 @@ for (const leaving of ["beforeunload", "pagehide"]) {
       const missed = page.waitForResponse((response) => response.status() === 404);
       released.resolve();
       await missed;
-      // Four frames of margin for a reload the miss could have started.
       await sleep(250);
       expect(counts).toEqual({ documents: 1, entryRequests: 1 });
 

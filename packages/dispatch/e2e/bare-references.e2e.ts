@@ -288,8 +288,6 @@ async function expectMadeTitles(
     if (title === undefined) {
       continue;
     }
-    // Every caller first polls the scope's references until they are the row's links, so the
-    // references this link names are all drawn when they are read here.
     for (const each of await scope.locator(selector(link)).all()) {
       if (typeof title !== "string") {
         await test.step(`${rowName(item)}: ${link} reads as its status mark and its key`, () =>

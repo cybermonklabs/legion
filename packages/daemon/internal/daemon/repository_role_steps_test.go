@@ -12,9 +12,6 @@ import (
 )
 
 const (
-	// repoChecker is the role the issues' repository defines with a role file of the type testing,
-	// on planProberModel, with the prompt repoCheckerPrompt; repoUnmodelled is the one of the same
-	// type that names no model.
 	repoChecker       claim.Role = "checker"
 	repoUnmodelled    claim.Role = "linter"
 	repoCheckerPrompt            = "# Checker\n\nRun the issue's acceptance checks against the pull request's head and report pass or fail."
@@ -140,7 +137,6 @@ func TestEachIssueWalksItsOwnStepsWithARoleOfItsRepository(t *testing.T) {
 		if want := rowsDeleted + "'s gate opened and its first step is planning"; err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("the walk's assertion on %s, whose plan rows were deleted before its gate opened, says %v; want it to say %q", rowsDeleted, err, want)
 		}
-		// The planner's start is the outbox's, which runs after the move to planning commits.
 		r.awaitLaunch(r.token(claim.RolePlanner))
 	})
 

@@ -19,10 +19,6 @@ import (
 
 const webhookListenerType = "envoy-infra:aws:WebhookListener"
 
-// WebhookListenerArgs are the inputs of an envoy-infra:aws:WebhookListener. Only what has no safe
-// value is required: the image, the machine id, the NATS URLs, the webhooks it serves, and each
-// listed webhook's inputs. Every other input names an existing piece or sets a value; left out,
-// the component makes the piece or derives the value from its name (resolve).
 type WebhookListenerArgs struct {
 	MachineID string                  `pulumi:"machineId"`
 	NatsUrls  pulumi.StringArrayInput `pulumi:"natsUrls"`
@@ -81,9 +77,6 @@ type WebhookListenerArgs struct {
 	Adopt                bool               `pulumi:"adopt,optional"`
 }
 
-// WebhookListener is Envoy's webhook listener on ECS Fargate: one task, behind the consumer's load
-// balancer target group while it serves a webhook, registered in Cloud Map for in-VPC callers,
-// with an alarm on each of the log lines that say a delivery or a start went wrong.
 type WebhookListener struct {
 	pulumi.ResourceState
 	ServiceArn            pulumi.StringOutput      `pulumi:"serviceArn"`
@@ -103,15 +96,6 @@ type WebhookListener struct {
 	AlarmTopicArn         pulumi.StringOutput      `pulumi:"alarmTopicArn"`
 }
 
-// NewWebhookListener registers the listener. Each child is named from name as the reference names
-// its root-level resource from envoy-listener, the Cloud Map service by cloudMapServiceLogicalName.
-// It resolves its inputs (resolve), then requires an aws provider, and only then registers
-// anything. Each Input it registers from fails once it resolves to a value holding a seed
-// (refuseSeedInputs). What the consumer names it runs on; what the consumer leaves out it makes,
-// each a child named from name: the network, the task's group, the cluster, the namespace, the two
-// roles, the API token and the alarm topic. Reads it makes through its aws provider (the region,
-// the zones, the subnets' VPC, a named VPC's CIDR) go through the component, so they take the
-// provider the consumer passed.
 func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerArgs, opts ...pulumi.ResourceOption) (*WebhookListener, error) {
 	if err := refuseSeededName(webhookListenerType, name); err != nil {
 		return nil, err

@@ -19,11 +19,6 @@ const secretsBrokerType = "envoy-infra:aws:SecretsBroker"
 //go:embed secretsbroker_bootstrap.sql
 var defaultBrokerBootstrapSQL string
 
-// SecretsBrokerArgs are the inputs of an envoy-infra:aws:SecretsBroker: the secrets broker
-// (envoy-broker) on ECS Fargate with its own Aurora PostgreSQL store, its customer-managed key, its
-// nightly dump and its alarms. Only the image and one way in are required; every other input names
-// an existing piece or sets a value, and left out the component makes the piece or derives the
-// value from its name and namePrefix (resolveSecretsBroker).
 type SecretsBrokerArgs struct {
 	Image string `pulumi:"image"`
 
@@ -91,7 +86,6 @@ type SecretsBrokerArgs struct {
 	BackupSchedule       string             `pulumi:"backupSchedule,optional"`
 }
 
-// SecretsBrokerAccessTagArgs is the session tag a key user's role must carry.
 type SecretsBrokerAccessTagArgs struct {
 	Key   string `pulumi:"key"`
 	Value string `pulumi:"value"`
@@ -101,9 +95,6 @@ func (a *SecretsBrokerAccessTagArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerAccessTag")
 }
 
-// SecretsBrokerDatabaseArgs is a PostgreSQL server the operator runs: its endpoint, the RDS-managed
-// master secret (JSON holding password), the master's name, the server's security group, and its
-// resource id, which the broker's and the backup's rds-db:connect grants name.
 type SecretsBrokerDatabaseArgs struct {
 	Endpoint          pulumi.StringInput `pulumi:"endpoint"`
 	MasterSecretArn   pulumi.StringInput `pulumi:"masterSecretArn"`
@@ -116,8 +107,6 @@ func (a *SecretsBrokerDatabaseArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerDatabase")
 }
 
-// SecretsBrokerTailnetArgs serves the broker on a tailnet: a Tailscale sidecar joins as hostname
-// with tags, by the OAuth client whose secret clientSecretArn holds, and serves HTTPS at dnsName.
 type SecretsBrokerTailnetArgs struct {
 	Image           string             `pulumi:"image"`
 	ClientSecretArn pulumi.StringInput `pulumi:"clientSecretArn"`
@@ -130,7 +119,6 @@ func (a *SecretsBrokerTailnetArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerTailnet")
 }
 
-// SecretsBrokerAccessLogsArgs sends the load balancer's access logs to bucket under prefix.
 type SecretsBrokerAccessLogsArgs struct {
 	Bucket pulumi.StringInput `pulumi:"bucket"`
 	Prefix string             `pulumi:"prefix,optional"`
@@ -140,8 +128,6 @@ func (a *SecretsBrokerAccessLogsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerAccessLogs")
 }
 
-// SecretsBrokerPrivateDnsArgs registers hostname, whose first label is the service's name, in the
-// Cloud Map namespace namespaceId, aliased to the load balancer.
 type SecretsBrokerPrivateDnsArgs struct {
 	NamespaceId pulumi.StringInput `pulumi:"namespaceId"`
 }
@@ -150,8 +136,6 @@ func (a *SecretsBrokerPrivateDnsArgs) Annotate(an infer.Annotator) {
 	an.SetToken("aws", "SecretsBrokerPrivateDns")
 }
 
-// SecretsBroker is the secrets broker on ECS Fargate. The load balancer's outputs are empty on a
-// tailnet.
 type SecretsBroker struct {
 	pulumi.ResourceState
 	BrokerUrl          pulumi.StringOutput `pulumi:"brokerUrl"`
@@ -438,9 +422,6 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	return s, nil
 }
 
-// NewSecretsBroker registers the secrets broker. It resolves its inputs (resolveSecretsBroker), then
-// requires an aws and a command provider, and only then registers anything. Each child is named
-// <name>-<part>, as the deployment it was cut from names its own from agent-secrets.
 func NewSecretsBroker(ctx *pulumi.Context, name string, args *SecretsBrokerArgs, opts ...pulumi.ResourceOption) (*SecretsBroker, error) {
 	if err := refuseSeededName(secretsBrokerType, name); err != nil {
 		return nil, err

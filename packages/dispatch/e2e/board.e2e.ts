@@ -607,7 +607,6 @@ async function columnArrived(column: Locator, within: number): Promise<number> {
 
 async function scrollToColumn(scroller: Locator, index: number): Promise<void> {
   await viewAtRest(scroller);
-  // The scroller came to rest above, so the offsets read here are the ones it holds still at.
   const target = await scroller.evaluate((element, index) => {
     const section = element.querySelectorAll("section")[index];
     if (section === undefined) {
@@ -661,7 +660,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     const start = await snapOffsets(scroller);
     expect(start.scrollLeft).toBe(0);
     await expect(scroller).toBeVisible();
-    // The wait above drew the scroller, and a drawn element has a box, so the box is there.
     const box = await scroller.boundingBox();
     if (box === null) {
       throw new Error("board scroller is not visible");
@@ -699,8 +697,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await expect(priority).toHaveAttribute("aria-expanded", "false");
     await touchHold(page, await centerOf(priority), 300);
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    // The press ran twice the sensor's 150 ms delay (`IssueBoard.tsx`), so a lift would be on the
-    // card by now; the margin is for a navigation the release could still be sending.
     await sleep(100);
     expect(patches).toEqual([]);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
@@ -719,7 +715,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     await touchHold(page, await centerOf(link), 250);
     await lifted();
     await expect(alphaCard).not.toHaveClass(/opacity-50/);
-    // The margin is for a navigation the press could still be sending.
     await sleep(100);
     expect(new URL(page.url()).pathname).toBe("/projects/CORE/issues");
     expect(patches).toEqual([]);
@@ -730,7 +725,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     const finger = await pressFinger(page, from);
     await expect(bravoCard).toHaveClass(/opacity-50/);
     await expect(scroller).toBeVisible();
-    // The wait above drew the scroller, and a drawn element has a box, so the box is there.
     const scrollerBox = await scroller.boundingBox();
     if (scrollerBox === null) {
       throw new Error("board scroller is not visible");
@@ -741,7 +735,6 @@ test("on the phone a finger drives the board: hold lifts, tap opens, swipes scro
     const drop = scrollerBox.x + scrollerBox.width / 2;
     await finger.moveTo({ x: drop, y: from.y }, 1);
     await viewAtRest(scroller);
-    // The scroller came to rest above, so the column's box read now is where the drop lands.
     const landing = await inProgress.boundingBox();
     if (landing === null || landing.x > drop - 40 || landing.x + landing.width < drop + 40) {
       throw new Error(

@@ -65,7 +65,6 @@ export async function typeThroughList(
     focused = after.focused;
     if (step.until !== undefined) {
       await step.until();
-      // Whatever the wait typed stays in `times`, for the next step's read.
       focused = await clock.evaluate(({ node }) => node.ownerDocument.activeElement === node);
     }
   }

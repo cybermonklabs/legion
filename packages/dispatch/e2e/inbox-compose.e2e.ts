@@ -726,8 +726,6 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(crowdSend).toHaveAttribute("aria-disabled", "true");
     const crowdWrites = watchAgentWrites(page);
     await crowdSend.click({ force: true });
-    // A refused Send makes no request, so there is nothing to wait on. The margin is the window
-    // a POST made in the click's own task would show in.
     await sleep(ABSENCE_MARGIN_MS);
     expect(crowdWrites, `the writes a refused Send made:\n${described(crowdWrites)}`).toEqual([]);
   } finally {
@@ -778,8 +776,6 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await page.route(`**/api/v1/agents/${builder.session_id}/messages`, async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
-      // The answer is held two seconds. The reads of the held Send and its focus below take a
-      // frame and a task, far less than that.
       await sleep(2_000);
       await route.fulfill({ response });
     });
@@ -826,8 +822,6 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     await page.route("**/api/v1/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
-      // The answer is held two seconds. The click, the key and the reads of the held list below
-      // take a frame and a task, far less than that.
       await sleep(2_000);
       await route.fulfill({ response });
     });

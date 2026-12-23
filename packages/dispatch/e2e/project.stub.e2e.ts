@@ -60,7 +60,6 @@ filterTest(
     await expect(page.getByText("No issues match these filters.")).toBeVisible();
     await assertPageFits(page);
     await expect(search).toBeVisible();
-    // The wait above drew the search box, and a drawn element has a box, so the box is there.
     const box = await search.boundingBox();
     const viewport = page.viewportSize();
     if (!box || !viewport) throw new Error("The search box or viewport could not be measured");

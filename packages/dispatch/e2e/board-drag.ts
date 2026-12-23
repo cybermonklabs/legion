@@ -62,7 +62,6 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   await source.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
   await viewAtRest(source);
   await source.hover();
-  // The hover above waited for the card to be visible and still, so its box is there.
   const sourceBox = await source.boundingBox();
   if (sourceBox === null) {
     throw new Error("drag source is not visible");
@@ -70,10 +69,8 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
   await page.mouse.down();
   await page.mouse.move(sourceBox.x + sourceBox.width / 2 + 10, sourceBox.y + sourceBox.height / 2);
   await target.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
-  // The offsets are read once the view has held still, and the release compares against them.
   const aimedAt = await viewAtRest(target);
   await boardAtRest(page);
-  // The view and the cards are at rest, so the box read now is where the drop lands.
   const targetBox = await target.boundingBox();
   if (targetBox === null) {
     throw new Error("drag target is not visible");
@@ -83,7 +80,6 @@ export async function mouseDrag(page: Page, source: Locator, target: Locator, yO
     yOffset === undefined ? targetBox.y + targetBox.height / 2 : targetBox.y + yOffset,
     { steps: 24 }
   );
-  // Read once the view has held still again: any change from the aim is a real scroll.
   const releasedAt = await viewAtRest(target);
   if (releasedAt !== aimedAt) {
     throw new Error(

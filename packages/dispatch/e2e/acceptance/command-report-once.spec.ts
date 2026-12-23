@@ -226,7 +226,6 @@ function installReportProbe({
     if (element.tagName !== "P") return undefined;
     if (text === command) return "line";
     if (text === exit) {
-      // Polling would miss an exit paragraph that replay removes between samples.
       const rowId = row.getAttribute("data-message-id");
       if (rowId === commandKey || rowId === replyKey || row.textContent?.includes(output)) {
         return "exit";
@@ -237,7 +236,6 @@ function installReportProbe({
 
   function rememberReply(row: Element | null): void {
     if (!row?.matches(replySelector)) return;
-    // Polling would miss a reply row that replay removes between samples.
     const rowId = row.getAttribute("data-message-id");
     if (rowId === replyKey || row.textContent?.includes(output)) {
       replyRows.add(row);

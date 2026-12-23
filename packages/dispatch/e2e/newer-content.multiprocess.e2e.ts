@@ -104,7 +104,6 @@ for (const target of dispatchProcesses) {
           await storedDocument(id),
           "the stored document while the page holds it open"
         ).toEqual(before);
-        // No write over the document may land during the watch; a quarter second between reads keeps the load light and still sees a write within the watch.
         await sleep(250);
       }
       await expect(newer).toBeVisible();

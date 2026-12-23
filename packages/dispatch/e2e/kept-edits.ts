@@ -257,8 +257,6 @@ export async function rowsStay(
 ): Promise<void> {
   for (const deadline = Date.now() + ROWS_WATCH_MS; Date.now() < deadline; ) {
     expect(await missingRows(page, id, rows), why).toEqual([]);
-    // A page deletes a saved row with nothing on the page to say so, so the store is read again
-    // and again for ROWS_WATCH_MS; a tenth of a second between reads catches a deletion early.
     await sleep(100);
   }
 }

@@ -1,12 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_proxy_test.go
-//
-// The secret forms under an airlock grant of a Google login, end to end: this command's own
-// Secret Manager client - gRPC, whose TLS handshake offers h2 and nothing else - reaches Secret
-// Manager through the broker's real airlock proxy, holding the grant's placeholder as its access
-// token, as `agent-secrets GCLOUD_DEMO -- sh -c 'CLOUDSDK_AUTH_ACCESS_TOKEN="$GCLOUD_DEMO"
-// agent-secrets secret …'` runs it. Only the hosts are stand-ins: Secret Manager is the fake
-// secret manager of secret_gcp_test.go behind TLS, with a certificate for its real name, and the
-// proxy dials it for that name.
 package main
 
 import (
