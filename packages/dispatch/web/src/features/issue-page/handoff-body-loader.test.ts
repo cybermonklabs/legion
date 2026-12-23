@@ -7,15 +7,8 @@ import { api } from "../../api/client";
 import type { HandoffBodies } from "../../api/types";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
 
-// The history tells the loader its observer band, scrolls, drawn answers, landing and Retry.
-// Table B covers the original behavior. Q/O/W/R rows cover queued/out/waiting/requeued ids
-// across those events; some cells reuse the B rows. Each row moves its own fake clock.
-// Layout eligibility filters re-requests without changing the observer's band.
-
 const KEY = "ACME-1";
 
-/** The ids of `count` handoffs from `h<from>` on, in the order the history draws their entries,
- *  newest first. */
 function handoffIds(count: number, from = 1): string[] {
   return Array.from({ length: count }, (_, index) => `h${from + index}`);
 }
@@ -27,8 +20,6 @@ function bodyOf(id: string): string {
 interface Asked {
   readonly ids: readonly string[];
   readonly key: string;
-  /** Answers each id asked with its body, but each of `left`, which the answer names as left,
-   *  and each of `missing`, whose body is `null`, as for an id that is no handoff of the issue. */
   readonly answer: (left?: readonly string[], missing?: readonly string[]) => Promise<void>;
   readonly fail: () => Promise<void>;
 }
@@ -41,8 +32,6 @@ interface Loading {
   readonly held: (id: string) => boolean;
 }
 
-/** Runs `body` on the fake clock with a loader of `KEY`; `eligibleLeft`, where given, filters
- *  previously waiting ids by current layout without changing band membership or sending reads. */
 async function withLoader(
   body: (loading: Loading) => Promise<void>,
   eligibleLeft?: (ids: readonly string[]) => readonly string[]
@@ -343,9 +332,6 @@ describe("the loader asks as its table says", () => {
     });
   });
 
-  // A body stays while an entry draws it, and the cache lets one go that no entry has drawn for
-  // its default 5 minutes, so the bodies held are those drawn lately and not every body the tab
-  // read; the loader asks for such a body again once its entry is drawn in the band again.
   test("B15: a body no entry draws is let go after the cache's 5 minutes, and asked for again when its entry is drawn", async () => {
     await withLoader(async ({ asked, client, held, idsOf, loader }) => {
       loader.band(["h1", "h2"]);
@@ -373,9 +359,6 @@ describe("the loader asks as its table says", () => {
     });
   });
 
-  // A commit can push entries out of one screen of the view, and the 2 s wait can end before the
-  // browser's observer reports it. A pure layout filter excludes those ids from this request,
-  // while leaving the observer's band and the excluded ids' waiting work intact.
   test("a commit pushes 2 left ids' entries out of the band before the observer reports it: layout is checked as the wait ends, and only the eligible left id is sent", async () => {
     let checked = 0;
     await withLoader(
@@ -399,7 +382,6 @@ describe("the loader asks as its table says", () => {
         return ids.filter((id) => id === "h4");
       }
     );
-    // Without a layout filter, the same answer and wait request every left id, h5 and h6 included.
     await withLoader(async ({ asked, idsOf, loader }) => {
       loader.band(handoffIds(6));
       loader.landed();

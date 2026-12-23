@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// --- replay-logical-dump -------------------------------------------------------------------------
-
 func runReplayLogicalDump(args []string) error {
 	fs := flag.NewFlagSet("replay-logical-dump", flag.ContinueOnError)
 	var df dbFlags
@@ -59,7 +57,6 @@ var (
 	timestampPattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}(:?\d{2})?)?`)
 )
 
-// ordinals numbers ids in order of first appearance within one scope.
 type ordinals map[string]int
 
 func (o ordinals) of(id string) int {
@@ -70,13 +67,11 @@ func (o ordinals) of(id string) int {
 	return o[id]
 }
 
-// maskText replaces every uuid in s by its ordinal in o and every timestamp by "<ts>".
 func maskText(s string, o ordinals) string {
 	s = uuidPattern.ReplaceAllStringFunc(s, func(u string) string { return fmt.Sprintf("<id%d>", o.of(strings.ToLower(u))) })
 	return timestampPattern.ReplaceAllString(s, "<ts>")
 }
 
-// maskJSON masks a JSON value: every string through maskText, every object's keys kept.
 func maskJSON(raw []byte, o ordinals) any {
 	if len(raw) == 0 {
 		return nil
@@ -106,8 +101,6 @@ func maskJSON(raw []byte, o ordinals) any {
 	return walk(v)
 }
 
-// dumpAnchor is a stored anchor (model.Anchor at 0114), its ids as ordinals in the document's
-// scope. 0114 keeps no mark position in any column: a mark lives in the document's Yjs state only.
 type dumpAnchor struct {
 	Doc      int    `json:"doc"`
 	Quote    string `json:"quote"`
@@ -117,11 +110,6 @@ type dumpAnchor struct {
 	Orphaned bool   `json:"orphaned"`
 }
 
-// logicalDump writes one JSON line per issue, document version, comment and ask, in an order and
-// with ids that two seeds of the same bundle share: documents by issue key and name, comments and
-// asks by issue key and creation order, every uuid as an ordinal (per document for block and mark
-// ids, per issue otherwise) and every timestamp masked. A version's text is read in the
-// database's form (versions.Form.TextOf, versionForm).
 func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, error) {
 	lines := 0
 	form, err := versionForm(ctx, conn)
@@ -163,7 +151,7 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 	if err != nil {
 		return lines, fmt.Errorf("issues: %w", err)
 	}
-	scopes := map[string]ordinals{} // issue key or document id -> ordinals
+	scopes := map[string]ordinals{}
 	scope := func(k string) ordinals {
 		if scopes[k] == nil {
 			scopes[k] = ordinals{}
@@ -178,8 +166,7 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 			return lines, err
 		}
 	}
-	// Documents and their versions; a document's ordinal is its place in this order within its issue.
-	docOrd := map[string]int{} // local artifact id -> ordinal within its issue
+	docOrd := map[string]int{}
 	rows, err = conn.Query(ctx, `select id::text, coalesce(issue_key, project_key), name, slug, kind, is_primary
 		from public.artifacts order by 2, name, slug`)
 	if err != nil {
@@ -220,7 +207,6 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 			return lines, err
 		}
 	}
-	// Asks before comments, so a comment names its ask's ordinal.
 	askOrd := map[string]int{}
 	type askRow struct {
 		ID, Key, Kind, State, Question, Urgency string
@@ -308,7 +294,6 @@ func logicalDump(ctx context.Context, conn *pgx.Conn, w *bufio.Writer) (int, err
 	return lines, nil
 }
 
-// dumpAnchorOf masks a stored anchor; nil when there is none.
 func dumpAnchorOf(raw []byte, docOrd map[string]int, scope func(string) ordinals) *dumpAnchor {
 	if len(raw) == 0 {
 		return nil

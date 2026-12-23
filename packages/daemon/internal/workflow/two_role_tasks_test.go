@@ -1,11 +1,5 @@
 package workflow
 
-// The work of each task of a plan of several stands on its own when the steps that run are of
-// different roles, so every fact of a role reaches the step of one task: a stop or a failed claim
-// holds its own task alone, a task starts once its needs are done, a version adds, changes, removes
-// and starts tasks again by the state of each, a parent's wait holds the start of the one task its
-// children hold, each task keeps its own counts, and a retry is told its own task's new text.
-
 import (
 	"context"
 	"reflect"
@@ -23,15 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// startsOfTask is each start of role in key's outbox of plan task task, oldest first.
 func startsOfTask(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, task string) []record.SuperviseRequest {
 	t.Helper()
 	return slices.DeleteFunc(roleStartsOf(t, pool, key, role), func(start record.SuperviseRequest) bool { return start.PlanTask != task })
 }
 
-// seedRolesAToE writes the plan a to e of one step each, of three roles: a, `implementer:a`, and
-// b, `tester:b`, need nothing; c, `reviewer:c`, needs b; d, `tester:d`, needs a and c; and e,
-// `implementer:e`, needs d, so e is the task that merges.
 func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	t.Helper()
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
@@ -43,8 +33,6 @@ func seedRolesAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 		planTask{id: "e", steps: []string{"implementer:e"}, agents: []claim.Agent{"implementer"}, needs: []string{"d"}, state: record.TaskWaiting})
 }
 
-// stoppedC runs the plan seedRolesAToE writes to where c is stopped by its owner: the first step
-// starts a and b, b's pass leaves b done and starts c, and the owner stops c while a runs.
 func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 	t.Helper()
 	seedRolesAToE(t, pool, root)
@@ -53,17 +41,6 @@ func stoppedC(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issu
 	mustTake(t, "the owner's stop of c", applyFacts(t, pool, engine)("stop-c", ownersStop(t, root, "c")))
 }
 
-// The owner's stop of one task stops that task alone while a task of another role goes on: tasks
-// a, `implementer reviewer`, and b, `planner implementer:b`, run at their first steps, and c, which
-// needs both, waits (twoRunning). The owner stops a: a stands stopped at its step for its owner's
-// reason, the implementer's step is stopped once with its session kept, and b runs on, so the issue
-// stands in planning, where b runs, with no hold; the owner is told that c needs a and waits. A
-// later version that changes a's text starts a again at its first step, its pass raised and its
-// stop's reason gone: the one start it queues is a's implementer's.
-//
-// The fault it catches is a stop that halts every task of the issue (its control: a held or stopped
-// task holds the issue whatever task runs, as a plan of one task's does, so the issue stands held
-// while b runs).
 func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -109,16 +86,6 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 	}
 }
 
-// A stop holds only the tasks that need the stopped task, whatever the roles of the others: of the
-// plan seedRolesAToE writes, the first step starts a and b, and b's pass leaves b done and starts
-// c. The owner's stop of c while a runs stops c and the reviewer's step, a goes on, d and e, which
-// need c, stay waiting, and the issue is not held, since a runs. The owner is told the stop, and
-// which tasks wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done
-// nothing runs, and the issue is held from c's phase for the stopped task, its hold dated at a's
-// move to done, the write that puts the issue in held (holdBegan).
-//
-// The fault it catches is a stop that halts every task of the issue (its control: a held or stopped
-// task holds the issue whatever task runs, under which the issue stands held while a runs).
 func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -156,15 +123,6 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	}
 }
 
-// A version that changes the stopped task of a held issue starts that task again at its first
-// step, where its needs are done, whatever the role of its step, and the issue's hold goes: of the
-// plan seedRolesAToE writes, b done and c stopped by its owner, a's implementation leaves a done
-// and nothing running, so the issue is held from reviewing for the stopped task. A version that
-// changes c's text starts c's reviewer again at its step, d waits for c, and the issue stands in
-// reviewing with no hold. c's start again is the one start the version queues (startsSince).
-//
-// The fault it catches is a held issue that a change of its stopped task leaves held (its control:
-// afterVersion ending no stop of a held issue, under which c stays stopped and the issue held).
 func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -193,17 +151,6 @@ func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.
 	}
 }
 
-// Each task starts once the tasks it needs are done, whatever the roles of their steps, in the
-// transaction that does the last of them, and the tasks that need nothing start with the first
-// step: of the plan seedRolesAToE writes, at the first step a's implementer and b's tester start
-// and c, d and e wait. b passes: c's reviewer starts and d waits. a passes: d still waits, for c.
-// c passes: d's tester starts. d passes: e's implementer starts, and the issue stands in
-// implementing. e passes: its merge, with its retro beside it, since e merges and the run, of this
-// release, walks the retro beside the merge.
-//
-// The fault it catches is a task that starts before its needs are done (its control: needsDone
-// answering true for every task, so c starts at the first step beside a and b, and the assertion
-// that c waits fails).
 func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -255,8 +202,6 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 		t.Fatalf("%s while e implements stands in %s, want implementing", root.Key, issue.Phase)
 	}
 
-	// e passes on its own pull request on its own branch: the implementer's pass moves a task only
-	// on an open or merged pull request of its own (hasOpenOrMergedPR).
 	seedTaskPRs(t, pool, root.Key, "e")
 	taskMoves(t, pool, engine, root.Key, "e", TriggerImplementationReady, "")
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -266,17 +211,6 @@ func TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone(t *testing.T) {
 	}
 }
 
-// A stopped task starts again, when a later version changes it, only where each task it needs is
-// done, whatever the roles of their steps; else it waits for them. Task a, `implementer:a`, runs,
-// b, `tester:b`, and d, `reviewer:d`, ran and are stopped, d needing a, and c, `implementer:c`,
-// needs a, b and d, so c is the task that merges. A later version that changes b and d starts b's
-// tester again at its first step, its pass raised, and d, whose need a is not done, waits at no act
-// with its pass raised and its stop's reason gone, and no reviewer of d starts. The issue stands
-// in implementing throughout: a runs.
-//
-// The fault it catches is a task that starts again before its needs are done (its control: needsDone
-// answering true for every task, under which the start again of d at its first step starts its
-// reviewer).
 func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -309,7 +243,6 @@ func TestAStoppedTaskOfAnotherRoleStartsAgainOnlyWhereItsNeedsAreDone(t *testing
 	}
 }
 
-// planReadCount is a store that counts its reads of a plan (record.Store.Plan).
 type planReadCount struct {
 	record.Store
 	reads int
@@ -320,22 +253,6 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 	return s.Store.Plan(ctx, tx, issue, generation)
 }
 
-// A later version adds, changes and removes tasks by the state of each, whatever the roles of
-// their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
-// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z tester:zt`, needing g
-// and k, the task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now
-// needs in place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of
-// which has started: z's own tester attests it, so the change of z's needs is no change of a task
-// no step attests (plan.UnattestedSince), and Legion takes it, f and g wait, g with its two steps,
-// and k is gone, never started.
-// Version 3 changes the steps of the running a and is refused with the one reason that names a, and
-// a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
-// need is done, starts and runs its changed steps, its tester's pass moving it to its new review; no
-// tester of k ever starts.
-//
-// The fault it catches is a version that changes what runs (its control: plan.RunningChange taking
-// every change of a running task, under which version 3 is taken and the assertion of the refusal
-// fails).
 func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -393,19 +310,6 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 }
 
-// A stored failed-claim hold (heldByFailure) holds one task while a task of another role
-// keeps working. Tasks a, `implementer reviewer`, and b, `planner implementer:b`, run at their
-// first steps; c, which needs both, waits (twoRunning). The implementer's hold keeps a at its
-// step while b keeps the issue in planning without an issue hold. An escalation updates a's hold
-// reason and writes a held notice naming `task a, step 1`. A retry that names no claim releases a.
-// When a is held for the implementer's claim and b for the planner's, the issue stands held.
-// A retry that names no task changes nothing and returns TASK_REQUIRED naming both tasks.
-// Retries naming a and then b release each held task and start each one's
-// role again, told the retry's reason.
-//
-// The fault it catches is a hold of a task that holds every task of the issue (its control: a held
-// or stopped task holds the issue whatever task runs, under which the issue stands held while b
-// runs).
 func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -443,8 +347,6 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
-	// With both a and b held, a retry that names no task is refused, changing nothing; then naming a
-	// and b releases each one and starts its own role.
 	const lastRetry = "try both again"
 	mustRefuse(t, "a retry that names no task", apply("retry-none", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: lastRetry}),
 		"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at held: name the task with task.")
@@ -474,8 +376,6 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 	}
 }
 
-// childrenTasks seeds the owner migration's state: b's review start is held, a implements,
-// and c waits for both. No register_plan can add those tasks after b's wait begins.
 func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Implementing)
@@ -488,10 +388,6 @@ func childrenTasks(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return storedIssue(t, pool, root.Key)
 }
 
-// This starts from the state the owner migration leaves: b owns its held review start, a
-// implements freely, and c needs both. No register_plan reaches this running multi-task state.
-// The issue stands in implementing, with b's wait beside a's work. Once the child is done,
-// the return starts b's reviewer alone and clears the wait.
 func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -523,14 +419,6 @@ func TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne(t *testing.T) {
 	}
 }
 
-// This starts from the state the owner migration leaves; no register_plan reaches it. b owns
-// its held review start while a's implementer works freely and c waits for both. The return
-// starts b's reviewer alone: a's implementer is given no extra start, and the issue stands in
-// implementing with no wait.
-//
-// The fault it catches is a return that guesses the held starts from where each running task
-// stands (its control: the return starts every running task at its place, under which a's
-// implementer, already at work, is started again).
 func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -560,19 +448,6 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 	}
 }
 
-// Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
-// tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
-// test fails once and a's review requests changes three times. b's implementer is the role's
-// second agent, implementer-2, whose step is of its own role, so it starts on a claim of its own
-// and a's implementer does not wait for it. a counts 3 passes, b 1 pass. With the hook a
-// deployment runs that
-// names none (config.DefaultHooks: implementer, tester and reviewer), a's fifth return prompts the
-// implementer and the reviewer, each prompt naming task a, and no tester: a has no tester step.
-//
-// The fault it catches is counts that one task shares with another (its control: the counts read
-// and written for the plan's first task whatever the task, which raises a's passes to 4 with b's
-// one return), and a hook that prompts a role a has no step of (its control: taskWorks answering
-// true for every role, under which the tester is prompted too).
 func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -614,21 +489,10 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	}
 }
 
-// A work-back hook on a plan of several tasks prompts a role the deployment defines where the task
-// whose return fired it has a step of that role: of tasks a, `implementer checker`, at the
-// checker's step, and b, `implementer tester`, at its test, with c needing both, the checker's fail
-// of a fires a hook on every move back that names the implementer, the checker and the tester. The
-// hook prompts a's implementer and a's checker, each prompt naming task a, and no tester: a has no
-// tester step.
-//
-// The fault it catches is a hook that reads the role of a step on the phase the step runs as, which
-// for a role the deployment defines is step and names no role, so the checker is never prompted
-// (its control: taskWorks reading phase.RoleFor over the line, under which the implementer alone is
-// prompted).
 func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := withDeployment(stepEngine(nil))
+	engine := stepEngine(nil)
 	engine.cfg.Hooks = []Hook{{Name: "nudge", On: HookEventWorkBack, Every: 1,
 		Roles: []claim.Role{claim.RoleImplementer, "checker", claim.RoleTester}, Prompt: "Look again."}}
 	root := stepRoot(t, pool, phase.Step)
@@ -651,13 +515,6 @@ func TestAHookOnATaskOfSeveralPromptsTheDeploymentRoleOfItsStep(t *testing.T) {
 	}
 }
 
-// While a and b run at steps of different roles (twoRunning), a new plan version changes only
-// a's text. A stored failed-claim hold (heldByFailure) holds a in place and leaves b running.
-// The retry releases a and starts its implementer with the new text, not the old.
-//
-// The fault it catches is a later start that reads the text of the version its task started with
-// (its control: the version keeping the stored text of a running task whose text alone it changes,
-// under which the retry is told "Do a.").
 func TestTheNewTextOfOneOfTwoTasksReachesTheRetryOfItsRolesHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
