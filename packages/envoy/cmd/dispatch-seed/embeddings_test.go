@@ -30,6 +30,13 @@ type seededEmbedding struct {
 
 type seededEmbeddingKey struct{ table, kind, id string }
 
+// embeddingStateScale is the smallest scale, to two figures, at which the seed writes this Legion
+// history, which minScale leaves out because sizes.fitLegionHistory caps the Legion issues at one
+// less than the big project's: a closed issue beyond the page, the large tree, a second page tree,
+// two open rows, a stray filing and an admission block over both roots. Below it the Legion issues
+// round to two, and the issue beyond the page goes.
+const embeddingStateScale = 0.00074
+
 func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -44,7 +51,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
 			seedRequire(t, err)
 			var output bytes.Buffer
-			run, err := seed(ctx, db, newSizes(minScale), &output)
+			run, err := seed(ctx, db, newSizes(embeddingStateScale), &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
 			var notDue int
