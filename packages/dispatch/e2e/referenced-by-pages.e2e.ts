@@ -40,7 +40,7 @@ import {
   type TestInfo,
   test,
 } from "./test";
-import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 // Serial: each row reads 200 ms on the page's own clock, and two rows of this file at once on one
@@ -215,7 +215,7 @@ async function firstPageAndNext(
   const what = `${surface}'s list as ${login} at ${widthOf(testInfo)} px`;
   const { close, page } = await slowedPage(browser, testInfo, login);
   try {
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await installActClocks(page, PAGE_ROUTE);
     const control = await listControl(page, seeded, surface);
     const pageReads: Request[] = [];
@@ -266,8 +266,9 @@ async function firstPageAndNext(
     } else {
       await expect(more).toHaveText(CONTROL_LABELS.show_more);
     }
-    // No page is read before the press: the page goes quiet with the first page alone read.
-    await expectQueriesSettled(page, traffic, () => expect(more).toBeVisible());
+    // No page is read before the press, a page timer's read included: the page's timers run, and it
+    // goes quiet with the first page alone read.
+    await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
     expect(pageReads.map(readName), `${what} read a page the reader did not ask for`).toEqual([
       `GET ${PAGE_ROUTE} surface=${surface} offset=0`,
     ]);
