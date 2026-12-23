@@ -260,8 +260,13 @@ _PART_BUDGETS = {
     "telemetry_containers_project_deploys_test": ("medium", 120),
     "telemetry_containers_timeline_volume_test": ("large", 840),
 }
+
 _MEDIUM_BUDGET = ("medium", 300)
-_TIMEOUT_FOR_SIZE = {"medium": "moderate", "large": "long"}
+
+_TIMEOUT_FOR_SIZE = {
+    "medium": "moderate",
+    "large": "long",
+}
 
 # The parts that reserve more memory than the 1,500 MB below: the claims case's ClickHouse runs on
 # 4 GiB (linearViewsClickHouseMemory), and its controls take a query to its 2,000,000,000-byte
@@ -421,7 +426,8 @@ filegroup(
 [
     go_test_part(
         name = name,
-        deadline = budget[1],
+        size = budget[0],
+        timeout = _TIMEOUT_FOR_SIZE[budget[0]],
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -438,15 +444,14 @@ filegroup(
             "telemetry_containers_deliveries_parsed_test",
             "telemetry_containers_tree_facts_test",
         ] else []),
+        deadline = budget[1],
         services = [
             _CLICKHOUSE_SERVICE.get(name, "clickhouse"),
             "nats_event_store",
         ],
-        size = budget[0],
         tags = [
             "resources:memory:%d" % CONTAINER_PART_MEMORY.get(name, 1500),
         ],
-        timeout = _TIMEOUT_FOR_SIZE[budget[0]],
     )
     for name, cases in CONTAINER_PARTS.items()
     for budget in [_PART_BUDGETS.get(name, _MEDIUM_BUDGET)]
@@ -458,6 +463,8 @@ filegroup(
 [
     go_test_part(
         name = name,
+        size = "large",
+        timeout = "long",
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -469,11 +476,9 @@ filegroup(
             "clickhouse_replicas",
             "nats_event_store",
         ],
-        size = "large",
         tags = [
             "resources:memory:3000",
         ],
-        timeout = "long",
     )
     for name, cases in TWO_REPLICA_PARTS.items()
 ]
