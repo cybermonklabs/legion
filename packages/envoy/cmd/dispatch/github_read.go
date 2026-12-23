@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 )
 
-const (
-	gitHubReadProfileSetting    = "DISPATCH_GITHUB_READ_BROKER_PROFILE"
-	gitHubReadRepositorySetting = "DISPATCH_GITHUB_READ_REPOSITORY"
-	gitHubReadServiceSetting    = "DISPATCH_GITHUB_READ_BROKER_SERVICE"
-)
-
 func collectResultsGitHub(env settingValues, boot *bootConfig, problems *settingProblems) {
 	if problems.stop() {
 		return

@@ -429,6 +429,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	sandboxed, err := sandboxConfig(k.Sandbox)
+	if err != nil {
+		return sandbox.Options{}, err
+	}
 	// The trimmer's settings reach an accepted issue-pod launcher on the answer to its hello
 	// (sandbox Runtime.LauncherResolver). Nil is what the launcher reads as "no settings", on
 	// which its trimmer reads and deletes nothing, so a deployment that turned
@@ -444,7 +448,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
-		Sandbox:    sandboxConfig(k.Sandbox),
+		Sandbox:    sandboxed,
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
@@ -535,8 +539,9 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
 // for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
-// the runtime class and guest memory to the loader's defaults.
-func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
+// the runtime class and guest memory to the loader's defaults, and the virtual block's disk size as
+// a quantity.
+func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
@@ -547,7 +552,15 @@ func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
-	return settled
+	if v := c.Virtual; v != nil {
+		size, err := resource.ParseQuantity(v.DiskSize)
+		if err != nil {
+			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
+		}
+		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache}
+	}
+	return settled, nil
 }
 
 // repositoryCache is runtime.kubernetes.repository_cache as the runtime takes it: the volume as a

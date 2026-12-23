@@ -225,10 +225,21 @@ var envoySupportList = []supportListEntry{
 		reason: "Seeds and recreates KV buckets on a fixture NATS server for the refill e2e rig.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "internal/testnats/cmd/natsd",
+		reason: "Runs the loopback NATS server of the e2e-local and e2e-refill scripts, and provisions its private-projects bucket through bustest.",
+	},
+	{
 		kind:   entryNoProgramYet,
 		entry:  "internal/dispatch/rerank",
 		until:  "INFRA-5540's integrate-selected change (the reranker step in runSearch) links it",
 		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
+	},
+	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/lanerepair",
+		until:  "INFRA-3663's backfill and reconcile changes, which call its publisher from envoy-dispatch, link it",
+		reason: "The publisher of Dispatch's own CI reads on the GitHub lane's repair subject, which nothing calls yet.",
 	},
 	{
 		kind:   entryKeptImport,
