@@ -378,6 +378,75 @@ theorem parentOutboxEventuallySettles (r : Runner Original) (limits : Limits)
     have frame := parentFrameAt r m key duty (stays m atLeast)
     exact notAnswered ⟨m, atLeast, frame.resolve_left (fun unchanged => unchanged.2.2 label)⟩
 
+private theorem pendingEstablishesMode {s t : RuleRunner.State} {p event key duty}
+    (step : RuleRunner.Step Original s p event t)
+    (prior : (fleet s).engine.pending key = some duty → s.keepsMode s.fleet)
+    (pending : (fleet t).engine.pending key = some duty) :
+    t.keepsMode t.fleet := by
+  have carried := step.preservesModeAttachment.2
+  cases step <;> try assumption <;> try exact carried (prior pending)
+  case fleet =>
+    expose_names
+    cases e <;> try exact keepsMode
+    cases Audit.originalStep move
+    exact carried (prior pending)
+  case gap =>
+    expose_names
+    cases e <;> try exact keepsMode
+    rename_i label
+    cases label <;> try exact keepsMode
+    cases move
+    cases ‹TimedFleet.Step _ _ _ _›
+    exact carried (prior pending)
+  case mode =>
+    expose_names
+    exact carried (fun _ tracked => (Option.some.inj (tracked.symm.trans bound)).symm ▸ observes)
+
+private theorem bootedParentMode (r : Runner Original) (boot : Boots r) (key : ParentDutyKey)
+    (duty : ParentDuty) (n : Nat) :
+    (fleet (r.state n)).engine.pending key = some duty → (r.state n).keepsMode (r.state n).fleet := by
+  induction n with
+  | zero =>
+    intro impossible
+    obtain ⟨⟨_, _, _, initial⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.engine.pending key = some duty at impossible
+    rw [initial] at impossible
+    cases impossible
+  | succ n prior =>
+    intro pending
+    cases tagged : r.senderEvent n with
+    | none =>
+      have move := r.valid n
+      rw [tagged] at move
+      have pinned : r.policy n = Original := by simp [Runner.policy]
+      have step := move.1
+      change RuleRunner.Step (r.policy n) _ _ _ _ at step
+      rw [pinned] at step
+      exact pendingEstablishesMode step prior pending
+    | some action =>
+      have same := ((r.senderMoveAt n action).mp tagged).2.1
+      rw [same] at pending ⊢
+      exact prior pending
+
+/-- An exact parent outbox envelope settles in the original composed run.
+Only the real handler writes either the original payload or the stale refusal. -/
+theorem parentOutboxProgress (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (dispatch : DispatchService r)
+    (n : Nat) (key : ParentDutyKey) (duty : ParentDuty)
+    (sent : (fleet (r.state n)).engine.pending key = some duty)
+    (unanswered : (fleet (r.state n)).engine.owed key = none)
+    (unrefused : (fleet (r.state n)).engine.refused key = none) :
+    ∃ m ≥ n, (fleet (r.state (m + 1))).engine.owed key = some duty ∨
+      ((fleet (r.state (m + 1))).engine.refused key = some () ∧ ¬ key.current (world (r.state m))) := by
+  have initial : (r.state 0).native.limits = some input.limits := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    exact configured
+  exact parentOutboxEventuallySettles r input.limits
+    (fun m => (r.configurationIsImmutable m).trans initial) dispatch n key duty
+    ⟨sent, unanswered, unrefused⟩ (bootedParentMode r boot key duty n sent)
+
+#print axioms parentOutboxProgress
+
 #print axioms parentOutboxEventuallySettles
 
 #print axioms exactParentHandlerEnabled

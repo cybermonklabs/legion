@@ -55,12 +55,15 @@ private theorem firstTurn (merge : OpaqueMerge.State) :
           subst stamp
           exact ⟨root, rfl, Or.inl ⟨(by intro no; cases no), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
         · have other := (Bool.and_eq_true_iff.mp didWrite).2
-          change decide (0 = i ∧ (NativeDuties.world f).daemon.attempts 3 =
-            some { pendingAttempt with phase := .running }) = true at other
+          change ((s.fleet.fleet.engine.world.daemon.attempts 3).any fun a =>
+            decide (a.key.issue = i ∧ (NativeDuties.world f).daemon.attempts 3 =
+              some { a with phase := .running })) = true at other
+          rw [show s.fleet.fleet.engine.world.daemon.attempts 3 = some pendingAttempt from rfl] at other
           exact (exactIssue (of_decide_eq_true other).1.symm).elim
       · simp [NativeDrain.captureCommit, Ne.symm exactId] at didWrite
   exact .acceptReady s 3 ticket (receive s) rfl ⟨rfl, rfl, rfl⟩ rfl
-    ⟨Or.inl ⟨root, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩ (by decide)
+    ⟨Or.inl ⟨root, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
+    (by change 0 < 1; decide)
     (.receiveRunning _ 3 pendingAttempt root rfl rfl rfl rfl rfl) (attachedNone rfl f) native
 
 private abbrev basisEvent : TimedFleet.Event := .base (.engine (.engine (.basisRecorded 0)))
@@ -98,7 +101,8 @@ private theorem basisStep (merge : OpaqueMerge.State) :
         have eq := Option.some.inj found
         subst row
         exact ⟨{ root with closeBasis := revised }, rfl, rfl, rfl⟩
-      · change put (fun _ => none) 0 (some root) i = some row at found
+      · change put (put (fun _ => none) 0 (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue)))
+          0 (some root) i = some row at found
         simp [put, same] at found
     · rintro i ⟨kind, id⟩ row impossible
       cases kind <;> cases impossible
