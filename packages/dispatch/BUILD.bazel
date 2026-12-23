@@ -2,7 +2,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "tool_step_test")
-load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_LAYOUT_SECONDS", "BROWSER_STUB_SECONDS")
+load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
@@ -462,12 +462,10 @@ _STUB_BROWSER_SPECS = [
     if spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
-_STUB_LAYOUT_SPEC = "e2e/layout-rule.stub.e2e.ts"
-
 _REAL_BROWSER_SPECS = [
     spec
     for spec in _ALL_BROWSER_SPECS
-    if spec not in _STUB_BROWSER_SPECS and spec not in BROWSER_SPLIT_SPECS
+    if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
 _REAL_GROUP_OF = {
@@ -476,11 +474,17 @@ _REAL_GROUP_OF = {
     for spec in group["specs"]
 }
 
+_STUB_GROUP_OF = {
+    spec: index
+    for index, group in enumerate(BROWSER_STUB_GROUPS)
+    for spec in group["specs"]
+}
+
 _BROWSER_GROUPS = [
     {
-        "id": "real_%d" % (11 + index),
+        "id": "real_%d" % (1001 + index),
         "mode": "real",
-        "number": 11 + index,
+        "number": 1001 + index,
         "seconds": group["seconds"],
         "specs": [
             spec
@@ -495,26 +499,26 @@ _BROWSER_GROUPS = [
     for index, group in enumerate(BROWSER_REAL_GROUPS)
 ] + [
     {
-        "id": "stub",
+        "id": "stub_%d" % (3001 + index),
         "mode": "stub",
-        "number": 101,
-        "seconds": BROWSER_STUB_SECONDS,
-        "specs": [spec for spec in _STUB_BROWSER_SPECS if spec != _STUB_LAYOUT_SPEC],
+        "number": 3001 + index,
+        "seconds": group["seconds"],
+        "specs": [
+            spec
+            for spec in _STUB_BROWSER_SPECS
+            if _STUB_GROUP_OF.get(
+                spec,
+                hash(spec) % len(BROWSER_STUB_GROUPS),
+            ) == index
+        ],
         "split": None,
-    },
-    {
-        "id": "stub_layout",
-        "mode": "stub",
-        "number": 102,
-        "seconds": BROWSER_STUB_LAYOUT_SECONDS,
-        "specs": [spec for spec in _STUB_BROWSER_SPECS if spec == _STUB_LAYOUT_SPEC],
-        "split": None,
-    },
+    }
+    for index, group in enumerate(BROWSER_STUB_GROUPS)
 ] + [
     {
-        "id": "split_%d" % (201 + index),
+        "id": "split_%d" % (2001 + index),
         "mode": "stub" if part[0].endswith(".stub.e2e.ts") else "real",
-        "number": 201 + index,
+        "number": 2001 + index,
         "seconds": BROWSER_SPLIT_SPECS[part[0]]["seconds"] // BROWSER_SPLIT_SPECS[part[0]]["parts"],
         "specs": [part[0]],
         "split": "%d/%d" % (
