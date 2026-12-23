@@ -2136,37 +2136,48 @@ private theorem livePauseCanStart {s : RuleRunner.State} {ep : Nat} (h : LivePau
     rw [h.noWork _ _] at found
     cases found
 
-private theorem livePauseTick (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+private theorem originalReleaseTick (s : RuleRunner.State) (cfg : s.native.limits = some {})
+    (detached : s.modeIssue = none) (ungapped : s.gap = none) (quiet : s.native.pendingInput = none) :
     RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) := by
-  refine .fleet _ (.native (.tick _)) (by intro i missing; rw [h.unattached] at missing; cases missing)
-    h.ungapped trivial (.inl rfl) ?_ ?_
-  · rw [Rules.permitsNativeFleet, h.limits]
-    exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
-  · rw [Rules.permitsDrainFleet, h.limits]
+  refine .fleet _ (.native (.tick _)) (by intro i missing; rw [detached] at missing; cases missing)
+    ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, quiet], trivial⟩
+  · rw [Rules.permitsDrainFleet, cfg]
     refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ impossible
       cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
 
+private theorem livePauseTick (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    RuleRunner.Step Original s .daemon (.fleet .tick) (elapsed s) :=
+  originalReleaseTick s h.limits h.unattached h.ungapped h.quiet
+
 private theorem liveTicked (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) : LivePause (elapsed s) ep := by
   refine ⟨h.active, h.owner, ?_, h.limits, h.unattached, h.ungapped, h.quiet, h.sentAlready, h.heldLive, h.noWork⟩
   simp [elapsed, capture, NativeState.captureFleet, NativeState.afterFleet, h.noQueue]
 
-private theorem livePauseConcludes (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
-    RuleRunner.Step Original (ended (elapsed s) ep) .daemon (.fleet (.finishRelease ep)) (gapAfter (elapsed s) ep) := by
-  have before := liveTicked s ep h
-  have cfg : (ended (elapsed s) ep).native.limits = some {} := by
-    simp [ended, queueNext, NativeState.recordReleaseEnd, before.active, before.limits]
-  have done : (ended (elapsed s) ep).native.releaseEnds ep = some () := by
-    simp [ended, queueNext, NativeState.recordReleaseEnd, before.active, put]
-  refine .fleet _ (.native (.finishRelease _ _ _ _ before.owner (.releaseFinished _ _ before.active)))
-    (by intro i missing; change s.modeIssue = some i at missing; rw [h.unattached] at missing; cases missing)
-    h.ungapped trivial (.inl rfl) ?_ ?_
+private theorem originalReleaseConcludes (s : RuleRunner.State) (ep : Nat)
+    (active : (fleet s).release = .active ep) (owner : (timed s).releaseActor = some actor)
+    (configured : s.native.limits = some {}) (detached : s.modeIssue = none)
+    (ungapped : s.gap = none) (quiet : s.native.pendingInput = none) :
+    RuleRunner.Step Original (ended s ep) .daemon (.fleet (.finishRelease ep)) (gapAfter s ep) := by
+  have cfg : (ended s ep).native.limits = some {} := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, active, configured]
+  have done : (ended s ep).native.releaseEnds ep = some () := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, active, put]
+  refine .fleet _ (.native (.finishRelease _ _ _ _ owner (.releaseFinished _ _ active)))
+    (by intro i missing; change s.modeIssue = some i at missing; rw [detached] at missing; cases missing)
+    ungapped trivial (.inl rfl) ?_ ?_
   · rw [Rules.permitsNativeFleet, cfg]
-    exact ⟨by simp [Rules.allowsNormal, ended, queueNext, NativeState.recordReleaseEnd, before.active, before.quiet], done⟩
+    exact ⟨by simp [Rules.allowsNormal, ended, queueNext, NativeState.recordReleaseEnd, active, quiet], done⟩
   · rw [Rules.permitsDrainFleet, cfg]
     exact releaseFrame (.inr ⟨ep, rfl⟩) rfl
+
+private theorem livePauseConcludes (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
+    RuleRunner.Step Original (ended (elapsed s) ep) .daemon (.fleet (.finishRelease ep)) (gapAfter (elapsed s) ep) :=
+  originalReleaseConcludes (elapsed s) ep h.active h.owner h.limits h.unattached h.ungapped h.quiet
 
 private theorem livePauseRestarts (s : RuleRunner.State) (ep : Nat) (h : LivePause s ep) :
     RuleRunner.Step Original (gapAfter (elapsed s) ep) .daemon (.fleet (.beginRelease (ep + 1)))
@@ -2585,8 +2596,9 @@ private theorem repeatedCurrent (merge : OpaqueMerge.State) (n : Nat) :
   ⟨issue, repeatedIssue merge n, rfl, .inl rfl⟩
 
 private theorem vacantAt {α : Type} {row : Option α} {value : α}
-    (absent : row = none) (found : row = some value) : False :=
-  Option.noConfusion (absent.symm.trans found)
+    (absent : row = none) (found : row = some value) : False := by
+  rw [absent] at found
+  cases found
 
 private theorem repeatedReservation {merge : OpaqueMerge.State} {n : Nat} {r : Admission.Reservation}
     (held : r ∈ (fleet ((repeatedRun merge).state n)).occupied) : r = CloseCleanup.reservation := by
@@ -2626,7 +2638,7 @@ private theorem repeatedNoDaemonBase (merge : OpaqueMerge.State) (n : Nat) {acti
       · change (world ((repeatedRun merge).state n)).dispatch.issues 0 = some x at found
         have exactRow := Option.some.inj ((repeatedIssue merge n).symm.trans found)
         subst x
-        simp [issue, key, Issue.key, CloseCleanup.reservation] at stale
+        simp [issue, Issue.key, CloseCleanup.reservation, CloseCleanup.root] at stale
   case work action =>
     cases action <;> try simp at selected
     cases move
@@ -2644,21 +2656,21 @@ private theorem repeatedNoDaemonBase (merge : OpaqueMerge.State) (n : Nat) {acti
       cases move
       cases ‹V7.Step _ _ _ _›
       all_goals
+        expose_names
         have known := ‹ParentDutyKey.current _ _›.1
-        rw [sameWorld] at known
-        cases known
+        exact vacantAt (congrArg (fun w => w.dispatch.parents key.child.issue) sameWorld) known
     case engine event =>
       cases event <;> try simp at selected
-      case wakePersonWait =>
+      case wakePersonWait i =>
         obtain ⟨_, _, _, wait, _, _, _, _, _⟩ := guard
-        exact vacantAt (congrArg (fun w => w.daemon.personWaits _) sameWorld) wait
+        exact vacantAt (congrArg (fun w => w.daemon.personWaits i) sameWorld) wait
       case nudgeArchitect =>
         cases move
         cases ‹V7.Step _ _ _ _›
         cases ‹Move _ _ _ _›
         expose_names
         have isPending := (repeatedAttempt merge n attemptId _ live).2
-        cases isPending
+        cases congrArg Attempt.phase isPending
 
 private theorem repeatedNoTimedDaemon (merge : OpaqueMerge.State) (n : Nat) {e t}
     (move : TimedFleet.Step ((repeatedRun merge).state n).fleet .daemon e t)
@@ -2681,7 +2693,7 @@ private theorem repeatedNoTimedDaemon (merge : OpaqueMerge.State) (n : Nat) {e t
     cases ‹Fleet.Step _ _ _ _›
     cases ‹V7.Step _ _ _ _›
     expose_names
-    exact vacantAt (congrArg (fun w => w.dispatch.work _ _) (repeatedWorld merge n)) committed
+    exact vacantAt (congrArg (fun w => w.dispatch.work key.issue request) (repeatedWorld merge n)) committed
   case send => exact notSend _ rfl
   case timeout =>
     expose_names
@@ -2692,8 +2704,10 @@ private theorem repeatedNoTimedDaemon (merge : OpaqueMerge.State) (n : Nat) {e t
   case retire =>
     expose_names
     have fixedTicket := (repeatedAttempt merge n id _ pending.2.2).2
-    have sameKey := congrArg Attempt.key fixedTicket
-    exact obsolete (sameKey.symm ▸ repeatedCurrent merge n)
+    have sameKey : ticket.key = key := congrArg Attempt.key fixedTicket
+    apply obsolete
+    rw [sameKey]
+    exact repeatedCurrent merge n
   case finishRelease =>
     exact selected.elim (fun h => h.2 _ rfl) id
   all_goals simp at selected
@@ -2724,12 +2738,13 @@ private theorem repeatedNoDispatchBase (merge : OpaqueMerge.State) (n : Nat) {ac
     cases action <;> try simp at selected
     cases move
     cases ‹WorkStep _ _ _ _› <;> expose_names <;>
-      exact vacantAt (congrArg (fun f => f.fleet.workRequests _) data) sent
+      exact vacantAt (congrArg (fun f => f.fleet.workRequests id) data) sent
   case terminal action =>
     cases action <;> try simp at selected
-    cases move
-    cases ‹TerminalStep _ _ _ _› <;>
-      exact vacantAt (congrArg (fun f => f.fleet.finalRequests _) data) (by assumption)
+    case answer id =>
+      cases move
+      cases ‹TerminalStep _ _ _ _› <;>
+        exact vacantAt (congrArg (fun f => f.fleet.finalRequests id) data) (by assumption)
   case engine action =>
     cases action <;> try simp at selected
     case engine event =>
@@ -2737,25 +2752,31 @@ private theorem repeatedNoDispatchBase (merge : OpaqueMerge.State) (n : Nat) {ac
       cases move
       cases ‹V7.Step _ _ _ _›
       cases ‹Move _ _ _ _›
-      exact vacantAt (congrArg (fun w => w.agents.personAskIntents _) sameWorld) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun w => w.agents.personAskIntents id) sameWorld) authored
     all_goals
       cases move
       cases ‹V7.Step _ _ _ _›
     case commitDuty =>
-      exact vacantAt (congrArg (fun f => f.fleet.engine.pending _) data) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun f => f.fleet.engine.pending key) data) sent
     case refuseStaleDuty =>
-      exact vacantAt (congrArg (fun f => f.fleet.engine.pending _) data) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun f => f.fleet.engine.pending key) data) sent
     case commitParentChoice =>
-      exact vacantAt (congrArg (fun f => f.fleet.engine.parentChoices _) data) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun f => f.fleet.engine.parentChoices key) data) sent
     case cancelParentChoice =>
       expose_names
       have empty : ((fleet ((repeatedRun merge).state n)).engine.owed key).isSome = false :=
         congrArg (fun f => (f.fleet.engine.owed key).isSome) data
       exact Bool.noConfusion (empty.symm.trans received)
     case commitParentEffect =>
-      exact vacantAt (congrArg (fun f => f.fleet.engine.decisions _) data) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun f => f.fleet.engine.decisions key) data) decided
     case stopForChild =>
-      exact vacantAt (congrArg (fun f => f.fleet.engine.parentChoices _) data) (by assumption)
+      expose_names
+      exact vacantAt (congrArg (fun f => f.fleet.engine.parentChoices key) data) sent
 
 private def repeatedNativeSelector (p : Part) (e : TimedFleet.Event) : Prop :=
   match p with
@@ -2780,11 +2801,11 @@ private theorem repeatedNoDirectTimed (merge : OpaqueMerge.State) (n : Nat) {p e
     cases actual <;> first | exact native (by assumption) (by assumption) selected | contradiction |
       simp [repeatedNativeSelector] at selected
   case admission actual =>
-    cases actual <;> first | exact native (by assumption) (by assumption) selected | contradiction
+    cases actual <;> first | exact native (by assumption) (by assumption) selected | try contradiction
     case observed =>
       cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [repeatedNativeSelector] at selected
   case parent actual =>
-    cases actual <;> first | exact native (by assumption) (by assumption) selected | contradiction
+    cases actual <;> first | exact native (by assumption) (by assumption) selected | try contradiction
     case observed =>
       cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [repeatedNativeSelector] at selected
 
@@ -2798,21 +2819,20 @@ private theorem repeatedNoSelectedTimed (merge : OpaqueMerge.State) (n : Nat) {p
     exact repeatedNoDirectTimed merge n move selected
   case gap =>
     cases move
-    have off := congrArg (fun x => x.2.1) (roundTransport merge n)
-    have on : ((repeatedRun merge).state n).gap = some _ := by assumption
-    rw [off] at on
-    cases on
+    expose_names
+    have off : ((repeatedRun merge).state n).gap = none :=
+      congrArg (fun x => x.2.1) (roundTransport merge n)
+    rw [off] at tracked
+    cases tracked
   case eligibility =>
     subst e
-    cases p <;> simp [repeatedNativeSelector, RuleRunner.EligibilityVerdict.event] at selected
+    cases p <;> simp [repeatedNativeSelector] at selected
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> first | cases captures |
-      (subst e; cases p <;> simp [repeatedNativeSelector] at selected)
+    cases ‹NativeDuties.Duty› <;> try contradiction
+    all_goals subst e; cases p <;> simp [repeatedNativeSelector] at selected
   case duties =>
-    cases ‹NativeDuties.Event› <;> first | cases captures |
-      (cases ‹NativeDuties.Duty› <;> first | cases captures |
-        (subst e; cases p <;> simp [repeatedNativeSelector] at selected)) |
-      (subst e; cases p <;> simp [repeatedNativeSelector] at selected)
+    cases ‹NativeDuties.Event› <;> try (cases ‹NativeDuties.Duty›) <;> try contradiction
+    all_goals subst e; cases p <;> simp [repeatedNativeSelector] at selected
   all_goals
     subst e
     cases p <;> simp [repeatedNativeSelector] at selected
@@ -2916,18 +2936,22 @@ private theorem repeatedNoGapService (merge : OpaqueMerge.State) (e : GapControl
   apply repeatedNoScopedService merge
   intro n t move
   cases move
-  have on : ((repeatedRun merge).state n).gap = some _ := by assumption
-  rw [congrArg (fun x => x.2.1) (roundTransport merge n)] at on
-  cases on
+  expose_names
+  have off : ((repeatedRun merge).state n).gap = none :=
+    congrArg (fun x => x.2.1) (roundTransport merge n)
+  rw [off] at tracked
+  cases tracked
 
 private theorem repeatedNoRequestService (merge : OpaqueMerge.State) (e : RequestTransport.Event) :
     Services (repeatedRun merge) .daemon (· = .request e) := by
   apply repeatedNoScopedService merge
   intro n t move
   cases move
-  have on : ((repeatedRun merge).state n).request = some _ := by assumption
-  rw [congrArg Prod.fst (roundTransport merge n)] at on
-  cases on
+  expose_names
+  have off : ((repeatedRun merge).state n).request = none :=
+    congrArg Prod.fst (roundTransport merge n)
+  rw [off] at tracked
+  cases tracked
 
 private theorem repeatedNoExpiryOther (merge : OpaqueMerge.State) (id : SessionId) :
     Services (repeatedRun merge) .daemon (· = .queueExpired id) := by
@@ -2951,7 +2975,7 @@ private theorem repeatedNoWorkerService (merge : OpaqueMerge.State) (e : NativeW
         some ⟨k, .worker, .running⟩ := ⟨_, _, by assumption⟩
     obtain ⟨id, k, found⟩ := found
     have different := (repeatedAttempt merge n id _ found).2
-    cases different
+    cases congrArg Attempt.role different
 
 private theorem repeatedNoCancelStart (merge : OpaqueMerge.State) (i : IssueId) (id : SessionId) :
     Services (repeatedRun merge) .daemon (· = .drain (.cancelStart i id)) := by

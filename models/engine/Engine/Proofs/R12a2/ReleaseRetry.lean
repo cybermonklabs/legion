@@ -185,6 +185,68 @@ theorem send {s : RuleRunner.State} {id ticket row} (cut : SendCut s id ticket r
 #print axioms SendCut
 #print axioms send
 
+private theorem retryWritesIntent {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row) :
+    ((allocated s key id).native.drain.rows key.issue).effects (.start, id) =
+      some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
+  let t := beginFleet s key id
+  have ticket : t.starts id = some (startTicket s key) := by simp [t, beginFleet, put]
+  have queued : NativeDrain.captureQueue s.native.drain s.fleet t (.start key id) key.issue (.start, id) =
+      some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
+    change (if NativeDrain.authors s.fleet t (.start key id) key.issue (.start, id) then
+      ((NativeDrain.world s.fleet).dispatch.issues key.issue).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = _
+    have source : (NativeDrain.world s.fleet).dispatch.issues key.issue = some row := cut.issue
+    rw [source]
+    simp [NativeDrain.authors, cut.noPriorTicket, ticket, startTicket]
+  change (((s.native.captureFleet s.fleet (.start key id) t).drain).rows key.issue).effects (.start, id) = _
+  unfold NativeState.captureFleet
+  rw [cut.configured]
+  change (NativeDrain.captureQueue s.native.drain s.fleet t (.start key id) key.issue (.start, id)).orElse _ = _
+  rw [queued]
+  rfl
+
+/-- Start and send are two consecutive moves in the ready gap. The send
+uses the intent that its own preceding allocation wrote. -/
+theorem retryThenSend {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row)
+    (root : key.issue = 0) (epochKey : key.epoch = 0) (a2 : row.stepless = true) (epoch : row.modeEpoch = 0)
+    (grantFresh : (s.native.drain.rows 0).effects (.executionGrant, id) = none)
+    (noReceipt : (s.native.drain.rows 0).receipts (.start, id) = none)
+    (noDisposition : (s.native.drain.rows 0).dispositions (.start, id) = none) :
+    let t := allocated s key id
+    RuleRunner.Step Original s .daemon (.fleet (.start key id)) t ∧
+    RuleRunner.Step Original t .daemon (.fleet (.send id)) (transmitted t key id) := by
+  let t := allocated s key id
+  have mode : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, a2]
+  have written : (t.native.drain.rows 0).effects (.start, id) = some ⟨id, .start, .a2, 0⟩ := by
+    have effect := retryWritesIntent cut
+    rw [root, epoch, mode] at effect
+    exact effect
+  have captured : t.native.drain = s.native.drain.afterFleet s.fleet (.start key id) t.fleet := by
+    simp [t, allocated, NativeState.captureFleet, cut.configured]
+  have intentActive : (t.native.drain.ledger t.fleet 0).activeAt row ⟨id, .start, .a2, 0⟩ := by
+    have legal := cut.openMode
+    rw [root, mode, epoch] at legal
+    rw [captured]
+    exact legal
+  have available : (t.native.drain.rows 0).effects (.executionGrant, id) = none := by
+    rw [captured]
+    exact grantFresh
+  have unreceived : (t.native.drain.rows 0).receipts (.start, id) = none := by
+    rw [captured]
+    exact noReceipt
+  have undisposed : (t.native.drain.rows 0).dispositions (.start, id) = none := by
+    rw [captured]
+    exact noDisposition
+  have pending : t.fleet.pending id (startTicket s key) := by
+    exact ⟨by simp [t, allocated, beginFleet, put], cut.unanswered, by simp [t, allocated, beginFleet, put]⟩
+  have service : SendCut t id (startTicket s key) row :=
+    ⟨cut.configured, cut.quiet, cut.ungapped, cut.unattached, pending, rfl, root, cut.issue,
+      cut.current, cut.active, a2, cut.openRelease, Rules.permitsEpochZero _ _ _ epochKey, written,
+      available, intentActive, intentActive, unreceived, undisposed⟩
+  exact ⟨retry cut, send service⟩
+
+#print axioms retryThenSend
+
 #print axioms allocated
 #print axioms retry
 
