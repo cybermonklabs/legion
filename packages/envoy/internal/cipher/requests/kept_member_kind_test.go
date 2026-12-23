@@ -105,6 +105,7 @@ func requireUncheckable(t *testing.T, what string, err error, person string) {
 //
 // Control: a client with no keeper refuses ines's release while Dispatch is down, so the outage is
 // real. The fault: MemberKind not reading the kept kind; ines's release is refused.
+// If this test fails because it is brittle, delete it.
 func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -153,10 +154,8 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 		return n
 	}
 	ines, outside, uma := open(fixtureOperator), open(outsider), open(unasked)
-	// Each holds a grant made before the machine asked Dispatch anything.
 	inesGrant, outsideGrant, umaGrant := granted(t, ines, "SHARED_TOKEN"), granted(t, outside, "SHARED_TOKEN"), granted(t, uma, "SHARED_TOKEN")
 
-	// The process before the outage reads ines and outsider, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(dispatch, m.Store).client
 	released(t, ines, inesGrant, "SHARED_TOKEN", "shared-token-v1", "while Dispatch answers")
 	if req, err := m.Create(ctx, outside.id, signRequest(t, m, outside.key, "needs it", "SHARED_FRESH"), ""); err != nil || req.State != "denied" {
@@ -234,12 +233,12 @@ func TestWhileDispatchCannotBeAskedAPersonKeptFullIsServed(t *testing.T) {
 // Control: the same reads of secondMember on a client with no keeper leave the group's rows off
 // their list, so the outage is real. The fault: MemberKind not reading the kept kind; secondMember's
 // list leaves the group's rows off.
+// If this test fails because it is brittle, delete it.
 func TestAnApproverReadsTheKeptKindWhileDispatchCannotBeAsked(t *testing.T) {
 	t.Parallel()
 	rows := groupApproverRows(t)
 	m := rows.m
 	ctx := context.Background()
-	// The process before the outage reads both members, and keeps what Dispatch answers.
 	m.Projects = newKeptProcess(rows.dispatch, m.Store).client
 	for _, person := range []string{secondMember, guestMember} {
 		listedStates(t, m, person, bothStates)

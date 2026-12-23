@@ -50,6 +50,14 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # Declares the same publisher and install, but leaves publication to the test that uses it.
+    "bun_checkout_lazy": struct(
+        files = {
+            "LEGION_LAZY_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
@@ -89,6 +97,7 @@ TOOLS = {
         data = ["//:go_work"],
     ),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
+    "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -396,13 +405,14 @@ def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     if getattr(sdk, "test_srcs", None) == None:
         fail("go_sdk_tool: the Go SDK names no test_srcs, the files of its src/ that srcs leaves out (patches/rules_go-sdk-test-srcs.patch)")
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
+    if sdk.license == None:
+        fail("go_sdk_tool: the Go SDK names no LICENSE (patches/rules_go-sdk-license.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list, sdk.license], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles: every file of " +
-          "the SDK's src/ outside testdata, the _test.go files that go opens in each package it " +
-          "loads among them.",
+    doc = "The Go command and complete SDK selected by go.work, including GOROOT/LICENSE " +
+          "and the SDK's src/ files outside testdata.",
 )

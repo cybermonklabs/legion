@@ -49,8 +49,6 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 			Artifact model.Artifact `json:"artifact"`
 		}](t, uploaded).Artifact
 	}
-	// A hex name slugs to itself, so the key `<issue>/<slug>` is past the store's bound, and within
-	// the one a new artifact's key is held to (maxNewArtifactKeyBytes).
 	source := upload(randomBlockID(t, graphstore.MaxAddressBytes))
 	if graphstore.AddressFits(source.RefKey) || len(source.RefKey) > maxNewArtifactKeyBytes {
 		t.Fatalf("the source document's key is %d bytes, want past the store's bound %d and within %d", len(source.RefKey), graphstore.MaxAddressBytes, maxNewArtifactKeyBytes)
@@ -130,12 +128,6 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		}
 	}
 
-	// The successors of the text routes at /api/v2 (include=text on GET /api/v2/artifacts/{id} and
-	// on the lists of an issue's and a project's documents by slug, artifactRowsV2) read a document
-	// as the text routes read it (documentText): each answers, with Dispatch-Asks: 1 and without it,
-	// the markdown and the asks member GET /api/v1/artifacts/{id}/text answers, and names
-	// Dispatch-Asks in Vary as that route does, so no cache between a reader and Dispatch hands one
-	// reader the form written for the other.
 	served := func(path string, readsAsks bool) servedText {
 		t.Helper()
 		response := textRead(t, handler, path, readsAsks)

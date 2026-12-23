@@ -368,9 +368,6 @@ func TestAnArchitectsDoneOnAChildWhoseOwnMergeFromBeforeTheRunIsNotTheSnapshotsI
 	}
 }
 
-// closedPullMergerReported is closedPullMergeTask with the merger's start delivered and its
-// handoff_complete taken at the head of M's own pull request: M at its merge, its merger's row
-// completed. It answers the fixture, M's own pull request and the fixture's apply.
 func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullRequest, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	f := closedPullMergeTask(t)
@@ -392,8 +389,6 @@ func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullReq
 	return f, own, apply
 }
 
-// closedPullMergeTask is M in its merge with its merger's start queued: M merges and waits at its
-// merge's gate for X, its owner's sign-off standing, and X's implementer report moves it in.
 func closedPullMergeTask(t *testing.T) *attestationFixture {
 	t.Helper()
 	f := newAttestationFixture(t,
@@ -439,10 +434,6 @@ func closedPullMergeTask(t *testing.T) *attestationFixture {
 	return f
 }
 
-// closedPullMergerCompleted says whether the merger's phases row of task m on key is completed:
-// its completed_at is above the zero time. The column is never null; its default, Go's zero time,
-// is a row with no completion (migration 0026_phase_completed_at), so `completed_at is not null`
-// would hold for every row.
 func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) bool {
 	t.Helper()
 	var completed bool
@@ -453,7 +444,6 @@ func closedPullMergerCompleted(t *testing.T, pool *pgxpool.Pool, key string) boo
 	return completed
 }
 
-// closedPullOutboxTop is the id of key's newest outbox row, 0 for none.
 func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 	t.Helper()
 	var top int64
@@ -465,8 +455,6 @@ func closedPullOutboxTop(t *testing.T, pool *pgxpool.Pool, key string) int64 {
 
 type closedPullOutboxRow struct{ kind, payload string }
 
-// closedPullOutboxSince is each outbox row of key queued after the row of id since, oldest first,
-// state rows left out.
 func closedPullOutboxSince(t *testing.T, pool *pgxpool.Pool, key string, since int64) []closedPullOutboxRow {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select kind, payload::text from outbox where issue = $1 and id > $2 order by id", key, since)

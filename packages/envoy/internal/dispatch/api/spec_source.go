@@ -14,19 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specsource"
 )
 
-// The spec sources of a project: the repositories whose approved spec the project holds, one row
-// of spec_sources per project and repository, with the branch The Spec of that repository is read
-// from. A project names several, as it names several architecture sources, and a source stays on
-// until it is removed: every write stores enabled true, as an architecture source's does. This
-// file holds the setting alone.
-
-// putSpecSourceInput is the body of PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}.
 type putSpecSourceInput struct {
 	Branch string       `json:"branch" required:"true"`
 	Actor  *model.Actor `json:"actor"`
 }
 
-// specSourceColumns selects one spec_sources row in the order scanSpecSource reads it.
 const specSourceColumns = `project_key, repo, branch, enabled, created_by, created_at, updated_at`
 
 func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
@@ -41,11 +33,6 @@ func scanSpecSource(row pgx.Row) (specsource.SpecSource, error) {
 	return source, nil
 }
 
-// putSpecSource names the repository in the path a spec source of the project, or changes the
-// branch of the one it is, once the GitHub App has proved it reads the repository and that branch
-// is the name of a branch it has (checkSourceAccess, as an architecture source's save proves it):
-// a missing branch, a commit SHA, HEAD or a refs/ path is 409 SOURCE_ACCESS, and nothing is
-// written.
 func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	var input putSpecSourceInput
@@ -116,9 +103,6 @@ func (s *server) putSpecSource(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, source)
 }
 
-// listProjectSpecSources answers the project's spec sources by repository. A project with none
-// answers [], and one that does not exist is still a 404, as listProjectArchitectureSources
-// answers it.
 func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -148,9 +132,6 @@ func (s *server) listProjectSpecSources(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, sources)
 }
 
-// deleteSpecSource removes the repository in the path from the project's spec sources, recording
-// its writer as settingsWriter does. A credential that proves no session and holds no person
-// scope names its session in the session query parameter.
 func (s *server) deleteSpecSource(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.settingsWriter(w, r, nil)
 	if !ok {

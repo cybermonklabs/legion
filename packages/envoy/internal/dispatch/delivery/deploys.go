@@ -17,7 +17,6 @@ import (
 const deployColumns = `id, repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_at, recorded_by,
 	generation, image_digest, config_fingerprint`
 
-// scanDeploy reads one row of deployColumns, and of each column after them into extra.
 func scanDeploy(row pgx.Row, extra ...any) (displaymodel.Deploy, error) {
 	var deploy displaymodel.Deploy
 	var actor []byte
@@ -74,8 +73,6 @@ func (e *DeployNotNewest) Error() string {
 	return fmt.Sprintf("the current deploy is %s at %s", e.Current.Commit, e.Current.DeployedAt.Format(time.RFC3339Nano))
 }
 
-// lockDeployProgram takes, for the rest of tx, the lock that orders the deploy writes of one
-// program of repo. Two programs of one repository record their deploys side by side.
 func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) error {
 	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, repo, program)
 	return err
@@ -102,9 +99,6 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // quiet (events.Quiet): it records a fact for the log's readers and wakes nobody.
 const DeployWrittenEventType = "deploy.written"
 
-// appendDeployWritten appends one deploy.written of each of deploys, the rows as their writes left
-// them, on each of projects, in tx (Broker.AppendOnProjects), and answers the events, which the
-// caller publishes once tx commits. The writer the event names is the deploy's own (recorded_by).
 func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
 	written := make([]model.Event, 0, len(projects)*len(deploys))
 	for _, deploy := range deploys {
@@ -229,8 +223,6 @@ func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.De
 	return current, true, nil
 }
 
-// productionDeployCandidatesQuery selects completed production jobs by the same class-derived
-// literal set as shippingJobs and Production.Conclusion.
 var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
 		from delivery_runs r
 		join lateral (select j.completed_at from delivery_run_jobs j
@@ -252,6 +244,14 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 // row it writes, a new run's or a rerun's that moves its row, gets its deploy.written on each project
 // that names the deploy repository, in the same transaction (appendDeployWritten), published
 // through broker once it commits.
+//
+// It records nothing where delivery_settings no longer holds settings' deploy repository and
+// production rule (Production): a pass that read them before a change stored runs' jobs under the
+// old rule, and its candidates would judge rows stored under the new one by their job's
+// conclusion alone (Production.Conclusion). The next pass, under the new settings, records them.
+// The settings row is read FOR SHARE after the program's lock, so no settings write commits
+// between the check and the record. A write of delivery_settings must not take the program's
+// lock: it would wait on this transaction while this one waits on its row.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -261,6 +261,17 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := lockDeployProgram(ctx, tx, settings.DeployRepo, "delivery"); err != nil {
 		return 0, err
 	}
+	production := settings.Production()
+	var current bool
+	if err := tx.QueryRow(ctx, `select coalesce((select deploy_repo = $1 and production_job_names = $2::text[]
+			and production_apply_step_name is not distinct from $3::text
+		from delivery_settings where singleton for share), false)`,
+		settings.DeployRepo, production.JobNames, production.ApplyStep).Scan(&current); err != nil {
+		return 0, err
+	}
+	if !current {
+		return 0, nil
+	}
 	if claimed, err := claimEffect(ctx, tx, effectDeployRecorded); err != nil || !claimed {
 		return 0, err
 	}
@@ -268,9 +279,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	if err := tx.QueryRow(ctx, `select not exists(select 1 from deploys where repo = $1 and source = 'delivery_run')`, settings.DeployRepo).Scan(&boot); err != nil {
 		return 0, err
 	}
-	production := settings.Production()
-	// Production.Job selects the earliest successful production job, breaking ties by name;
-	// Production.Conclusion excludes a configured apply step that did not succeed (model.go).
 	rows, err := tx.Query(ctx, productionDeployCandidatesQuery, settings.DeployRepo, production.JobNames, production.ApplyStep)
 	if err != nil {
 		return 0, err
@@ -308,9 +316,6 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 		if same {
 			deploy.DeployedAt = current.DeployedAt
 		}
-		// A row that owes no events is written fanned out; a rerun that moves a row to a new
-		// build owes them again from the first issue, and one that does not keeps the row's
-		// fan-out as it stands.
 		owes := !boot && !same
 		owed = owed || owes
 		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys

@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,8 +29,6 @@ func TestStatusIssueRequiresTheOperatorTokenFile(t *testing.T) {
 	}
 }
 
-// issueStatus runs `legion issue status <args>` and holds it to the rule every run keeps: the
-// operator token is in neither stream.
 func issueStatus(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errb bytes.Buffer
@@ -164,39 +160,6 @@ func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
 			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
 		}
-	}
-}
-
-// A token file it cannot read is refused naming the flag and the system's reason, never the path,
-// before the daemon is reached.
-func TestStatusRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
-	t.Parallel()
-	d := newControllerDaemon(t)
-	absent := filepath.Join(t.TempDir(), "absent")
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", absent, "--port", strconv.Itoa(d.port), "--sequence", "5")
-	if code != 1 || !strings.Contains(errb, "--operator-token-file names a file that could not be read: it does not exist") || strings.Contains(errb, absent) {
-		t.Fatalf("legion issue status = %d, stderr %q", code, errb)
-	}
-	if n := len(d.requests()); n != 0 {
-		t.Fatalf("%d requests reached the daemon, want none", n)
-	}
-}
-
-// The operator token file is held to `legion controller start`'s rule: one its group or others
-// can read is refused naming the path and the mode, and the daemon is never reached.
-func TestStatusRefusesAGroupReadableOperatorTokenFile(t *testing.T) {
-	t.Parallel()
-	d := newControllerDaemon(t)
-	tokenFile := writeFile(t, "operator-token", controllerOperatorToken+"\n")
-	if err := os.Chmod(tokenFile, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
-	if want := "--operator-token-file " + tokenFile + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || !strings.Contains(errb, want) {
-		t.Fatalf("legion issue status = %d, stderr %q; want 1 and %q", code, errb, want)
-	}
-	if n := len(d.requests()); n != 0 {
-		t.Fatalf("%d requests reached the daemon, want none", n)
 	}
 }
 

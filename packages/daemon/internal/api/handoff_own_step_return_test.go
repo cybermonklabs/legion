@@ -28,6 +28,7 @@ import (
 // FACT_APPLY_FAILED ("the record holds no completed row of that report") and nothing moved, so the
 // worker's retry met the same 500. A replay of the same report returns the task no second time.
 func TestAFailAtAStepWithNoEarlierImplementationStepReturnsTheTaskToItOnce(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	roles := plan.BuiltinRoles()
 	roles["other"] = plan.RoleDef{Name: "other", Type: plan.TypeTesting}

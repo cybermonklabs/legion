@@ -67,6 +67,7 @@ func TestADocumentPastTheSearchVectorLimitVersionsAndIsFound(t *testing.T) {
 // later creation in its project read its 800 KB in the duplicate check. The store's
 // TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening writes such a title straight
 // into issues, where the trigger still indexes its opening.
+// If this test fails because it is brittle, delete it.
 func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -81,7 +82,6 @@ func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 		Key string `json:"key"`
 	}](t, first).Key
 
-	// The words end in a space, which the routes trim before they count.
 	title := strings.TrimSpace(searchtest.DistinctWords(100_000, " "))
 	want := fmt.Sprintf("title is %d characters over the %d-character limit (%d/%d)",
 		len(title)-contracts.IssueTitleMax, contracts.IssueTitleMax, len(title), contracts.IssueTitleMax)

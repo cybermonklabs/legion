@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-// spanGrace is how long after a span ends the test's cleanup can reach the watch and still read
-// the stacks under that span. A test that already failed before it took the span is not diagnosed
-// under the span.
 const spanGrace = time.Second
 
 // Bound is one bound an internal testwait package handed to a wait. End is the moment it ends, and
@@ -27,11 +24,8 @@ type Bound struct {
 	EndDescription string
 	End            time.Time
 	Span           bool
-	// Began is the caller's clock reading when it took the bound and computed End.
-	// Using the same reading preserves the requested span. Zero makes Watch read the clock itself.
-	Began time.Time
-	// Caller is the requesting package's function-name prefix, which every caller sets.
-	Caller string
+	Began          time.Time
+	Caller         string
 }
 
 type observedBound struct {
@@ -50,19 +44,8 @@ func (b observedBound) String() string {
 		b.End.Sub(b.Began).Round(time.Millisecond), b.Function, b.site, clockOf(b.Began), clockOf(b.End))
 }
 
-// ownWait is what the wait that took b waited for, as a give-up names it.
 func (b observedBound) ownWait() string { return "a wait of its own until the end of " + b.String() }
 
-// watcher is one test's bounds. Its cleanup runs in the test goroutine, so a span's failure stack
-// is read during FailNow's cleanup before its wait's frames have unwound. name is its test's, for
-// a give-up of another test to name a bound of this one (endedBounds). afterBody says testing had
-// canceled the test's Context when Watch read it just after registering this watch's cleanup.
-// Watch asks no Failed for such a watcher and keeps no span: a cleanup and a goroutine left behind
-// see the same canceled Context, but only the cleanup may safely ask Failed. It still watches
-// deadline bounds; its cleanup runs only if testing reaches it. deadlineEnds holds the end of each
-// deadline bound in bounds. A later deadline bound with the same end is never chosen: latest keeps
-// the first of equal ends, and endedBound the first of equal waits, and a bound taken later to the
-// same end waits no longer. ended says its cleanup has run (finish).
 type watcher struct {
 	mu           sync.Mutex
 	name         string
@@ -125,10 +108,6 @@ func Watch(t testing.TB, bound Bound) {
 	}
 }
 
-// watcherOf is the watcher of t's lifetime, with its mu held. A lifetime with none gets a new one,
-// made with its mu held and published by LoadOrStore: another caller of the lifetime then waits for
-// that mu until the new watcher's cleanup is registered and afterBody is read, and a caller whose
-// own watcher lost the publication locks the one that won.
 func watcherOf(t testing.TB) *watcher {
 	key := watcherKey(t)
 	value, loaded := watchers.Load(key)
@@ -151,9 +130,6 @@ func watcherOf(t testing.TB) *watcher {
 	return w
 }
 
-// endedBounds is the longest completed wait among deadline bounds whose timers have run in tests
-// still running, or nil. Only the bound's own clock establishes its end; another test's clock may
-// belong to a synctest bubble, or the bound's may.
 func endedBounds() *waited {
 	var longest *waited
 	watchers.Range(func(_, value any) bool {
@@ -168,12 +144,6 @@ func endedBounds() *waited {
 	return longest
 }
 
-// endedBound is the longest completed wait among w's deadline bounds that ended reports ended,
-// or nil. It counts no span (Span true), a caller's own bound, no spent bound, which waited
-// nothing, and no bound that began on a synctest bubble's clock (inBubble).
-// A watcher made after its test's body ended counts none: its bounds are no waits of the test's
-// own, and one made after the test's end would stand for a test still running for ever.
-// Its caller holds w.mu.
 func (w *watcher) endedBound(ended func(*observedBound) bool) *waited {
 	if w.afterBody {
 		return nil
@@ -194,9 +164,6 @@ func (w *watcher) endedBound(ended func(*observedBound) bool) *waited {
 	return &waited{test: w.name, what: longest.ownWait(), duration: longest.End.Sub(longest.Began)}
 }
 
-// markExplicit tells t's watch that a give-up prints its own diagnostics (Fail), so the watch's
-// cleanup must not add a second dump. A lifetime with no watcher gets one, published as Watch
-// publishes it (watcherOf), so a deadline bound a later cleanup of that lifetime takes is dropped.
 func markExplicit(t testing.TB) {
 	w := watcherOf(t)
 	w.explicit = true
@@ -218,25 +185,13 @@ func (w *watcher) finish(t testing.TB, key any) {
 	ended := w.endedBound(func(b *observedBound) bool { return !now.Before(b.End) })
 	w.mu.Unlock()
 	record(ended)
-	// Watch asks Failed only for an eligible span, under w.mu and before this cleanup sets ended.
-	// A new watcher reads afterBody just after registering its cleanup and skips that sample if set.
-	// Neither path can race testing's unlocked write of done after the cleanups.
-	// The entry stays, ended, where the lifetime was explicit or this cleanup printed a dump:
-	// a bound that a cleanup registered before the watch's own hands it later is dropped, so the
-	// lifetime prints no second dump. Any other lifetime's entry goes, so such a cleanup's first
-	// deadline bound makes a watcher of its own, which watches it.
 	if explicit || (t.Failed() && w.diagnose(t, now)) {
 		return
 	}
 	watchers.CompareAndDelete(key, w)
 }
 
-// diagnose prints, for the failed test t whose cleanup reached the watch at now, the diagnostics
-// under the latest bound that ended and can explain its failure, and reports whether it printed
-// a dump. Only a failed cleanup that is not explicit prints a bound, so only it selects one.
 func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
-	// A timer that was running as finish stopped it can still set its bound's ended flag, so the
-	// bounds are read under w.mu.
 	w.mu.Lock()
 	candidate, ok := w.latest(now)
 	w.mu.Unlock()
@@ -246,7 +201,6 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 	spent := !candidate.Began.Before(candidate.End)
 	var of, what string
 	if spent {
-		// A spent wait's diagnostics neither record nor print What.
 		of = "after " + candidate.String()
 	} else {
 		of = now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String()
@@ -263,10 +217,8 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 	}
 	when := "read at " + clockOf(now) + ", during the watch's cleanup, " + of
 	text, read := diagnostics(t, wait, when)
-	// now is the moment the header says the stacks were read; reported is when the watch's cleanup reports it.
 	reported := time.Now()
 	if !read {
-		// A collateral give-up prints no stacks where an earlier give-up of the binary did.
 		printStacks(t, text+fmt.Sprintf("testwait: %s: the watch's cleanup reported the failed test at %s; its stacks were not read, as an earlier give-up of the test binary printed them\n",
 			t.Name(), clockOf(reported)))
 		return false
@@ -276,9 +228,6 @@ func (w *watcher) diagnose(t testing.TB, now time.Time) bool {
 	return true
 }
 
-// latest is the latest bound that ended and can explain this failure. A span is excluded where the
-// test had already failed before it began, or where the cleanup reached the watch (now) later than
-// spanGrace after the span ended.
 func (w *watcher) latest(now time.Time) (observedBound, bool) {
 	var latest observedBound
 	found := false
@@ -296,8 +245,6 @@ func (w *watcher) latest(now time.Time) (observedBound, bool) {
 	return latest, found
 }
 
-// watcherKey identifies the lifetime a wrapper shares with its test. Doubles without a test-specific
-// Context use their comparable value, or their name where the value cannot be a map key.
 func watcherKey(t testing.TB) any {
 	if ctx := t.Context(); ctx != nil && ctx != context.Background() {
 		return ctx
@@ -311,10 +258,6 @@ func watcherKey(t testing.TB) any {
 
 func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
-// callerSite is the source line, as file:line, that asked a package for a bound: the first frame
-// outside this package and outside prefix. A member that takes its bound from another member of
-// its package so names its own caller's line, at whatever depth the bound was taken. It reads the
-// first 32 frames, and is "an unknown line" where none of them is such a frame.
 func callerSite(prefix string) string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
@@ -329,5 +272,4 @@ func callerSite(prefix string) string {
 	}
 }
 
-// packagePrefix begins the name of each function of this package, for Watch's callerSite.
 var packagePrefix = reflect.TypeFor[watcher]().PkgPath() + "."

@@ -1,12 +1,5 @@
 package workflow
 
-// What a worker-died notice says of a failed claim on the two paths that said nothing at all: the
-// tree architect's, and the held phase's. Each now carries the sentence the supervisor wrote when
-// it gave up on the claim, and the pod end the claim's process was last observed to have died of,
-// which is the cause no role chose — an eviction for the node's disk above all (INFRA-2009) — or,
-// where there is none and the claim failed because its process died, the first line of the
-// runtime's account of that death.
-
 import (
 	"context"
 	"fmt"
@@ -25,41 +18,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// evictionMessage is the kubelet's message on a pod it evicted for its node's disk.
 const evictionMessage = "The node was low on resource: ephemeral-storage. Container roles was using 48Gi, which exceeds its request of 0."
 
-// evictedPodEnd is a claim's stored pod end as the runtime read it off an evicted pod
-// (supervise.Claim.PodEnd, runtime.Observation.PodEnd).
 const evictedPodEnd = "Evicted: " + evictionMessage
 
-// budgetRanOut is the sentence the supervisor writes when a claim's relaunches run out
-// (supervise's fail, Claim.Failure).
 const budgetRanOut = "deaths with work outstanding ran out"
 
-// roleLogTail is the tail of the log the runtime quotes at the end of a death's detail
-// (sandbox's roleLog): the role's own last lines with the launcher's prefix dropped, then the
-// container's own under the line that introduces them.
 const roleLogTail = "   Compiling widgets v0.4.1 (/legion/workspaces/acme/widgets/legion-208)\n" +
 	"error: failed to write /legion/scratch/target/debug/deps/libwidgets-3f2a9c.rlib: No space left on device (os error 28)\n" +
 	"error: could not compile `widgets` (lib) due to 1 previous error\n" +
 	"the container's own last lines, no role's:\n" +
 	"volume trim: the volume is 97.2% full (used 50331648000 B, free 1073741824 B): at or above the high mark 85%, sweeping to 70%"
 
-// evictedDeath is a claim's stored account of its process's last death when the cluster evicted
-// its pod, in the shape the runtime writes it (supervise.Claim.LastDeathCause): supervise's
-// deathCause puts the verdict before the detail sandbox's Runtime.ended writes, which is the pod
-// and its phase, the pod's reason and the kubelet's message, the container's end, and role's
-// last lines of the log. Neither function is reachable from this package, so the shape is
-// copied from the two.
 func evictedDeath(role claim.Role) string {
 	return "gone: pod legion-legion-208 (uid 8a1f) Failed: " + evictedPodEnd +
 		": container roles terminated (Error, exit code 137); last lines of " + string(role) + ":\n" + roleLogTail
 }
 
-// oomKilledDeath is a claim's stored account of a death whose pod gives no reason of its own,
-// in the shape the runtime writes it: the pod still runs and its container ended, which the
-// Sandbox runtime observes with no pod end (sandbox's observation of a running pod's terminated
-// container), so the claim holds none beside it.
 func oomKilledDeath(role claim.Role) string {
 	return "gone: pod legion-legion-208 (uid 8a1f) container roles terminated (OOMKilled, exit code 137); last lines of " +
 		string(role) + ":\n" + roleLogTail

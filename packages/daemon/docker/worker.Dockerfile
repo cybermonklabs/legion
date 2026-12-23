@@ -145,40 +145,9 @@ ARG MISE_VERSION=v2026.8.12
 # 24853EC9F655CE80B48E6C3A8B81C9D17413A06D
 # (published at https://mise.jdx.dev/gpg-key.pub, and at keys.openpgp.org by the same fingerprint).
 ARG MISE_SHA256=0c782233b97745fd3ed317ba3acbfd7d256e6268470373757f0cc48d57bb87e6
-# sjawhar/jj#3 gives jj 0.46 a gix-pack that maps each pack, index and multi-pack-index in 8 MiB
-# chunks and keeps the chunks reads mark within 512 MiB (JJ_PACK_MAPPED_LIMIT sets another
-# budget): under gVisor a whole mapping counts as the pod's memory once one page of it is read.
-# sjawhar/jj#4 keeps, in a merge of two commits with several merge bases, what both sides hold
-# (jj-vcs/jj#6369). sjawhar/jj#5 makes a `jj git import` that brings in many conflicted merges of
-# many commits take 0.6 to 1.2 s, where 0.46.0-sami.20261120-120102 takes 15 to 27 s and the
-# builds with #4 alone, 0.46.0-sami.20261125-112159 and 20261125-125342, take about an hour.
-# Only the fork's tests hold #5's change: no Legion test bounds the import's time.
-# sjawhar/jj#6 keeps the fork's own CI green. sjawhar/jj#7, #8 and #9 make a checkout create each
-# new file once, with its mode, and read and write files across the process's available CPUs with
-# a bound on the bytes in flight (keeping each worker's directory opens and empty-parent clean-ups
-# symlink-safe and bounded, serializing paths a file system may alias beyond ASCII case and
-# preserving AccessDenied skips), so a checkout of a large tree under gVisor takes a fifth to a
-# half of the time 0.46.0-sami.20261127-111037 takes, depending on the node's machine family and
-# disk.
-# jj fetches a tree, blob or symlink a partial clone lacks through the configured git and the
-# repository's promisor remotes, where that git may use the remote's transport, batching a
-# checkout's or merge's known missing inputs.
-# sjawhar/jj#15 makes `jj git push` show, when git succeeds or fails only on rejected refs, the
-# lines of git's standard error from its first error-looking line on, which it dropped: the lines
-# the pre-push hook prints last (packages/daemon/docker/githooks/pre-push and its step,
-# prepush-check) are such lines.
-# A colocated `jj workspace add`, and `jj git colocation enable` in a child workspace, leave the
-# worktree's path style to git's own `worktree.useRelativePaths`, which defaults to absolute paths:
-# under `worktree.useRelativePaths=true` a git 2.48 or later sets `extensions.relativeWorktrees` in
-# the repository's shared config, and a git 2.47 or older, such as the runtime base's, then cannot
-# open that repository or any of its worktrees.
-# A later pin must retain these fixes, or one jj command on a large pack fills an issue pod again,
-# a role's merge silently reverts work, a fresh workspace's import
-# takes about an hour, a large tree's checkout takes two to five times as long again, a checkout
-# or merge in a partial clone stops again on an object the clone lacks, a push hides the lines
-# the hook printed last, or one `jj workspace add` leaves a shared clone this image's git cannot
-# read.
+
 ARG JJ_TOOL=github:sjawhar/jj@0.46.0-sami.20261221-085801
+
 ARG GH_TOOL=gh@2.98.0
 # github/gh-stack, the `gh stack` extension (GitHub's stacked pull requests), at the release this
 # pin names, as a `github:<owner>/<repo>@<version>` pin the tools stage reads as it reads .omp-pin.
@@ -194,26 +163,28 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261221-233719 pin, jj's at its
-# 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
-# the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
-# each equals the sha256 of the archive downloaded from the address the tools stage reads.
+# Each digest is the `digest` GitHub's API gives the release asset (`gh api
+# repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and equals the sha256 of the archive
+# downloaded from the address the tools stage reads.
 # gh's is also its line in the release's gh_<version>_checksums.txt, and `gh attestation verify
 # <archive> --repo cli/cli` verified that archive against cli/cli's
 # deployment.yml workflow. Oh My Pi's archive verifies the same way against the fork's
 # sami-build.yml workflow at refs/heads/release-candidate (`gh attestation verify <archive> --repo
 # cybermonklabs/oh-my-pi`). The jj archive verifies against the fork's sami-build.yml workflow
-# at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
-# 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
+# at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest <commit>
+# --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
 ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
+
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
+
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
+
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
-# ships bare binaries, `linux-amd64`, no archive). Read on 2026-11-22 as the `digest` GitHub's API
+# ships bare binaries, `linux-amd64`, no archive). Read as the `digest` GitHub's API
 # gives that release asset, equal to the sha256 of the binary downloaded from the address the tools
 # stage reads, and `gh attestation verify linux-amd64 --repo github/gh-stack` verified that binary
-# against github/gh-stack's release.yml workflow at refs/tags/v0.3.0. A bump repeats those reads
+# against github/gh-stack's release.yml workflow at the release's tag. A bump repeats those reads
 # and moves this digest in the same commit, or the tools stage's check fails the build.
 ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45099b
 # watchman, which an issue pod's launcher runs as jj's filesystem monitor, so a jj command reads
@@ -227,11 +198,11 @@ ARG GH_STACK_SHA256=957e822cfa7e435cd84a297cd96c419b58e51e3ac58be249762c24bd9e45
 # and GLIBCXX_3.4.32: the trixie runtime base has both and the bookworm tools stage neither, so
 # the binary first runs in the runtime stage. It is the binary the `watchman` row of
 # .github/ci-tools.yaml pins, and ARG WATCHMAN_SHA256 is that row's `primary_digest`: the SHA-256
-# of the zip, read on 2026-12-19 as the `digest` GitHub's API gives the release asset, and equal
+# of the zip, read as the `digest` GitHub's API gives the release asset, and equal
 # to the sha256 of the zip downloaded from the address the tools stage reads. The release carries
 # no artifact attestation (`gh attestation verify` answers 404), so that digest is the one check.
-# The binary prints a stamp of the commit it was built from, not its tag (v2026.12.14.00 prints
-# 20261214.024058.0), and the probe step holds it to that stamp. A bump moves the two ARGs, that
+# The binary prints a stamp of the commit it was built from, not its tag, and the probe step
+# holds it to that stamp. A bump moves the two ARGs, that
 # stamp and the two watchman rows in one commit: otherwise the tools stage's digest check or the
 # probe step fails the build, and .github/scripts/check-ci-tools.sh fails the change.
 ARG WATCHMAN_TOOL=github:facebook/watchman@2026.12.14.00
@@ -508,7 +479,29 @@ COPY scripts/package.json scripts/package.json
 # package here with an install script (Bun's bundler builds the plugins). Bun still applies the
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
-RUN bun install --frozen-lockfile --ignore-scripts
+# Bun ends a registry request that sends nothing only after 300 s of silence and then asks again,
+# so by default a stalled request holds an install 360 s before its retry. Each frozen install here sets
+# BUN_CONFIG_HTTP_IDLE_TIMEOUT, the seconds one of its requests may go without progress before Bun
+# ends it and tries again (five times), so a stalled request is asked again after about 30 s. Bun
+# prints "warn: registry requests failed, retrying" at an install's first retry and, when a tarball
+# fails every try, names it and exits 1. 30 s is more than 60 times the longest a healthy download
+# went without progress on the runner that builds this image (worker-image.yaml's ubuntu-24.04):
+# 0.44 s to its response's headers.
+# Bun gives a tarball up only after its sixth try, so with every request held an install's time
+# grows with its tarballs, past the build job's 30 minutes. So each install also runs under one
+# total bound, with no retry: 1.5 times the slowest install that worker-image.yaml's build job
+# finished without a retry over 2026-12-01..23, rounded up to a whole minute and at least 2 minutes.
+# With every request held, the three end within their 19 minutes. A cut names the install and its
+# bound; any other failure, an outside SIGKILL included, ends the step at once with its own status.
+# This install's bound: 9 minutes, from 354 s.
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 540 ]; }; then \
+        echo "worker image, root workspace install: bun install did not finish within its 540 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -533,7 +526,15 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN bun install --frozen-lockfile --ignore-scripts
+# This install's bound: 2 minutes, the floor.
+RUN start=$(date +%s); \
+    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 120s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 120 ]; }; then \
+        echo "worker image, Oh My Pi plugins install: bun install did not finish within its 120 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -547,11 +548,18 @@ RUN bun install --frozen-lockfile --ignore-scripts
 # application source, so a source change to the plugins the plugin stage packs never invalidates
 # its layer. The bundled Node's
 # version goes to /out/codegraph-node-version, for the notices stage to fetch that release's
-# LICENSE.
+# LICENSE. This install's bound: 8 minutes, from 288 s.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
 RUN mkdir -p /out \
-    && bun install --frozen-lockfile --ignore-scripts \
+    && start=$(date +%s) \
+    && { BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts || { \
+      status=$?; \
+      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 480 ]; }; then \
+        echo "worker image, CodeGraph CLI install: bun install did not finish within its 480 s bound" >&2; \
+      fi; \
+      exit "$status"; \
+    }; } \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -1471,9 +1479,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp
 # No later layer may install a package: the image's Debian packages are the base's own and those this
 # stage's one apt RUN adds, and the debian-packages stage lists them from this stage's dpkg database,
 # so a package installed in a later layer would be missing from the notices file. ENV, USER and
-# WORKDIR belong in the final stage, not here:
-# TestImageEnvIsWhatTheWorkerImageSets (packages/daemon/internal/runtime/sandbox/operatorpod_test.go)
-# reads the last stage's ENV only.
+# WORKDIR belong in the final stage, not here: the image's environment is its last stage's.
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4 AS runtime-base
 # git: jj's git backend and the workers' own git use. ca-certificates: GitHub, Dispatch, model APIs.

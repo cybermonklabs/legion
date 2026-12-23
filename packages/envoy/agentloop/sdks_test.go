@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/agentloop/responsessdk"
 )
 
-// init registers, for every test of the package, the SDKs agentloop/protocols registers for a
-// binary. The package's own tests cannot import agentloop/protocols, which imports agentloop, so
-// they register the two packages it registers, which import no part of agentloop.
 func init() {
 	UseAnthropic(anthropicsdk.SDK{})
 	UseResponses(responsessdk.SDK{})

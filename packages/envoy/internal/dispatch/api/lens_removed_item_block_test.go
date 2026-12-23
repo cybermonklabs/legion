@@ -42,11 +42,6 @@ func TestALensOnARemovedPartOrCommentBlockNamesItsLastRevision(t *testing.T) {
 	requireLensOnRemovedItemBlock(t, rig, onAsk.Address, askPart, refs.ItemAsk, ask.ID, "b3")
 }
 
-// requireLensOnRemovedItemBlock fails, in the words of c-lens-page, unless the lens at lens, on
-// block blockID of the item of kind whose uuid is itemID, addressed block, reads live and names the
-// block at the revision before the one that removed it: as its on in GET /api/v1/lenses?on= lens,
-// as its node's parent and parent_version in GET /api/v1/references?to= lens, and as its on in GET
-// /api/v1/lenses?on= that pinned address, which lists it.
 func requireLensOnRemovedItemBlock(t *testing.T, rig reasoningRig, lens, block string, kind refs.ItemKind, itemID, blockID string) {
 	t.Helper()
 	at, err := refs.ItemBlockAt(context.Background(), rig.database.Pool, kind, itemID, blockID, 1)

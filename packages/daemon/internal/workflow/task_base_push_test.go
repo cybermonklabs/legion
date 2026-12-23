@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// assertBasesMovedByNumber fails unless the commit each recorded pull request's base was last
-// pushed to is the one want names it, by its number: the pull requests of one issue's tasks share
-// the issue, so the number tells them apart.
 func assertBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]string) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select number, base_moved from pull_requests order by number")
@@ -40,8 +37,6 @@ func assertBasesMovedByNumber(t *testing.T, pool *pgxpool.Pool, want map[int]str
 	}
 }
 
-// assertPushRecorded fails unless pull request number of key records the push that left its branch
-// at after.
 func assertPushRecorded(t *testing.T, pool *pgxpool.Pool, key string, number int, after string) {
 	t.Helper()
 	pushes := pullRequestsOf(t, pool, key)[number].Pushes

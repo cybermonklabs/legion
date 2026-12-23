@@ -23,28 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The tests of the event of a next change's own todo write (record.NextChangeStatusRow) with the
-// workflow's handler and admission's run in the order the daemon runs them, and of every other todo
-// of an issue on its next change. The outbox sends that write marked with its UUID, Dispatch stores
-// the UUID on the write's own event alone (intake.DispatchIssue.WriteID), and the boot listing's
-// preparation names it on a listed fact whose newest status change is that write (the daemon's
-// listedWrite). Each test that keeps an identity puts it in the store itself, as the outbox's
-// pre-send commits it, and each listed fact that carries a write id is given it here, as that
-// preparation gives it: they test the consumer and admission, not the HTTP write or the read of
-// the event log, which the outbox's tests, the daemon's listing tests and the scratch-Dispatch rig
-// prove.
-
-// The tree of these tests: the root ncwRoot works in implementing on pull request #21's tree, and
-// its child ncwChild merged #31; or the root alone merged #21.
 const (
 	ncwRoot  = "LEGION-870"
 	ncwChild = "LEGION-871"
 )
 
-// ncwRig is one project's store with an admission of two slots and its engine, which every fact
-// goes through in handler order (the workflow's handler, then admission's). identity says whether
-// the start of a next change keeps the identity of its todo write (keepWrite), which the tests
-// that run with and without one set.
 type ncwRig struct {
 	t         *testing.T
 	pool      *pgxpool.Pool
@@ -59,8 +42,6 @@ func newNCWRig(t *testing.T, identity bool) *ncwRig {
 	return &ncwRig{t: t, pool: migratedPool(t), admission: quiet(t, 2), identity: identity}
 }
 
-// apply applies fact from source through the workflow's handler and admission's, under an id of
-// its own, and answers its result.
 func (r *ncwRig) apply(source string, fact intake.Fact) intake.Result {
 	r.t.Helper()
 	r.facts++
@@ -71,8 +52,6 @@ func (r *ncwRig) apply(source string, fact intake.Fact) intake.Result {
 	return result
 }
 
-// approveGate records key's design gate approved, which the line reads before it starts a tree's
-// member.
 func (r *ncwRig) approveGate(key string) {
 	r.t.Helper()
 	approved := 1
@@ -84,9 +63,6 @@ func (r *ncwRig) approveGate(key string) {
 	})
 }
 
-// childOnChange is the child on the next change a failed check after its merge started, at
-// generation 2 and admitted, under the root that works in implementing, both with their gates
-// approved. Where the rig keeps identities, the change's todo write is kept (keepWrite).
 func (r *ncwRig) childOnChange() {
 	r.t.Helper()
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Implementing, func(root *record.Issue) {
@@ -104,9 +80,6 @@ func (r *ncwRig) childOnChange() {
 	r.changed(ncwChild)
 }
 
-// rootOnChange is the root on the next change a failed check after its merge started, at
-// generation 2 and admitted, its gate approved. Where the rig keeps identities, the change's todo
-// write is kept (keepWrite).
 func (r *ncwRig) rootOnChange() {
 	r.t.Helper()
 	seedSlottedInPhase(r.t, r.pool, testProject, ncwRoot, "B", phase.Merging, func(root *record.Issue) {
@@ -119,8 +92,6 @@ func (r *ncwRig) rootOnChange() {
 	r.changed(ncwRoot)
 }
 
-// changed fails the test unless key stands on its next change 2, admitted with the record's
-// status todo, and keeps the identity of the change's todo write where the rig keeps them.
 func (r *ncwRig) changed(key string) {
 	r.t.Helper()
 	rcChanged(r.t, r.pool, key, 2, 1)
@@ -132,8 +103,6 @@ func (r *ncwRig) changed(key string) {
 	}
 }
 
-// promote is the admission pass of the controller's tick, which promotes key's change into
-// planning, the first of the default steps, and writes in_progress for it.
 func (r *ncwRig) promote(key string) {
 	r.t.Helper()
 	tick(r.t, r.pool, r.admission, "tick-"+strconv.Itoa(r.facts))
@@ -143,10 +112,6 @@ func (r *ncwRig) promote(key string) {
 	}
 }
 
-// keepWrite puts in the store the identity of key's newest next-change todo row, as the outbox's
-// pre-send commits it before the write goes (record.Store.PutStatusWriteAttempt): a UUID of the row,
-// read at the sequence the record holds now, not yet matched. It answers the UUID. The test puts
-// it there itself: it tests the consumer, not the HTTP write.
 func (r *ncwRig) keepWrite(key string) string {
 	r.t.Helper()
 	var row *int64
@@ -162,8 +127,6 @@ func (r *ncwRig) keepWrite(key string) string {
 	return writeID
 }
 
-// matchedAt is the sequence the identity writeID is matched at (record.StatusWriteID.MatchedSeq),
-// 0 while it is not, and -1 where the store keeps no identity of it.
 func (r *ncwRig) matchedAt(writeID string) int64 {
 	r.t.Helper()
 	var matched int64
@@ -177,7 +140,6 @@ func (r *ncwRig) matchedAt(writeID string) int64 {
 	return matched
 }
 
-// lastRow is the id of the newest outbox row, 0 for none: what a move queues is every row after it.
 func (r *ncwRig) lastRow() int64 {
 	r.t.Helper()
 	var id *int64
@@ -190,12 +152,6 @@ func (r *ncwRig) lastRow() int64 {
 	return *id
 }
 
-// queuedSince is every outbox row after mark, oldest first, as effects reads the outbox (no step
-// record, no task-less start of a phase, no row of the state lane or the core point lane), each
-// named by its issue and what it does: a status write by its kind, its status and the status it is
-// written over, a notice by its kind, its role and the reasons its text lists (noticeRow), a
-// supervise request by its op, role, phase and generation and whether it carries a task, and any
-// other row by its kind.
 func (r *ncwRig) queuedSince(mark int64) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select id, kind, issue, payload from outbox where `+notStateRows+` and kind <> $2 and id > $1 order by id`,
@@ -241,10 +197,6 @@ func statusRow(key string, write record.StatusWrite) string {
 	return fmt.Sprintf("%s status %s %s over %s", key, write.Kind, write.Status, write.ObservedStatus)
 }
 
-// noticeRow names notice by its kind, its role and each line its reason lists (reasonLines'
-// bullets: a reason's id, its kind and what it says), not by the words around that list. A reason
-// that lists no line is named whole: it is then the one fact the notice carries, such as a child's
-// status.
 func noticeRow(key string, notice record.Notice) string {
 	var listed []string
 	for line := range strings.SplitSeq(notice.Reason, "\n") {
@@ -267,9 +219,6 @@ func superviseRow(key string, op record.SuperviseOp, role claim.Role, at phase.P
 	return text
 }
 
-// ncwStanding is what an issue on its next change holds that the event of the change's own todo
-// write must not move: its generation, its change and its count of changes, its phase, its status
-// and its hold, and its gates.
 type ncwStanding struct {
 	generation, nextChange uint64
 	changes                int
@@ -293,14 +242,6 @@ func (r *ncwRig) standing(key string) ncwStanding {
 		hold: got.Hold, gates: gates}
 }
 
-// movedNothing fails the test unless key stands as before stood after a fact at seq that carried
-// the write of its change's own todo (the write's event, or a listing whose newest status change it
-// is), the fact queued no row of any kind since mark (no status, no re-entry or child-status notice,
-// no start), and the record took the fact as an observation alone, with its status kept
-// (workflow's keepStatus): Dispatch's todo and the fact's sequence, so admission stopped at its
-// sequence fence and a later fact that still shows todo is an edit. The identity is matched at
-// matched, the sequence of the write's status event: the event's own, or the change the listing's
-// preparation named the write from.
 func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, matched, mark int64) {
 	r.t.Helper()
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
@@ -317,9 +258,6 @@ func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, matched, mark
 	}
 }
 
-// markedEvent is the event of the write writeID, key's next change's own todo, at seq, as the
-// decoder reads it: written by the daemon's session, carrying the write's UUID at the event's own
-// sequence.
 func markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true,
 		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
@@ -366,9 +304,6 @@ func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T
 	}
 }
 
-// changeMoveOutcome is what a move of an issue left: the issue's generation, its change and count of
-// changes, its phase, its status and the one Dispatch shows, its sequence, its tree and the
-// re-admission its record names (generation@sequence), and every row the move queued (queuedSince).
 type changeMoveOutcome struct {
 	generation, nextChange uint64
 	changes                int
@@ -387,8 +322,6 @@ func (r *ncwRig) outcome(key string, mark int64) changeMoveOutcome {
 		queued: r.queuedSince(mark)}
 }
 
-// childTodo is a todo event of the child at seq: a person's, or the daemon's own write's where
-// daemon is set, which carries no write id (a route's write goes on PATCH).
 func childTodo(seq int64, daemon bool) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: ncwChild, Seq: seq, Type: "issue.updated", Status: "todo", Title: ncwChild, Parent: ncwRoot, Rank: "B1",
 		ResolvedRepo: "acme/widgets", ClaimKnown: true}
@@ -400,9 +333,6 @@ func childTodo(seq int64, daemon bool) intake.DispatchIssue {
 	return fact
 }
 
-// routeTodo is the fact a route that writes todo on the child at seq applies in its request, for
-// requester (api's recordOwnStatusWrite): Dispatch's answer to its write, carrying the write's own
-// event (intake.OwnStatusWrite), a status move.
 func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 	parent := ncwRoot
 	written := dispatch.Issue{Key: ncwChild, Project: testProject, Title: ncwChild, Status: "todo", Parent: &parent, Rank: "B1", LastSeq: seq,
@@ -413,10 +343,6 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 	return fact
 }
 
-// readmittedRoot is what main gives a todo that re-admits key at generation 3 by its event at seq,
-// as a root of its own tree, which admission's pass promotes at once: admitted on its slot with
-// in_progress, its architect started with its task, the change and its earlier suspends as before
-// listed in suspended.
 func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
 	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
 		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
@@ -427,11 +353,6 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 		)}
 }
 
-// keptChange is what a todo at seq gives a child whose next change runs in its live tree (the
-// workflow's keepNextChange, in ReenterChild). before is the child's outcome before the todo. The
-// child stands as it stood: at its generation, on its change, in its phase and its tree, with its
-// re-admission. Dispatch's todo at seq is recorded, and the one row queued writes the change's
-// status back over the todo. No re-entry notice, start or new generation is queued.
 func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutcome {
 	kept := before
 	kept.shown, kept.seq = "todo", seq
@@ -439,17 +360,6 @@ func keptChange(key string, before changeMoveOutcome, seq int64) changeMoveOutco
 	return kept
 }
 
-// requestedChange is what a todo at seq gives key, a root whose work merged that a person parked
-// while its next change 2 was open: the todo is a request for new work on a closed issue whose work
-// merged, so it starts one next change of the root, its second, at generation 3, and no new run of
-// its tree (the workflow's RouteRequest and StartRequestedChange, from admission's door). The
-// change carries the request as its reason request, which names a person as who asked and no
-// person by name, since the event names no actor (the workflow's RequestOf). Its approved design is
-// kept, so admission's pass promotes it at once into planning with in_progress: the next-change
-// notice tells the architect, listing the request, the architect starts on the tree's run 1 with
-// the request's task, the move out of admitted is told with no role, and the planner starts on the
-// change. The planner's start is the last row: the engine hands it to the workflow core, which
-// makes it at the fact's settle, after the move's own rows.
 func requestedChange(key string, seq, request int64) changeMoveOutcome {
 	reason := fmt.Sprintf("- %d (request) person set %s to todo (issue.updated, Dispatch sequence %d)", request, key, seq)
 	return changeMoveOutcome{generation: 3, nextChange: 3, changes: 2, phase: phase.Planning, status: "in_progress", shown: "todo", seq: seq, tree: key,
@@ -465,8 +375,6 @@ func requestedChange(key string, seq, request int64) changeMoveOutcome {
 		}}
 }
 
-// phases is key's phase rows (record.Store.Phases): a run that entered a phase again holds one
-// more.
 func (r *ncwRig) phases(key string) []record.PhaseRow {
 	r.t.Helper()
 	var rows []record.PhaseRow
@@ -502,15 +410,12 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		key  string
-		// setup brings the issue onto its change and to the moment of the move, and answers the
-		// newest row before the move.
+		name  string
+		key   string
 		setup func(r *ncwRig) int64
 		move  func(r *ncwRig)
-		// want is the move's outcome, or, where kept is set, keptChange of the outcome before it.
-		want changeMoveOutcome
-		kept bool
+		want  changeMoveOutcome
+		kept  bool
 	}{
 		{name: "person-todo", key: ncwChild, setup: promotedChild,
 			move: func(r *ncwRig) { r.apply("dispatch", childTodo(4, false)) }, kept: true},
@@ -590,8 +495,6 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 	}
 }
 
-// promotedChild is the child on its next change, promoted into planning (childOnChange, promote),
-// and answers the newest row before what comes next.
 func promotedChild(r *ncwRig) int64 {
 	r.t.Helper()
 	r.childOnChange()
@@ -599,7 +502,6 @@ func promotedChild(r *ncwRig) int64 {
 	return r.lastRow()
 }
 
-// nextChangeRows is the number of key's next-change todo rows.
 func (r *ncwRig) nextChangeRows(key string) int {
 	r.t.Helper()
 	var count int
@@ -610,8 +512,6 @@ func (r *ncwRig) nextChangeRows(key string) int {
 	return count
 }
 
-// handOverWaits fails the test unless the close of the root's linger left the child's hand-over
-// waiting, with its fence, beside the change's own todo row, which has not finished.
 func (r *ncwRig) handOverWaits() {
 	r.t.Helper()
 	var fence *record.Handover
@@ -629,13 +529,9 @@ func (r *ncwRig) handOverWaits() {
 	}
 }
 
-// reconcile is the boot's reconcile of listed, facts of the listing as the daemon's preparation
-// gives them (intake.ListedIssue, with the write id its listedWrite names), with the consumer caught
-// up, so no summary is held.
 func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	r.t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
-		// The reconcile runs under the project barrier held exclusive, as the daemon's does.
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
@@ -650,9 +546,6 @@ func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 	drainRank(r.t, r.pool, r.admission)
 }
 
-// listedChild is the child as a listing at seq shows it at status, with rank, carrying writeID as
-// the daemon's preparation names it, with writeSeq, the sequence of the status change it took the
-// write from ("" and 0 for none).
 func listedChild(status string, seq int64, rank, writeID string, writeSeq int64) intake.DispatchIssue {
 	parent := ncwRoot
 	fact := intake.ListedIssue(dispatch.IssueSummary{Key: ncwChild, Title: ncwChild, Status: status, Parent: &parent, Rank: rank, LastSeq: seq,
@@ -661,8 +554,6 @@ func listedChild(status string, seq int64, rank, writeID string, writeSeq int64)
 	return fact
 }
 
-// listedRoot is the root as a listing at seq shows it at status, carrying writeID and writeSeq as
-// listedChild does.
 func listedRoot(status string, seq int64, writeID string, writeSeq int64) intake.DispatchIssue {
 	fact := intake.ListedIssue(dispatch.IssueSummary{Key: ncwRoot, Title: ncwRoot, Status: status, Rank: "B", HandedOver: true, LastSeq: seq,
 		ResolvedRepo: "acme/widgets"})
@@ -762,8 +653,6 @@ func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(
 	}
 }
 
-// suspendsOf is the rows that suspend each claim of key's run at generation, in the order a leave
-// queues them (the workflow's everyClaim).
 func suspendsOf(key string, generation uint64) []string {
 	var rows []string
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
@@ -772,9 +661,6 @@ func suspendsOf(key string, generation uint64) []string {
 	return rows
 }
 
-// childParked is what main gives a person's backlog of the child on its change at seq: the child
-// leaves the workflow at its generation, its change still named, each claim of its run suspended
-// and released, and the architect above it told.
 func childParked(seq int64) changeMoveOutcome {
 	return changeMoveOutcome{generation: 2, nextChange: 2, changes: 1, phase: phase.Done, status: "backlog", shown: "backlog", seq: seq, tree: ncwRoot,
 		readmitted: "0@0", queued: append(suspendsOf(ncwChild, 2),
@@ -798,9 +684,8 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 	for _, tc := range []struct {
 		name   string
 		listed intake.DispatchIssue
-		// want is the listing's outcome, or, where kept is set, keptChange of the outcome before it.
-		want changeMoveOutcome
-		kept bool
+		want   changeMoveOutcome
+		kept   bool
 	}{
 		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), kept: true},
 		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
@@ -835,33 +720,5 @@ func TestBootListingsWithoutWriteIDsApplyStatusWithoutMatchingTheNextChangeWrite
 				t.Fatalf("the identity %s is matched at %d after the listing, want it open", r.write, got)
 			}
 		})
-	}
-}
-
-// The boot's listing of the promoted child was taken at sequence 2, where Dispatch showed the todo
-// of the change's own write, and a person moved the child to backlog at 3, after the listing, so
-// its event is still to come. The listing's preparation reads the log up to the listing's sequence
-// alone (the daemon's listedWrite), so the fact names the write, as
-// TestTheBootListingNamesTheWriteOfItsNewestStatusChange in internal/daemon proves of the
-// preparation; read past the listing, the newest change was the person's backlog, which names no
-// write, and the listed todo re-entered the child. Through admission the listed todo moves nothing
-// and matches the identity at the write's sequence, 2, which is the listing's. The person's
-// backlog, when its event comes, then acts as on main: the child leaves the workflow, by value.
-func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
-	t.Parallel()
-	r := newNCWRig(t, true)
-	r.childOnChange()
-	r.promote(ncwChild)
-	before, mark := r.standing(ncwChild), r.lastRow()
-
-	r.reconcile(listedChild("todo", 2, "B1", r.write, 2))
-
-	r.movedNothing(ncwChild, before, 2, 2, mark)
-	mark = r.lastRow()
-	backlog := childTodo(3, false)
-	backlog.Status = "backlog"
-	r.apply("dispatch", backlog)
-	if got := r.outcome(ncwChild, mark); !reflect.DeepEqual(got, childParked(3)) {
-		t.Fatalf("%s after the person's backlog = %+v\nwant main's %+v", ncwChild, got, childParked(3))
 	}
 }

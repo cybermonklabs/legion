@@ -21,7 +21,10 @@ fixture_proof_test makes one entry script that judges committed fixtures a test:
 (consumer-lag-judge.sh, trees-in-flight-judge.sh) over scripts/e2e/testdata and needs jq alone.
 """
 
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("@dispatch_build_pins//:pins.bzl", "PINS")
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_source")
+load(":composed-readers.bzl", "composed_readers")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -44,7 +47,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, driver = _DRIVER, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -56,29 +59,51 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       tools: tools beyond jj (bazel/tools/defs.bzl's TOOLS).
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
+      cli: run the checkout's Dispatch CLI with the declared Bun install.
+      driver: the Go test binary that drives the proof.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
     given.update({
-        "LEGION_E2E_DRIVER": _runfile(_DRIVER),
+        "LEGION_E2E_DRIVER": _runfile(driver),
         "LEGION_E2E_LOOPBACKHOST": _runfile(_LOOPBACKHOST),
         "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
         "LEGION_TEST_BUILD_BAZEL": "1",
     })
     given.update(env)
+    declared = [
+        driver,
+        _LOOPBACKHOST,
+        _NATS_SERVER,
+        "//:go.work",
+        "//scripts/e2e/lib:reads_live_daemon_proof",
+    ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data
+    if cli:
+        script_path = "e2e/" + script
+        with_tools_test(
+            name = script[:-len(".sh")].replace("-", "_") + "_test",
+            test = "//bazel/sh:checkout.sh",
+            args = ["scripts/" + script_path],
+            size = size,
+            deadline = deadline,
+            data = [
+                script_path,
+                "//:bazel_pins",
+                "//packages/envoy-client:dispatch_cli",
+                "//packages/envoy-client:srcs",
+            ] + declared,
+            env = given,
+            services = ["postgres"],
+            tools = ["bun", "bun_checkout", "jj", "source_tree"] + tools,
+            **kwargs
+        )
+        return
     tool_harness_test(
         name = script[:-len(".sh")].replace("-", "_") + "_test",
         src = "e2e/" + script,
         size = size,
         deadline = deadline,
-        data = [
-            _DRIVER,
-            _LOOPBACKHOST,
-            _NATS_SERVER,
-            # The checkout's go.work, which the driver stats to find its root.
-            "//:go.work",
-            "//scripts/e2e/lib:reads_live_daemon_proof",
-        ] + [_ENVOY_COMMANDS[variable] for variable in envoy] + data,
+        data = declared,
         env = given,
         services = ["postgres"],
         tools = ["jj"] + tools,
@@ -140,6 +165,17 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    composed_readers()
+    daemon_proof_test(
+        script = "composed-workflows.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [":composed_previous"],
+        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
+        cli = True,
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],
@@ -153,4 +189,29 @@ def live_proofs():
         fixtures = "trees-in-flight",
         size = "small",
         deadline = 60,
+    )
+    dispatch_release_source(
+        name = "owner_previous_source",
+        commit = "4bb561fdbb395fface52f7d130aee2ffe2c73d7d",
+        floor = PINS["FLOOR_COMMIT"],
+        include_pi_shared = True,
+        remote = "https://github.com/cybermonklabs/legion.git",
+    )
+    daemon_proof_test(
+        script = "owner-steps-client.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+        driver = "//packages/daemon/internal/daemon:owner_client_binary",
+        tools = ["gh", "git", "jq", "tmux"],
+        data = [
+            ":owner_previous_source",
+            "e2e/owner-steps-client.ts",
+            "//packages/claude-envoy:owner_client",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-legion:owner_client",
+            "//packages/pi-shared:srcs",
+        ],
+        env = {"LEGION_E2E_PREVIOUS_CLIENT": _runfile(":owner_previous_source")},
+        cli = True,
     )

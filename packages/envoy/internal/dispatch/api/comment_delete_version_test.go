@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// versionsLinkedTo is the number of each version of the document that records the comment's
-// accept as the one that made it (artifact_versions.accepted_from), in number order.
 func versionsLinkedTo(t *testing.T, database *store.Store, artifactID, commentID string) []int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -34,8 +32,6 @@ func versionsLinkedTo(t *testing.T, database *store.Store, artifactID, commentID
 	return numbers
 }
 
-// unlinkAcceptedVersion takes the comment's link off every version of the document, which is how
-// a version stands that an accept made before the accept recorded the link.
 func unlinkAcceptedVersion(t *testing.T, database *store.Store, artifactID, commentID string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -45,8 +41,6 @@ func unlinkAcceptedVersion(t *testing.T, database *store.Store, artifactID, comm
 	}
 }
 
-// giveVersionTheTimeOf gives version other of the document the created_at of version accepted,
-// so a lookup of the accepted version by its accept's time finds both.
 func giveVersionTheTimeOf(t *testing.T, database *store.Store, artifactID string, accepted, other int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -58,8 +52,6 @@ func giveVersionTheTimeOf(t *testing.T, database *store.Store, artifactID string
 	}
 }
 
-// documentVersionNames reads the document's versions as GET /api/v1/artifacts/{id} serves them,
-// each version's name by its number.
 func documentVersionNames(t *testing.T, handler http.Handler, artifactID string) map[int]string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -78,8 +70,6 @@ func documentVersionNames(t *testing.T, handler http.Handler, artifactID string)
 	return names
 }
 
-// versionNamed is the number of the one version whose name holds text, failing t unless exactly
-// one does.
 func versionNamed(t *testing.T, names map[int]string, text string) int {
 	t.Helper()
 	found := 0
@@ -97,8 +87,6 @@ func versionNamed(t *testing.T, names map[int]string, text string) int {
 	return found
 }
 
-// acceptSuggestionNamed opens a suggestion on quote whose body holds phrase, accepts it, and
-// returns the comment.
 func acceptSuggestionNamed(t *testing.T, handler http.Handler, issueKey, quote, phrase string) model.Comment {
 	t.Helper()
 	comment := createThreadComment(t, handler, issueKey, map[string]any{

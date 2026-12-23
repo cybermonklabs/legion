@@ -68,7 +68,11 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(["TestActualNestedModelCommand"]),
+        anchored([
+            "TestActualNestedModelCommand",
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+        ]),
     ],  # keep
     data = glob(["testdata/**"]),
     deadline = 120,  # keep
@@ -96,7 +100,6 @@ go_srcs(
     name = "nested_replay_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/modelreplay/fixturelock",
         "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
     ],
 )
@@ -137,4 +140,19 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+go_test_part(
+    name = "runner_buildgo_test",
+    size = "medium",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestBuildGoLeavesRunsGoTestNothingToCompile",
+            "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+        ]),
+    ],
+    deadline = 180,
+    tools = ["go"],
 )
