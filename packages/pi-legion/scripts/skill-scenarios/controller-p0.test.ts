@@ -4206,15 +4206,7 @@ function openApiWrites() {
 }
 
 test("both named attestation routes exclude daemon fields from judge text", () => {
-  const fields = [
-    "step",
-    "report",
-    "source_head",
-    "read_head",
-    "task_block_id",
-    "attester_block_id",
-    "verdict",
-  ];
+  const fields = ["step", "report", "source_head", "read_head", "verdict"];
   for (const version of ["v1", "v2"]) {
     const segments = pathSegments(
       `/api/${version}/issues/LEG-1/pull-request-attestations/1/a/c/1/acme/widgets/12`
@@ -4223,7 +4215,8 @@ test("both named attestation routes exclude daemon fields from judge text", () =
     expect(
       fields.filter((field) => dispatchTextExclusion(route, "body", field) !== undefined)
     ).toEqual(fields);
-    expect(dispatchTextExclusion(route, "body", "body")).toBeUndefined();
+    for (const field of ["body", "task_block_id", "attester_block_id"])
+      expect(dispatchTextExclusion(route, "body", field)).toBeUndefined();
   }
 });
 
