@@ -11,11 +11,10 @@ import (
 // shortens it through LEGION_GH_DEADLINE, can be a second or two, and a gh slowed by a busy CPU
 // alone passes it after GitHub's status line reached it. That stop leaves curlReserve of the
 // caller's bound, so the read goes on to curl as a stop by that bound does where gh heard nothing,
-// and the call is answered within the caller's deadline: it is not refused. The guard's whole bound
-// (ghReadBound) is a minute here, so only the caller's deadline of 12 s less a reserve of 9 s bounds
-// gh, at 3 s or less. The bound is held (readAfterAShortenedBoundsStop) and passed once the stand-in
-// gh has printed GitHub's response: a stop before the response would go on to curl too, and would
-// not test this case. The caller's deadline stays real.
+// and the call is answered within the caller's deadline: it is not refused. Only the caller's
+// deadline less a reserve bounds gh, held and passed once the stand-in gh has printed GitHub's
+// response (readAfterAShortenedBoundsStop): a stop before the response would go on to curl too, and
+// would not test this case.
 func TestAShortenedBoundsStopOfAGhThatHeardGitHubGoesOnToCurl(t *testing.T) {
 	t.Parallel()
 	_, visibility, err := readAfterAShortenedBoundsStop(t, "", curlAnswers("private"), answersTheRefs)

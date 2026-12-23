@@ -308,7 +308,7 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 
 // A gh REST read that the guard's own bound (ghReadContext) stops before GitHub sent a status
 // line is a transport failure that names the stop and what gh said on standard error before it,
-// so a person who reads the failure reads what gh said. The bound is held (readHeld): the test
+// so a person who reads the failure reads what gh said. The bound is held (readWhole): the test
 // checks it is the guard's whole ghReadBound under the caller's minute, and passes it once the
 // stand-in gh has written its line and the mark after it, so the stop comes after the line however
 // late a loaded machine starts gh.
@@ -318,10 +318,7 @@ func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
 	written := filepath.Join(t.TempDir(), "written")
 	rig := newTransportRig(t, printsToStderr(line)+": >"+shQuote(written)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 	ctx := bound(t)
-	read := readHeld(t, rig, written, "the stand-in gh's line on standard error", func() (Visibility, error) { return rig.guard.ghVisibility(ctx, theRepo) })
-	if read.bound != ghReadBound {
-		t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", read.bound, ghReadBound)
-	}
+	read := readWhole(t, rig, written, "the stand-in gh's line on standard error", func() (Visibility, error) { return rig.guard.ghVisibility(ctx, theRepo) })
 	var unreached *transportError
 	if !errors.As(read.err, &unreached) {
 		t.Fatalf("the read = %v, want gh's stop by the guard's own bound as a transport failure", read.err)
