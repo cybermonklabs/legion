@@ -1,0 +1,16 @@
+--- a/packages/envoy/cmd/dispatch/release_passes.go	2026-12-22 09:03:26.064882944 +0000
++++ b/packages/envoy/cmd/dispatch/release_passes.go	2026-12-22 09:03:26.066882940 +0000
+@@ -110,13 +110,6 @@
+ 	issueLastEventReleasePass: {
+ 		Name: readiness.PassIssueLastEventFill,
+ 		Run: func(ctx context.Context, env releasePassEnv) error {
+-			filled, err := env.Database.FillIssueLastEventIDs(ctx)
+-			if err != nil {
+-				return err
+-			}
+-			if filled > 0 {
+-				slog.Info("dispatch: filled issue_last_event for the events stored before this release", "rows", filled)
+-			}
+ 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassIssueLastEventFill, env.Build)
+ 		},
+ 	},
