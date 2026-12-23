@@ -1,6 +1,6 @@
 package api
 
-// 20261220223022 save-gate: under the Kubernetes runtime, a Claude launch whose pod keeps no volume
+// 20261223032208 save-gate: under the Kubernetes runtime, a Claude launch whose pod keeps no volume
 // and whose session store is in the database gains LEGION_CLAUDE_SAVE_GATE=1 in its start
 // command's environment (`claudelaunch.SaveGateVariable`, mainEnvironment), and the image's
 // `legion launcher` writes `<transcript>.legion-saved-len` after each committed save of the
@@ -13,7 +13,7 @@ package api
 // writes the length, so the image probe refuses an image older than this daemon, whose bridge
 // would wait on a file that never comes. tmux panes and pods that keep their volume are unchanged.
 // This change adds no store migration.
-const saveGateContract = 20261220223022
+const saveGateContract = 20261223032208
 
 func init() {
 	registerEntry(contractEntry{id: saveGateContract, slug: "save-gate"})
