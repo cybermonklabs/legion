@@ -130,8 +130,8 @@ type listenerDeliveryHandlerConfig struct {
 	// is not open, and in a test config that runs no handover record.
 	known             *session.KnownSessions
 	machineID         string
-	dedupeCache       *dedupe.Cache
-	attemptCache      *dedupe.Cache
+	dedupeCache       *dedupe.Cache[bus.MsgKey]
+	attemptCache      *dedupe.Cache[bus.MsgKey]
 	logger            *logging.Logger
 	messagesReceived  *metrics.Counter
 	messagesDelivered *metrics.Counter
@@ -692,14 +692,16 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed). The exception's publish waits for a connection that is down
-// within its own bound (publishDeliveryException), so a caller that holds a
-// lock would hold it across that wait: the kept lane's walk, which holds the
-// role's keep guard, runs a report that publishes off that guard
-// (keptCopyVerdict.publishes, keptRoleGuard.owe).
+// retried (NAKed). The caches hold the message under its bus.MsgIDKey, as
+// every reader of them asks. The exception's publish waits for a connection
+// that is down within its own bound (publishDeliveryException), so a caller
+// that holds a lock would hold it across that wait: the kept lane's walk,
+// which holds the role's keep guard, runs a report that publishes off that
+// guard (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
+	key := bus.MsgIDKey(item)
 	if outcome.recordAttempt {
-		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)
+		cfg.attemptCache.Record(key, outcome.sessionID)
 	}
 	if outcome.metricStatus != "" {
 		cfg.messagesDelivered.Inc([2]string{"delivery_status", outcome.metricStatus})
@@ -716,15 +718,15 @@ func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Enve
 		} else if err := publishDeliveryException(cfg.client, item, outcome.exceptionReason, outcome.sessionID); err != nil {
 			cfg.logger.Error(exceptionPublishFailedLine, slog.String("error", err.Error()), slog.String("topic", item.Topic))
 			if outcome.exceptionFailureClearsAttempt {
-				cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
+				cfg.attemptCache.Clear(key, outcome.sessionID)
 			}
 		}
 	}
 	if outcome.clearAttempt {
-		cfg.attemptCache.Clear(item.DedupeKey, outcome.sessionID)
+		cfg.attemptCache.Clear(key, outcome.sessionID)
 	}
 	if outcome.recordDedupe {
-		cfg.dedupeCache.Record(item.DedupeKey, outcome.sessionID)
+		cfg.dedupeCache.Record(key, outcome.sessionID)
 	}
 	return outcome.retry
 }
@@ -817,7 +819,8 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 }
 
 // resolveCoreRoleHolder resolves the current live holder for a role-lane delivery
-// (roles.ResolveHolder, which reads the role's claim record from the role bucket), applying the
+// (roles.ResolveHolder, which reads the role's claim record from the role bucket), with the holder
+// epoch of the claim that one read found (roles.Resolution.HolderEpoch), applying the
 // terminal outcome itself and reporting ok=false when there is nobody to deliver to. A resolution
 // that found no live holder keeps the message for the role's next live holder first
 // (keepRoleLaneMessage), in one decision for both give-up branches: roleKeptReason says which
@@ -851,7 +854,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 // context.Background(), and each of its two reads is bounded on its own: the claim read by
 // roleLaneClaims (listenerClaimReadTimeout) and the holder's session read by
 // roleHolderSessions.Holder (roleHolderReadTimeout).
-func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, session.SessionEntry, bool) {
+func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string) (string, uint64, session.SessionEntry, bool) {
 	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	// Every error the resolution returns is a *roles.ReadError naming the read that failed.
@@ -863,10 +866,10 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 	}
 	if err == nil {
 		if resolved.State == roles.Live {
-			return sessionID, resolved.Entry, true
+			return sessionID, resolved.HolderEpoch, resolved.Entry, true
 		}
 		if reason, keepable := roleKeptReason(resolved); keepable && keepRoleLaneMessage(cfg, role, item, reason, sessionID) {
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		if resolved.State == roles.Unclaimed {
 			applyDeliveryOutcome(cfg, item, deliveryOutcome{
@@ -876,7 +879,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 				},
 				exceptionReason: "no_holder",
 			})
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
@@ -886,7 +889,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 			},
 			exceptionReason: "delivery_failed",
 		})
-		return "", session.SessionEntry{}, false
+		return "", 0, session.SessionEntry{}, false
 	}
 	switch failure.Step {
 	case roles.ClaimRead:
@@ -895,7 +898,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 				slog.String("role", role),
 				slog.String("event_id", item.EventID),
 				slog.String("error", failure.Err.Error()))
-			return "", session.SessionEntry{}, false
+			return "", 0, session.SessionEntry{}, false
 		}
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			metricStatus: "failed",
@@ -916,7 +919,7 @@ func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Env
 			exceptionReason: "delivery_failed",
 		})
 	}
-	return "", session.SessionEntry{}, false
+	return "", 0, session.SessionEntry{}, false
 }
 
 // roleTopicDelivery arbitrates a role-lane envelope to whichever session
@@ -960,7 +963,8 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // resolveRoleForward resolves the holder of item's role, judges the forward to it by the lane's
 // rules (resolveCoreRoleHolder, beforeForward) with the dedupe and attempt caches as the record of
 // what the holder already took, reports a refusal with the lane's own lines, and returns the
-// forward to make, stamped with when its resolution started (roleForward.resolvedAt), and whether
+// forward to make, stamped with when its resolution started (roleForward.resolvedAt) and with the
+// holder epoch of the claim that resolution read (roleForward.holderEpoch), and whether
 // to make one. The lane names its role in either form; the claim it resolves is the one that name
 // is keyed by (roleOfLaneTopic, store.RoleClaimKeyOf): the bare name, or <project>.<role> for a
 // free-form role under a project. A Legion role named under a project it does not work for
@@ -983,19 +987,19 @@ func resolveRoleForward(cfg listenerDeliveryHandlerConfig, item contracts.Envelo
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
-	sessionID, holder, ok := resolveCoreRoleHolder(cfg, item, role)
+	sessionID, holderEpoch, holder, ok := resolveCoreRoleHolder(cfg, item, role)
 	if !ok {
 		return roleForward{}, false
 	}
-	verdict := beforeForward(item, sessionID, holder, func(key, recipient string) bool {
+	verdict := beforeForward(item, sessionID, holder, func(key bus.MsgKey, recipient string) bool {
 		return cfg.dedupeCache.Seen(key, recipient) || cfg.attemptCache.Seen(key, recipient)
 	})
 	if verdict.kind != forwardAllowed {
 		applyDeliveryOutcome(cfg, item, refusedRoleForwardOutcome(verdict, item, sessionID, roleLaneRefusalLines, slog.LevelWarn))
 		return roleForward{}, false
 	}
-	cfg.attemptCache.Record(item.DedupeKey, sessionID)
-	return roleForward{item: item, sessionID: sessionID, resolvedAt: resolvedAt}, true
+	cfg.attemptCache.Record(bus.MsgIDKey(item), sessionID)
+	return roleForward{item: item, sessionID: sessionID, holderEpoch: holderEpoch, resolvedAt: resolvedAt}, true
 }
 
 // roleLaneProjectError is why a role lane named in the form that names a project
@@ -1119,12 +1123,13 @@ func deliverySessionReadBound() time.Duration {
 
 // agentSubjectDelivery decides a message on sessionID's agent subject, in either form
 // (notifications.agent.<session> or notifications.agent.<PROJECT or _>.<session>), whose envelope's
-// own topic names that session. It first reads this listener's caches under the envelope's dedupe
-// key: a key already delivered to the session, or already on its way to it, is skipped. It then
-// reads the session (readAgentSession), records the attempt, and decides the message as every
+// own topic names that session. It first reads this listener's caches under the envelope's
+// bus.MsgIDKey: a key already delivered to the session, or already on its way to it, is skipped. It
+// then reads the session (readAgentSession), records the attempt, and decides the message as every
 // message on that subject is decided (decideAgentMessage).
 func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
-	if cfg.dedupeCache.Seen(item.DedupeKey, sessionID) {
+	key := bus.MsgIDKey(item)
+	if cfg.dedupeCache.Seen(key, sessionID) {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "dedupe",
@@ -1135,7 +1140,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		message.finalize(false)
 		return
 	}
-	if cfg.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if cfg.attemptCache.Seen(key, sessionID) {
 		applyDeliveryOutcome(cfg, item, deliveryOutcome{
 			sessionID:    sessionID,
 			metricStatus: "dedupe",
@@ -1147,7 +1152,7 @@ func agentSubjectDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMes
 		return
 	}
 	read := readAgentSession(cfg, item, sessionID)
-	cfg.attemptCache.Record(item.DedupeKey, sessionID)
+	cfg.attemptCache.Record(key, sessionID)
 	decideAgentMessage(cfg, message, item, sessionID, read)
 }
 
@@ -1257,8 +1262,8 @@ func decideAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 // and the attempt cache of what is already on its way to it.
 type followedTopicRules struct {
 	sessions     *session.SessionRegistry
-	dedupeCache  *dedupe.Cache
-	attemptCache *dedupe.Cache
+	dedupeCache  *dedupe.Cache[bus.MsgKey]
+	attemptCache *dedupe.Cache[bus.MsgKey]
 }
 
 func (cfg listenerDeliveryHandlerConfig) followedTopicRules() followedTopicRules {
@@ -1319,8 +1324,9 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 	}
 	verdict := takeFollowedTopic
 	var err error
+	key := bus.MsgIDKey(item)
 	switch {
-	case rules.dedupeCache.Seen(item.DedupeKey, sessionID):
+	case rules.dedupeCache.Seen(key, sessionID):
 		verdict = followedTopicDeduped
 	case item.SourceSession != "" && item.SourceSession == sessionID:
 		verdict = followedTopicEcho
@@ -1332,7 +1338,7 @@ func judgeFollowedTopic(rules followedTopicRules, sessionID string, item contrac
 	case target != nil && mode != "" && !hasCapability(target.Capabilities, mode):
 		verdict, err = followedTopicModeNotAdvertised, errors.New("the session does not advertise delivery mode "+mode)
 	}
-	if verdict != followedTopicDeduped && rules.attemptCache.Seen(item.DedupeKey, sessionID) {
+	if verdict != followedTopicDeduped && rules.attemptCache.Seen(key, sessionID) {
 		return followedTopicAttempted, target, nil
 	}
 	return verdict, target, err

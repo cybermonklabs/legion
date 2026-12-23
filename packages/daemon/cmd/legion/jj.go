@@ -206,7 +206,7 @@ var jjDryRunQuiet = []string{"--config", "ui.quiet=false"}
 
 // jjStep is the step that runs before a push: it reads what the push sends from its dry run, and
 // sets the author of each of those commits whose first Legion-Role trailer names a role of the
-// table, Legion's six or a role the deployment defines, where it is not that role's identity, by
+// table, Legion's six or a role an issue's plan defines, where it is not that role's identity, by
 // jj metaedit --update-author under that role's identity, where its rules let it (setAuthors,
 // errJJAsWritten).
 // Each revision argument reaches each pass of the dry run and the real push in the words
@@ -586,7 +586,7 @@ func jjStartingWith[T any](items []T, id func(T) string, short string) []T {
 // the push's command would still be under jjArgMax bytes once each revision argument has the
 // words the step may give it after that rewrite (checkArgMax); where it would not, it rewrites
 // nothing. It calls metaedit once at most for each role with such commits, in claim.Roles' order
-// and then each other role of the table, a role the deployment defines, by name (claim.InRoleOrder):
+// and then each other role of the table, a role an issue's plan defines, by name (claim.InRoleOrder):
 // a call runs jj's metaedit in as many parts as keep each command under jjArgMax bytes, and again
 // over the commits left, if any, after a refusal it resolves (metaedit). It reads the set again
 // before each call after its first, from what the dry run's new commits stand for after the one

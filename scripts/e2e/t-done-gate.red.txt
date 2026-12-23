@@ -1,0 +1,56 @@
+# Preserved behavior at base and its controls:
+# TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks: apply the gate when no PR merged.
+# TestAnIssueWithNoMergedPullRequestReadsNoCheck: read check states even when only an open PR exists.
+# TestACloseOfAMergedIssueWithNoVerificationDocumentIsTaken: require a Verification document. Red 20261222T204422Z-ddadcb6c756d-d940/pod.log:38; reverted green :50.
+# TestACloseIsTakenOnceEveryCheckPasses: refuse despite all checks passing.
+# TestAReopenIsNotJudgedByTheChecks: refuse a reopen on a failed check. Red 20261222T204421Z-ddadcb6c756d-2254/pod.log:38; reverted green :50.
+# TestTheOutageEndClosesAnIssueWithNoChecks: require a Verification document at outage end. Red 20261222T204422Z-ddadcb6c756d-f87f/pod.log:38; reverted green :50.
+# TestARepeatedCloseOfAnAlreadyClosedIssueReadsNoChecks: read checks on repeat close. Red 20261222T203231Z-ddadcb6c756d-9a1b/pod.log:36; reverted green :48.
+# TestLinkingAMergedPullRequestWithoutVerificationCanCloseInOnePatch: refuse the new merged link even with no Verification document.
+# TestACloseCanLearnBranchMembershipAndFinish: treat the close's own branch discovery as stale. Red 20261222T203232Z-ddadcb6c756d-a7df/pod.log:36; reverted green :48.
+# TestARefusalStatusAlsoAnswersThePlainErrorBody: emit a generic object instead of ErrorBody for the explicit status-write 503. Red 20261222T212619Z-ddadcb6c756d-8894/pod.log:38; reverted green :50.
+# TestAClearedMergedChildRecoversItsMergeFromDispatch preserves recovery after a person closes.
+# Store the head as the recovered merge commit. Red 20261222T203232Z-ddadcb6c756d-ef05/pod.log:62; reverted green :74.
+# TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase preserves the person-close and branch assertions.
+# Drop the merged-head flag from the next planner task. Red 20261222T203231Z-ddadcb6c756d-4092/pod.log:62; reverted green :74.
+# TestARequestOnAMergedIssueEndsWithNoPullRequestOnAFreshAssessment preserves the end-marker assertion.
+# Replace the shared hold: 20261222T190457Z-397941b319c7-92b8/pod.log:375. All three green: 20261222T191513Z-1f2c3faa0d1a-c395.
+# TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows preserves the priority guard.
+# BASE has no preview parent field. Omit the preview-only classification: 20261222T191513Z-1f2c3faa0d1a-2b36/pod.log:27405.
+# With the preview-only classification: 20261222T194616Z-00f8bfeacb34-055a/pod.log:314.
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckHasNoPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsTakenOnceAnInapplicableCheckIsRemoved$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestALinkedMergedPullRequestInAnotherRepositoryHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestEveryCloseRouteMeetsTheChecks$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunAnswersTheChecksRefusal$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestIncludeChildrenStopsAtTheChildWhoseChecksDoNotPass$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseIsRefusedWhileACICheckCannotBeRead$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseWithAnUnreadableAndAFailingCheckIsRefused409$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestTheChecksRefusalNamesEachCheckAndTheCommand$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAnAfterMergeCheckWithNoPassHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestTheCloseReadsEachCheckAtItsComparedHead$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestLinkingAMergedPullRequestAndClosingInOnePatchChangesNeitherField$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestV1CodesAreTheCodesOfC8a44f97$ packages/envoy/internal/dispatch/api/testdata/v1-codes.txt
+go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v1$ packages/contracts/schemas/dispatch-openapi/components/schemas/StatusChangeInput.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-change.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D.json
+#
+# The sg8 ask-rewrite snapshot exception ended when the train repaired that unrelated route.
+# The separate v2 snapshot row below copies only the close-gate schema edits.
+#
+go packages/envoy/internal/dispatch/api ^TestTheV2DocumentListsEveryCodeItCanAnswer$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json
+go packages/envoy/internal/dispatch/api ^TestACloseDoesNotUseAPassSupersededByAConcurrentFail$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAnUnreadableAfterMergeComparisonHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestCloseRechecksResultChangedWhileReadingGitHub$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseRechecksAChangedStoredBranchAnswer$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunStoresNoHeadItDiscovers$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestACloseWhoseInputsChangeOnEveryAttemptAnswers503$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange$ packages/envoy/internal/dispatch/api/v2_status_change_fields_test.go
+go packages/envoy/internal/dispatch/api ^TestAChangedCloseBasisTakesPrecedenceOverAnUnreadableCurrentCheck$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestWritePathStatementCounts$ packages/envoy/internal/dispatch/api/write_path_statements_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAStaleCompareCannotOverwriteStoredBranchMembership$ packages/envoy/internal/dispatch/delivery/pull_request_heads_test.go
+e2e scripts/e2e/check-states.sh done-reads-checks scripts/e2e/check-states.sh packages/daemon/internal/daemon/check_states_live_done_reads_checks_test.go packages/daemon/internal/daemon/check_states_live_github_test.go
+go packages/envoy/internal/dispatch/api ^TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites$/^v2$ packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_NOT_PASSING.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CHECKS_UNREADABLE.json packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ISSUE_CLOSE_BASIS_CHANGED.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
