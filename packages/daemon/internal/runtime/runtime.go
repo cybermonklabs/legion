@@ -1572,6 +1572,21 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+
+	ResolvedArchitectKind string
+}
+
+func (s SpawnSpec) ArchitectKind() string {
+	if s.Role != claim.RoleArchitect {
+		return ""
+	}
+	if s.ResolvedArchitectKind != "" || s.Session.Mode == "a2" {
+		return s.ResolvedArchitectKind
+	}
+	if claim.IsTreeRoot(s.Issue, s.Tree) {
+		return "root"
+	}
+	return "child"
 }
 
 // PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy

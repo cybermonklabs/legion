@@ -33,7 +33,9 @@ func TestRuntimeRoleAndModelDefaults(t *testing.T) {
 			t.Parallel()
 			spec := runtime.SpawnSpec{Role: claim.RoleImplementer, Session: runtime.SessionStart{Role: "implementer", Mode: "a2", RuntimeHandle: "handle"}}
 			const content = "the plan role's work rules"
-			work := Work{RoleDefinition: &engineevent.EnginePlanRole{Type: row.roleType, Model: row.model, Prompt: content}, Model: row.requestModel}
+			work := Work{EngineRuntimeHandle: engineevent.EngineRuntimeHandle{
+				RoleDefinition: &engineevent.EnginePlanRole{Type: row.roleType, Model: row.model, Prompt: content}, Model: row.requestModel,
+			}}
 			err := resolver.Compose(t.Context(), &spec, work)
 			if row.want == "" {
 				if !errors.Is(err, runtime.ErrRoleUnavailable) {
@@ -67,7 +69,7 @@ func TestRoleFileFrontMatterControlsTheLaunch(t *testing.T) {
 				return "---\ntype: " + test.kind + "\nmodel: " + test.model + "\n---\nrole text", nil
 			}}
 			spec := runtime.SpawnSpec{Role: claim.RoleImplementer, Session: runtime.SessionStart{Mode: "a2", RuntimeHandle: "handle"}}
-			work := Work{RuntimeHandle: "handle", Checkout: &engineevent.EngineCheckout{Base: new("main")}}
+			work := Work{EngineRuntimeHandle: engineevent.EngineRuntimeHandle{RuntimeHandle: "handle", Checkout: &engineevent.EngineCheckout{Base: new("main")}}}
 			err := prepare.Compose(t.Context(), &spec, work)
 			if test.refuse {
 				if !errors.Is(err, runtime.ErrRoleUnavailable) || len(spec.Prompt.RolePromptPaths) != 0 {

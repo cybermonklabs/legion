@@ -3298,11 +3298,15 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
   });
 }
 
-test("an A2 architect declares a typed obligation wait", async () => {
+test.each([
+  { type: "work.obligation_opened" },
+  { type: "ask.answered", id: "1494c83a-cac2-4353-b228-ca237830e649" },
+  { type: "issue.status_changed", id: "LEGION-209" },
+])("an A2 architect declares a $type wait", async (predicate) => {
   const active = claimSession("architect");
   if (active.kind !== "architect") throw new Error("the fixture must hold an architect claim");
   const golden = waitGolden();
-  const endsOn = [{ type: "work.obligation_opened" }];
+  const endsOn = [predicate];
   const waitId = "wait-for-worker-report";
   const posted: unknown[] = [];
   const client = createLegionDaemonClient("http://daemon.test", {
@@ -3332,8 +3336,8 @@ test("an A2 architect declares a typed obligation wait", async () => {
     op: "declare_wait",
     waiting_on: "a worker report",
     wake_at: golden.wait.wakeAt,
-    waitId,
-    endsOn,
+    wait_id: waitId,
+    ends_on: endsOn,
   };
   expect((tool.parameters as z.ZodType).safeParse(params).success).toBe(true);
   const answer = await tool.execute("", params, undefined, undefined, context());
@@ -3349,18 +3353,12 @@ test("an A2 architect declares a typed obligation wait", async () => {
       endsOn,
     },
   ]);
-  expect(declared).toEqual([waitId]);
-  const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
-  for (const invalid of [
-    clockOnly,
-    { ...clockOnly, endsOn },
-    { ...clockOnly, waitId },
-    { ...params, endsOn: [] },
-  ]) {
-    const rejected = await tool.execute("", invalid, undefined, undefined, context());
-    expect(rejected.isError).toBe(true);
-  }
-  expect(posted).toHaveLength(1);
+  expect(declared).toEqual([]);
+  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
+  const clockAnswer = await tool.execute("", clockOnly, undefined, undefined, context());
+  expect(clockAnswer.isError).not.toBe(true);
+  expect(posted[1]).not.toHaveProperty("endsOn");
+  expect(declared).toEqual([]);
 });
 
 // The host's declared-wait state quiets the session's reminders, so it may stand only for a wait

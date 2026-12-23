@@ -4,6 +4,7 @@ import "strconv"
 
 const (
 	IssueModeVariable      = "LEGION_ISSUE_MODE"
+	ArchitectKindVariable  = "LEGION_ARCHITECT_KIND"
 	SessionRequestVariable = "LEGION_SESSION_REQUEST_ID"
 	SessionAttemptVariable = "LEGION_SESSION_ATTEMPT"
 	RunEpochVariable       = "LEGION_RUN_EPOCH"

@@ -38,6 +38,24 @@ import (
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
 
+func TestArchitectPodUsesResolvedKind(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleReviewer} {
+		spec := runtime.SpawnSpec{
+			Issue: "DEMO-1", Tree: "DEMO-1", Role: role, Session: runtime.SessionStart{Mode: "a2"},
+			ResolvedArchitectKind: "child",
+		}
+		env := (issuePod{}).agentEnv(launch{spec: spec})
+		i := slices.IndexFunc(env, func(v corev1.EnvVar) bool {
+			return v.Name == runtime.ArchitectKindVariable
+		})
+		if role == claim.RoleArchitect && (i == -1 || env[i].Value != "child") ||
+			role != claim.RoleArchitect && i != -1 {
+			t.Errorf("agent environment for %s = %v; want the resolved kind for the architect only", role, env)
+		}
+	}
+}
+
 func goldenOptions() Options {
 	opts := testOptions()
 	opts.BootTimeout = 120 * time.Second

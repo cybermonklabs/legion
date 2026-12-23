@@ -23,11 +23,11 @@ type SessionWork struct {
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
-	if spec.Session.RuntimeHandle == "" {
+	if spec.Session.RuntimeHandle == "" && !spec.Session.Architect {
 		return Work{}, nil
 	}
 	if s.Resolver == nil {
-		return Work{}, errors.New("set dispatch.runtime_token_file for runtime handle reads")
+		return Work{}, errors.New("set dispatch.runtime_token_file for runtime work reads")
 	}
 	work, err := s.Resolver.Resolve(ctx, spec.Session)
 	if err != nil {
@@ -45,7 +45,7 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 
 func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work Work) error {
 	start := spec.Session
-	if start.Mode != "a2" && start.RuntimeHandle == "" {
+	if start.Mode != "a2" && start.RuntimeHandle == "" && work.Architect == nil {
 		return nil
 	}
 	composer := s.Prompts.ForMode(start.Mode)
@@ -106,7 +106,10 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 			return fmt.Errorf("%w: unknown type for %s", runtime.ErrRoleUnavailable, role)
 		}
 	}
-	parts, err := compose(role, claim.IsTreeRoot(spec.Issue, spec.Tree))
+	if work.Architect != nil {
+		spec.ResolvedArchitectKind = work.Architect.Kind
+	}
+	parts, err := compose(role, spec.ArchitectKind() == "root")
 	if err != nil {
 		return fmt.Errorf("%w: %v", runtime.ErrRoleUnavailable, err)
 	}
@@ -116,7 +119,46 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 	return nil
 }
 
+func architectInstructions(work *ArchitectWork) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "## Work record at launch\n\nRevision %d. Read the current record before you decide.\n\n", work.RecordRevision)
+	if work.Kind != "" {
+		fmt.Fprintf(&out, "Architect kind: `%s`.\n\n", work.Kind)
+	}
+	out.WriteString("### Open obligations\n")
+	if len(work.Obligations) == 0 {
+		out.WriteString("\nNone.\n")
+	}
+	for _, owed := range work.Obligations {
+		fmt.Fprintf(&out, "\n- `%s`: `%s` from `%s`, due %s", owed.ObligationID, owed.Kind, owed.SourceID, owed.Deadline)
+	}
+	out.WriteString("\n\n### Delivery set\n")
+	if set := work.DeliverySet; set == nil {
+		out.WriteString("\nNone recorded.\n")
+	} else {
+		fmt.Fprintf(&out, "\n`%s`, recorded at work record revision %d for verification version %d.\n", set.Delivers, set.RecordRevision, set.VerificationVersion)
+		for _, pr := range set.PullRequests {
+			fmt.Fprintf(&out, "\n- `%s#%d` delivers task `%s` (carrier issue `%s`).", pr.Repo, pr.Number, pr.TaskID, pr.CarrierIssue)
+		}
+	}
+	if len(work.SubOwnerOf) != 0 {
+		out.WriteString("\n\n### Your sub-owner requests\n")
+		for _, owned := range work.SubOwnerOf {
+			fmt.Fprintf(&out, "\n- You are the sub-owner of task `%s` in parent issue `%s`, request `%s`.", owned.TaskID, owned.ParentIssue, owned.RequestID)
+		}
+		out.WriteString("\n\nWhen your joined work passes, run `dispatch work report --issue PARENT --file FILE` once for each completed request. " +
+			"Use the named request as `session_request_id`, with `session_attempt: null` and `outcome: pass`. " +
+			"Read `dispatch read --issue PARENT --json` for `last_seq` (as `expected_revision`), `run_epoch`, and `mode_epoch`. " +
+			"Use a new envelope `request_id`, `authority_epoch: null`, `work_round: 1`, `round_id: null`, a summary and evidence of the joined revision. " +
+			"Use empty `attests` and `failed_tasks` and `rating: null` if none apply. Check that Dispatch records the report with `late: false`.")
+	}
+	return out.String()
+}
+
 func workInstructions(work Work) string {
+	if work.Architect != nil {
+		return architectInstructions(work.Architect)
+	}
 	if work.RuntimeHandle == "" {
 		return ""
 	}

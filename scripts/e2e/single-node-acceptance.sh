@@ -18,6 +18,7 @@ usage() {
     '  counter-control: the counter'\''s own controls; takes no --expect' \
     '  architect-a2: one A2 issue, one protected merge and a verified close' \
     '  engine-events:  prove the daemon broker read and the NATS engine grant; takes no --expect'
+  printf '%s\n' '  architect-a2-e4: prove keyed attempts, cancellation, waits, sub-owners and handover; takes no --expect'
 }
 scenario='' source_root='' kit='' expect=''
 while [ "$#" -gt 0 ]; do
@@ -37,6 +38,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$scenario:$expect" in
   two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | engine-events:) ;;
+  architect-a2-e4:) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -116,6 +118,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/architect-a2.sh
 . "$root/scripts/e2e/lib/architect-a2.sh"
+# shellcheck source-path=SCRIPTDIR source=engine-cases/architect-a2-e4.sh
+. "$root/scripts/e2e/engine-cases/architect-a2-e4.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
 . "$root/scripts/e2e/lib/leftovers.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
@@ -502,10 +506,17 @@ write_legion_config() {
   if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2 ]; then
     runtime_token_file=$work/architect-a2-runtime-credential
   fi
+  if [ -z "$runtime_token_file" ] && [ "$scenario" = architect-a2-e4 ]; then
+    runtime_token_file=$work/architect-a2-runtime-credential
+  fi
   local -a pane_env=()
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
+    if [ "$scenario" = architect-a2-e4 ]; then
+      scratch_legion_config "$runtime_token_file" 3
+    else
     scratch_legion_config "$runtime_token_file"
+    fi
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
   } >"$out"
@@ -805,6 +816,7 @@ note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
 case "$scenario" in
   architect-a2) dispatch_broker_start "$project" ;;
+  architect-a2-e4) dispatch_broker_start "$project" ;;
   *) dispatch_broker_start ;;
 esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
@@ -813,6 +825,7 @@ start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 case "$scenario" in
   architect-a2) architect_a2_start_dispatch ;;
+  architect-a2-e4) architect_a2_start_dispatch ;;
   *) start_scratch_dispatch "$kit/envoy-dispatch" ;;
 esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
@@ -828,6 +841,7 @@ done
 case $scenario in
   counter-control) instructions_for_control ;;
   architect-a2) architect_a2_setup; architect_a2_instructions ;;
+  architect-a2-e4) architect_a2_setup; e4_instructions ;;
   *) instructions_for_work ;;
 esac
 start_daemon
@@ -958,6 +972,7 @@ case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   architect-a2) begin architect-a2; run_architect_a2; pass ;;
+  architect-a2-e4) run_architect_a2_e4 ;;
   engine-events) begin engine-events; run_engine_events; pass ;;
 esac
 

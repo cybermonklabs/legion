@@ -33,6 +33,7 @@ go_library(
 go_test(
     name = "handle_test",
     srcs = [
+        "architect_test.go",
         "resolve_test.go",
         "sessionwork_test.go",
     ],
