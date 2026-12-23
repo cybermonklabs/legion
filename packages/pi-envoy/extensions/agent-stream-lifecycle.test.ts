@@ -5529,6 +5529,156 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect([live, second.seen, third.seen]).toEqual([end, end, end]);
   });
 
+  /** The row a `subagents` frame gives each child: its place, its state and its end, which only
+   *  the child's own last reply gives (`settles`), so a row holds it once the child's own session
+   *  was read. */
+  function rowsOf(at: View): unknown[] {
+    return at.subagents.map(({ endedAt, id, state }) => [id, state, endedAt]);
+  }
+
+  /** The session's child G, whose own `task` call started G.E in the background, each ended by its
+   *  own last reply and then parked, as in the row above, once a replay shows each read from its
+   *  own session: the rows that replay gives them, and G's own session's key. */
+  async function parkedWithGrandchild(
+    host: Host
+  ): Promise<{ readonly rows: unknown[]; readonly file: string }> {
+    await host.main.hook("session_start");
+    await replay(host);
+    await spawn(host, "T", ["G"]);
+    const child = await bind(host, "G");
+    await child.run("prompt");
+    await child.call("n1", "task", { tasks: ["G.E"] });
+    lifecycleOn(child, "G.E", "started", "n1");
+    await child.result("n1", "task", {
+      async: { jobId: "G.E", state: "running", type: "task" },
+      progress: [{ assignment: "Task G.E", id: "G.E", index: 0, status: "pending" }],
+      results: [],
+    });
+    const grandchild = await bind(host, "G.E", { parent: child });
+    await grandchild.run("prompt");
+    const grandchildEnd = await settles(grandchild);
+    lifecycleOn(child, "G.E", "completed", "n1");
+    await child.call("w1", "wait");
+    await child.result("w1", "wait", {
+      jobs: [{ id: "G.E", status: "completed", type: "task" }],
+      op: "wait",
+    });
+    const childEnd = await settles(child);
+    lifecycle(host, "G", "completed", "T");
+    await past(childEnd);
+    await host.main.jobsEnded([deliveredTask("G", "completed", 900)]);
+    await grandchild.dispose();
+    await child.dispose();
+    const rows = [
+      ["G", "completed", childEnd],
+      ["G.E", "completed", grandchildEnd],
+    ];
+    await viewUntil(host, "G and G.E read from their own sessions", (at) =>
+      Bun.deepEquals(rowsOf(at), rows)
+    );
+    return { file: child.file.file, rows };
+  }
+
+  /** The host's leaf moves past the one the view read last, and a move along the session's tree
+   *  (`/tree`) reads the branch again. */
+  async function movedAlongTree(host: Host): Promise<void> {
+    host.journalOf(host.current).add({ model: "stand-in/model", type: "model_change" });
+    await host.main.hook("session_tree");
+  }
+
+  test("a replay answered right after a move along the session's tree holds the grandchild the work held, in its place, though its parent's own session is read again only after the replay was asked", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("tree-grandchild", "ses_lc_tree_grandchild", { storage });
+    const held = Promise.withResolvers<void>();
+    let seen: unknown;
+    let rows: unknown[] = [];
+    try {
+      const parked = await parkedWithGrandchild(host);
+      rows = parked.rows;
+      storage.held.set(parked.file, held.promise);
+      await movedAlongTree(host);
+      const asked = replay(host);
+      await settle();
+      held.resolve();
+      seen = rowsOf(viewOf(await asked));
+    } finally {
+      held.resolve();
+      await stop(host);
+    }
+    expect(seen).toEqual(rows);
+  });
+
+  test("a replay asked before a second move along the session's tree waits for the reads that move began too, and holds the grandchild in its place", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("tree-twice", "ses_lc_tree_twice", { storage });
+    const held = Promise.withResolvers<void>();
+    let seen: unknown;
+    let rows: unknown[] = [];
+    try {
+      const parked = await parkedWithGrandchild(host);
+      rows = parked.rows;
+      storage.held.set(parked.file, held.promise);
+      await movedAlongTree(host);
+      const asked = replay(host);
+      await settle();
+      await movedAlongTree(host);
+      await settle();
+      held.resolve();
+      seen = rowsOf(viewOf(await asked));
+    } finally {
+      held.resolve();
+      await stop(host);
+    }
+    expect(seen).toEqual(rows);
+  });
+
+  test("a replay right after a move along the session's tree, whose child's own session the storage never answers, is answered within the bound with the child and none of the children that session names", async () => {
+    const storage = new RowSessionStorage();
+    const host = await omp("tree-unread", "ses_lc_tree_unread", { storage });
+    let seen: unknown;
+    try {
+      const { file } = await parkedWithGrandchild(host);
+      storage.held.set(file, Promise.withResolvers<void>().promise);
+      await movedAlongTree(host);
+      seen = viewOf(await replay(host)).subagents.map(({ id }) => id);
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["G"]);
+  });
+
+  test("a new process's first replay holds the grandchild the session's records hold, in its place, though its parent's own session is read only after the replay was asked", async () => {
+    const root = scratch();
+    const storage = new RowSessionStorage();
+    const session = "ses_lc_started_grandchild";
+    const first = await omp("started-grandchild-live", session, { root, storage });
+    let entries: Entry[] = [];
+    let rows: unknown[] = [];
+    let file = "";
+    try {
+      ({ file, rows } = await parkedWithGrandchild(first));
+      entries = [...first.journalOf(session).entries];
+    } finally {
+      await stop(first);
+    }
+    const held = Promise.withResolvers<void>();
+    storage.held.set(file, held.promise);
+    const second = await omp("started-grandchild-2", session, { root, storage });
+    let seen: unknown;
+    try {
+      second.journalOf(session).entries.push(...entries);
+      await second.main.hook("session_start");
+      const asked = replay(second);
+      await settle();
+      held.resolve();
+      seen = rowsOf(viewOf(await asked));
+    } finally {
+      held.resolve();
+      await stop(second);
+    }
+    expect(seen).toEqual(rows);
+  });
+
   test("a child whose own last reply was aborted ended then, though its own background job still ran: that end stays after a crash and after a clean restart", async () => {
     const root = scratch();
     const session = "ses_lc_aborted_end";

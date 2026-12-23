@@ -18,9 +18,11 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_REPLAY_TIMEOUT_MS,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamInterruptAnswer,
+  type AgentStreamStateFrameName,
   agentStreamControlSubject,
   agentStreamFramesSubject,
   DELIVERY_CAPABILITIES,
@@ -5654,6 +5656,33 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
   };
 
+  /** The longest a replay waits for the reads a restore of its session's records began
+   *  (`OmpAgentStreamTools.restored`): three quarters of the time the viewer waits for the answer
+   *  (AGENT_STREAM_REPLAY_TIMEOUT_MS), as claude-envoy's transcript read waits, which leaves the
+   *  answer a quarter of it to arrive in. A child's own session that cannot be read in that time
+   *  holds the answer no longer: a later `subagents` frame gives the children it names. */
+  const AGENT_STREAM_RESTORE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4;
+
+  /** Answers a replay of the armed `ring` on `reply` once `restored` settles, or once
+   *  AGENT_STREAM_RESTORE_WAIT_MS passed: the restore cleared the work each child's own session
+   *  names, which those reads give back, so an answer taken before them would leave out a
+   *  descendant the session's records hold. */
+  const answerRestoredReplay = async (
+    ring: AgentStreamPublisher,
+    session: string,
+    frames: readonly AgentStreamStateFrameName[] | undefined,
+    restored: Promise<void>,
+    transport: SessionInbound,
+    reply: string
+  ): Promise<void> => {
+    const bound = Promise.withResolvers<void>();
+    const timer = setTimeout(bound.resolve, AGENT_STREAM_RESTORE_WAIT_MS);
+    await Promise.race([restored, bound.promise]);
+    clearTimeout(timer);
+    if (transport.isClosed()) return;
+    transport.publish(reply, codec.encode(JSON.stringify(ring.replay(session, frames))));
+  };
+
   const pumpAgentStreamControl = async (
     subscription: InboundSubscription,
     session: string,
@@ -5740,14 +5769,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
           // The answer is taken before this message arms anything, so a bare replay request
           // from a client that never attached a viewer gets an empty history, not the ring. It is
-          // this session's own ring, which holds this session's turns alone.
+          // this session's own ring, which holds this session's turns alone. An armed ring's
+          // answer waits for the reads a restore of the session's records began
+          // (`answerRestoredReplay`).
           const ring = agentStreamOf(session);
           if (activeSessionContext !== undefined) {
             recordStreamBranchEvents(session, activeSessionContext);
           }
-          const reply = message.reply;
+          const reply = request.type === "replay" ? message.reply : undefined;
+          const restored =
+            reply !== undefined && ring.watched
+              ? agentStreamTools.get(ring)?.restored()
+              : undefined;
           const answer =
-            request.type === "replay" && reply !== undefined
+            reply !== undefined && restored === undefined
               ? JSON.stringify(ring.replay(session, request.frames))
               : undefined;
           // Arming a previously unwatched session sends its current state and can ask the view
@@ -5759,8 +5794,19 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           if (arming) ring.publishState(subject);
           if (arming || firstWatch) ring.publishReplacement(subject);
           firstWatch = false;
-          if (answer === undefined || reply === undefined) continue;
-          transport.publish(reply, codec.encode(answer));
+          if (reply === undefined) continue;
+          if (restored !== undefined) {
+            void answerRestoredReplay(
+              ring,
+              session,
+              request.frames,
+              restored,
+              transport,
+              reply
+            ).catch(warn);
+          } else if (answer !== undefined) {
+            transport.publish(reply, codec.encode(answer));
+          }
         } catch (error) {
           warn(error);
         }

@@ -93,6 +93,14 @@ interface Child extends ChildTimes {
   earlierEnd?: boolean;
 }
 
+/** The reads of the children's own sessions a restore began, and those such a read began of the
+ *  children it named, while any is under way (`OmpAgentStreamTools.restored`): `reads` counts
+ *  them, and the restore's own pass until it ends. */
+interface RestoreReads {
+  reads: number;
+  readonly done: PromiseWithResolvers<void>;
+}
+
 /** What a session's adapter needs of its host to mint and answer cursors. */
 export interface OmpAgentStreamHost {
   /** `AgentStreamPublisher.mintCursor` of the session's publisher. */
@@ -191,6 +199,8 @@ export class OmpAgentStreamTools {
   /** Each child a result of the session's own lists with no end that the work keeps no facts of,
    *  one behind a compaction's cut that a restore read no record of, with a work of its own. */
   readonly #unheld: UnheldChildren;
+  /** The reads the newest restore began, until none is under way (`restored`). */
+  #restoring: RestoreReads | undefined;
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -268,8 +278,9 @@ export class OmpAgentStreamTools {
    * process saw start, with all the work below it, read now or from a child's file later
    * (`AgentWork.takeUp`); the live progress of the session's `task` calls that its journal keeps
    * none of names their children first. Every child file read before is let go of, its watch
-   * stopped. The events a restore maps move no call to draw again: the publisher draws a restored
-   * session from these records.
+   * stopped, and each kept child's own file is read again, those of the children it names too,
+   * which `restored` waits for. The events a restore maps move no call to draw again: the
+   * publisher draws a restored session from these records.
    */
   restore(
     branch: readonly unknown[],
@@ -278,6 +289,8 @@ export class OmpAgentStreamTools {
     entries: readonly unknown[] = branch
   ): void {
     this.stop();
+    const restoring: RestoreReads = { done: Promise.withResolvers<void>(), reads: 1 };
+    this.#restoring = restoring;
     this.#requested.clear();
     this.#forgotten.clear();
     this.#unheld.clear();
@@ -311,6 +324,32 @@ export class OmpAgentStreamTools {
       openTaskCalls(branch.slice(liveStart))
     );
     this.#exits.read();
+    this.#readEnded(restoring);
+  }
+
+  /**
+   * Settles once no read is under way that the newest restore began of a kept child's own
+   * session, or that such a read began of a child it named, nor one of a restore that follows
+   * meanwhile; undefined where none is. A restore clears the work, so until those reads end it
+   * holds the session's own children but none that their own sessions name.
+   */
+  restored(): Promise<void> | undefined {
+    return this.#restoring === undefined ? undefined : this.#restoreRead();
+  }
+
+  async #restoreRead(): Promise<void> {
+    for (let restoring = this.#restoring; restoring !== undefined; restoring = this.#restoring) {
+      await restoring.done.promise;
+    }
+  }
+
+  /** One read `restoring` counts ended: the last lets its waiters go. */
+  #readEnded(restoring: RestoreReads | undefined): void {
+    if (restoring === undefined) return;
+    restoring.reads -= 1;
+    if (restoring.reads > 0) return;
+    if (this.#restoring === restoring) this.#restoring = undefined;
+    restoring.done.resolve();
   }
 
   /**
@@ -545,9 +584,10 @@ export class OmpAgentStreamTools {
     return this.#work.runningOmitted;
   }
 
-  /** Stops watching every child's file, and keeps each read begun before from changing anything.
-   *  The next event of the records watches each file again; an answer to a cursor reads the
-   *  child's file but watches none. */
+  /** Stops watching every child's file, keeps each read begun before from changing anything, and
+   *  lets go of a wait for the reads the newest restore began (`restored`). The next event of the
+   *  records watches each file again; an answer to a cursor reads the child's file but watches
+   *  none. */
   stop(): void {
     this.#generation += 1;
     this.#stopped = true;
@@ -555,6 +595,9 @@ export class OmpAgentStreamTools {
       if (following.by === "poll") following.stop();
     }
     this.#following.clear();
+    const restoring = this.#restoring;
+    this.#restoring = undefined;
+    restoring?.done.resolve();
   }
 
   /**
@@ -916,7 +959,8 @@ export class OmpAgentStreamTools {
    * the child's file keeps each result's background job and that job's end, and the children its
    * own `task` calls start, each mapped onto the session's one work under the child's scope. One
    * read runs at a time per child, and a change during it reads the file again after it, also
-   * where a `stop` cut it off and a watch of the file started since.
+   * where a `stop` cut it off and a watch of the file started since. A read that starts while the
+   * reads the newest restore began are under way is one of them (`restored`), until it ends.
    */
   #readCalls(id: string, child: Child, grew = false): void {
     const key = `${workEnded(this.#work, id) ? "ended" : "runs"}:${child.progressKey ?? ""}`;
@@ -928,6 +972,8 @@ export class OmpAgentStreamTools {
       return;
     }
     child.reading = true;
+    const restoring = this.#restoring;
+    if (restoring !== undefined) restoring.reads += 1;
     const calls = this.#fileOf(id, child, path);
     const generation = this.#generation;
     const current = () => generation === this.#generation && this.#work.facts(id) === child;
@@ -956,6 +1002,7 @@ export class OmpAgentStreamTools {
           // again, though the child's end has let go of its watch.
           this.#readCalls(id, child, true);
         }
+        this.#readEnded(restoring);
       }
     })();
   }
