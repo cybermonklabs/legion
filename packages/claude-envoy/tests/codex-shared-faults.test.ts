@@ -60,6 +60,7 @@ const controlDirectory = temporaryDirectories(controlPrefix, {
 const readsAnything = process.getuid?.() === 0
 
 describe("a thread's record that cannot be read", () => {
+  // If this test fails because it is brittle, delete it.
   test("is no record when it is missing or not JSON", async () => {
     const directory = join(root, "record")
     mkdirSync(directory, { recursive: true })
@@ -92,6 +93,7 @@ describe("a thread's record that cannot be read", () => {
 })
 
 describe("an Envoy tool call under the shared app server", () => {
+  // If this test fails because it is brittle, delete it.
   test("is refused when Codex names no calling thread", () => {
     expect(() => sharedToolCall(undefined, "envoy_send", {})).toThrow(
       "Codex did not identify the calling thread",
