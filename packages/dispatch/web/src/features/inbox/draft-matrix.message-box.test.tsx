@@ -36,12 +36,7 @@
  * (off) marks a host move that takes the box off the screen: the column draws another thread's
  * box in its place. The reload row ends the whole page, as any reload does (`endAsAReload`), and
  * loads it again over the same tab: a new query client and write store over the tab's
- * `sessionStorage`, with the reader signed in as before. It is the box's lifetime the census finds
- * (`lifetime.ts`).
- *
- * The numbered reasons - the moves this host cannot make, and the forms the composer census found
- * that the rows above do not make - are `REASONS` in `draft-matrix.message-box.coverage.ts`, which
- * holds each census item this file answers for to a test above or to one of them.
+ * `sessionStorage`, with the reader signed in as before.
  */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { screen, waitFor, within } from "@testing-library/react";
