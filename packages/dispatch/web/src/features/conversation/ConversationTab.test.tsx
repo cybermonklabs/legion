@@ -344,6 +344,89 @@ test("threads tied across a page boundary appear together in their original orde
   }
 });
 
+test("Conversation loads through a tied first page so it can draw a first card", async () => {
+  const oldest = comment("00000000-0000-4000-8000-000000000001");
+  const tied = Array.from({ length: 25 }, (_, index) =>
+    comment(`00000000-0000-4000-8000-${String(26 - index).padStart(12, "0")}`)
+  );
+  const stub = stubLists();
+  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  comments.mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage(tied), before: "tied-page", remaining: 1 }
+      : commentThreadPage([oldest])
+  );
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    await waitFor(() => expect(comments).toHaveBeenCalledTimes(2));
+    await screen.findByText(oldest.body);
+    const turns = screen.getByRole("list", { name: "Conversation turns" });
+    expect(turns.firstElementChild).toHaveAttribute("data-turn", `comment:${oldest.id}`);
+    await waitFor(() => expect(turns.childElementCount).toBe(26));
+    expect(comments.mock.calls.map(([, options]) => options?.before)).toEqual([
+      undefined,
+      "tied-page",
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
+
+test("question activity uses cursor precision for paging and full precision for display order", async () => {
+  const user = userEvent.setup();
+  const safe = comment("safe", { created_at: "2026-09-21T00:00:00Z" });
+  const firstOnServer = askRow({
+    id: "00000000-0000-4000-8000-000000000002",
+    question: "Answered first",
+    state: "answered",
+    answer: { at: "2026-09-20T00:00:00.123456900Z", selected: ["Ship"], text: null, user: "alice" },
+  });
+  const secondOnServer = askRow({
+    id: "00000000-0000-4000-8000-000000000001",
+    question: "Answered second",
+    state: "answered",
+    answer: { at: "2026-09-20T00:00:00.123456100Z", selected: ["Ship"], text: null, user: "alice" },
+  });
+  const lastActivityAt = "2026-09-20T00:00:00.123456Z";
+  const stub = stubLists({ comments: [safe] });
+  const asks = spyOn(api, "listAskThreads").mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? {
+          before: "older",
+          remaining: 1,
+          threads: [{ ...firstOnServer, last_activity_at: lastActivityAt }],
+        }
+      : {
+          before: null,
+          remaining: 0,
+          threads: [{ ...secondOnServer, last_activity_at: lastActivityAt }],
+        }
+  );
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(safe.body);
+    expect(screen.queryByText(firstOnServer.question)).not.toBeInTheDocument();
+    expect(asks).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+    await screen.findByText(secondOnServer.question);
+    const turns = screen.getByRole("list", { name: "Conversation turns" });
+    expect(Array.from(turns.children, (turn) => turn.getAttribute("data-turn"))).toEqual([
+      `comment:${safe.id}`,
+      `ask:${firstOnServer.id}`,
+      `ask:${secondOnServer.id}`,
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
 test("paged questions do not replace the focused ask's flat-list cache", async () => {
   const legacy = askRow({ id: "cached-ask" });
   const drawn = askRow({ id: "paged-ask", question: "Question from the paged read" });
