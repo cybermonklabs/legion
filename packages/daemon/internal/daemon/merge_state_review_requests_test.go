@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -786,21 +787,25 @@ func TestARateLimitedBaseQueryAsksEachRoundOnce(t *testing.T) {
 
 // The GraphQL answer a REST read of a `blocked`, MERGEABLE head takes in its place is recorded with
 // the moment it arrived, not the REST read's: the workflow drops a read older than the one it
-// holds, so a batch answer that landed between the two calls must not outdate this one. The
-// GraphQL stand-in answers 300 ms after the REST one, and the record's read time is no earlier than
-// the moment the stand-in served the GraphQL answer.
+// holds, so a batch answer that landed between the two calls must not outdate this one. Both
+// moments are read off the ladders' clock (mergeStateClock), which the GraphQL stand-in moves on
+// 300 ms before it answers, and the record's read time is no earlier than the moment the stand-in
+// served the GraphQL answer.
 func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	captureInTesting(t, pool)
 	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
+	// The record keeps the times to the microsecond.
+	ladder := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	var served atomic.Int64
 	api := pullStandInWith(t, rest, func(asked []int) string {
-		time.Sleep(300 * time.Millisecond)
-		served.Store(time.Now().UnixNano())
+		ladder.Advance(300 * time.Millisecond)
+		served.Store(ladder.Now().UnixNano())
 		return batchAnswer(t, asked, batchNode(86, "code", "MERGEABLE", "BLOCKED"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
+	w.mergeStateClock = ladder
 	if state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 		t.Fatalf("the read answered %s, %v; want blocked", state, err)
 	}
