@@ -771,18 +771,18 @@ for (const paused of [false, true]) {
       </MemoryRouter>
     );
     // The opening pause's own timer, armed in the first render, would send the page's reads too,
-    // 5 s on; holding it unrun leaves the near reply's open surface (`ReadTogether interactive`)
-    // the only way they go.
+    // 5 s on; never arming it leaves the near reply's open surface (`ReadTogether interactive`) the
+    // only way they go.
     const realTimeout = window.setTimeout.bind(window);
-    const held: TimerHandler[] = [];
+    let held = 0;
     const timer = spyOn(window, "setTimeout").mockImplementation(((
       handler: TimerHandler,
       delay?: number,
       ...args: unknown[]
     ) => {
       if (delay !== OPENING_PAUSE_MS) return realTimeout(handler, delay, ...args);
-      held.push(handler);
-      return -held.length;
+      held += 1;
+      return -held;
     }) as typeof window.setTimeout);
     const view = (() => {
       try {
@@ -791,7 +791,7 @@ for (const paused of [false, true]) {
         timer.mockRestore();
       }
     })();
-    expect(held).toHaveLength(paused ? 1 : 0);
+    expect(held).toBe(paused ? 1 : 0);
     await userEvent
       .setup()
       .click(await screen.findByRole("button", { name: "Show 1 earlier reply" }));
