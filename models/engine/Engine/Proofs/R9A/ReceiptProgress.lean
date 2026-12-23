@@ -14,6 +14,47 @@ private theorem modeFromAnyIssue {rules : Rules} {s t : RuleRunner.State} {p e}
   | exact fun _ => by assumption
   | exact fun existsIssue => preserved (before existsIssue)
   | skip
+  case fleet =>
+    expose_names
+    by_cases tick : e = .tick
+    · subst e
+      have same : t.fleet = s.fleet.fleet := by
+        cases move
+        cases ‹TimedFleet.Step _ _ .tick _›
+        rfl
+      intro found
+      apply preserved
+      apply before
+      change ∃ i x, t.fleet.engine.world.dispatch.issues i = some x at found
+      rw [same] at found
+      exact found
+    · intro _
+      intro i attached
+      have checked := keepsMode i attached
+      have notTick : (RuleRunner.Event.fleet e).isFleetTick = false := by
+        cases e <;> first | rfl | contradiction
+      simpa only [notTick, Bool.false_eq_true, if_false] using checked
+  case gap =>
+    expose_names
+    by_cases tick : e = .fleet .tick
+    · subst e
+      have same : t.fleet.fleet = s.fleet.fleet := by
+        cases move
+        cases ‹TimedFleet.Step _ _ .tick _›
+        rfl
+      intro found
+      apply preserved
+      apply before
+      change ∃ i x, t.fleet.fleet.engine.world.dispatch.issues i = some x at found
+      rw [same] at found
+      exact found
+    · intro _
+      intro i attached
+      have checked := keepsMode i attached
+      have notTick : (RuleRunner.Event.gap e).isFleetTick = false := by
+        cases e <;> try rfl
+        cases ‹TimedFleet.Event› <;> first | rfl | contradiction
+      simpa only [notTick, Bool.false_eq_true, if_false] using checked
   case mode =>
     expose_names
     intro _

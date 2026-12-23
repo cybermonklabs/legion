@@ -54,6 +54,19 @@ private theorem authoringRoute {e : RuleRunner.Event} {label key id role}
   case eligibility =>
     cases launch <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
+private theorem ownsPlain {s t : RuleRunner.State} {p label key id role limits}
+    (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
+    (step : RuleRunner.Step Original s p (.fleet label) t) : OwnsLaunch s key id role := by
+  cases step <;> exact nativeOwns configured launch (by assumption)
+
+private theorem ownsGap {s t : RuleRunner.State} {p label key id role limits}
+    (configured : s.native.limits = some limits) (launch : StartEvent label key id role)
+    (step : RuleRunner.Step Original s p (.gap (.fleet label)) t) : OwnsLaunch s key id role := by
+  cases step
+  have allowed : Original.permitsNativeGap s (.fleet label) _ := by assumption
+  apply nativeOwns configured launch
+  simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed
+
 private theorem ownedAtLabel (r : Runner Original) (n : Nat) {label key id role limits}
     (configured : (r.state n).native.limits = some limits)
     (seen : Seen r n label) (launch : StartEvent label key id role) : OwnsLaunch (r.state n) key id role := by
@@ -61,13 +74,10 @@ private theorem ownedAtLabel (r : Runner Original) (n : Nat) {label key id role 
   rcases authoringRoute seen launch with plain | gap
   · have step := r.nativeStepAt n _ plain (by intro a impossible; cases impossible)
     rw [original] at step
-    cases step <;> exact nativeOwns configured launch (by assumption)
+    exact ownsPlain configured launch step
   · have step := r.nativeStepAt n _ gap (by intro a impossible; cases impossible)
     rw [original] at step
-    cases step
-    have allowed : Original.permitsNativeGap (r.state n) (.fleet label) (timed (r.state (n + 1))) := by assumption
-    apply nativeOwns configured launch
-    simpa only [RuleRunner.Rules.permitsNativeGap, configured] using allowed
+    exact ownsGap configured launch step
 
 /-- Every newly written ticket was authored by the exact mode owner, and a
 worker ticket has current-mode durable authorization for its own worker ID. -/
@@ -80,7 +90,8 @@ theorem writtenStartWasSubmitted (r : Runner Original) (b : Boundary) (limits : 
   · obtain ⟨found, wanted, noLive, openGate, due⟩ := architectLaunchWrites r n id ticket.key label
     have role := congrArg StartClock.role (Option.some.inj (written.2.1.symm.trans found))
     have owner := (ownedAtLabel r n current label (.architect ticket.key id)).1
-    obtain ⟨row, rowAt, _, stepless, _⟩ := owner
+    have identified := owner
+    obtain ⟨row, rowAt, _, stepless, _⟩ := identified
     refine Or.inl ⟨role, ⟨wanted, noLive, owner⟩, openGate, due, row, rowAt, stepless, ?_⟩
     intro attempt a present same live _ isArchitect
     apply noLive

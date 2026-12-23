@@ -289,6 +289,7 @@ private structure OfflineWindow where
   live : (state.native.drain.ledger state.fleet 0).process ≠ .crashed
   active : (state.native.drain.ledger state.fleet 0).phase = .active .a2
   epoch : (state.native.drain.ledger state.fleet 0).epoch = 0
+  others : ∀ issue, issue ≠ 0 → state.native.drain.control issue = none
 
 private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
   let cursor := { baseCursor merge with published := 3 }
@@ -301,7 +302,8 @@ private def offlineFromRelease (merge : OpaqueMerge.State) : OfflineWindow :=
     quiet := rfl
     live := (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
     active := rfl
-    epoch := rfl }
+    epoch := rfl
+    others := fun _ _ => rfl }
 
 private def downCursor (w : OfflineWindow) : GapControls.Cursor := published w.cursor .dispatch
 private def crashState (w : OfflineWindow) : RuleRunner.State := processState w.state .crashed
@@ -394,6 +396,13 @@ private theorem lostMode (w : OfflineWindow) :
     ((lostState w).native.drain.ledger (lostState w).fleet 0).epoch = 0 :=
   inheritsMode _ w ((lostControl w).trans ((tickControl w).trans (onlineControl w)))
 
+private theorem otherControlUnchanged (s : RuleRunner.State) (w : OfflineWindow)
+    (same : s.native.drain.control = (crashState w).native.drain.control) (i : IssueId) (other : i ≠ 0) :
+    s.native.drain.control i = none := by
+  rw [same]
+  change (put w.state.native.drain.control 0 _) i = none
+  simpa [put, other] using w.others i other
+
 private def nextOffline (w : OfflineWindow) : OfflineWindow where
   state := recoveredState w
   cursor := published { onlineCursor w with connected := false } .dispatch
@@ -416,6 +425,10 @@ private def nextOffline (w : OfflineWindow) : OfflineWindow where
   epoch := by
     change (((lostState w).native.drain.setControl 0 _).ledger _ 0).epoch = 0
     simpa only [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ite_true] using (lostMode w).2
+  others := fun i other => by
+    change (put (lostState w).native.drain.control 0 _) i = none
+    simpa [put, other] using
+      otherControlUnchanged _ w ((lostControl w).trans ((tickControl w).trans (onlineControl w))) i other
 
 private def windows (merge : OpaqueMerge.State) : Nat → OfflineWindow
   | 0 => offlineFromRelease merge
@@ -972,6 +985,125 @@ theorem alternatingRecoveryRefutesJointAvailability (merge : OpaqueMerge.State) 
   rw [stateEq] at online up
   exact ((alternatingTailFacts merge).1 k).1 ⟨online, up⟩
 
+private theorem alternatingOwnerlessTransport (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((alternatingSettledTail merge).state n) = fleet (released merge) :=
+  (phaseKeepsFleet (windows merge (n / 5)) (n % 5)).trans (windowFacts merge (n / 5)).1
+
+private theorem onlyRecordedGrant {s : RuleRunner.State} {merge : OpaqueMerge.State}
+    (same : fleet s = fleet (released merge)) {req : RuleRunner.RequestRef}
+    (recorded : RuleRunner.RequestRecorded s req) : req = grantRef := by
+  cases req with
+  | grant id =>
+    change (fleet s).grants id ≠ none at recorded
+    rw [same] at recorded
+    by_cases exactId : id = 3
+    · subst id; rfl
+    · change put (fun _ => none) 3 _ id ≠ none at recorded
+      exact (recorded (by simp [put, exactId])).elim
+  | work id =>
+    change (fleet s).workRequests id ≠ none at recorded
+    rw [same] at recorded
+    exact (recorded rfl).elim
+  | terminal id =>
+    change (fleet s).finalRequests id ≠ none at recorded
+    rw [same] at recorded
+    exact (recorded rfl).elim
+  | parent id =>
+    change (fleet s).engine.pending id ≠ none at recorded
+    rw [same] at recorded
+    exact (recorded rfl).elim
+
+private theorem settledAtGrant (req : RuleRunner.RequestRef) : grantRead.offered req = none := by
+  by_cases same : req = grantRef <;> simp [grantRead, arrived, offered, put, same]
+
+theorem alternatingSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
+    SenderService (alternatingSettledTail merge) p action := by
+  intro n recurring
+  obtain ⟨m, _, next, step, _⟩ := recurring n (Nat.le_refl _)
+  have same := alternatingOwnerlessTransport merge m
+  change RuleRunner.SenderStep ((alternatingSettledTail merge).state m) grantRead p action next at step
+  have blocked (req : RuleRunner.RequestRef) (recorded : RuleRunner.RequestRecorded ((alternatingSettledTail merge).state m) req)
+      (fresh : grantRead.reply req = none) : False := by
+    have exactGrant := onlyRecordedGrant same recorded
+    subst req
+    cases fresh
+  cases step <;> first
+  | exact (blocked _ (by assumption) (by assumption)).elim
+  | (have absent := settledAtGrant ‹RuleRunner.RequestRef›
+     exact (Option.noConfusion (absent.symm.trans ‹grantRead.offered _ = some ()›) : False).elim)
+
+theorem alternatingDutyServices (merge : OpaqueMerge.State) (duty : NativeDuties.Duty) (id : SessionId) :
+    DutyService (alternatingSettledTail merge) duty id := by
+  intro n recurring
+  obtain ⟨m, _, ⟨_, _, _, step, _⟩, _⟩ := recurring n (Nat.le_refl _)
+  obtain ⟨_, _, key, _, _, reader, _, _, after, _⟩ := step.deliveryExactly
+  have same := alternatingOwnerlessTransport merge m
+  have worldAfter := (congrArg NativeDuties.world after).trans
+    (NativeDuties.deliver_current ((alternatingSettledTail merge).state m).fleet duty id)
+  rw [worldAfter] at reader
+  have worldBefore : NativeDuties.world ((alternatingSettledTail merge).state m).fleet = world (released merge) :=
+    congrArg (fun f : Fleet.State => f.engine.world) same
+  rw [worldBefore] at reader
+  cases reader.2
+
+private theorem phaseOtherProcess (w : OfflineWindow) (phase : Nat) (issue : IssueId) (other : issue ≠ 0) :
+    let s := phaseState w phase
+    (s.native.drain.ledger s.fleet issue).process = .running := by
+  have present : (phaseState w phase).native.drain.control issue = none := by
+    rcases phase with _ | _ | _ | _ | rest
+    · exact w.others issue other
+    · exact otherControlUnchanged _ w rfl issue other
+    · exact otherControlUnchanged _ w (onlineControl w) issue other
+    · exact otherControlUnchanged _ w ((tickControl w).trans (onlineControl w)) issue other
+    · exact otherControlUnchanged _ w ((lostControl w).trans ((tickControl w).trans (onlineControl w))) issue other
+  intro s
+  unfold NativeDrain.State.ledger
+  rw [present]
+  cases (NativeDrain.world s.fleet).dispatch.issues issue <;> rfl
+
+/-- The fair selectors for reconnect and boot take the next recurrence,
+not a step at the first available sample. No unrelated issue goes down. -/
+theorem alternatingRecoveryService (merge : OpaqueMerge.State) :
+    let r := alternatingSettledTail merge
+    (Services r .daemon fun e => ∃ mark, e = .gap (.reconnect mark)) ∧
+    (∀ issue, Services r .dispatch (· = .drain (.boot issue))) := by
+  constructor
+  · intro n _
+    refine ⟨5 * n + 1, by omega, ?_, ?_⟩
+    · change phaseOwner ((5 * n + 1) % 5) = .daemon
+      rw [show (5 * n + 1) % 5 = 1 by omega]
+      rfl
+    · refine ⟨(downCursor (windows merge n)).published, ?_⟩
+      change phaseEvent (windows merge ((5 * n + 1) / 5)) ((5 * n + 1) % 5) = _
+      rw [show (5 * n + 1) / 5 = n by omega, show (5 * n + 1) % 5 = 1 by omega]
+      rfl
+  · intro issue n recurring
+    have exactIssue : issue = 0 := by
+      apply Classical.byContradiction
+      intro other
+      obtain ⟨m, _, label, next, taken, step, _⟩ := recurring n (Nat.le_refl _)
+      subst label
+      have original : (alternatingSettledTail merge).policy m = Original := by simp [Runner.policy]
+      rw [original] at step
+      have down {s t : RuleRunner.State} (move : RuleRunner.Step Original s .dispatch (.drain (.boot issue)) t) :
+          (s.native.drain.ledger s.fleet issue).process = .crashed := by
+        cases move
+        cases ‹NativeDrain.Step _ _ _ _ _ _›
+        assumption
+      have up := phaseOtherProcess (windows merge (m / 5)) (m % 5) issue other
+      cases up.symm.trans (down step)
+    subst issue
+    refine ⟨5 * n + 4, by omega, ?_, ?_⟩
+    · change phaseOwner ((5 * n + 4) % 5) = .dispatch
+      rw [show (5 * n + 4) % 5 = 4 by omega]
+      rfl
+    · change phaseEvent (windows merge ((5 * n + 4) / 5)) ((5 * n + 4) % 5) = _
+      rw [show (5 * n + 4) / 5 = n by omega, show (5 * n + 4) % 5 = 4 by omega]
+      rfl
+
+#print axioms alternatingSenderServices
+#print axioms alternatingDutyServices
+#print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability
 #print axioms alternatingCausalInputs
 

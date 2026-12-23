@@ -22,6 +22,7 @@ theorem savedReadyRecoveryEnabled (s : RuleRunner.State) (id : SessionId) (frame
   let old : Attempt := ⟨frame.ticket.key, frame.ticket.role, .pending⟩
   let next : World := { w with daemon := { w.daemon with
     attempts := put w.daemon.attempts id (some { old with phase := .running })
+    workerOutbox := w.daemon.emitWorkerTurn id old.role
     architectAuthority := if old.role = .architect then put w.daemon.architectAuthority old.key (some id)
       else w.daemon.architectAuthority } }
   let t := NativeTiming.acceptReady s.fleet id frame.ticket next
