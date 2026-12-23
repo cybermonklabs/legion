@@ -40,19 +40,22 @@ const (
 // AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
 // (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
 func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
-	var need []subjectQuestions
+	return e.askSequence(repo, newWindow(s).subjectSets(), func(q conflicts.Question) bool {
+		_, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
+}
+
+// FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
+// the window may admit them, for those tests.
+func FirstTier(s Snapshot) []int {
+	var out []int
 	for _, g := range newWindow(s).subjectSets() {
-		n := subjectQuestions{number: g.number}
-		for _, q := range g.questions {
-			if _, ok := known[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]; !ok {
-				n.questions = append(n.questions, q)
-			}
-		}
-		if len(n.questions) > 0 {
-			need = append(need, n)
+		if g.first {
+			out = append(out, g.number)
 		}
 	}
-	return e.askSequence(repo, need)
+	return out
 }
 
 // Served records a pass of repo by e for s, with answers, every answer it holds at s.BaseSHA; sent,

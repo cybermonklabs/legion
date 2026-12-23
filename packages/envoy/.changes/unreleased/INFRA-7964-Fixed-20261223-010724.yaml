@@ -2,14 +2,14 @@ kind: Fixed
 body: |-
   The merge window keeps answering while the base moves. Each conflicts request carries its
   pass's deadline, and the conflict worker answers by it every question it finished, each as it
-  finishes, with an error, which neither side keeps, for each other one. A pass sends half its
-  requests in the order it may admit pull requests and half from the first question the last
-  pass did not send, so every pull request is asked within a bounded number of passes. A pull
-  request with a conflict question unanswered is not judged: never held by fewer holders, never
-  given another pull request's verdict at its head, and, under a queue cap, never freed into a
-  place a whole pass would give another. A lazy blob fetch that moves less than a byte a second
-  for 30 seconds gives up, so a fetch GitHub never answers no longer holds every question behind
-  it until the pass ends.
+  finishes, with an error, which neither side keeps, for each other one. A pass sends members in
+  flight and ready pull requests first, whole and in the order it may admit them, then gives the
+  budget left, the worker's measured pace and at least 64 questions, to the other pull requests,
+  least recently served first, splitting only one larger than that budget. A pull request with a
+  conflict question unanswered is not judged: never held by fewer holders, never given another pull
+  request's verdict at its head, and, under a queue cap, never freed into a place a whole pass would
+  give another. A lazy blob fetch that moves less than a byte a second for 30 seconds gives up, so a
+  fetch GitHub never answers no longer holds every question behind it until the pass ends.
 time: 2026-12-23T01:07:24Z
 custom:
   Issue: INFRA-7964
