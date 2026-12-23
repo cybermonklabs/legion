@@ -10,8 +10,8 @@ history before that and stops where the fragments begin.
 
 ## Session answers
 
-`@legion/envoy-client/session-answers` owns the 72-hour window, serialized comparison words and
-capped rendering used by automatic-context hosts.
+`@legion/envoy-client/session-answers` owns the 72-hour window and the capped rendering used by Claude Code's answers hook.
+Oh My Pi reads answers on demand with `dispatch answers`.
 `renderSessionAnswers(items, options)` returns `{ text, shown }`: the list text, or undefined
 when nothing renders, and the kind/id identities of the items actually printed.
 `sessionAnswersWithinWindow` filters source items, `sessionAnswersWindow` supplies their comparison
@@ -2398,7 +2398,7 @@ A read that sends no `as_of` reads the present, but Dispatch answers a token tha
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and
 each member it left out, as it tells a read at a cut, and refuses nothing, since an answer of the
 present names no cut (`AnswerCut`, an `AsOfRead` with no `asOf`). The reads outside the seven
-commands learn the cut this way: the answers list on every model request (`readSessionAnswers`,
+commands learn the cut this way: the answers list in Claude Code's hook (`readSessionAnswers`,
 which keeps the cut with the list in memory and in `answers.json` as `as_of`, and counts the
 list's 72 hours back from the cut, not from the host's clock: a read whose list kept a cut, or
 whose read before was answered with the list left out at a cut, sends no `since`, and Dispatch

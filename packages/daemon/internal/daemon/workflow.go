@@ -175,6 +175,7 @@ type workflowRuntime struct {
 	mergeStateMu                                                       sync.Mutex
 	mergeStateQueued                                                   map[pullRead]*record.PullRequest
 	mergeStateRunning                                                  map[pullRead]*mergeStateRun
+	headRechecks                                                       map[pullRead]*headRecheck
 	mergeStateRetry                                                    time.Duration
 	mergeStateClock                                                    legionclock.Clock
 	baseWake                                                           *wakeSet[string]
