@@ -251,6 +251,7 @@ function projectSurface(proof: Proof, project: ProjectOrder): ProjectSurface {
       await selection?.check();
       if (selection) await expectPage(selection).toBeChecked();
       await control.focus();
+      // Capture the host before pressing so this proof can detect replacement of that exact node.
       originalHost = await host(order.issue).elementHandle();
     },
     press: () => control.press("Enter"),
