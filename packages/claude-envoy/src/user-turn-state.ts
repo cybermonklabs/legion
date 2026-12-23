@@ -157,6 +157,7 @@ import {
 } from "./attempt-record"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { NativeRowSync, RowSyncFailure, RowSyncFailures } from "./claude-transcript"
+import { type InboxTakenReport, InboxTakenReportSchema } from "./inbox-taken-report"
 import { ATTEMPT_MAX, attemptOfInboxRow, inboxAttemptUUID, inboxUserUUID } from "./inbox-uuid"
 import type { InboxDrop, InboxHeldLines, InboxHold } from "./legion-inbox"
 import { replayStateFile } from "./replay-state"
@@ -239,6 +240,7 @@ const AttemptRecordSchema = z.object({
   since: z.number().optional(),
   wrote: z.enum(WRITE_HISTORIES).catch("failed").optional(),
   mod_record: z.enum(["saved", "unsaved"]).catch("unsaved").optional(),
+  taken: z.object({ report: InboxTakenReportSchema, posted: z.boolean() }).optional(),
   words_digest: z.string().optional(),
   event_id: z.string().optional(),
   rv: z.number().optional(),
@@ -910,6 +912,14 @@ export interface RecordTurnState extends TurnState {
    *  saved (`AttemptRecord.modRecord`), as the mod's answer to its write said. In memory: the save
    *  that answer brings, of its row or its prompt mark, carries it. */
   modRecorded(key: string, modRecord: ModRecordState): void
+  /** Saves that the host answered the write of the attempt `key` taken, with the report `report`
+   *  its taken status carries (`AttemptRecord.taken`), before the frame's acknowledgement: a handed
+   *  record moves to `prompt-taken`, since no row names the Send yet, and a cannot-tell answer
+   *  already posted keeps its state and owes the status beside it. A save that fails rejects and
+   *  keeps it in memory, which any later save carries. */
+  takenByHost(key: string, report: InboxTakenReport): Promise<void>
+  /** Saves that the taken status the attempt `key` owed is posted (`AttemptRecord.taken`). */
+  takenStatusPosted(key: string): Promise<void>
   /** Notes that the handoff record of the attempt `key` at Dispatch is owed a clear: its host
    *  refused its write having written nothing, after no write that may have written, and the clear
    *  did not land. Kept in memory until the next save, which the refusal's own save is. */
@@ -1294,6 +1304,7 @@ function savedRecord(key: string, record: AttemptRecord): z.infer<typeof Attempt
     ...(record.since === undefined ? {} : { since: record.since }),
     ...(record.wrote === undefined ? {} : { wrote: record.wrote }),
     ...(record.modRecord === undefined ? {} : { mod_record: record.modRecord }),
+    ...(record.taken === undefined ? {} : { taken: record.taken }),
     ...(record.wordsDigest === undefined ? {} : { words_digest: record.wordsDigest }),
     ...(record.eventId === undefined ? {} : { event_id: record.eventId }),
     ...(record.earlierRelease === true ? {} : { rv: RECORD_RV }),
@@ -1330,6 +1341,7 @@ function recordOf(saved: z.infer<typeof AttemptRecordSchema>): AttemptRecord {
       ? {}
       : { wrote: saved.wrote === "open" ? ("unknown" as const) : saved.wrote }),
     ...(saved.mod_record === undefined ? {} : { modRecord: saved.mod_record }),
+    ...(saved.taken === undefined ? {} : { taken: saved.taken }),
     ...(saved.words_digest === undefined ? {} : { wordsDigest: saved.words_digest }),
     ...(saved.event_id === undefined ? {} : { eventId: saved.event_id }),
     ...((saved.rv ?? 0) >= RECORD_RV ? {} : { earlierRelease: true as const }),
@@ -1689,8 +1701,18 @@ function recordTurnState(
         ? timed
         : withoutWords
     const { eventId: _event, ...withoutEvent } = worded
-    const record: AttemptRecord =
+    const evented: AttemptRecord =
       worded.state === "handed" || worded.eventId === undefined ? worded : withoutEvent
+    // Only a Send that rests on no row of its own shows its host's take; a written receipt of its
+    // row, or any other answer, replaces that status.
+    const { taken: _taken, ...untaken } = evented
+    const record: AttemptRecord =
+      evented.taken === undefined ||
+      evented.state === "prompt-taken" ||
+      evented.state === "row-by-words" ||
+      evented.state === "cannot-tell"
+        ? evented
+        : untaken
     const previous = records.get(key)?.row
     if (previous !== undefined && previous !== record.row && recordOfRow.get(previous) === key) {
       recordOfRow.delete(previous)
@@ -3061,6 +3083,26 @@ function recordTurnState(
       const record = records.get(key)
       if (record?.state !== "handed") return
       setRecord(key, { ...record, modRecord })
+    },
+    takenByHost(key, report) {
+      const record = records.get(key)
+      if (record === undefined) return settled
+      if (record.state === "handed") {
+        setRecord(key, { ...record, state: "prompt-taken", taken: { report, posted: false } })
+      } else if (
+        (record.state === "prompt-taken" ||
+          (record.state === "cannot-tell" && record.posted === true)) &&
+        record.taken === undefined
+      ) {
+        setRecord(key, { ...record, taken: { report, posted: false } })
+      } else return settled
+      return write()
+    },
+    takenStatusPosted(key) {
+      const record = records.get(key)
+      if (record?.taken === undefined || record.taken.posted) return settled
+      setRecord(key, { ...record, taken: { ...record.taken, posted: true } })
+      return write()
     },
     promptTaken(key) {
       const record = records.get(key)

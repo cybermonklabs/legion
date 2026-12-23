@@ -5,6 +5,7 @@
 // journal decides what reached Claude Code (`receiptTurnState` in `./user-turn-state`), and its
 // frame reads `decide` from the facts it keeps beside each receipt (`ReceiptFacts`).
 import type { ModRecordState } from "../hooks/mod-protocol"
+import type { InboxTakenReport } from "./inbox-taken-report"
 import type { InboxDrop } from "./legion-inbox"
 
 /** What an attempt came to, as its record saves it. Each state is saved before the act it permits:
@@ -13,7 +14,8 @@ import type { InboxDrop } from "./legion-inbox"
  *  - `reserved`: Dispatch accepted the attempt with a write receipt to post; nothing went to
  *    Claude Code yet.
  *  - `handed`: the frame handed the Send over and the write's answer has not come.
- *  - `prompt-taken`: the mod took the Send as a prompt, which names no row.
+ *  - `prompt-taken`: the mod took the Send as a prompt, or a released bridge answered it taken
+ *    (`taken`), which names no row.
  *  - `row-by-words`: a row of the Send's words went to it, after the mod took it as a prompt or
  *    a released bridge answered it taken, alone or as one of a group of Sends of those words.
  *  - `row-by-identity`: a row tied to the Send by identity: its own id or its writer's word.
@@ -144,6 +146,11 @@ interface RecordFields {
    *  event saved (`ModRecordState`), as its answer said; an answer that names none reads as
    *  `unsaved`. */
   readonly modRecord?: ModRecordState
+  /** For a Send whose host answered it taken, a released bridge's answer on a start or an echo:
+   *  the report of that take its taken status carries (`InboxTakenReport`), and whether that
+   *  status is posted. Kept while the Send rests on no row of its own, so a restart shows it taken
+   *  rather than cannot-tell; a written receipt of its row replaces the status. */
+  readonly taken?: { readonly report: InboxTakenReport; readonly posted: boolean }
   /** An earlier release saved the record, with no guarantee that its handed save was durable
    *  before the write: a reserved record it saved may have had a write its record does not show.
    *  This release saves every other record as one whose handed save was. */
@@ -283,8 +290,14 @@ export type FrameAnswer =
   | "card"
 
 /** What a recovery pass does: settle the write, post the cannot-tell reply, post the reply a
- *  refusal or a give-up owes, or nothing. */
-export type PassAnswer = "take" | "cannot-tell" | "refusal-reply" | "give-up-reply" | "nothing"
+ *  refusal or a give-up owes, post the taken status a host's take owes, or nothing. */
+export type PassAnswer =
+  | "take"
+  | "cannot-tell"
+  | "refusal-reply"
+  | "give-up-reply"
+  | "taken-status"
+  | "nothing"
 
 interface Permits {
   readonly canWithdraw: boolean
@@ -292,7 +305,8 @@ interface Permits {
 }
 
 /** A cannot-tell answer carries the cause its owed answer saves, whose reply is the same for every
- *  cause, with reason `transcript_unread`; a give-up's reply carries its lasting drop. */
+ *  cause, with reason `transcript_unread`; a give-up's reply carries its lasting drop, and a taken
+ *  status the report of its take. */
 export type Decision = Permits &
   (
     | {
@@ -301,15 +315,16 @@ export type Decision = Permits &
         readonly cannotTell: CannotTellCause
       }
     | { readonly frame: "refuse"; readonly pass: "give-up-reply"; readonly drop: InboxDrop }
+    | { readonly frame: "taken"; readonly pass: "taken-status"; readonly taken: InboxTakenReport }
     | {
         readonly frame: Exclude<FrameAnswer, "cannot-tell">
-        readonly pass: Exclude<PassAnswer, "cannot-tell" | "give-up-reply">
+        readonly pass: Exclude<PassAnswer, "cannot-tell" | "give-up-reply" | "taken-status">
       }
   )
 
 const answer = (
   frame: Exclude<FrameAnswer, "cannot-tell">,
-  pass: Exclude<PassAnswer, "cannot-tell" | "give-up-reply">,
+  pass: Exclude<PassAnswer, "cannot-tell" | "give-up-reply" | "taken-status">,
   more: Partial<Permits> = {},
 ): Decision => ({
   frame,
@@ -524,8 +539,12 @@ function decideAttempt(input: DecideInput, attempt: AttemptRecord | undefined): 
     case "cannot-tell":
       return cannotTell(attempt, input.replyWaits)
     case "row-by-words":
-      return live.syncing || live.holds ? take() : untoldAtBound(input, "words")
+      // A row of the words of a Send its host took is its row.
+      return live.syncing || live.holds || attempt.taken !== undefined
+        ? take()
+        : untoldAtBound(input, "words")
     case "prompt-taken":
+      if (attempt.taken !== undefined) return takenStatus(attempt.taken)
       return live.holds ? answer("taken", "nothing") : untoldAtBound(input, "prompt")
     case "handed":
       if (live.holds) return answer("taken", "nothing")
@@ -582,14 +601,17 @@ function writeOnceMayCover(record: AttemptRecord, frame: DecideInput["frame"]): 
   return frame === undefined || frame.eventId === record.eventId
 }
 
-/** A cannot-tell answer's cell: posted, it is answered; owed, it waits while its reply must
- *  (`DecideInput.replyWaits`), and then the frame posts it itself, except on the causes a recovery
- *  pass answers (`WAIT_CAUSES`). */
+/** A cannot-tell answer's cell: posted, it is answered, by the taken status where a host's take
+ *  came after it (`takenStatus`); owed, it waits while its reply must (`DecideInput.replyWaits`),
+ *  and then the frame posts it itself, except on the causes a recovery pass answers
+ *  (`WAIT_CAUSES`). */
 function cannotTell(
   attempt: Extract<AttemptRecord, { state: "cannot-tell" }>,
   replyWaits: DecideInput["replyWaits"],
 ): Decision {
-  if (attempt.posted === true) return answer("taken", "nothing")
+  if (attempt.posted === true) {
+    return attempt.taken === undefined ? answer("taken", "nothing") : takenStatus(attempt.taken)
+  }
   if (replyWaits(attempt.cause)) return answer("wait", "nothing")
   if (WAIT_CAUSES[attempt.cause] !== true) return untold(attempt.cause)
   return untoldByPass(attempt.cause)
@@ -602,6 +624,19 @@ function untoldByPass(cause: CannotTellCause): Decision {
     frame: "wait",
     pass: "cannot-tell",
     cannotTell: cause,
+    canWithdraw: false,
+    answerGivenUp: false,
+  }
+}
+
+/** A Send its host took, which shows the taken status until a written receipt of its row replaces
+ *  it: never a cannot-tell, and nothing handed over. Its pass posts the status while it is owed. */
+function takenStatus(taken: NonNullable<AttemptRecord["taken"]>): Decision {
+  if (taken.posted) return answer("taken", "nothing")
+  return {
+    frame: "taken",
+    pass: "taken-status",
+    taken: taken.report,
     canWithdraw: false,
     answerGivenUp: false,
   }
