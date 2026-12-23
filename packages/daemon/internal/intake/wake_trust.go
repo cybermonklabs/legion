@@ -193,15 +193,8 @@ func ownProjectWake(subject, project string) bool {
 		(!strings.HasPrefix(subject, "notifications.legion.") && !strings.HasPrefix(subject, "private.")) {
 		return false
 	}
-	plain, err := listenerwire.ProjectWakeSubject(project, false)
-	if err != nil {
-		return false
-	}
-	if subject == plain {
-		return true
-	}
-	private, err := listenerwire.ProjectWakeSubject(project, true)
-	return err == nil && subject == private
+	want, err := listenerwire.ProjectWakeSubject(project, strings.HasPrefix(subject, "private."))
+	return err == nil && subject == want
 }
 
 func (p *projectWake) accepts(subject, streamID string, seq uint64) bool {
@@ -225,7 +218,7 @@ func (c *Consumers) projectWakeEvidence(ctx context.Context, p *projectWake, met
 	if metadata.Sequence.Stream > info.State.LastSeq {
 		return "", errors.New("project wake is beyond the current stream")
 	}
-	return consumernames.StreamIdentity(info), nil
+	return p.trust.StreamID, nil
 }
 
 func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamInfo, consumer string) (uint64, error) {

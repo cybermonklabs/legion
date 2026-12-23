@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -66,6 +67,10 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 				AckPolicy: jetstream.AckExplicitPolicy, DeliverPolicy: jetstream.DeliverAllPolicy}); err != nil {
 				t.Fatal(err)
 			}
+			malformed, err := js.Publish(ctx, row.subject, []byte("{"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			boundary := put(row.subject, "shared-and-project", bad)
 			data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
 				StreamID: streamID, Sequence: boundary, Private: row.private})
@@ -106,17 +111,32 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 			}
 			// If the genuine shared copy runs first, the event mark can hide a broken boundary.
 			awaitFloor(project, boundary)
-			sharedSeq := put(legionWakeSubject, "shared-and-project", good)
+			put(legionWakeSubject, "shared-and-project", good)
+			sharedSeq := put(legionWakeSubject, "shared-only", good)
 			put(row.subject, "shared-and-project", good)
+			trustedMalformed, err := js.Publish(ctx, row.subject, []byte("{"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			projectSeq := put(row.subject, "project-only", good)
 			awaitFloor(shared, sharedSeq)
 			awaitFloor(project, projectSeq)
 			mu.Lock()
 			slices.Sort(applied)
-			if !slices.Equal(applied, []string{"real:project-only", "real:shared-and-project"}) {
+			if !slices.Equal(applied, []string{"real:project-only", "real:shared-and-project", "real:shared-only"}) {
 				t.Errorf("applied wakes = %v, want one real wake per event and no forged wake", applied)
 			}
 			mu.Unlock()
+			for _, check := range []struct {
+				seq  uint64
+				want int
+			}{{malformed.Sequence, 0}, {trustedMalformed.Sequence, 1}} {
+				var failures int
+				if err := pool.QueryRow(ctx, `select count(*) from intake_failures where consumer = $1 and stream_seq = $2`,
+					project, int64(check.seq)).Scan(&failures); err != nil || failures != check.want {
+					t.Errorf("intake failures for malformed project wake at %d = %d, %v; want %d", check.seq, failures, err, check.want)
+				}
+			}
 		})
 	}
 }
@@ -138,9 +158,9 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deliver := func(event string) (jetstream.Msg, *jetstream.MsgMetadata) {
+	deliver := func(body []byte) (jetstream.Msg, *jetstream.MsgMetadata) {
 		t.Helper()
-		if _, err := js.Publish(ctx, subject, envelopeJSON(t, event, "envoy", `{"kind":"agent_message","session":"real","at":1793610000000}`)); err != nil {
+		if _, err := js.Publish(ctx, subject, body); err != nil {
 			t.Fatal(err)
 		}
 		message, err := c.Next(jetstream.FetchMaxWait(testwait.Remaining(t)))
@@ -156,7 +176,12 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 		}
 		return message, meta
 	}
-	old, oldMeta := deliver("old")
+	eventBody := func(event string) []byte {
+		t.Helper()
+		return envelopeJSON(t, event, "envoy", `{"kind":"agent_message","session":"real","at":1793610000000}`)
+	}
+	malformedOld, malformedOldMeta := deliver([]byte("{"))
+	old, oldMeta := deliver(eventBody("old"))
 	config := WakeTrustRecord{Project: spec.Project, Stream: notificationStream, StreamID: streamID, Sequence: oldMeta.Sequence.Stream}
 	write := func() {
 		t.Helper()
@@ -178,9 +203,10 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	if p == nil {
 		t.Fatal("project wake durable not active")
 	}
-	newer, newerMeta := deliver("newer")
-	unverified, unverifiedMeta := deliver("legacy")
-	save := func(message jetstream.Msg, meta *jetstream.MsgMetadata, verify bool) record.IntakeFailure {
+	newer, newerMeta := deliver(eventBody("newer"))
+	unverified, unverifiedMeta := deliver(eventBody("legacy"))
+	malformedNew, malformedNewMeta := deliver([]byte("{"))
+	evidence := func(message jetstream.Msg, meta *jetstream.MsgMetadata, verify bool) record.IntakeMessage {
 		t.Helper()
 		run := consumerRun{spec: spec}
 		if verify {
@@ -189,11 +215,13 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 				t.Fatalf("server stream evidence = %q, %v", run.wakeStreamID, err)
 			}
 		}
-		return storedGiveUpOf(t, pool, run.intakeMessage(message, meta, "envoy", ""), 1)
+		return run.intakeMessage(message, meta, "envoy", "")
 	}
-	oldRecord := save(old, oldMeta, true)
-	newRecord := save(newer, newerMeta, true)
-	legacyRecord := save(unverified, unverifiedMeta, false)
+	oldRecord := storedGiveUpOf(t, pool, evidence(old, oldMeta, true), 1)
+	newRecord := storedGiveUpOf(t, pool, evidence(newer, newerMeta, true), 1)
+	legacyRecord := storedGiveUpOf(t, pool, evidence(unverified, unverifiedMeta, false), 1)
+	oldMalformedRecord := storedUndecodableOf(t, pool, evidence(malformedOld, malformedOldMeta, true), "invalid envelope")
+	newMalformedRecord := storedUndecodableOf(t, pool, evidence(malformedNew, malformedNewMeta, true), "invalid envelope")
 	var got []string
 	replay, err := NewGiveUps(active.Records(), handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		got = append(got, fact.(ListenerWake).Report)
@@ -205,10 +233,20 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	for _, check := range []struct {
 		id   int64
 		want ReplayOutcome
-	}{{oldRecord.ID, ReplayFailed}, {legacyRecord.ID, ReplayFailed}, {newRecord.ID, ReplayApplied}} {
+		err  string
+	}{
+		{oldRecord.ID, ReplayFailed, "above the committed boundary"},
+		{legacyRecord.ID, ReplayFailed, "above the committed boundary"},
+		{oldMalformedRecord.ID, ReplayFailed, "above the committed boundary"},
+		{newMalformedRecord.ID, ReplayFailed, "decode Envoy envelope"},
+		{newRecord.ID, ReplayApplied, ""},
+	} {
 		answer, err := replay.Replay(ctx, record.IntakeSelector{ID: check.id}, "operator")
 		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != check.want {
 			t.Fatalf("replay %d = %+v, %v, want %s", check.id, answer, err, check.want)
+		}
+		if got := answer.Replayed[0].Error; (check.err == "" && got != "") || !strings.Contains(got, check.err) {
+			t.Errorf("replay %d error = %q, want %q", check.id, got, check.err)
 		}
 	}
 	if !slices.Equal(got, []string{"newer"}) {
@@ -222,5 +260,92 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	}
 	if _, err := wakeTrustFor(ctx, testpg.ForProject(pool), spec.Project, spec.WakeTrustFile, info); err == nil {
 		t.Fatal("later capture replaced the retained boundary")
+	}
+	if err := os.Remove(spec.WakeTrustFile); err != nil {
+		t.Fatal(err)
+	}
+	original, err := wakeTrustFor(ctx, testpg.ForProject(pool), spec.Project, spec.WakeTrustFile, info)
+	if err != nil || original.Sequence != oldMeta.Sequence.Stream {
+		t.Fatalf("retained boundary after the conflict = %+v, %v; want sequence %d", original, err, oldMeta.Sequence.Stream)
+	}
+}
+
+func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	js := testnats.InProcessJetStream(t)
+	const streamID = "wake-activation"
+	const subject = "private.CAPTURE.notifications.legion.capture.wake"
+	const name = "legion-go-CAPTURE-wake-project"
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream,
+		Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"},
+		Metadata: map[string]string{consumernames.StreamIdentityMetadataKey: streamID}})
+	ack, err := js.Publish(ctx, subject, []byte("{"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := migratedPool(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+		StreamID: streamID, Sequence: ack.Sequence, Private: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(spec.WakeTrustFile, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	if _, err := hold.Exec(ctx, `lock table wake_trust in share mode`); err != nil {
+		t.Fatal(err)
+	}
+	var holder int
+	if err := hold.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		active, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
+		if active != nil {
+			active.Close()
+		}
+		done <- err
+	}()
+	testwait.Eventually(t, "the activation insert waits on the database lock", func() bool {
+		var waiting bool
+		err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid))
+			and query like 'insert into wake_trust%')`, holder).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+	if _, err := stream.Consumer(ctx, name); !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		t.Fatalf("project consumer lookup before the boundary committed = %v; want no consumer", err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the daemon opens its wake consumers", done); err != nil {
+		t.Fatal(err)
+	}
+	var boundary int64
+	if err := pool.QueryRow(ctx, `select boundary from wake_trust where project = $1 and stream_id = $2`,
+		spec.Project, streamID).Scan(&boundary); err != nil || uint64(boundary) != ack.Sequence {
+		t.Fatalf("committed boundary = %d, %v; want sequence %d", boundary, err, ack.Sequence)
+	}
+	consumer, err := stream.Consumer(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := consumer.CachedInfo().Config
+	if got.FilterSubject != subject || got.OptStartSeq != ack.Sequence+1 || got.DeliverPolicy != jetstream.DeliverByStartSequencePolicy {
+		t.Fatalf("project consumer = %+v; want filter %q starting after %d", got, subject, ack.Sequence)
 	}
 }

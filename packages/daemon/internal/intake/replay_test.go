@@ -93,18 +93,23 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 // (RecordUndecodable), and answers the record.
 func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject string, data []byte, seq uint64, decodeError string) record.IntakeFailure {
 	t.Helper()
+	return storedUndecodableOf(t, pool, intakeTestMessage(consumer, subject, data, seq), decodeError)
+}
+
+func storedUndecodableOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, decodeError string) record.IntakeFailure {
+	t.Helper()
 	ctx := context.Background()
 	var given record.IntakeFailure
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var recorded bool
 		var err error
-		given, recorded, err = record.NewStore().RecordUndecodable(ctx, tx, intakeTestMessage(consumer, subject, data, seq), 1, decodeError, replayNow.Add(-time.Minute))
+		given, recorded, err = record.NewStore().RecordUndecodable(ctx, tx, message, 1, decodeError, replayNow.Add(-time.Minute))
 		if err == nil && !recorded {
 			err = errors.New("it was recorded already")
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("record %s's undecodable message %d: %v", consumer, seq, err)
+		t.Fatalf("record %s's undecodable message %d: %v", message.Consumer, message.StreamSeq, err)
 	}
 	return given
 }

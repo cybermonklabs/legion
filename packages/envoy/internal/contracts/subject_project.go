@@ -213,7 +213,6 @@ func SubjectProjectFamilies() []string {
 	return families
 }
 
-// familyRest returns the input for a family's project reader.
 func familyRest(family, subject string) (string, bool) {
 	if family == PrivateLegionWakeSubjects {
 		scoped, private := strings.CutPrefix(subject, "private.")

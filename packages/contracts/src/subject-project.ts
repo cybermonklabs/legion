@@ -203,7 +203,6 @@ export function subjectProjectFamilies(): string[] {
   return SUBJECT_PROJECT_ROWS.map((row) => row.family);
 }
 
-/** The input for a family's project reader, when the family names the subject. */
 function familyRest(family: string, subject: string): string | undefined {
   if (family === PRIVATE_LEGION_WAKE_SUBJECTS) {
     return /^private\.([^.]+)\.notifications\.legion\.[^.]+\.wake$/.exec(subject)?.[1];
