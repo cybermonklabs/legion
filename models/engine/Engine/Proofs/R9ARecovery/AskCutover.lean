@@ -100,9 +100,10 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
       (Or.inr (Or.inl rfl)) trivial
   refine ⟨s, authored, down, done, path 8 (by decide), authorAsk merge, fence, cancel,
     rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl, ?_, ?_⟩
-  · exact ⟨ask, root, .a2, .a1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-      (show 0 < 1 by decide), rfl, rfl, rfl, rfl⟩
-  · rintro ⟨_, _, _, _, other, _⟩
+  · exact ⟨ask, stamp, rfl, ⟨rfl, ask, root, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, rfl,
+      ⟨{ root with modeEpoch := 1 }, .a2, .a1, rfl, rfl, rfl, rfl, (show 0 < 1 by decide),
+        rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩
+  · rintro ⟨_, _, other, _⟩
     cases other
 
 #print axioms authoredAskCancelsAtSameRunFence
@@ -137,6 +138,10 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
       (world transferred).dispatch.personAsks 5 = none ∧ transferred.fleet.current key ∧
       (transferred.native.drain.rows 0).dispositions address = some (.transferred none) ∧
       (transferred.native.drain.rows 0).transfers address = some 8 ∧
+      RecoveryActionStamp signed guarded 0 (.ask 5) key stamp ∧
+      NativeRecoveryDrainRecord guarded transferred key stamp (.transferred none) ∧
+      ¬ RecoveryActionStamp signed guarded 0 (.ask 5) key { stamp with kind := .workDecision } ∧
+      ¬ NativeRecoveryDrainRecord guarded transferred key stamp .completed ∧
       ∃ owed, (world transferred).dispatch.obligations 8 = some owed ∧ owed.key = key := by
   let s := R9.dutyDepartureState merge 8
   let signed := authored s
@@ -158,45 +163,167 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
       (by intro _ impossible; cases impossible) (by intro impossible; cases impossible)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
-  exact ⟨s, signed, down, done, path 8 (by decide), authorAsk merge, fence, transfer,
-    rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl, ⟨_, rfl, rfl⟩⟩
+  refine ⟨s, signed, down, done, path 8 (by decide), authorAsk merge, fence, transfer,
+    rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl,
+    ⟨rfl, ask, root, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_, ?_, ⟨_, rfl, rfl⟩⟩
+  · exact ⟨{ root with modeEpoch := 1 }, .a2, .a1, rfl, rfl, rfl, rfl, (show 0 < 1 by decide),
+      rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      8, _, by decide, rfl, rfl, rfl, rfl, rfl, rfl, trivial⟩
+  · rintro ⟨_, _, _, _, _, _, _, _, wrong, _⟩
+    cases wrong
+  · rintro ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, wrong, _⟩
+    cases wrong
 
 #print axioms authoredAskCarriesAtSameRunFence
 
-/-- Carry is not one of the disposition alternatives for an authored ask.
-This only rules out the transfer edge, not what happens on its continuation. -/
-theorem askTransferEdgeIsNotARecoveryDisposition {rules : Rules} (r : Runner rules)
-    (input : InputTrace) (origin n issue id owed : Nat) (signed : PersonAsk)
-    (authored : (world (r.state origin)).agents.personAskIntents id = some signed)
-    (carried : r.event n = .drain (.transfer issue (.personAsk, id) owed))
-    (noAsk : (world (r.state (n+1))).dispatch.personAsks id = none)
-    (notReplaced : ¬ IssueReplaced r n signed.key) :
-    ∀ outcome, ¬ DispositionAt r (project r input) origin n issue (.ask id) outcome := by
-  intro outcome disposition
-  cases outcome with
-  | committed =>
-    change (∃ value, (world (r.state n)).dispatch.personAsks id = none ∧
-      (world (r.state (n+1))).dispatch.personAsks id = some value ∧ value.key.issue = issue) at disposition
-    obtain ⟨_, _, published, _⟩ := disposition
-    rw [noAsk] at published
-    cases published
-  | refused =>
-    obtain ⟨_, _, impossible, _⟩ := disposition
-    cases impossible
-  | failed =>
-    obtain ⟨_, _, impossible, _⟩ := disposition
-    cases impossible
-  | cancelled =>
-    rcases disposition with ⟨_, _, impossible, _⟩ | ⟨askId, _, _, label, _⟩
-    · cases impossible
-    · rw [carried] at label
-      cases label
-  | obsolete =>
-    obtain ⟨key, ⟨value, found, same, _⟩, replaced⟩ := disposition
-    have exactValue := Option.some.inj (authored.symm.trans found)
-    subst value
-    exact notReplaced (same.symm ▸ replaced)
+private abbrev grantAddr : NativeDrain.Addr := (.admissionGrant 0, 3)
+private abbrev startAddr : NativeDrain.Addr := (.start, 3)
+private abbrev executionAddr : NativeDrain.Addr := (.executionGrant, 3)
 
-#print axioms askTransferEdgeIsNotARecoveryDisposition
+private def completeOld (s : RuleRunner.State) (addr : NativeDrain.Addr) : RuleRunner.State :=
+  let drain := s.native.drain.setRows 0 ((s.native.drain.rows 0).dispose addr .completed)
+  { s with native := { s.native with drain } }
+
+private theorem completeOldEdge (s : RuleRunner.State) (addr : NativeDrain.Addr)
+    (effect : OpaqueModeDrain.Effect) (untracked : s.gap = none) (unattached : s.modeIssue = none)
+    (draining : NativeDrain.InDrain s.native.drain s.fleet 0)
+    (openRow : NativeDrain.Open s.native.drain 0 addr effect)
+    (receipt : (s.native.drain.rows 0).receipts addr = some 0)
+    (earlier : 0 < (s.native.drain.ledger s.fleet 0).epoch) :
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 addr)) (completeOld s addr) := by
+  have route : s.keepsMode s.fleet := by intro _ attached; rw [unattached] at attached; cases attached
+  simpa only [completeOld, untracked, Option.map_none, RuleRunner.Rules.afterNativeDutyDrain] using
+    (RuleRunner.Step.drain (rules := Original) s rfl
+      (.complete _ _ 0 addr effect 0 draining openRow receipt earlier) route (Or.inr (Or.inl rfl)) trivial)
+
+private noncomputable def transferredAsk (merge : OpaqueMerge.State) : RuleRunner.State :=
+  carried (fenced (authored (R9.dutyDepartureState merge 8)))
+
+private noncomputable def settledAsk (merge : OpaqueMerge.State) : RuleRunner.State :=
+  completeOld (completeOld (completeOld (transferredAsk merge) grantAddr) startAddr) executionAddr
+
+private theorem oldAddresses (merge : OpaqueMerge.State) (addr : NativeDrain.Addr)
+    (effect : OpaqueModeDrain.Effect) (present : ((settledAsk merge).native.drain.rows 0).effects addr = some effect) :
+    addr = grantAddr ∨ addr = startAddr ∨ addr = executionAddr ∨ addr = address := by
+  obtain ⟨kind, id⟩ := addr
+  cases kind <;> try cases present
+  case admissionGrant generation =>
+    by_cases same : id = 3
+    · subst id
+      by_cases gen : generation = 0
+      · subst generation
+        exact Or.inl rfl
+      · change (if decide (0 = generation) then _ else none).orElse (fun _ => none) = some effect at present
+        simp [Ne.symm gen] at present
+    · change (if decide (3 = id ∧ _) && _ && _ then _ else none).orElse (fun _ => none) = some effect at present
+      simp [Ne.symm same] at present
+  case start =>
+    by_cases same : id = 3
+    · subst id
+      exact Or.inr (Or.inl rfl)
+    · change (if decide (3 = id ∧ _) && _ then _ else none).orElse (fun _ => none) = some effect at present
+      simp [Ne.symm same] at present
+  case executionGrant =>
+    by_cases same : id = 3
+    · subst id
+      exact Or.inr (Or.inr (Or.inl rfl))
+    · change (if id = 3 then _ else none).orElse (fun _ => none) = some effect at present
+      simp [same] at present
+  case personAsk =>
+    by_cases same : id = 5
+    · subst id
+      exact Or.inr (Or.inr (Or.inr rfl))
+    · change (if decide (5 = id ∧ _) && _ then _ else none).orElse (fun _ => none) = some effect at present
+      simp [Ne.symm same] at present
+
+/-- The carried ask's successor is still the exact inherited obligation
+when the real switch installs the new mode. Before the switch the issue is
+still draining, even though the transfer has already been recorded. -/
+theorem transferredAskInstallsExactSuccessor (merge : OpaqueMerge.State) :
+    let transferred := transferredAsk merge
+    let settled := settledAsk merge
+    (transferred.native.drain.ledger transferred.fleet 0).phase = .draining .a2 .a1 ∧
+    RuleRunner.Path Original transferred settled ∧
+    ∃ installed, RuleRunner.Step Original settled .dispatch (.drain (.finishSwitch 0 1 .a1)) installed ∧
+      (installed.native.drain.ledger installed.fleet 0).phase = .active .a1 ∧
+      (installed.native.drain.ledger installed.fleet 0).epoch = 1 ∧
+      (installed.native.drain.rows 0).transfers address = some 8 ∧
+      (world transferred).dispatch.obligations 8 = (world installed).dispatch.obligations 8 ∧
+      installed.native.dutyDrain.inherited (0, 0, .work 8) =
+        some (address, ⟨key, transferred.fleet.now, 1, none⟩) := by
+  let s := transferredAsk merge
+  let completeGrant := completeOld s grantAddr
+  let completeStart := completeOld completeGrant startAddr
+  let covered := settledAsk merge
+  have a := completeOldEdge s grantAddr ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+  have b := completeOldEdge completeGrant startAddr ⟨3, .start, .a2, 0⟩ rfl rfl
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+  have c := completeOldEdge completeStart executionAddr ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+      ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+      ⟨rfl, rfl, rfl, by decide⟩ rfl (show 0 < 1 by decide)
+  have ready : (covered.native.drain.ledger covered.fleet 0).covered := by
+    intro addr effect found
+    rcases oldAddresses merge addr effect found with rfl | rfl | rfl | rfl
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.completed, rfl⟩
+    · exact ⟨.transferred none, rfl⟩
+  have noGrant (id : Nat) : ¬ NativeDrain.HeldPendingGrant covered.fleet 0 id := by
+    rintro ⟨res, held, idEq, _, _, _, pending, _⟩
+    change res ∈ [⟨3, key, ⟨1, 0⟩, .needsGrant⟩] at held
+    have same := List.mem_singleton.mp held
+    subst res
+    change 3 = id at idEq
+    subst id
+    cases pending
+  have sourceCovered : (covered.native.dutyDrain).covered covered.fleet 0 .a2 0 := by
+    constructor
+    · intro duty debt found
+      rw [NativeDutyDrain.State.frozenCut rfl] at found
+      cases duty <;> cases found
+    · intro _ _ found
+      cases found
+  let finalFleet := NativeDrain.reflect covered.fleet 0 { root with modeEpoch := 1 } .a1 1
+  let final := { covered with fleet := finalFleet, native := { covered.native with
+    drain := covered.native.drain.setControl 0 { phase := .active .a1, epoch := 1 }
+    dutyDrain := Original.afterNativeDutyDrain covered 0 finalFleet (.finishSwitch 0 1 .a1) } }
+  have actual := NativeDrain.Step.finishSwitch covered.native.drain covered.fleet 0
+    { root with modeEpoch := 1 } .a2 .a1 1 rfl (by intro impossible; cases impossible)
+    rfl rfl rfl (covered.native.drain.coveredAtSwitchOfNoneHeld _ _ _ ready noGrant)
+  have noHandover := covered.native.drain.handoverGrantsNoneHeld covered.fleet 0 .a1 1 noGrant
+  rw [noHandover] at actual
+  refine ⟨rfl, .next (.next (.next .initial a) b) c, final, ?_, rfl, rfl, rfl, rfl, rfl⟩
+  exact .drain covered rfl actual (by intro _ impossible; cases impossible)
+    (Or.inr (Or.inr (by intro impossible; cases impossible))) (Or.inr (Or.inr sourceCovered))
+
+#print axioms transferredAskInstallsExactSuccessor
+
+/-- A later clock tick can retain a finished record but cannot count as the
+actual disposition edge. Transfer requires the installing compare-and-set. -/
+theorem tickIsNotANativeActionDisposition {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (origin n issue : Nat) (action : ActionId)
+    (tick : r.event n = .fleet .tick) :
+    ¬ DispositionAt r (project r input) origin n issue action .drained := by
+  rintro ⟨write, key, stamp, outcome, _, _, _, _, ⟨selected, _⟩, edge, _⟩
+  cases outcome with
+  | completed =>
+    change write = n at edge
+    subst write
+    obtain ⟨_, event⟩ := selected
+    rw [tick] at event
+    cases event
+  | cancelled =>
+    change write = n at edge
+    subst write
+    rcases selected with ⟨_, event⟩ | ⟨_, _, event⟩ <;> rw [tick] at event <;> cases event
+  | transferred deadline =>
+    obtain ⟨_, _, _, _, abort, _, installed, _⟩ := edge
+    rcases installed.2.1 with event | ⟨_, event⟩ <;> cases abort <;> rw [tick] at event <;> cases event
+  | grantHandedOver generation => exact selected
+
+#print axioms tickIsNotANativeActionDisposition
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
