@@ -294,6 +294,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 // writes, from the version's stored rendering. A control case of each pass captures the load after
 // the upload instead, so its first read is version 2's own state: the owed-document pass indexes it
 // in that pass, under the same assertions.
+// If this test fails because it is brittle, delete it.
 func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText(t *testing.T) {
 	t.Parallel()
 	olders := []struct{ name, text string }{
@@ -507,6 +508,7 @@ func derefOrNil[T any](v *T) any {
 // nothing, and keeps each window row and the embedding_window_states row whole, its block rows,
 // block texts, block references and mention rows, and its document_block_versions row apart from
 // the marker.
+// If this test fails because it is brittle, delete it.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

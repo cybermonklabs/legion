@@ -132,6 +132,7 @@ func editorFrameKinds(schema pmdoc.BlockSchema) []string {
 // integrated, not parked, and every deletion it carries holds, before the next frame goes, and
 // the room answers it with a SyncStatus of 1 and keeps the socket open. Its inventory fails for a
 // kind the manifest reads that has no trace, and for a trace of no such kind.
+// If this test fails because it is brittle, delete it.
 func TestEveryCapturedEditorFramePassesTheCheck(t *testing.T) {
 	t.Parallel()
 	schema := installedSchema(t)

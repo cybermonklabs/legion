@@ -91,8 +91,8 @@
 # of its own (each), up to 8 at a time and never more than the slots, so under
 # OPERATOR_MINTERS_TEST_SLOTS=1 a part runs one row file and one item at a time, and keeps about one
 # core busy (rows (cy) and (cz) pin their overlapping review calls to one CPU). CI runs each part in
-# a process of its own under OPERATOR_MINTERS_TEST_SLOTS=1, spread over the eight shards of the
-# Bazel target //packages/envoy/infra/scripts:operator_token_minters_test.
+# a process of its own under OPERATOR_MINTERS_TEST_SLOTS=1, one part per shard of
+# //packages/envoy/infra/scripts:operator_token_minters_test.
 set -euo pipefail
 shopt -s inherit_errexit
 

@@ -142,6 +142,7 @@ func TestAnAnchorWhoseQuoteTheRoomDeletedIsOrphanedByTheVersionWrite(t *testing.
 // already, and the room's change is versioned by the settlement that follows. The contended case
 // is a browser and an agent writing together, where every spurious invalidation is a full document
 // render back under the issue row.
+// If this test fails because it is brittle, delete it.
 func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -202,6 +203,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 // point rather than wherever the scheduler puts it before the capture: the room holds the delete
 // and the fork does not. A deletion creates no Yjs struct and advances no client's clock, which is
 // what a clock-only signal cannot see.
+// If this test fails because it is brittle, delete it.
 func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

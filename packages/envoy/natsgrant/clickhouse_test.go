@@ -30,27 +30,25 @@ func TestClickHouseGrantIsItsDurablesAlone(t *testing.T) {
 
 // The listener that creates ClickHouse's notification durable at its start, under either grant a
 // stream owner holds (Listener, or WebhookListener beside the GitHub webhook), may send that
-// durable's info and its create, the two requests bus.Client.EnsureClickHouseDurable sends, and the
-// listener beside envoy-dispatch (Dispatch) may send neither, which is why its start asks nothing.
+// durable's info and its create, the two requests bus.Client.EnsureClickHouseDurable sends. The
+// listener beside envoy-dispatch (Dispatch) may not send the create, which is why its start asks
+// nothing; Dispatch's grant sends the info alone, which each pass of its github_rate messages reads
+// before it publishes (githubrateevents.DurableReads).
 // If this test fails because it is brittle, delete it.
 func TestTheStreamOwnersMayCreateClickHousesDurableAndDispatchMayNot(t *testing.T) {
 	t.Parallel()
-	requests := []string{
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-	}
+	const info, create = "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications"
 	for name, grant := range map[string]natsgrant.Permissions{
 		"Listener":        natsgrant.Listener("example-hub"),
 		"WebhookListener": natsgrant.WebhookListener("example-webhook"),
 	} {
-		for _, request := range requests {
+		for _, request := range []string{info, create} {
 			require.True(t, admits(grant.Publish, request) && !admits(grant.PublishDeny, request), "%s may not send %s", name, request)
 		}
 	}
 	dispatch := natsgrant.Dispatch("example-dispatch")
-	for _, request := range requests {
-		require.False(t, admits(dispatch.Publish, request) && !admits(dispatch.PublishDeny, request), "Dispatch may send %s", request)
-	}
+	require.False(t, admits(dispatch.Publish, create) && !admits(dispatch.PublishDeny, create), "Dispatch may send %s", create)
+	require.True(t, admits(dispatch.Publish, info) && !admits(dispatch.PublishDeny, info), "Dispatch may not send %s", info)
 }
 
 // The consumer-age job's grant is exactly the info of ClickHouse's durable of each stream and that

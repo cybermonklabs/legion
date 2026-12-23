@@ -45,6 +45,7 @@ func TestStampingBlockIDsChangesNoDocumentToken(t *testing.T) {
 // The token a document precondition's check answers is the batch's own `before`: the verdict an
 // edit reports for an unchanged document is that same token, so a check answering another one
 // would change every outcome the route serves.
+// If this test fails because it is brittle, delete it.
 func TestCheckEditPreconditionAnswersTheBatchToken(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Intro.\n\nBody.\n")

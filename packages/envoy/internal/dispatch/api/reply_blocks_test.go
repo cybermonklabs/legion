@@ -254,6 +254,9 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?\n\nOr should it wait?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// A session may reply only to a delivery whose attempt names it, and the attempt names it
+	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, mentioned.ID)
 	callback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1
@@ -288,6 +291,7 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	underAskMention := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Which is it?\n\nTell us tonight.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	awaitIntentsSettled(t, database, underAskMention.ID)
 	askCallback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
 		input["attempt"] = 1

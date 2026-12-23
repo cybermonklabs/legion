@@ -358,17 +358,10 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 // /api/v1 route out of `schemas/dispatch-openapi.json`, which `dispatch-api.ts` publishes, an
 // /api/v2 route out of `schemas/dispatch-openapi-v2.json`, which `dispatch-api-v2.ts` publishes.
 //
-// The chain is three links for each version. The emitter renders the version's rows of the table
-// into its document, so a committed document that differs from a fresh render is a table whose
-// shapes nobody published; this test holds that link, and every route below to a path and a
-// method of its version's document. The version's generated module (`dispatch-api.generated.ts`,
-// `dispatch-api-v2.generated.ts`) is rendered from that document explicitly in CI and by a
-// developer's root postinstall, and committed nowhere, so it cannot be left stale beside a table
-// that moved, and
-// packages/contracts/scripts/gen-api.test.ts holds the generator to declaring every path and
-// every schema of each document, field for field. And the version's module re-exports its
-// generated module whole, which this test holds, so what a consumer imports is what the table
-// answers.
+// This test checks every served route against the paths and methods of its version's document.
+// The OpenAPI test compares each committed document with a fresh render. CI generates the
+// TypeScript modules from those documents and typechecks their consumers. This test also checks
+// that each version's public module re-exports its generated types.
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
 	routes := routesBeforeThisChild(t, true)
@@ -440,8 +433,7 @@ func committedDocument(t *testing.T, root string, version apiVersion) committedO
 	return document
 }
 
-// schemaFields is every schema of the document with the sorted names of its own fields: what the
-// module rendered from the document declares for each (gen-api.test.ts holds the two equal).
+// schemaFields returns the sorted property names declared for each schema in the document.
 func schemaFields(document committedOpenAPIShapes) map[string][]string {
 	schemas := make(map[string][]string, len(document.Components.Schemas))
 	for name, schema := range document.Components.Schemas {

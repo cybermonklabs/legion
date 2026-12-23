@@ -65,8 +65,6 @@ func TestSettingsKeepEachStoresFields(t *testing.T) {
 //nolint:paralleltest // t.Setenv through startSecretBrokerWith and storeOpens (gcptest.UseLentAccessToken); swaps secretStdin (refuseValueReads)
 func TestAnUnknownStoreIsRefusedBeforeAnyCall(t *testing.T) {
 	stores, opened := storeOpens(t)
-	// The settings carry every field the AWS store reads, so a form that fell back to a store it
-	// registers would get as far as opening that store's client, which storeOpens counts.
 	settings := awsTestSettings()
 	settings.Store = "example-store"
 	startSecretBrokerWith(t, settings, alwaysServed)

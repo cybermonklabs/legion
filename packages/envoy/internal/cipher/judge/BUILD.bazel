@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "judge_test",
+    size = "small",
     srcs = [
         "dispatch_test.go",
         "judge_bound_test.go",
@@ -36,7 +37,6 @@ go_test(
         "spec_test.go",
         "standin_test.go",
     ],
-    size = "small",
     embed = [":judge"],
     services = ["postgres"],
     deps = [

@@ -1,4 +1,8 @@
-import type { DispatchApiMethod } from "@legion/contracts";
+import {
+  DISPATCH_SETTINGS,
+  type DispatchApiMethod,
+  dispatchSettingWriteMethods,
+} from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { ReadCut } from "./as-of";
 import {
@@ -18,7 +22,7 @@ export interface WriteRoute {
   readonly commands: readonly string[];
 }
 
-export const WRITE_ROUTES: readonly WriteRoute[] = [
+const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues", commands: ["issue"] },
   {
     method: "PATCH",
@@ -97,16 +101,6 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/markdown/round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/markdown/file-round-trip", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/proven-sessions",
-    commands: ["project-update"],
-  },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
   { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
@@ -125,27 +119,21 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    commands: ["architecture-source"],
-  },
-  {
-    method: "PUT",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
-  {
-    method: "DELETE",
-    pattern: "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    commands: ["spec-source"],
-  },
 ];
+
+const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
+  (entry) => {
+    if (entry.shape === "readonly") return [];
+    const pattern = `/api/v1${entry.write}`;
+    return dispatchSettingWriteMethods(entry).map((method) => ({
+      method,
+      pattern,
+      commands: ["config"],
+    }));
+  }
+);
+
+export const WRITE_ROUTES: readonly WriteRoute[] = [...SETTING_WRITE_ROUTES, ...NAMED_WRITE_ROUTES];
 
 const WRITE_ROUTE_SEGMENTS = WRITE_ROUTES.map((row) => ({ row, segments: row.pattern.split("/") }));
 

@@ -110,6 +110,7 @@ func TestAnUploadsRebuildIsRefusedByARoomLoadingInAnotherProcess(t *testing.T) {
 // members and waits for every answer, and one that does not come is a room that may be open. The
 // service runs room sync, so it is a member that hears answers, and the refusal comes only after
 // the wait (askMembers' timer), where a process that cannot hear refuses at once.
+// If this test fails because it is brittle, delete it.
 func TestAnUploadsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

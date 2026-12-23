@@ -30,6 +30,7 @@ import (
 // the seed naming the attribute ask/state as well. The proof is schemanodes'
 // TestNoAttributeNodeStoresItsValuesUnderABaseAttribute, which fails naming the colliding
 // attribute node.
+// If this test fails because it is brittle, delete it.
 func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	t.Parallel()
 	service, document := newTestService(t)
@@ -191,6 +192,7 @@ func requireNoCensusDifference(t *testing.T, census *graphcensus.StoreReport, ki
 // its settlement opens the block's ask. The ask's shaped row names the ask's node, which states the
 // tie, and the census reads no difference of the shaped kind, whose row and tuple it holds to each
 // other, nor of graph_edges' answer of it.
+// If this test fails because it is brittle, delete it.
 func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
