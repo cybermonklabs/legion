@@ -1,0 +1,109 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+pattern interactive_role() {
+  r"^[\"'](?:alertdialog|button|checkbox|combobox|dialog|listbox|menu|menubar|menuitem|menuitemcheckbox|menuitemradio|option|radio|radiogroup|switch|tab|tablist|textbox)[\"']$"
+}
+
+pattern native_input_type() {
+  r"^[\"'](?:file|hidden)[\"']$"
+}
+
+predicate native_markup($tag, $attrs) {
+  or {
+    and {
+      $tag <: r"^(?:button|dialog|input|select|textarea)$",
+      not and {
+        $tag <: r"^input$",
+        $attrs <: some {
+          JsxAttribute(name=r"^type$", initializer=JsxAttributeInitializerClause(value=or {
+            native_input_type(),
+            JsxExpressionAttributeValue(expression=native_input_type())
+          }))
+        }
+      }
+    },
+    and {
+      $tag <: r"^[a-z][a-z0-9-]*$",
+      $attrs <: some {
+        or {
+          JsxAttribute(name=r"^(?:popover|popoverTarget|popovertarget)$"),
+          JsxAttribute(name=r"^role$", initializer=JsxAttributeInitializerClause(value=or {
+            interactive_role(),
+            JsxExpressionAttributeValue(expression=interactive_role())
+          }))
+        }
+      }
+    }
+  }
+}
+
+// A render prop delegates only the element passed to a package control, not arbitrary children.
+predicate delegated_render($element, $tag) {
+  $element <: within JsxAttribute(name=r"^render$", initializer=JsxAttributeInitializerClause(value=JsxExpressionAttributeValue(expression=JsxTagExpression(tag=$element)))),
+  or {
+    and {
+      $tag <: r"^textarea$",
+      $element <: within or {
+        JsxSelfClosingElement(name=r"^ComposerPrimitive\s*\.\s*Input$"),
+        JsxOpeningElement(name=r"^ComposerPrimitive\s*\.\s*Input$")
+      },
+      $program <: contains r"(?s)^import\s*\{[^}]*\bComposerPrimitive\s*[,}][^;]*from\s*[\"']@assistant-ui/react[\"']\s*;?$"
+    },
+    and {
+      $tag <: r"^button$",
+      $element <: within or {
+        JsxSelfClosingElement(name=$control),
+        JsxOpeningElement(name=$control)
+      },
+      $control <: r"^(?:(?:AlertDialog|Dialog|Menu|Popover|Select)Trigger|DialogClose|PopoverClose)$",
+      $program <: contains JsImportNamedClause(named_specifiers=contains JsShorthandNamedImportSpecifier(local_name=$control), source=r"^[\"']@legion/design/ui[\"']$")
+    }
+  }
+}
+
+predicate dom_document($receiver, $call) {
+  or {
+    $receiver <: r"^(?:(?:globalThis|window)\.)?document$|\.ownerDocument$",
+    $call <: within JsBlockStatement(statements=contains or {
+      JsVariableDeclarator(id=$receiver, initializer=JsInitializerClause(expression=`$owner.ownerDocument`)),
+      JsVariableDeclarator(id=`{ ownerDocument: $receiver }`)
+    })
+  }
+}
+
+pattern declared_input($element, $call) {
+  or {
+    JsVariableStatement(declaration=JsVariableDeclaration(declarators=some { JsVariableDeclarator(id=$element, initializer=JsInitializerClause(expression=$call)) })),
+    JsExpressionStatement(expression=`$element = $call`)
+  }
+}
+
+pattern input_type_write($element) {
+  or {
+    JsExpressionStatement(expression=`$element.type = $kind`),
+    JsExpressionStatement(expression=`$element.setAttribute("type", $kind)`)
+  } where { $kind <: native_input_type() }
+}
+
+// An immediate unconditional type write describes this input, not a later change to another one.
+predicate editor_input_type($call) {
+  $call <: within JsBlockStatement(statements=[..., declared_input($element, $call), input_type_write($element), ...])
+}
+
+or {
+  or {
+    JsxElement(opening_element=JsxOpeningElement(name=$tag, attributes=$attrs)),
+    JsxSelfClosingElement(name=$tag, attributes=$attrs)
+  } as $element where {
+    native_markup($tag, $attrs),
+    not delegated_render($element, $tag),
+    register_diagnostic(span=$tag, message="design/native-control: Use a shared Button, Input, Select, Textarea or popup from @legion/design/ui instead of native control markup.")
+  },
+  `$doc.createElement($tag)` as $call where {
+    $tag <: r"^[\"'](?:button|dialog|input|select|textarea)[\"']$",
+    dom_document($doc, $call),
+    not and { $tag <: r"^[\"']input[\"']$", editor_input_type($call) },
+    register_diagnostic(span=$call, message="design/native-control: Use the shared @legion/design DOM control instead of creating a native control.")
+  }
+}

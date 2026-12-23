@@ -486,9 +486,18 @@ def tree_checks_targets():
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
-        src = "check-biome-tree.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "LEGION_BASE_SHA",
+            ".github/scripts/check-biome-tree.sh",
+            "--design",
+        ],
         checkout = True,
         data = ["//:tree"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "resources:memory:3500",

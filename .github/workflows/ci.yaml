@@ -254,7 +254,7 @@ jobs:
         run: .github/scripts/group-held.sh
 
       # This job's one fetch of history: on a merge group a failed fetch fails the text check's
-      # range read; on a pull request it loses the report alone.
+      # range read; on a pull request the report and design lint need the comparison base it fetches.
       # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - name: Fetch HEAD's and main's history, without their files
         if: github.event_name != 'schedule'
@@ -320,7 +320,12 @@ jobs:
       # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-        run: .github/scripts/check-biome-tree.sh
+        run: |
+          if [[ ! -s "$RUNNER_TEMP/base.txt" ]] || ! base=$(cat "$RUNNER_TEMP/base.txt") || [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Biome design lint requires the full comparison commit from the quality-base step in $RUNNER_TEMP/base.txt"
+            exit 2
+          fi
+          LEGION_BASE_SHA="$base" .github/scripts/check-biome-tree.sh --design
 
       # Started only where its base, its Go and its dependencies are in place: with no base the
       # report would choose one of its own. quality-report-post.yaml posts its check.

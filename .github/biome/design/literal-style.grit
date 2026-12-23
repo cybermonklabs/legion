@@ -1,0 +1,137 @@
+engine biome(1.0)
+language js(typescript, jsx)
+
+// Descend only through wrappers and branches that can yield the styled value. The condition,
+// arguments to geometry functions, and any value reached only through a binding are not literals.
+pattern branches($value) {
+  or {
+    $value,
+    JsParenthesizedExpression(expression=$value),
+    JsConditionalExpression(consequent=$value),
+    JsConditionalExpression(alternate=$value),
+    JsLogicalExpression(right=$value)
+  }
+}
+
+pattern spacing_utility() {
+    r"(?:^|[\s:'\"`])!?-?(?:[mp](?:[xysetrbl]|[bsie]{1,2})?|gap(?:-[xy])?|space-[xy]|scroll-[mp][xysetrbl]?)-(?:5|7|9|\d{2,}|\d*\.\d+|\[(?:-?[.\d]|calc\()[^\s\]]*\])!?(?:$|[\s'\"`])"
+}
+
+pattern rounding_utility() {
+    r"(?:^|[\s:'\"`])!?rounded(?:-(?:[tblrse]{1,2}))?(?:-(?:sm|xl|\d+xl|\[(?:-?[.\d]|calc\()[^\s\]]*\]))?!?(?:$|[\s'\"`])"
+}
+
+pattern layer_utility() {
+    r"(?:^|[\s:'\"`])!?-?z-(?:\d+|\[(?:-?\d|calc\()[^\s\]]*\])!?(?:$|[\s'\"`])"
+}
+
+pattern type_utility() {
+    r"(?:^|[\s:'\"`])!?(?:text-(?:base|lg|\d+xl|\[(?:length:)?[.\d][^\s\]]*\])(?:/[^\s'\"`]+)?|leading-(?:\d+(?:\.\d+)?|none|tight|snug|normal|relaxed|loose|\[(?:-?[.\d]|calc\()[^\s\]]*\])|font-(?:thin|extralight|light|bold|extrabold|black)|tracking-(?:tighter|tight|wide|wider|widest)|uppercase)!?(?:$|[\s'\"`])"
+}
+
+pattern colour_utility() {
+    r"(?:^|[\s:'\"`])!?(?:bg|border(?:-[tblrsexy])?|text|ring(?:-offset)?|outline|fill|stroke|decoration|caret|accent|divide|shadow|from|via|to)-(?:black|white|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|taupe|mauve|mist|olive)-\d+|\[(?:color:)?(?:#|(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\()[^\s\]]*\])(?:/[^\s'\"`]+)?!?(?:$|[\s'\"`])"
+}
+
+pattern off_scale_space() {
+    r"^[\"']?-?(?:[1-9][0-9]*(?:\.[0-9]+)?|\.[0-9]+|0\.[0-9]+)(?:px|r?em|ch|%|v[wh]|dvh|dvw)?[\"']?$" as $match where {
+        // React numbers are pixels; CSS strings can express the same steps in px or rem.
+        not $match <: r"^[\"']?-?(?:(?:1|4|8|12|16|24|32)(?:px)?|(?:0?\.25|0?\.5|0?\.75|1|1\.5|2)rem)[\"']?$"
+    }
+}
+
+pattern raw_colour() {
+    r"(?i)^[\"'](?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\([^\"']*\)|[a-z]+)[\"']$" as $match where {
+        not $match <: r"(?i)^[\"'](?:auto|none|inherit|initial|revert(?:-layer)?|unset|transparent|currentcolor)[\"']$"
+    }
+}
+
+predicate report_class($at, $text) {
+    or {
+        and { $text <: spacing_utility(), register_diagnostic(span = $at, message = "design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px (Tailwind steps 1, 2, 3, 4, 6 or 8).") },
+        and { $text <: rounding_utility(), register_diagnostic(span = $at, message = "design/corner: Use rounded-md for controls, rounded-lg for cards, rounded-xs for checkbox marks or rounded-full for round marks.") },
+        and { $text <: layer_utility(), register_diagnostic(span = $at, message = "design/layer: Replace the numeric layer with z-(--layer-popup), --layer-modal, --layer-popup-in-modal or --layer-notice.") },
+        and { $text <: type_utility(), register_diagnostic(span = $at, message = "design/type: Use text-xs (12/16), text-sm (14/20), text-sm leading-prose (14/22) or text-xl (20/28), at weight 400, 500 or 600.") },
+        and { $text <: colour_utility(), register_diagnostic(span = $at, message = "design/colour: Use a named design colour role, such as bg-surface or text-muted, instead of a palette value.") }
+    }
+}
+
+predicate report_style($name, $value) {
+    or {
+        and {
+            $name <: r"^[\"']?(?:(?:margin|padding|scrollMargin|scrollPadding|scroll-margin|scroll-padding)(?:[A-Z-][a-zA-Z-]*)?|(?:row|column)[Gg]ap|(?:row-|column-)?gap)[\"']?$",
+            $value <: branches(off_scale_space()),
+            register_diagnostic(span = $name, message = "design/spacing: Use the shared spacing scale: 4, 8, 12, 16, 24 or 32 px, or a named spacing token.")
+        },
+        and {
+            $name <: r"^[\"']?(?:border.*Radius|border(?:-[a-z-]+)?-radius)[\"']?$",
+            $value <: branches(r"^[\"']?-?(?:[1-9][0-9]*(?:\.[0-9]+)?|0?\.[0-9]+)(?:px|r?em|%)?[\"']?$" as $literal where {
+                not $literal <: r"^[\"']?(?:2|6|8)(?:px)?[\"']?$"
+            }),
+            register_diagnostic(span = $name, message = "design/corner: Use the shared control, card or full-radius token instead of a literal corner.")
+        },
+        and {
+            $name <: r"^[\"']?z(?:Index|-index)[\"']?$",
+            $value <: branches(r"^[\"']?[+-]?\d+[\"']?$"),
+            register_diagnostic(span = $name, message = "design/layer: Use var(--layer-popup), --layer-modal, --layer-popup-in-modal or --layer-notice instead of a numeric layer.")
+        },
+        and {
+            or {
+                and {
+                    $name <: r"^[\"']?font(?:Size|-size)[\"']?$",
+                    $value <: branches(r"^[\"']?(?:[.\d]+(?:px|r?em|%)?|(?:xx?-|xxx-)?(?:small|large)|medium|smaller|larger)[\"']?$" as $literal where {
+                        not $literal <: r"^[\"']?(?:(?:12|14|20)(?:px)?|(?:0?\.75|0?\.875|1\.25)rem)[\"']?$"
+                    })
+                },
+                and {
+                    $name <: r"^[\"']?line(?:Height|-height)[\"']?$",
+                    $value <: branches(r"^[\"']?(?:[.\d]+(?:px|r?em|%)?|normal)[\"']?$" as $literal where {
+                        not $literal <: r"^[\"'](?:16|20|22|28)px[\"']$"
+                    })
+                },
+                and {
+                    $name <: r"^[\"']?font(?:Weight|-weight)[\"']?$",
+                    $value <: branches(r"^[\"']?(?:[1-9]00|bold|bolder|lighter)[\"']?$" as $literal where {
+                        not $literal <: r"^[\"']?[456]00[\"']?$"
+                    })
+                },
+                and {
+                    $name <: r"^[\"']?text(?:Transform|-transform)[\"']?$",
+                    $value <: branches(r"^[\"']uppercase[\"']$")
+                }
+            },
+            register_diagnostic(span = $name, message = "design/type: Use text-xs (12/16), text-sm (14/20), text-sm leading-prose (14/22) or text-xl (20/28), at weight 400, 500 or 600.")
+        },
+        and {
+            $name <: r"^[\"']?(?:color|[a-zA-Z-]+[Cc]olor|fill|stroke|background)[\"']?$",
+            $value <: branches(raw_colour()),
+            register_diagnostic(span = $name, message = "design/colour: Use a named design colour role such as var(--color-surface) or var(--color-text).")
+        }
+    }
+}
+
+or {
+    or { JsxString(), JsStringLiteralExpression(), JsTemplateChunkElement() } as $text where {
+        $text <: within or {
+            JsxAttribute(name = r"^className$"),
+            JsPropertyObjectMember(name = r"^[\"']?className[\"']?$"),
+            `$node.className = $classes`,
+            `$node.classList.add($classes)`,
+            JsCallExpression(callee = r"^(?:cn|clsx|cx|classNames|twMerge|twJoin)$")
+        },
+        report_class($text, $text)
+    },
+    JsPropertyObjectMember(name = $name, value = $value) where {
+        $name <: within or { JsxAttribute(name = r"^style$"), JsPropertyObjectMember(name = r"^[\"']?style[\"']?$") },
+        report_style($name, $value)
+    },
+    or {
+        `$node.style.$name = $value`,
+        `$node.style.setProperty($name, $value)`
+    } where { report_style($name, $value) },
+    JsxAttribute(name = $name, initializer = JsxAttributeInitializerClause(value = $value)) where {
+        $name <: r"^(?:fill|stroke|color|stopColor|stop-color|floodColor|flood-color|lightingColor|lighting-color)$",
+        $value <: or { raw_colour(), JsxExpressionAttributeValue(expression = branches(raw_colour())) },
+        register_diagnostic(span = $name, message = "design/colour: Use a named design colour role such as var(--color-surface) or var(--color-text).")
+    }
+}
