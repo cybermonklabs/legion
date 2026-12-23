@@ -35,17 +35,56 @@ theorem noReplacementBeforeDelivery (merge : OpaqueMerge.State) (out : State) :
     ¬ Step {} (before merge) .daemon (.replaceSilent 4 8) out := by
   intro moved
   cases moved
-  simp_all [before]
+  rcases ‹(_ ∨ _)› with ⟨_, receipt, _⟩ | ⟨fault, _⟩
+  · cases receipt
+  · cases fault
 
-/-- The old rule can replace the exact pending reader without delivering. -/
-theorem oldRuleReplacesBeforeDelivery (merge : OpaqueMerge.State) :
-    ∃ out, Step {} (before merge) .daemon (.replaceSilent 4 8) out ∧
+/-- Removing the delivery guard allows the same attempt to be replaced unread. -/
+theorem removedGuardReplacesBeforeDelivery (merge : OpaqueMerge.State) :
+    ∃ out, Step { replacesUnread := true } (before merge) .daemon (.replaceSilent 4 8) out ∧
       (before merge).native.duties.reads (.work 4, 8) = none ∧
       (NativeDuties.world out.fleet).daemon.attempts 8 = some ⟨key, .architect, .ended⟩ := by
   exact ⟨_, .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl
-    (waitingOnNoPerson merge) (by decide) rfl, rfl, rfl⟩
+    (waitingOnNoPerson merge) (Or.inr ⟨rfl, by exact (show 5 + 3 ≤ 9 by decide)⟩) rfl, rfl, rfl⟩
+
+private def delivered (merge : OpaqueMerge.State) : State :=
+  let s := before merge
+  let next := { s.native.duties with reads := put s.native.duties.reads (.work 4, 8) (some key) }
+  { s with native := s.native.captureDutyInput next s.native.finalization (.work 4) 8 s.fleet.now }
+
+private theorem intake (merge : OpaqueMerge.State) :
+    Step {} (before merge) .daemon (.dutyInput (.work 4) 8) (delivered merge) :=
+  .dutyInput _ (.deliver (.delivery _ _ _ _ _ key ⟨owed, rfl, rfl, rfl⟩
+    (current merge) ⟨rfl, rfl⟩ ⟨rfl, trivial⟩)) (by simp [before, State.keepsMode])
+
+private theorem tooEarlyAfterDelivery (merge : OpaqueMerge.State) (out : State) :
+    ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out := by
+  intro move
+  cases move with
+  | replaceSilent _ _ d limit nudge configured duty _ _ _ nudged _ due _ =>
+    have sameOwed : owed = d := Option.some.inj duty
+    have sameLimits : limits = limit := Option.some.inj configured
+    have sameNudge : (5 : Nat) = nudge := Option.some.inj nudged
+    subst d
+    subst limit
+    subst nudge
+    rcases due with ⟨sample, _, clock, due⟩ | ⟨fault, _⟩
+    · have exactClock : (9 : Nat) = sample := Option.some.inj clock
+      subst sample
+      exact (by decide : ¬ max 5 9 + 3 ≤ 9) due
+    · cases fault
+
+/-- Actual intake stamps the clock without moving the duty's deadline or nudge. -/
+theorem deliveryStartsSilenceClock (merge : OpaqueMerge.State) :
+    Step {} (before merge) .daemon (.dutyInput (.work 4) 8) (delivered merge) ∧
+    (delivered merge).native.firstDeliveryAt (.work 4, 8) = some 9 ∧
+    (NativeDuties.world (delivered merge).fleet).dispatch.obligations 4 = some owed ∧
+    (NativeDuties.world (delivered merge).fleet).daemon.nudged 4 = some 5 ∧
+    (∀ out, ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out) :=
+  ⟨intake merge, rfl, rfl, rfl, tooEarlyAfterDelivery merge⟩
 
 #print axioms noReplacementBeforeDelivery
-#print axioms oldRuleReplacesBeforeDelivery
+#print axioms removedGuardReplacesBeforeDelivery
+#print axioms deliveryStartsSilenceClock
 
 end Engine.V7.RuleRunner.SilentDeliveryControl
