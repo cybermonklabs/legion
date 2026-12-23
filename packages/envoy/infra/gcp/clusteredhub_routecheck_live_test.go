@@ -582,6 +582,8 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	// as a reader must have: the record is taken at env, and two applies follow it.
 	pastStartWindow := func(h *stagedHub) {
 		for _, s := range h.servers {
+			// A real span: the check compares the times the runtime read real servers' lines with
+			// their containers' starts (routes/log.go, startDelay), which no fake clock moves.
 			if wait := time.Until(s.startedAt.Add(11 * time.Second)); wait > 0 {
 				time.Sleep(wait)
 			}

@@ -187,7 +187,7 @@ type controllerSandboxRoute struct {
 // The two routes to the controller's next launch. The generation's process dies: the stand-in
 // exits while its pod is live, which the daemon reads as a worker that died and relaunches, as it
 // relaunches a controller whose Oh My Pi crashed. Or the operator suspends the controller's claim
-// and resumes it, the route docs/kubernetes.md gives an operator for relaunching a daemon-launched
+// and resumes it, the route docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md gives an operator for relaunching a daemon-launched
 // controller at once (there, onto a new image).
 var (
 	controllerGenerationDies = controllerSandboxRoute{name: "the-generation-dies", end: func(r *controllerSandboxRig, readopted controllerSandboxServing) {
@@ -366,7 +366,7 @@ func newControllerSandboxRig(t *testing.T, first controllerSandboxSetting) *cont
 			return idleRigDialer{address: idleRigHostPort(t, pool)}, nil
 		})
 	kube.onPodReady = r.pods.podReady
-	kube.onPodGone = r.pods.launchers.podGone
+	kube.onPodGone = func(pod string) { r.pods.launchers.podGone(kube.prefix, pod) }
 	kube.onSecret = r.pods.launchers.project
 	kube.run(t)
 	// Registered before any boot, so it runs after every daemon's stop: the logs it prints carry
@@ -415,13 +415,14 @@ func (r *controllerSandboxRig) restart(to controllerSandboxSetting) {
 func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool,
 	) (legionruntime.Runtime, error) {
 		opts, err := rigSandboxOptions(cfg, *cfg.Runtime.Kubernetes, r.project, lookup(nil),
 			slog.New(slog.NewJSONHandler(r.logs, nil)))
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
 		}
-		opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps = listener, address, st, roleApps
+		opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
 		opts.Tokens = idleRigTokens{}
 		opts.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			app, err := opts.RoleApps.Of(ctx, issue, role)
@@ -823,7 +824,7 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(pod, uid, map[string]string{role: token}, func(_, dir string, processes *idleRigPodProcesses) {
+	p.launchers.podReady(p.kube.prefix, pod, uid, map[string]string{role: token}, nil, func(_, dir string, processes *idleRigPodProcesses) {
 		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
 	})
 }
@@ -1180,8 +1181,6 @@ func (s *controllerSandboxShim) answer(writer *shimwire.Writer, frame shimwire.F
 				return err
 			}
 		}
-	case shimwire.AdoptWorkingCopy:
-		return writer.WriteFrame(shimwire.AdoptWorkingCopyResult{ID: f.ID, OK: true})
 	case shimwire.Shutdown:
 		return s.pods.die(s.generation)
 	}

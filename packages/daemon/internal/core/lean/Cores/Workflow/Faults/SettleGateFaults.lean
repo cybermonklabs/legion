@@ -5,7 +5,8 @@ import Cores.Workflow.SettleAttest
 
 doc.go lines 553 and 562-569: a task that waits for attestation at a step whose work stands moves on where the merge's
 gate is not read or opens, and waits for attestation where it is read and shut; a move on leaves its place (lines
-551-557). Each settle below is the copy's `settleAttestations` with its move changed:
+551-557). Each settle below is one pass of the copy's settle (`settlePass`, which `settleAttestations` repeats until a
+pass changes nothing) with its move changed:
 
 - `holdsOpen` holds the task wherever the gate is read, open or shut; on `gateOpenCase` the rule ends `m`'s step.
 - `ignoresGate` moves the task on without reading the gate; on `gateCase` the rule keeps `m` waiting.
@@ -44,9 +45,9 @@ def body (move : Stepping → Nat → Task → Handoff → Notice → StepRecord
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (move st ti t { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
-/-- `settleAttestations` with its move on `move`. -/
+/-- The settle's pass (`settlePass`) with its move on `move`. -/
 def settleWith (move : Stepping → Nat → Task → Handoff → Notice → StepRecord → Stepping) (st : Stepping) :
     Stepping :=
   if (!st.s.attests || st.s.lingers) = true then st
@@ -78,13 +79,14 @@ def ignoresGate (st : Stepping) (ti : Nat) (_ : Task) (carried : Handoff) (ended
 def endsInPlace (st : Stepping) (_ : Nat) (_ : Task) (_ : Handoff) (_ : Notice) (worked : StepRecord) : Stepping :=
   (emit st { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultPassed } }).2
 
-/-- `settle_rule`'s conclusion for the settle `settle`. -/
+/-- `settle_rule`'s conclusion for the settle's pass `settle`: the copy's settle repeats the pass, and the rule states
+each pass, so `copy_settles` reads the pass. -/
 def Settles (settle : Stepping → Stepping) : Prop :=
   ∀ st : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
     ∃ m, (settle st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       AttestRule st j ((settle st).s.tasks.getD j default) m
 
-theorem copy_settles : Settles settleAttestations := fun st hN ha hl => settle_rule st hN ha hl
+theorem copy_settles : Settles settlePass := fun st hN ha hl => settle_rule st hN ha hl
 
 /-- On `gateOpenCase` the gate opens at `m`'s move, so the rule ends its step; `holdsOpen` writes no `end_step`. -/
 theorem holdsOpen_refuted : ¬ Settles (settleWith holdsOpen) := by

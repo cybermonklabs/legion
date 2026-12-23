@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "bun_test")
 
 exports_files(
@@ -31,62 +32,28 @@ cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
     visibility = ["//visibility:public"],
 )
 
-# A Bun target with services and tools, as defs.bzl writes one (service.test.ts says what each row
-# holds): it runs in the sandbox under block-network, reads the URLs of its own postgres and nats
-# services, connects to that postgres with Bun's own SQL client, runs the declared jj, finds what
-# its `before`, a script with a command substitution and a variable, wrote, and reads its copy's git
-# index, built from its declared source files.
+# A `git_index = "objects"` target whose `before` commits its copy, as pi-legion's lanes do
+# (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
+# git add writes.
 bun_test(
-    name = "service_test",
-    srcs = ["service.test.ts"],
-    before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
-    deadline = 300,
-    git_index = True,
-    install = False,
-    script = None,
-    services = [
-        "nats",
-        "postgres_bun",
-    ],
-    tools = ["jj"],
-)
-
-# A git_index target with a deadline and no services (git-index-deadline.test.ts): its test is
-# deadline.sh's, so its copy holds deadline.sh, which its tracked list names.
-bun_test(
-    name = "git_index_deadline_test",
-    srcs = ["git-index-deadline.test.ts"],
-    deadline = 120,
-    git_index = True,
+    name = "git_index_commit_test",
+    srcs = ["git-index-commit.test.ts"],
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    git_index = "objects",
     install = False,
     script = None,
 )
 
-# runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
-# file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
-# and one that is a source file, or of no known kind, is refused, link or real file.
+# A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
+# their object ids, a work-tree grep reads them, and the repository holds no object.
 bun_test(
-    name = "runner_test",
-    srcs = ["runner.test.ts"],
-    data = ["runner.sh"],
+    name = "git_index_ids_test",
+    srcs = ["git-index-ids.test.ts"],
+    data = ["testdata/git-index-payload.txt"],
+    git_index = "ids",
     install = False,
     script = None,
 )
 
-# The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
-# manifest edit the install does not read leaves it as it was, each input the install reads changes
-# it, and a read of an undeclared file fails.
-bun_test(
-    name = "install_key_test",
-    srcs = ["install-key.test.ts"],
-    data = ["install-key.ts"],
-    install = False,
-    script = None,
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

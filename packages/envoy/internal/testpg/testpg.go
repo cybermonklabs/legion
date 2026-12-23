@@ -28,7 +28,7 @@ import (
 // declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.
-const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a"
+const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 
 // imageEnv names the tag a requires-docker target's Docker holds the image under: a loaded tarball
 // records no registry digest, so Image would make that Docker pull, which it cannot.
@@ -113,8 +113,7 @@ type Server struct {
 
 // StartContainer starts image, waits for Postgres to finish its first initialization and be ready
 // again, and answers the server; on an error it has removed what it started. command, where given,
-// replaces the image's own command, as a CI service's `command:` line does
-// (TestTheTestPostgresLoadsPgTextsearch passes the server's -c settings this way). Without one, the
+// replaces the image's own command, as a CI service's `command:` line does. Without one, the
 // command disables compression, which the pinned image leaves on. It takes no t, so a command that
 // runs a test's containers for it (internal/eventstoreimage) starts the same server.
 func StartContainer(ctx context.Context, image string, command ...string) (Server, error) {
@@ -136,6 +135,7 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 			HostConfigModifier: func(hostConfig *container.HostConfig) {
 				hostConfig.NanoCPUs = 2_000_000_000
 				hostConfig.Memory = 2 << 30
+				hostConfig.ShmSize = 1 << 30
 			},
 			WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2),
 		},
@@ -152,11 +152,11 @@ func StartContainer(ctx context.Context, image string, command ...string) (Serve
 	return Server{ID: ctr.GetContainerID(), URL: "postgres://postgres:test@" + endpoint + "/postgres?sslmode=disable", Remove: remove}, nil
 }
 
-// containerURL starts image(t) with command (StartContainer) and returns its postgres database's
-// loopback connection URL. The container ends with t.
-func containerURL(t testing.TB, command ...string) string {
+// containerURL starts image(t) (StartContainer) and returns its postgres database's loopback
+// connection URL. The container ends with t.
+func containerURL(t testing.TB) string {
 	t.Helper()
-	server, err := StartContainer(context.Background(), image(t), command...)
+	server, err := StartContainer(context.Background(), image(t))
 	if err != nil {
 		t.Fatal(err)
 	}

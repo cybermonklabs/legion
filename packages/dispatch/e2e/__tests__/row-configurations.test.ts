@@ -47,8 +47,7 @@ const ambientProcessCount: Record<string, string> =
 // The third names the clock, on-demand view timing and bus projects (`outOfDefaultProjectNames`
 // in e2e/configurations.ts). They carry `default: false`, so a listing that names no project
 // holds none of their rows. One listing accounts for all three groups without another
-// subprocess for each. A listing of the full config uses 300 to 500 MiB
-// (e2e/__tests__/shard-split.test.ts).
+// subprocess for each. A listing of the full config uses 300 to 500 MiB.
 //
 // It is taken only where the run has one Dispatch process, because the ambient count reaches
 // these listings and two-process mode declares one project, the multiprocess one: measured at
@@ -376,8 +375,8 @@ test("`bun run e2e:bus` names every bus project", () => {
   ).toEqual([...busProjectNames]);
 });
 
-// The verified GitHub specs (UI, ACCOUNT and CACHE) run in the OIDC two-process run's one project
-// and nowhere else: an ordinary listing holds none of their rows, rather than holding them
+// The verified GitHub specs (UI, ACCOUNT, CACHE and BODIES) run in the OIDC two-process run's one
+// project and nowhere else: an ordinary listing holds none of their rows, rather than holding them
 // skipped, and the OIDC listing holds rows of each, none of them skipped.
 test(
   "the verified GitHub specs list only in the OIDC two-process run, with no row skipped",
@@ -396,6 +395,7 @@ test(
         "github-line-snippets.e2e.ts",
         "github-account-link.multiprocess.e2e.ts",
         "github-snippet-cache.multiprocess.e2e.ts",
+        "github-bodies.multiprocess.e2e.ts",
       ])
     );
     expect(

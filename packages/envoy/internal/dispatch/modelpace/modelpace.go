@@ -5,11 +5,10 @@
 // that limiter: a caller whose ceiling is under the deployment's rate leaves the rest of the rate
 // to the others, and a caller whose ceiling is the rate can take all of it.
 //
-// A deployment's rate is, in order: its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas),
-// else the quota a caller's own setting states for it (Share.StatesQuota, the answerer's
-// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE), else the largest ceiling any caller sets for it. So
-// where no quota is set, the caller with the largest ceiling can hold back every other caller of
-// its deployment; a quota above each caller's ceiling leaves each of them a part. Each limiter, the
+// A deployment's rate is its quota from DISPATCH_MODEL_DEPLOYMENT_QUOTAS (Config.Quotas), else the
+// largest ceiling any caller sets for it. So where no quota is set, the caller with the largest
+// ceiling can hold back every other caller of its deployment; a quota above each caller's ceiling
+// leaves each of them a part. Each limiter, the
 // deployment's and each caller's, holds a minute's tokens as its burst, as
 // embed.RateLimitedEmbedder's quota does, and is charged with a call's estimated tokens before
 // the call is made (Charge).
@@ -97,15 +96,13 @@ type deployment struct {
 	bucket *bucket
 	// quota is Config.Quotas' value for the deployment, 0 where it names none.
 	quota int
-	// stated is the largest quota a caller's setting states for it (Share.StatesQuota).
-	stated int
 	// ceiling is the largest ceiling any caller of it sets.
 	ceiling int
 }
 
 // tokensPerMinute is the deployment's rate, 0 where nothing sets one.
 func (d *deployment) tokensPerMinute() int {
-	return cmp.Or(d.quota, d.stated, d.ceiling)
+	return cmp.Or(d.quota, d.ceiling)
 }
 
 // New builds a Pacer that holds no deployment yet.
@@ -127,10 +124,6 @@ type Share struct {
 	// limiter; zero or less sets no ceiling of its own, and the deployment's limiter alone paces
 	// it.
 	TokensPerMinute int
-	// StatesQuota says TokensPerMinute is the deployment's quota too, as the answerer's
-	// DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is: the deployment's rate where Config.Quotas names
-	// none for it.
-	StatesQuota bool
 }
 
 // Caller is one caller's share of a deployment: the deployment's limiter, which it shares, and
@@ -154,9 +147,6 @@ func (p *Pacer) Join(share Share) *Caller {
 		p.deployments[share.Deployment] = d
 	}
 	d.ceiling = max(d.ceiling, share.TokensPerMinute)
-	if share.StatesQuota {
-		d.stated = max(d.stated, share.TokensPerMinute)
-	}
 	if d.bucket == nil {
 		d.bucket = newBucket(now, 0)
 	}
@@ -180,8 +170,21 @@ func (p *Pacer) Join(share Share) *Caller {
 // long the call waited first. A refused or abandoned call gives back the tokens it took and
 // leaves the lines.
 func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Reservation, error) {
+	return c.ReserveBy(ctx, time.Time{}, promptRunes, replyBound)
+}
+
+// ReserveBy is Reserve of a call whose deadline is deadline as well as ctx's own: it weighs the
+// call against the earlier of deadline, where it is not zero, and the deadline ctx reports, where
+// it reports one. A caller whose deadline runs on a clock of its own passes it here, since a
+// deadline context on a fake clock reports none (clocktest's Fake), so a call the pacer cannot
+// serve in time is refused rather than waited on there too.
+func (c *Caller) ReserveBy(ctx context.Context, deadline time.Time, promptRunes, replyBound int) (*Reservation, error) {
 	p := c.pacer
 	tokens := Charge(promptRunes, replyBound)
+	bounded := !deadline.IsZero()
+	if reported, ok := ctx.Deadline(); ok && (!bounded || reported.Before(deadline)) {
+		deadline, bounded = reported, true
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	start := p.now()
@@ -219,7 +222,7 @@ func (c *Caller) Reserve(ctx context.Context, promptRunes, replyBound int) (*Res
 		if len(w.owed) == 0 {
 			return &Reservation{caller: c, tokens: tokens, waited: now.Sub(start)}, nil
 		}
-		if deadline, ok := ctx.Deadline(); ok && now.Add(longest).After(deadline) {
+		if bounded && now.Add(longest).After(deadline) {
 			c.leave(w)
 			return refuse(ErrPastDeadline)
 		}

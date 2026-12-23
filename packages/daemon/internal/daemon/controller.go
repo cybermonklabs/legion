@@ -78,6 +78,10 @@ type controllerKeeper struct {
 	// and backoff the wait that set it.
 	retryAt time.Time
 	backoff time.Duration
+	// release is the daemon's project release mark: while it holds, the keeper does nothing, and
+	// the controller a release stopped is resumed by the keeper of the daemon's next boot. Nil
+	// holds nothing.
+	release *projectRelease
 	// heldLogged is the line keep last wrote for a retry the hold refused, and heldReason that
 	// refusal, for the episode the refused retry holds the claim in (keep, held): the line is
 	// written once per episode and cause, and the reason rides each later retry's Warn. Both are
@@ -155,20 +159,22 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 
 // keep is one look at the controller's claim, and the one request its state calls for.
 func (k *controllerKeeper) keep() error {
+	if k.release.held() {
+		return nil
+	}
 	// Each look is a fresh call on k.ctx, beside the ready route, so it takes a hold mark of its
 	// own, which its create and its request share as they run one after another.
 	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
-	m, ok := k.supervisor.Machine(token)
-	if !ok {
-		created, _, err := k.supervisor.Create(ctx, supervise.Claim{
-			Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
-		}, "")
-		if err != nil {
-			return fmt.Errorf("create the controller's claim: %w", err)
-		}
+	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
+		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
+	}, "")
+	if err != nil {
+		return fmt.Errorf("create the controller's claim: %w", err)
+	}
+	defer release()
+	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
-		m = created
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -217,7 +223,7 @@ func (k *controllerKeeper) keep() error {
 		// machine and boot's reconciliation own those.
 		return nil
 	}
-	err := m.Handle(ctx, request)
+	err = m.Handle(ctx, request)
 	// A retry resumes the recorded session (R5 of dispatch://INFRA-4508): the run of refused turns
 	// no longer starts a new one, and the machine starts one only after the session's launches keep
 	// ending (supervise's SessionRun, dispatch://INFRA-2045 R1) or when the session is older than
@@ -358,13 +364,21 @@ const startMessageRefusedLine = "controller: the start message is not sent: the 
 // boot, so a boot that fails partway leaves nothing the next one does not finish: a registration
 // ending that fails after the stop is retried, since the retired claim still names its session.
 // Either failure refuses the boot, naming the claim, rather than leave this daemon supervising a
-// controller it does not run. When it returns nil the controller's claim is absent or retired.
+// controller it does not run. When it returns nil the controller's claim is absent or retired. The
+// boot builds no machine for a retired claim, so the claim is read through Supervisor.MachineOf,
+// which builds its machine from the row for as long as this decision holds it.
 func (s *supervision) stopLaunchedController(ctx context.Context) error {
 	token := claim.ControllerToken(s.plan.project)
-	m, ok := s.supervisor.Machine(token)
+	reading, endReading := s.plan.claimCall(ctx, readControllerClaimCall)
+	m, release, ok, err := s.supervisor.MachineOf(reading, token)
+	endReading()
+	if err != nil {
+		return fmt.Errorf("read %s, the controller an earlier boot under controller: daemon may have launched: %w", token, err)
+	}
 	if !ok {
 		return nil
 	}
+	defer release()
 	if state := m.Claim().State; state != supervise.StateRetired {
 		s.log.Warn("controller: stopping the controller an earlier boot under controller: daemon launched; this daemon leaves the controller to its operator",
 			"claim", token, "state", state)

@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,3 +33,39 @@ test("the selected targets are every leg's labels among the universe's", () => {
   expect(ran.stdout.toString()).toBe(`${p}:e2e_full_shard_1\n${p}:e2e_visual\n`);
   expect(ran.exitCode).toBe(0);
 });
+
+// A commit that ships dispatch-browser-runtime-inputs.sh runs its own copy; one that predates it
+// runs the launcher's copy, the text pod.sh takes as its second argument.
+for (const [name, own, ran] of [
+  ["the tree's own runtime script runs where the tree has one", true, "own"],
+  ["the launcher's copy runs where the tree has no runtime script", false, "launcher"],
+] as const) {
+  test(name, () => {
+    const tree = mkdtempSync(join(scratch, "tree-"));
+    const writes = (who: string) => `printf '${who} %s\\n' "$*" > "$2"\n`;
+    if (own) {
+      mkdirSync(join(tree, ".github/scripts"), { recursive: true });
+      writeFileSync(
+        join(tree, ".github/scripts/dispatch-browser-runtime-inputs.sh"),
+        writes("own")
+      );
+    }
+    const rc = join(scratch, `${ran}.bazelrc`);
+    const result = Bun.spawnSync(
+      [
+        "bash",
+        "-c",
+        'source "$1" && cd "$2" && browser_runtime_inputs "$3" "$4"',
+        "bash",
+        pod,
+        tree,
+        writes("launcher"),
+        rc,
+      ],
+      { stderr: "pipe", stdout: "pipe" }
+    );
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(rc, "utf8")).toBe(`${ran} --bazelrc ${rc}\n`);
+  });
+}

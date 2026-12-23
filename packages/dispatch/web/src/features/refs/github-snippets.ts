@@ -44,6 +44,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { codeLanguage } from "./code-languages";
 import { drawnSources } from "./drawn-sources";
+import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
 import { rememberUpTo } from "./worker-queue";
 
@@ -61,8 +62,8 @@ export interface GitHubLineLink {
 
 /** A line anchor: `#L10` or `#L10-L20`, each a line number counted from 1. */
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-/** A whole commit id, which names its commit for good. */
-const COMMIT = /^[0-9a-fA-F]{40}$/;
+/** A whole commit id, 40 hex digits or a SHA-256 repository's 64, which names its commit for good. */
+const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 /** The one query a line link may carry, GitHub's own, which shows a file's source rather than its
  *  rendering, built as `URL` writes a query so that it compares with `url.search` as it stands. */
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
@@ -524,8 +525,16 @@ export function drawGitHubSnippets(
     const replaced: HTMLElement = holder.nodeName === "P" ? standalone.holder : standalone.outer;
     let figure: HTMLElement | undefined;
     let stopHighlighting: (() => void) | undefined;
+    const discardAdjacentPreview = () => {
+      if (figure !== undefined && !drawnSources.has(figure)) {
+        stopHighlighting?.();
+        figure.remove();
+        figure = undefined;
+      }
+    };
     cancels.push(
       request(link, (snippet) => {
+        discardAdjacentPreview();
         if (snippet === null) {
           stopHighlighting?.();
           if (figure !== undefined && root.contains(figure)) figure.replaceWith(replaced);
@@ -533,16 +542,25 @@ export function drawGitHubSnippets(
           return;
         }
         if (!root.contains(replaced)) return;
-        figure = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
-        if (replaced === holder && box !== undefined) {
-          figure.querySelector("figcaption")?.prepend(box.cloneNode(true));
+        const preview = gitHubSnippetFigure(link, href, snippet, root.ownerDocument);
+        figure = preview;
+        const caption = preview.querySelector("figcaption");
+        if (replaced === holder && box !== undefined) caption?.prepend(box.cloneNode(true));
+        if (decorationWouldInterrupt(replaced)) {
+          // Keep this layout until a source repaint; tabbing out must not move the next link.
+          caption?.remove();
+          replaced.after(preview);
+        } else {
+          drawnSources.set(preview, replaced);
+          replaced.replaceWith(preview);
         }
-        drawnSources.set(figure, replaced);
-        replaced.replaceWith(figure);
-        stopHighlighting = drawCodeHighlights(figure);
+        stopHighlighting = drawCodeHighlights(preview);
       })
     );
-    cancels.push(() => stopHighlighting?.());
+    cancels.push(() => {
+      discardAdjacentPreview();
+      stopHighlighting?.();
+    });
   }
   return () => {
     for (const cancel of cancels) cancel();

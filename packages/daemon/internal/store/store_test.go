@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -33,11 +32,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
-// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
-// pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
+// to test: the store has no in-memory mode by design, so a test is skipped, and on GitHub Actions,
+// whose store_test starts its server, failed (testdb.ServerDSN). A pool a test opens on it keeps
+// the pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
 // (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
 // pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
 // connections than it allows.
@@ -45,12 +46,9 @@ import (
 // These tests use testdb directly: internal/testpg imports this package to migrate its
 // fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
 // lifecycle while TestMain supplies this package's migration callback.
-func testDSN(t *testing.T) string {
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.ServerDSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +57,8 @@ func testDSN(t *testing.T) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. Its pool's transactions take
+// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -67,6 +66,7 @@ func emptyStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
@@ -90,7 +90,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -110,15 +110,43 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// migratedStore is an empty database with the schema applied.
+// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
+// testpg.Held for this package's own tests: testpg imports store, so a test in package store
+// cannot import it.
+
+// testProject is the project whose barrier the transactions of a test store's pool take
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
+const testProject = "TEST"
+
+// migratedStore is an empty database with the schema applied, its pool's transactions taking
+// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
+}
+
+// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
+// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
+}
+
+// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
+// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
+// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
+// record ends with the test.
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {
@@ -499,8 +527,9 @@ func TestMigrateAppliesNothingASecondTime(t *testing.T) {
 // Two branches can each take the next migration number, and they land in either order: a database
 // migrated by a daemon with the higher one first has to take the lower one when it arrives. Migrate
 // applies every embedded migration the database has not recorded, not only those above its highest,
-// so a database at 0001-0040 and 0042 and later takes 0041 — here child_release_retries, a table no
-// later migration alters — and ends with every version recorded.
+// so a database holding every migration but 20261201154351 takes that one — admission_rank, a
+// table no later migration names (the tree fence gives triggers to the tables of tree state, and
+// admission_rank's fence class is open) — and ends with every version recorded.
 func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -509,7 +538,7 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	const skipped = 41
+	const skipped = 20261201154351
 	for _, migration := range all {
 		if migration.Version == skipped {
 			continue
@@ -518,16 +547,16 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	childReleaseRetries := func() bool {
+	admissionRank := func() bool {
 		t.Helper()
 		var exists bool
-		if err := store.pool.QueryRow(ctx, "select to_regclass('public.child_release_retries') is not null").Scan(&exists); err != nil {
-			t.Fatalf("look for the child_release_retries table: %v", err)
+		if err := store.pool.QueryRow(ctx, "select to_regclass('public.admission_rank') is not null").Scan(&exists); err != nil {
+			t.Fatalf("look for the admission_rank table: %v", err)
 		}
 		return exists
 	}
-	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || childReleaseRetries() {
-		t.Fatalf("before Migrate: schema version %d (%v), child_release_retries table %t; want the latest, and no table", version, err, childReleaseRetries())
+	if version, err := store.SchemaVersion(ctx); err != nil || version != all[len(all)-1].Version || admissionRank() {
+		t.Fatalf("before Migrate: schema version %d (%v), admission_rank table %t; want the latest, and no table", version, err, admissionRank())
 	}
 
 	applied, err := store.Migrate(ctx)
@@ -535,8 +564,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 	if err != nil || applied != 1 {
 		t.Fatalf("migrate = %d, %v; want the one missing migration applied", applied, err)
 	}
-	if !childReleaseRetries() {
-		t.Error("migration 0041 was recorded as applied, but the child_release_retries table does not exist")
+	if !admissionRank() {
+		t.Errorf("migration %d was recorded as applied, but the admission_rank table does not exist", skipped)
 	}
 	var recorded []int
 	rows, err := store.pool.Query(ctx, "select version from schema_version order by version")
@@ -563,8 +592,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 }
 
 // A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. apply resets that connection's session before the connection
-// returns to the pool (releaseMigrationConn). So after migrate returns, no connection that the pool
+// connection after the commit. The migration's session resets that connection before the connection
+// returns to the pool (pg.Session.Release). So after migrate returns, no connection that the pool
 // can give carries the migration's statement_timeout or search_path. The test holds as many
 // connections as the pool can give at once (its MaxConns) and reads each one, because the
 // migration ran on one of them. Each one must read what a new connection reads, and the idle bound
@@ -572,9 +601,9 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 // transaction on a connection of its own and reads them back. The SETs survive a commit, so the
 // row shows that the reset clears them.
 //
-// Control: remove the discard all and the DeallocateAll from releaseMigrationConn, so the
-// connection returns to the pool as the migration left it, and this fails: a pooled connection
-// reads 77s and the row's schema.
+// Control: remove the discard all and the DeallocateAll from pg.Session's end, so the connection
+// returns to the pool as the migration left it, and this fails: a pooled connection reads 77s and
+// the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -629,7 +658,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	for i := range maxConns {
 		// acquiring carries no mark, so the pool refuses none of these and the release that
 		// acquire returns has nothing to clear.
-		conn, _, err := store.pool.acquire(acquiring)
+		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
@@ -810,7 +839,8 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 
 // migrateThrough applies each embedded migration whose stamp is at most version and returns the
 // count applied. It builds a stamp-bounded fixture, not a shipped release, and does not undo any
-// higher-stamped migration already applied.
+// higher-stamped migration already applied. Passing the prefix to Migrate as a set lets it read
+// recorded versions once, while still applying each missing migration in its own transaction.
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
 	ctx := context.Background()
@@ -818,18 +848,15 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	applied := 0
-	for _, migration := range all {
+	for i, migration := range all {
 		if migration.Version > version {
+			all = all[:i]
 			break
 		}
-		ran, err := store.apply(ctx, migration)
-		if err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-		if ran {
-			applied++
-		}
+	}
+	applied, err := store.pool.pg.Migrate(ctx, all)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return applied
 }
@@ -856,6 +883,15 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
+
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
 
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps
@@ -889,6 +925,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

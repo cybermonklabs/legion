@@ -3,10 +3,10 @@
 // A review sent through Cipher's proxy: when a box sign-in's token lacks approve and the broker
 // serves the approve capability, the credential has an approve route
 // (`RequestCredential.approveRoute`). `reviewArtifact` sends the review there - to the Dispatch
-// URL's own host, through the proxy the route names, with the placeholder as the proxy's password
-// and as `Authorization: DPoP <placeholder>`, trusting the route's authority, and with no proof
-// of any key of this process. A credential with no approve
-// route sends the review as before, and a Dispatch URL the route does not reach sends nothing.
+// URL's own host, through the proxy the route names, with the proxy's password in its URL and
+// the placeholder as `Authorization: DPoP <placeholder>`. The connection trusts the route's
+// authority and the request carries no proof of this process's key. A credential with no approve
+// route sends the review directly, and a Dispatch URL the route does not reach sends nothing.
 // Either way the review is a keyed write: each stand-in of Dispatch answers through its keyed
 // layer (`keyedLayer`), which names the write's key back on each 2xx, and the 2xx is the route's
 // declared answer (`routeAnswer`), which the client reads into the review's row.
@@ -27,9 +27,11 @@ import {
 } from "../dispatch-http";
 
 const PLACEHOLDER = `agent-secrets-placeholder-approve-${"B".repeat(32)}`;
+const PROXY_PASSWORD = fixtureSecret("airlock");
 const AUTHORITY = "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n";
 const ROUTE: ApproveRoute = {
   placeholder: PLACEHOLDER,
+  proxyPassword: PROXY_PASSWORD,
   proxyUrl: "http://proxy.example:3128",
   caCertificate: AUTHORITY,
   hosts: ["dispatch.example"],
@@ -78,7 +80,7 @@ function recordingFetch(status: number, body: unknown): typeof fetch & { readonl
   };
 }
 
-test("a person's review goes through Cipher's proxy with the placeholder and no proof", async () => {
+test("a person's review uses the proxy password in the proxy URL and the placeholder in Authorization", async () => {
   const fetchImpl = recordingFetch(201, REVIEW);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
   const actor = { kind: "session" as const, id: "the-existing-session" };
@@ -90,12 +92,26 @@ test("a person's review goes through Cipher's proxy with the placeholder and no 
   expect(sent?.init.method).toBe("POST");
   const proxy = new URL(sent?.init.proxy ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
-  expect(decodeURIComponent(proxy.password)).toBe(PLACEHOLDER);
+  expect(proxy.username).toBe("agent");
+  expect(proxy.password).toBe(PROXY_PASSWORD);
   expect(sent?.init.tls?.ca).toBe(AUTHORITY);
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
   expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor });
+});
+
+test("a legacy approve route uses the placeholder for both the proxy password and Authorization", async () => {
+  const fetchImpl = recordingFetch(201, REVIEW);
+  const client = new DispatchClient(
+    "https://dispatch.example",
+    credential({ ...ROUTE, proxyPassword: PLACEHOLDER }),
+    fetchImpl
+  );
+  await client.reviewArtifact("artifact-1", 3, { state: "approved" });
+  const [sent] = fetchImpl.sent;
+  expect(new URL(sent?.init.proxy ?? "").password).toBe(PLACEHOLDER);
+  expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
 });
 
 test("a credential with no approve route sends the review as before, with its own headers", async () => {
@@ -259,20 +275,21 @@ test("the proxy's own refusal, before anything left it, names the proxy and its 
   expect(refusal.message).not.toContain(PLACEHOLDER);
 });
 
-// The placeholder is noted where each attempt presents it (`#write`), as every presentation is, so
-// a proxy that echoes it back has it redacted from the refusal's text. The echo carries no scheme
-// before it, so only that note redacts it, not the excerpt's reading of an `Authorization` value.
-test("the proxy's refusal that echoes the placeholder is told without it", async () => {
+test("a proxy refusal redacts the placeholder, the proxy URL's password, and its Basic credential", async () => {
+  const basic = btoa(`agent:${PROXY_PASSWORD}`);
   const fetchImpl = scriptedFetch([
     () =>
-      new Response(`airlock: grant not live for ${PLACEHOLDER}\n`, {
-        status: 407,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cipher-Proxy-Code": "GRANT_NOT_LIVE",
-          "Cipher-Proxy-Forwarded": "false",
-        },
-      }),
+      new Response(
+        `airlock: grant not live for ${PLACEHOLDER}; http://agent:${PROXY_PASSWORD}@proxy.example:3128 and Basic ${basic}`,
+        {
+          status: 407,
+          headers: {
+            "Content-Type": "text/plain; charset=utf-8",
+            "Cipher-Proxy-Code": "GRANT_NOT_LIVE",
+            "Cipher-Proxy-Forwarded": "false",
+          },
+        }
+      ),
   ]);
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl, {
     writeRetry: NO_WAIT,
@@ -284,8 +301,12 @@ test("the proxy's refusal that echoes the placeholder is told without it", async
   expect(refused).toBeInstanceOf(DispatchServiceError);
   const refusal = refused as DispatchServiceError;
   expect(refusal.code).toBe("GRANT_NOT_LIVE");
-  expect(refusal.message).toContain("grant not live for [redacted]");
+  expect(refusal.message).toContain(
+    "grant not live for [redacted]; http://agent:[redacted]@proxy.example:3128 and Basic [redacted]"
+  );
   expect(refusal.message).not.toContain(PLACEHOLDER);
+  expect(refusal.message).not.toContain(PROXY_PASSWORD);
+  expect(refusal.message).not.toContain(basic);
 });
 
 // The proxy's own answer before anything left it is read by the one outage rule

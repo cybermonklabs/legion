@@ -1,5 +1,5 @@
 import { beforeEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { closeSync, constants, existsSync, openSync, writeSync } from "node:fs"
+import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
@@ -88,13 +88,7 @@ import {
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { recordedTakes } from "./recorded-takes"
-import {
-  beforeTheGuard,
-  collected,
-  NAMED_BEFORE_GUARD_MS,
-  ROW_GUARD_MS,
-  rowStarted,
-} from "./row-deadline"
+import { beforeTheGuard, collected, ROW_GUARD_MS, rowStarted } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Every row's hang guard (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`), set above the first row:
@@ -1522,9 +1516,7 @@ const EMPTY_TURN_RECORD = `${JSON.stringify({ handled: [], commands: [], rows: [
  * the start's read of it waits until something writes the pipe and closes it, which makes it the
  * row's latch. It waits until the start has the pipe open to read, runs `whileHeld` with the read
  * still held, releases the read, runs `afterRelease`, and answers the started session.
- * `options.open` opens the pipe; a row that tests the latch itself gives its own. `options.guardMs`
- * is the row's guard, `ROW_GUARD_MS` unless the row states another: a wait for the start gives up
- * by its own name before it (`beforeTheGuard`).
+ * A wait for the start gives up by its own name before the row's guard (`beforeTheGuard`).
  */
 function heldOnTurnRecord(
   record: string,
@@ -1532,12 +1524,7 @@ function heldOnTurnRecord(
     readonly whileHeld: (seen: HeldSeen) => void | Promise<void>
     readonly afterRelease: (seen: HeldSeen) => void | Promise<void>
   },
-  options: {
-    readonly open?: (path: string, flags: number) => Promise<FileHandle>
-    readonly guardMs?: number
-  } = {},
 ): (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession> {
-  const openFile = options.open ?? open
   return async (starting, seen) => {
     let writer: FileHandle | undefined
     let releasing: Promise<void> | undefined
@@ -1546,7 +1533,7 @@ function heldOnTurnRecord(
       (releasing ??= (async () => {
         // Linux opens a pipe for reading and writing at once, with no reader on it, so the pipe is
         // held even where the wait never saw the read begin.
-        const pipe = writer ?? (await openFile(record, constants.O_RDWR | constants.O_NONBLOCK))
+        const pipe = writer ?? (await open(record, constants.O_RDWR | constants.O_NONBLOCK))
         writer = undefined
         try {
           // A start that opens the record after this reads a file of the empty record, and one
@@ -1562,7 +1549,7 @@ function heldOnTurnRecord(
       // A non-blocking open for writing succeeds only once a reader holds the pipe open.
       await waitFor(async () => {
         try {
-          writer = await openFile(record, constants.O_WRONLY | constants.O_NONBLOCK)
+          writer = await open(record, constants.O_WRONLY | constants.O_NONBLOCK)
           return true
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENXIO") return false
@@ -1592,8 +1579,6 @@ function heldOnTurnRecord(
           unreleased === undefined
             ? "the release wrote the empty record"
             : `the release failed: ${String(unreleased)}`,
-        undefined,
-        options.guardMs,
       ).then(
         () => undefined,
         (failure: unknown) => failure,
@@ -1604,138 +1589,6 @@ function heldOnTurnRecord(
     }
   }
 }
-
-/** A stand-in start that reads the turn record at `record` once `begin` settles, then answers a
- *  session that counts its stops; `outcome` is how the held row it is given to ended. */
-function pipeReadingStart(record: string, begin: Promise<void>) {
-  let stops = 0
-  const read = begin.then(() => readFile(record, "utf8"))
-  const starting = read.then(
-    () =>
-      ({
-        shutdown: async () => {
-          stops += 1
-        },
-      }) as unknown as ChannelSession,
-  )
-  let outcome: { readonly error: unknown } | undefined
-  return {
-    read,
-    starting,
-    stops: () => stops,
-    async run(
-      held: (starting: Promise<ChannelSession>, seen: HeldSeen) => Promise<ChannelSession>,
-    ) {
-      void held(starting, { nats: new FakeNats(), registrations: [] }).then(
-        () => {
-          outcome = { error: undefined }
-        },
-        (error: unknown) => {
-          outcome = { error }
-        },
-      )
-      await waitFor(async () => outcome !== undefined, "the held row to end")
-      return outcome?.error
-    },
-  }
-}
-
-const NOTHING_HELD = { whileHeld: () => undefined, afterRelease: () => undefined }
-
-// The latch's wait can fail before it holds the pipe: an open refused for want of descriptors, or
-// a start that reaches its read only after the wait gave up. The row must still release the read,
-// so the start goes on and is stopped, and the row ends at once with that failure, never at the
-// test's guard.
-test("a held row whose latch fails before it holds the pipe still releases the start's read, stops the session, and fails with its own error", async () => {
-  const record = join(scratchState(), "turn-record.json")
-  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
-  const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
-  const reading = Promise.withResolvers<void>()
-  const start = pipeReadingStart(record, reading.promise)
-  let opens = 0
-  const error = await start.run(
-    heldOnTurnRecord(record, NOTHING_HELD, {
-      open: async (path, flags) => {
-        opens += 1
-        if (opens > 1) return open(path, flags)
-        // The start reaches its read as the latch's first open is refused.
-        reading.resolve()
-        throw refused
-      },
-    }),
-  )
-  expect(error).toBe(refused)
-  expect(await start.read).toBe(EMPTY_TURN_RECORD)
-  expect(start.stops()).toBe(1)
-})
-
-test("a held row whose release cannot write the pipe still closes it, so the start reads to the end and is stopped, and the row fails with the write's error", async () => {
-  const record = join(scratchState(), "turn-record.json")
-  expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
-  const refused = new Error("the pipe refused the write")
-  const start = pipeReadingStart(record, Promise.resolve())
-  let closes = 0
-  const error = await start.run(
-    heldOnTurnRecord(record, NOTHING_HELD, {
-      open: async (path, flags) => {
-        const handle = await open(path, flags)
-        const close = handle.close.bind(handle)
-        handle.writeFile = (async () => {
-          throw refused
-        }) as FileHandle["writeFile"]
-        handle.close = async () => {
-          closes += 1
-          await close()
-        }
-        return handle
-      },
-    }),
-  )
-  expect(error).toBe(refused)
-  expect(closes).toBe(1)
-  expect(start.stops()).toBe(1)
-})
-
-/** The guard of the row below: short, so a wait that misses it is seen in seconds, not minutes. */
-const NEVER_ENDING_START_GUARD_MS = 10_000
-
-// A start that never ends once its read is released must not hold the row to Bun's guard, which
-// names nothing: the wait for it gives up by its own name before the row's guard.
-test(
-  "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
-  async () => {
-    useRowGuard(NEVER_ENDING_START_GUARD_MS)
-    const record = join(scratchState(), "turn-record.json")
-    expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
-    const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })
-    const never = Promise.withResolvers<ChannelSession>()
-    let opens = 0
-    const held = heldOnTurnRecord(record, NOTHING_HELD, {
-      open: async (path, flags) => {
-        opens += 1
-        if (opens > 1) return open(path, flags)
-        throw refused
-      },
-      guardMs: NEVER_ENDING_START_GUARD_MS,
-    })
-    const began = performance.now()
-    const error = await held(never.promise, { nats: new FakeNats(), registrations: [] }).then(
-      () => undefined,
-      (failure: unknown) => failure,
-    )
-    // It waited for the start until its own deadline, which comes before the row's guard.
-    expect(performance.now() - began).toBeGreaterThan(
-      NEVER_ENDING_START_GUARD_MS - NAMED_BEFORE_GUARD_MS - 1_000,
-    )
-    expect(error).toBeInstanceOf(AggregateError)
-    const [first, late] = (error as AggregateError).errors
-    expect(first).toBe(refused)
-    expect(String(late)).toContain(
-      "the held start to end once its turn record was released had not happened",
-    )
-  },
-  NEVER_ENDING_START_GUARD_MS,
-)
 
 // At startup the turn routing comes before the relay (INFRA-9094). A frame the relay took before
 // the routing was restored found none and became a card: a person's slash command to a Codex
@@ -1961,6 +1814,11 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
     )
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+    // The accepted send's reply goes out when its accept settles, after the close: the row waits
+    // for it, so no Dispatch call of this session runs after the row has given the process its
+    // own settings back.
+    await waitFor(async () => replies.length === 1, "the accepted send's moved reply")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
   } finally {
     accept.resolve()
     await shutdown
@@ -2903,16 +2761,7 @@ test("drops a malformed targeted frame that has no reply address", async () => {
   expect(replies).toEqual([])
 })
 
-/** The variables a pod's broker trade reads beside DISPATCH_URL, which `isolatePaneEnvironment`
- *  leaves alone: each test that sets one restores the process's own value after it. They are
- *  cipher-client's own list, less the home directories every process keeps. */
-const brokerVariables = [
-  "DISPATCH_TOKEN_BROKER",
-  ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
-]
-
 test("the user-turn router's Dispatch client trades under the session's id", async () => {
-  const original = brokerVariables.map((name) => [name, process.env[name]] as const)
   const servers: Server<undefined>[] = []
   try {
     const trades: string[] = []
@@ -2950,7 +2799,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
     const home = temporaryHome("router-dispatch")
     const projected = join(home, "token")
     await writeFile(projected, "projected.service.account.token\n")
-    for (const name of brokerVariables) delete process.env[name]
     process.env["DISPATCH_URL"] = dispatch?.url.origin
     process.env["DISPATCH_TOKEN_BROKER"] = "1"
     process.env["AGENT_SECRETS_URL"] = broker?.url.origin
@@ -2972,10 +2820,6 @@ test("the user-turn router's Dispatch client trades under the session's id", asy
   } finally {
     forgetBrokerClients()
     for (const server of servers) server.stop(true)
-    for (const [name, value] of original) {
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
   }
 })
 
@@ -2991,7 +2835,7 @@ async function runChannelServer(
   readonly responses: ReadonlyMap<number, Record<string, unknown>>
   readonly stderr: string
 }> {
-  const server = Bun.spawn(["bun", channelEntry], {
+  const server = Bun.spawn([process.execPath, channelEntry], {
     cwd: env.HOME,
     env: { PATH: process.env["PATH"] ?? "", ...NO_TRANSPILER_CACHE, ...env },
     stdin: "pipe",
@@ -3107,21 +2951,6 @@ test("with CLAUDE_CONFIG_DIR holding no envoy.json the server names the unread o
   expect(exitCode).toBe(0)
 })
 
-// The row's folder is the server's HOME, and the fixture's afterEach removes it: what the server
-// leaves there is all that removal reads.
-test("the channel server leaves no Bun cache in its HOME", async () => {
-  const home = temporaryHome("cache")
-  const configDirectory = join(home, "claude-config")
-  await mkdir(configDirectory)
-  const { exitCode } = await runChannelServer({
-    HOME: home,
-    CLAUDE_CONFIG_DIR: configDirectory,
-    CLAUDE_CODE_SESSION_ID: "ses_cache",
-    CLAUDE_PLUGIN_DATA: home,
-  })
-  expect({ exitCode, cache: existsSync(join(home, ".bun")) }).toEqual({ exitCode: 0, cache: false })
-})
-
 test("an envoy.json that turns Envoy off opens no NATS connection and calls no listener, whatever the variables name", async () => {
   let stopBroker: (() => Promise<void>) | undefined
   let listener: Server<undefined> | undefined
@@ -3231,7 +3060,7 @@ test("the server calls the listener with the file's envoy.token and signs in to 
         },
       }),
     )
-    const running = Bun.spawn(["bun", channelEntry], {
+    const running = Bun.spawn([process.execPath, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",

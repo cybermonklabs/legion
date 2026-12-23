@@ -1,6 +1,7 @@
 -- 20261101182522_search_term_queue_triggers.up.sql
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:36932cdb24e0c16b0cfca52e05021996e9d2ffaa9df11c1d1dd5626c119025d0
 -- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:12b47b98fef8bb002997eb10450c3df42c0c37f0713bce7989de1e86e15e1a02
+-- replaces: 20261101182522_search_term_queue_triggers.up.sql sha256:73d0e6eb4e104ab1a0cbf84ff95216a430701eb6ef8c80b3e3dac34fe66e7c46
 -- The five triggers that fill 20261101182508's search_term_queue: one for each kind of item the
 -- related-terms refresh counts.
 --
@@ -51,9 +52,12 @@
 -- (`internal/pgmigrate/doc.go`), then at the next boot if exhausted. This is 0074's
 -- rule - never hold one table's lock while waiting for another's - kept the way 0066 keeps it. It
 -- carries 0066's cost too: Postgres cancels an autovacuum that holds a lock only after the waiter
--- has waited deadlock_timeout, so an autovacuum of asks, comments, issues or messages outlasts
--- this migration's statement wait if the runner's first lock did not cancel it. A holder through
--- every attempt fails that boot; the release before keeps serving, and the next boot applies it.
+-- has waited deadlock_timeout, so an autovacuum of asks, comments, issues, messages or
+-- document_search outlasts this migration's statement wait if the runner's first lock did not
+-- cancel it. A holder through every attempt fails that boot. Where the Deployment rolls, above one
+-- replica (RollingUpdate), the release before keeps serving; at one replica it is recreated, so the
+-- release before has stopped (infra/gcp/dispatch.go, dispatchStrategyFor). The next boot applies
+-- it.
 --
 -- Every statement is a set, create function or create trigger and rewrites no stored row.
 -- The census of 2026-10-30 measured comments at 110 MiB and messages at 20 MiB;

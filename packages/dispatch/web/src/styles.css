@@ -51,6 +51,13 @@
   initial-value: 0px;
 }
 
+/* A float's inset must not invalidate its descendants when an obstacle moves. */
+@property --foot-layer-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
    from its own element, and a property registered as not inherited reaches it only by an explicit
    `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
@@ -136,8 +143,6 @@
   --color-diff-added: var(--color-emerald-100);
   --color-diff-added-ink: var(--color-emerald-950);
   --color-dot-success: var(--color-emerald-500);
-  --color-chart-empty: var(--color-slate-300);
-  --color-chart-target: var(--color-slate-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
      quote and reference rules, the backdrop, the navigation rail and the status scale. */
@@ -325,8 +330,6 @@
     --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
-    --color-chart-empty: var(--color-slate-600);
-    --color-chart-target: var(--color-slate-300);
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */
@@ -1281,6 +1284,11 @@ html[data-issue-page-drawn]
   margin-bottom: 0.5rem;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
+  min-height: 17px;
+}
+
 /* The block's type, in sentence case at the scale's smallest size: `typed-block-drawing.ts`
    writes the type's name in lower case with `_` as a space, so its first letter alone is raised. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
@@ -1724,8 +1732,8 @@ html[data-issue-page-drawn]
 
 /* A `MarkdownPreview` sits inside a control (a link, a search option, a card's toggle), so its
    links are inert spans (`data-markdown-link`) rather than nested `<a>`s; they keep Typography's
-   own `a` look so a reference still reads as one. */
-.dispatch-markdown [data-markdown-link] {
+   own `a` look unless the surrounding control is the only action. */
+.dispatch-markdown [data-markdown-link]:not([data-link-look="text"]) {
   color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;

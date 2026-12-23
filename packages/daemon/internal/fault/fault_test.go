@@ -60,6 +60,24 @@ func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	}
 }
 
+// TestBackoffUpToDoublesToItsBound holds the delay of a read that retries up to a bound: one
+// second at attempt zero and below, doubled at each attempt, then the bound from the first doubling
+// past it on, including at an attempt whose shift would pass the duration's width.
+func TestBackoffUpToDoublesToItsBound(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		attempt int
+		want    time.Duration
+	}{
+		{-1, time.Second}, {0, time.Second}, {6, 64 * time.Second}, {7, 128 * time.Second},
+		{11, 2048 * time.Second}, {12, time.Hour}, {63, time.Hour},
+	} {
+		if got := fault.BackoffUpTo(row.attempt, time.Hour); got != row.want {
+			t.Errorf("BackoffUpTo(%d, 1h) = %s, want %s", row.attempt, got, row.want)
+		}
+	}
+}
+
 // TestEveryPolicyOperationNamesItsRecipient walks the inventory, checking
 // completeness as well as the recorded class and destination of each entry.
 func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
@@ -73,6 +91,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.ClaimWrite:                  {fault.PostgresBoundary, fault.Architect},
 		fault.SchemaProbe:                 {fault.PostgresBoundary, fault.Controller},
 		fault.SessionStoreRepair:          {fault.PostgresBoundary, fault.Controller},
+		fault.TreeLockFallback:            {fault.PostgresBoundary, fault.Controller},
 		fault.ProcRead:                    {fault.ProcBoundary, fault.Log},
 		fault.ProcScan:                    {fault.ProcBoundary, fault.Log},
 		fault.ProcAlive:                   {fault.ProcBoundary, fault.Log},

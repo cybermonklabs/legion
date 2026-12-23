@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// oldSubcase is one OLD turn that the swap from OLD to the selected server keeps. OLD holds one
-// claim's phase task while another claim of the issue is in a turn in the working copy they share
-// (supervise's adoptionHeldByTurn), so the early retro and the merger are never mid-turn together:
-// each runs on an issue and store of its own.
+// oldSubcase is one OLD turn that the swap from OLD to the selected server keeps. OLD, a release
+// that still holds one claim's phase task while another claim of the issue is in a turn in the
+// working copy they share, never has the early retro and the merger mid-turn together: each runs on
+// an issue and store of its own.
 type oldSubcase string
 
 const (
@@ -35,9 +35,9 @@ const (
 	oldHeldMerger oldSubcase = "old-held-merger"
 )
 
-// adoptionTurnHoldLog is the line a daemon logs when it holds a claim's phase task while another
+// oldTurnHoldLog is the line an OLD release logs when it holds a claim's phase task while another
 // claim of the issue is in a turn.
-const adoptionTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
 
 type twoTreeOldTurn struct {
 	merger, retro twoTreePane
@@ -69,7 +69,7 @@ func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
 		return slices.ContainsFunc(r.d.claims(), func(c api.OperatorClaim) bool { return c.Token == merger && c.Session != "" })
 	})
 	r.await("OLD to hold the merger's merging task behind the early retro's turn", 2*time.Minute, func() bool {
-		return slices.ContainsFunc(daemonMessages(r.t, r.twoTree.logs.String(), adoptionTurnHoldLog), func(line map[string]any) bool {
+		return slices.ContainsFunc(daemonMessages(r.t, r.twoTree.logs.String(), oldTurnHoldLog), func(line map[string]any) bool {
 			return line["claim"] == string(merger) && line["inTurn"] == string(implementer)
 		})
 	})

@@ -144,7 +144,8 @@ func liveListenerHealthz(port int) (int, string, error) {
 	if err != nil {
 		return 0, "", err
 	}
-	defer resp.Body.Close()
+	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body), err
 }
@@ -204,7 +205,11 @@ func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, st
 	}
 	resp, err := liveListenerClient.Do(req)
 	require.NoError(t, err)
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close the listener's response: %v", err)
+		}
+	}()
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	return resp.StatusCode, string(body)

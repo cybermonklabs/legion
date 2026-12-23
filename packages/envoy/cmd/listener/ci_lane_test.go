@@ -821,3 +821,42 @@ func TestAListenerWithTheCILaneUnsetPublishesWhatItPublishedBefore(t *testing.T)
 		t.Errorf("the listener created %s with ENVOY_CI_LANE unset", ciLaneStreamName)
 	}
 }
+
+// A listener started from its environment publishes CI copies only when the setting is on.
+func TestTheListenerPublishesCICopiesOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{name: "unset"},
+		{name: "on", env: []string{"ENVOY_GITHUB_CI_COPIES=on"}, want: []string{
+			"notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed",
+			"notifications.github.scrubbed-login-2.Hello-World.ci.receipt",
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			conn := testnats.Connect(t, uri)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			listener := startCILaneListener(t, uri, "ci-copies-"+row.name, true, ciLaneListenerEnv(row.env...)...)
+			info, err := js.StreamInfo(bus.Stream, testnats.MaxWait(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			info.Config.AllowMsgTTL = true
+			if _, err := js.UpdateStream(&info.Config, testnats.MaxWait(t)); err != nil {
+				t.Fatal(err)
+			}
+			requireDelivered(t, listener, "workflow_job", uuid.NewString(), recordedDelivery(t, "workflow_job-completed"))
+			if got := githubLaneSubjects(t, js); !slices.Equal(got, row.want) {
+				t.Fatalf("GitHub lane holds %v, want %v", got, row.want)
+			}
+		})
+	}
+}

@@ -28,6 +28,12 @@ func Step(s State, e Event) (State, []Effect) {
 		return settle(s, e.At)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
+	case EventBackward:
+		return backward(s, e.At, e.Backward)
+	case EventRetry:
+		return retry(s, e.At, e.Retry)
+	case EventWorkerLost:
+		return workerLost(s, e.At, e.WorkerLost)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
@@ -105,7 +111,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	// A report read against a run whose entry is below a start the core owes the task at that place
 	// and role is of a superseded run: the record holds no run of the owed start, whose start was
 	// refused for a role or model the deployment lost. It is refused, unspent.
-	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); superseding > entry.Entry {
+	if superseding := supersedingEntry(s.Owed, t.ID, place, r.Role, entry.Entry); Superseded(superseding, entry.Entry) {
 		return st.refuse(409, "HANDOFF_RUN_SUPERSEDED", runSupersededWords(s.Issue, r.Role, stands, entry.Entry, superseding))
 	}
 	if r.Entry != 0 && entry.Entry != 0 && r.Entry != entry.Entry {
@@ -117,8 +123,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 		word, _ := handoffOf(stands)
 		if clause := behindClause(word != "", r.Commit, s.PullRequest.Head, entry.MovedBack); clause != "" {
-			if runsFreeAt(s.Tasks, entry.Task, entry.Place) {
-				step, _ := stepAt(t, entry.Place)
+			if i, ok := freeTaskAt(s.Tasks, entry.Task, entry.Place); ok {
+				step, _ := stepAt(s.Tasks[i], entry.Place)
 				owe := Owe{Claim: r.Claim, Role: entry.Role, Task: entry.Task, Place: entry.Place, Phase: step.Phase, Entry: entry.Entry, MovedBack: entry.MovedBack}
 				if owes(s.Owed, r.Claim, entry) {
 					owe.Resent = true
@@ -131,7 +137,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
-	current := reported == stands && (stands != StepPhase || runsAt(s, StepPhase, r.Role))
+	// Phase alone would also read as current a report of another place of t whose phase is t's, or one
+	// another task running r.Role makes current, so past this rule a report of t's phase is of t's
+	// active place and of t's own current run there.
+	if reported == stands && !reportPlaced(s, t, place, r) {
+		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
+	}
+	current := reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
 	}
@@ -164,12 +176,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "HANDOFF_REPORT_UNEXPECTED", reportUnexpectedWords(r.Role, reported, s.Issue))
 	}
 	endsRetro := current && stands == Retro
-	if endsRetro && r.Rating == 0 && r.MustRate {
-		return st.refuse(400, "PLAN_RATING_REQUIRED", ratingRequiredWords(completionOfWords(reported, s.Issue)))
-	}
-	if !endsRetro && r.Rating != 0 {
-		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)
@@ -208,7 +214,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		word = ""
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
+		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}
 	if lateReview {
 		run, _ := reportedRun(s, r)
 		st.tellLateReview(ti, run.Entry, carried, row)
@@ -367,8 +373,15 @@ func returnPlace(t Task, returnTo int64) int64 {
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
 // acceptance.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	st.enterFresh(t, movedBack, carried, reason, ended, false)
+}
+
+// enterFresh is enter whose start is fresh where fresh (Owe.Fresh): the retry of a step no run has
+// entered owes the step's start as enter does, in a session of its own where the retry asks for one
+// (retryJudge). Every move enters with fresh false.
+func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
-	if st.holdsStart(t, movedBack, carried, ended) {
+	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
@@ -388,15 +401,17 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
 		st.tellEnded(ended)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared.
-func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
+// enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
+// Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
+// fresh; every move's own entry passes false.
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
@@ -426,7 +441,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if step.Phase == Merging && onMainByOwnPullRequest(t) {
@@ -593,6 +608,14 @@ func stepAt(t Task, place int64) (LineStep, bool) {
 	return t.Line[place-1], true
 }
 
+// stepRow is the row of the step t stands at: its role's row at t's place, or the zero row rowAt
+// answers where none is kept. The settle of the attestations reads the same row inline
+// (attest.go:1033), and a pull request event reads it through stepRow.
+func stepRow(s State, t Task) Row {
+	step, _ := stepAt(t, t.At)
+	return rowAt(s.Rows, t.ID, t.At, step.Role)
+}
+
 func isStepPlace(t Task, place int64) bool {
 	step, ok := stepAt(t, place)
 	return ok && step.Phase != Retro && step.Phase != Merging
@@ -622,20 +645,22 @@ func stoodAt(t Task) Phase {
 	return standing(t)
 }
 
-// runsStep says t, running at step at its place, runs that step: it does not wait for its agent (a
+// runsStep says t, running at step at place, runs that step: it does not wait for its agent (a
 // held start, which raises no run while the agent is busy), and no start of it there is owed above
 // the run the record holds there (supersedingEntry: a refused start, whose run the record does not
-// hold). So a task whose owed start has no run makes no role current, and a task that runs no run
-// and is owed nothing (a carried task) still runs its step.
-func runsStep(s State, t Task, step LineStep) bool {
-	run, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
-	return t.Wait != WaitAgent && supersedingEntry(s.Owed, t.ID, t.At, step.Role, run.Entry) == run.Entry
+// hold). So a task whose owed start has no run has no current run there (rule 9a, which passes the
+// place ActivePlace admitted) and makes no role run its phase (runsAt, rule 8, which passes the
+// task's own place), and a task that runs no run and is owed nothing (a carried task) still runs
+// its step.
+func runsStep(s State, t Task, place int64, step LineStep) bool {
+	run, _ := entryRun(s.Runs, t.ID, place, step.Role)
+	return t.Wait != WaitAgent && supersedingEntry(s.Owed, t.ID, place, step.Role, run.Entry) == run.Entry
 }
 
 // runsAt says some running task stands at p with role on its place and runs that step (runsStep).
 func runsAt(s State, p Phase, role string) bool {
 	for _, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role && runsStep(s, t, step) {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Phase == p && step.Role == role && runsStep(s, t, t.At, step) {
 			return true
 		}
 	}
@@ -696,21 +721,23 @@ func returnTarget(t Task) int64 {
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
 // The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk.
+// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
+// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
+// key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)
 	}
 	if site == 0 {
-		var roles []string
+		var words []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
 			if isStepPlace(t, p) {
-				roles = append(roles, t.Line[p-1].Role)
+				words = append(words, stepListWord(t.Line[p-1]))
 			}
 		}
-		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
+		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(words, " "))
 	}
-	sent := fmt.Sprintf("step %d (%s)", site, t.Line[site-1].Role)
+	sent := fmt.Sprintf("step %d (%s)", site, stepWord(t.Line[site-1]))
 	switch t.Line[site-1].Phase {
 	case Retro:
 		sent = "retro"
@@ -722,7 +749,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 	case n > steps:
 		return returnPastWords(n, t.ID, issue, steps, sent)
 	case n >= site:
-		return returnNotBeforeWords(n, t.Line[n-1].Role, t.ID, issue, sent)
+		return returnNotBeforeWords(n, stepWord(t.Line[n-1]), t.ID, issue, sent)
 	}
 	return ""
 }
@@ -789,6 +816,66 @@ func reportedRun(s State, r Report) (Run, bool) {
 		return Run{}, false
 	}
 	return *found, true
+}
+
+// ActivePlace says the place of task's line is one of t's active places, where t's current runs
+// stand (rule 9a): today t's own place on t's own line, the one place a task stands at, and never a
+// place off its line (0). It is rule 9a's one reading of where t stands: ReportPlaced reads every
+// place through it, t's own place, the report's role's and the report's run's, and runsStep reads
+// the place it admitted, so a task that stands at several places at once widens this function
+// alone. A wait for the agent is the task's own (Task.Wait), not its step's.
+func ActivePlace(t Task, task string, place int64) bool {
+	return task == t.ID && place >= 1 && place == t.At
+}
+
+// ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the
+// core's report and the owed route each build: Task, the task; Place, the place the task's line
+// gives the report's role; RunsStep, that the task runs its step there (runsStep: a task that waits
+// for its agent has no current run, whatever another task runs); Own, that the report's own run of
+// its role is found; RunTask and RunPlace, that run's task and place.
+type ReportPlace struct {
+	Task     Task
+	Place    int64
+	RunsStep bool
+	Own      bool
+	RunTask  string
+	RunPlace int64
+}
+
+// ReportPlaced is rule 9a's condition, the one test the core's report and the owed route read:
+// p.Place is an active place of the task, the task runs its step there, and the report's own run,
+// where one is found, is at an active place of the task. A task whose own place is no active place
+// (it stands at no place of its line: an issue with no plan rows at admitted, a place a later plan
+// version took off the line) is outside rule 9a, and the rules after it answer its report as before.
+func ReportPlaced(p ReportPlace) bool {
+	t := p.Task
+	return !ActivePlace(t, t.ID, t.At) ||
+		ActivePlace(t, t.ID, p.Place) && p.RunsStep && (!p.Own || ActivePlace(t, p.RunTask, p.RunPlace))
+}
+
+// Superseded says a start the core owes at a run's place and role, of entry superseding, supersedes
+// the run of entry it is read against (rule 7a): the owed start's entry is above the run's.
+func Superseded(superseding, entry int64) bool {
+	return superseding > entry
+}
+
+// StepStands is the one test of whether a claim's completion of its step is read as its task's
+// current run, which the owed route reads to tell the claim it owes its step: no start the core owes
+// supersedes the run it is read against (Superseded, rule 7a, superseding and entry as there), and
+// the report is placed (ReportPlaced, rule 9a). The core's report refuses each failure with its own
+// code, HANDOFF_RUN_SUPERSEDED or HANDOFF_NOT_CURRENT_STEP.
+func StepStands(p ReportPlace, superseding, entry int64) bool {
+	return !Superseded(superseding, entry) && ReportPlaced(p)
+}
+
+// reportPlaced is ReportPlaced over s, with place rolePlace(t, r.Role) and r's own run reportedRun's
+// (an entry-0 run of r's claim included, which the loader reads only as r's own run or as the later
+// run at its task's place).
+func reportPlaced(s State, t Task, place int64, r Report) bool {
+	step, ok := stepAt(t, place)
+	run, found := reportedRun(s, r)
+	return ReportPlaced(ReportPlace{Task: t, Place: place, RunsStep: !ok || runsStep(s, t, place, step),
+		Own: found && run.Role == r.Role, RunTask: run.Task, RunPlace: run.Place})
 }
 
 // ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read
@@ -935,12 +1022,12 @@ func scopeTask(s State, r Report) string {
 	return ""
 }
 
-// runsFreeAt reports whether the task id runs at place and waits for nothing: the one case where a
+// freeTaskAt finds the task that runs at place and waits for nothing: the one case where a
 // report behind its role's entry sends that entry again (rule 8c). A task in any wait gets the
 // refusal alone, and the release of its wait owes a fresh entry.
-func runsFreeAt(tasks []Task, id string, place int64) bool {
+func freeTaskAt(tasks []Task, id string, place int64) (int, bool) {
 	i, ok := taskIndex(tasks, id)
-	return ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
+	return i, ok && tasks[i].State == TaskRunning && tasks[i].Wait == "" && tasks[i].At == place
 }
 
 func taskIndex(tasks []Task, id string) (int, bool) {

@@ -235,8 +235,9 @@ func TestBrokerTokensProbeReadsEachRepositoryThroughTheProxy(t *testing.T) {
 // grant, or under none, would ride the first grant's tunnel.
 func TestBrokerTokensClientSpeaksHTTP1Alone(t *testing.T) {
 	rig := accountsessiontest.NewRig(t, brokertokens.Account)
-	transport, ok := newClient(t, rig).HTTPClient().Transport.(*http.Transport)
-	require.True(t, ok, "the client's transport is an *http.Transport")
+	wrapper, ok := newClient(t, rig).HTTPClient().Transport.(*brokertokens.PolicyProxyTransport)
+	require.True(t, ok, "the client's transport retries stale policy refusals")
+	transport := wrapper.Transport
 	require.NotNil(t, transport.Protocols)
 	require.True(t, transport.Protocols.HTTP1(), "HTTP/1.1")
 	require.False(t, transport.Protocols.HTTP2(), "no HTTP/2")

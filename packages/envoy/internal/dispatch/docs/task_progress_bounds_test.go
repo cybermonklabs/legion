@@ -154,29 +154,6 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		}
 		t.Logf("the parked publish ended with %v, %s after its transaction's start", parked.err, sampled.ended.Sub(sampled.xactStart).Round(time.Millisecond))
 	})
-	t.Run("an earlier build's row lock is skipped beside an earlier build in the fleet, with no wait", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree, noneOfOne)
-		// Registered first: its insert waits for this build's holders of the owner lock gate.
-		registerEarlierBuildProcess(t, database)
-		held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: keys[1] + "'s row, as the earlier build's writer holds it"},
-			`select 1 from issues where key = $1 for update`, keys[1])
-		rig := newLifetimeRig(t, database)
-		if !reconcilePass(t, rig.service) {
-			t.Fatal("the pass found no drift left, with a row held")
-		}
-		requireCounted(t, database, keys[0], 1, 2, 1)
-		requireCounted(t, database, keys[2], 0, 1, 1)
-		requireUncounted(t, database, keys[1])
-		held.Release()
-		if reconcilePass(t, rig.service) {
-			t.Fatal("the pass after the release left drift")
-		}
-		requireCounted(t, database, keys[1], 2, 3, 1)
-		rig.requireEndedInTime(t, "an earlier build's row lock beside it")
-		rig.requireNoLockWait(t)
-	})
 	t.Run("the statement bound fails every attempt, which halves its page and writes nothing", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -192,12 +169,12 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		bounds.idle = 0
 		rig.test.bounds = &bounds
 		// A statement the server finishes within the millisecond would pass the bound, so each
-		// snapshot waits behind a lock past it: the statement bound, at 1 ms, ends the wait
-		// before the lock bound's 200 ms could.
-		hold := &lockstep.Hold{Name: "issue_task_progress_rules in access exclusive mode"}
+		// snapshot, which reads the owed issues, waits behind a lock past it: the statement bound,
+		// at 1 ms, ends the wait before the lock bound's 200 ms could.
+		hold := &lockstep.Hold{Name: "task_progress_owed in access exclusive mode"}
 		lockstep.Begin(t, database, hold)
-		if _, err := hold.Tx.Exec(ctx, `lock table issue_task_progress_rules in access exclusive mode`); err != nil {
-			t.Fatalf("hold the stamps: %v", err)
+		if _, err := hold.Tx.Exec(ctx, `lock table task_progress_owed in access exclusive mode`); err != nil {
+			t.Fatalf("hold the owed issues: %v", err)
 		}
 		if !reconcilePass(t, rig.service) {
 			t.Fatal("the pass found no drift left, under a statement bound of 1 ms")

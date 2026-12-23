@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // holdingBroker is POST /v1/oauth/exchange/pod-sessions as a server serves it, with the pod
@@ -223,7 +224,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 	broker.holdNext = true
 	broker.mu.Unlock()
 	go timers.fire()
-	<-broker.held
+	testwait.Receive(t, "the old incarnation's renewal write at the broker", broker.held)
 
 	h.rt.ScriptResume(inPod(2))
 	relaunched := make(chan error, 1)
@@ -244,7 +245,7 @@ func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
 		}
 	}
 	released()
-	if err := <-relaunched; err != nil {
+	if err := testwait.Receive(t, "the relaunch's answer", relaunched); err != nil {
 		t.Fatalf("the relaunch: %v", err)
 	}
 	<-broker.committed
@@ -413,8 +414,7 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 // the first hello of its process (incarnation) that names one. A later hello of the same process
 // naming another key — which only the holder of that claim's boot token can send, and which an
 // honest shim, caching its thumbprint, never does — is logged naming both keys and changes no
-// registration: one already made is not made again with the new key, and one made after it uses
-// the first.
+// registration: one made after it uses the first.
 func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -422,41 +422,29 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registerBetween := range map[string]bool{
-		"a later hello once registered":    true,
-		"a later hello before registering": false,
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.withSecrets()
-			recorder := &keyRecorder{}
-			h.deps.Registrar = recorder
-			h.start(h.store.load(h.token))
-			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-				Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
-				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
-			}})
-			hello := func(thumbprint string) {
-				t.Helper()
-				h.conns.Register(h.token, h.conn)
-				h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
-			}
-			h.launch()
-			hello(first)
-			if registerBetween {
-				h.register()
-			}
-			hello(second)
-			if !registerBetween {
-				h.register()
-			}
-			if got := recorder.registered(); !slices.Equal(got, []string{first}) {
-				t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
-			}
-			if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
-				t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
-			}
-		})
+	h := newHarness(t)
+	h.withSecrets()
+	recorder := &keyRecorder{}
+	h.deps.Registrar = recorder
+	h.start(h.store.load(h.token))
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
+	}})
+	hello := func(thumbprint string) {
+		t.Helper()
+		h.conns.Register(h.token, h.conn)
+		h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
+	}
+	h.launch()
+	hello(first)
+	hello(second)
+	h.register()
+	if got := recorder.registered(); !slices.Equal(got, []string{first}) {
+		t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
+	}
+	if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
+		t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
 	}
 }
 

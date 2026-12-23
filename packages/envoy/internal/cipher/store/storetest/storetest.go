@@ -41,7 +41,7 @@
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
-// dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
+// dropped by hand when no run is going (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an

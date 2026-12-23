@@ -3,14 +3,14 @@ import Cores.Acceptance.Settle.Common
 /-!
 # At a shut merge's gate the settle keeps every field the held move does not write
 
-doc.go:562-567: where `T`'s line merges and the place is its last step, "the merge's gate is read: where it is shut T
-waits for attestation and the move stops there"; doc.go:557-558, "a pass the merge's gate holds moves and tells
-nothing"; doc.go:573-574, before the gate is read each task whose attestation is complete is made done and the ancestry
-read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`: the gate read, then `T` waits for
-attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); both write within the rounds' frame
-(`RoundsFrame`: only the tasks, the told messages of an input's head, the last effect id and the running agents' cache
-change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed message told
-once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
+doc.go "To record a pass": where `T`'s line merges and the place is its last step, "the merge's gate is read: where it
+is shut T waits for attestation and the move stops there"; doc.go "To move on", "a pass the merge's gate holds moves and
+tells nothing"; doc.go "The merge's gate opens", before the gate is read each task whose attestation is complete is made
+done and the ancestry read is asked. `MovedStep`'s held clause states that move whole (`HeldMove`: the gate read, then
+`T` waits for attestation), and `SettleChain` starts with the rounds whole (`RoundsWrite`); both write within the
+rounds' frame (`RoundsFrame`: only the tasks, the told messages of an input's head, the last effect id and the running
+agents' cache change, the effects are numbered from the last one, and each is an ancestry read or an input head's passed
+message told once). The chain is the copy's settle (`SettleAttest.chain_is_the_copy`).
 
 `gateBase` is `gateCase` (m waits for attestation at its last step before its merge, its row completed; `o` is not
 done, so the gate is shut) with a read of `m`'s own head `h` standing, a core-owned held start of `o` (episode 3) and
@@ -22,10 +22,12 @@ reject it (`*_moves_rejected` through `settle_moves`' statement, `*_passes_rejec
 through `settle_passes`', by `Acceptance.Settle.Common`'s `SettleMovesFor` and `SettlePassesFor`, which
 `settleMovesFor_copy` and `settlePassesFor_copy` check are the registered statements word for word):
 
-- `heldOut`: `m` is put in the state held (doc.go:69, "held for another cause"), still waiting for attestation.
+- `heldOut`: `m` is put in the state held (doc.go "State", Tasks: "held for another cause"), still waiting for
+  attestation.
 - `doneOut`: `m` is made done at its last step, its merge never run and its gate shut.
-- `waiterOut`: the held start of `o` leaves `AgentWaiters` with no moot (doc.go:109-110).
-- `rowOut`: `m`'s completed row is erased, so its work no longer stands (doc.go:653) once the gate opens.
+- `waiterOut`: the held start of `o` leaves `AgentWaiters` with no moot (doc.go "State", AgentWaiters).
+- `rowOut`: `m`'s completed row is erased, so its work no longer stands (doc.go "To settle the attestations") once the
+  gate opens.
 - `allocOut`: the allocator goes back to 2, so the next effect takes id 3, the episode of the open start.
 - `ownerOut`: the issue's owner changes, so every later notice goes to another claim.
 - `attestsOut`: the plan stops attesting.
@@ -50,13 +52,24 @@ def gateBase : Stepping :=
         joinedHead := "h", joinedInputs := [{ key := "head:m", head := "h" }], readComparedKnown := true },
       { gateCase.s.tasks.getD 1 default with wait := WaitAgent }] }
 
-/-- Controls: the copy's settle of the attestations is the identity at `gateBase`: `m` moves on by the rule, the gate
-is read and shut, and `m` still waits for attestation. -/
+/-- Controls: the copy's pass of the settle of the attestations is the identity at `gateBase`, so its settle is: `m`
+moves on by the rule, the gate is read and shut, and `m` still waits for attestation. -/
 theorem base_facts :
-    (settleAttestations gateBase).s = gateBase.s ∧ (settleAttestations gateBase).effects = [] ∧
+    (settlePass gateBase).s = gateBase.s ∧ (settlePass gateBase).effects = [] ∧
     SettleAttest.MovesOn gateBase.s (gateBase.s.tasks.getD 0 default) ∧ GateRead (gateBase.s.tasks.getD 0 default) ∧
     ¬ GateOpensAt (settleAt gateBase 0) 0 := by
   decide +kernel
+
+/-- The copy's pass leaves `gateBase`. -/
+theorem base_still : settlePass gateBase = gateBase := by
+  have h1 := base_facts.1
+  have h2 := base_facts.2.1
+  have h3 : (settlePass gateBase).«at» = gateBase.«at» := (SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl _)).1
+  generalize settlePass gateBase = y at h1 h2 h3
+  obtain ⟨s, e, a⟩ := y
+  simp only at h1 h2 h3
+  subst h1 h2 h3
+  rfl
 
 /-! ## Any chain from `gateBase` -/
 
@@ -83,13 +96,22 @@ theorem settled_chain {A : Stepping} (h : MovesBody gateBase A) : RoundsFrame ga
 
 /-- The later passes of a `Settle` at `gateBase` keep what its first pass left: no run is open, no task is held at its
 retro and no join is carried, so each pass changes only the tasks' join marks. -/
-theorem gate_later {A B C D : Stepping} (hA : AttestationsSettled gateBase A) (hB : RunsEnded none A B)
+theorem gate_later {A B C D : Stepping} (hA : AttestationsRepeated gateBase A) (hB : RunsEnded none A B)
     (hC : HeldReleased B C) (hD : JoinedAgain C D) :
     RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
       D.s.agentWaiters = A.s.agentWaiters ∧ D.s.rows = A.s.rows ∧ D.s.owner = A.s.owner ∧
       D.s.attests = A.s.attests ∧ D.s.told = A.s.told ∧ D.s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧
       D.s.lastEffect = A.s.lastEffect ∧ D.effects = A.effects := by
-  obtain ⟨hRW, hT⟩ := settled_chain (moves_of_settled hA)
+  have hAb : A = gateBase := hA.still fun y hy => by
+    have hc : SettleChain gateBase y := by
+      obtain ⟨-, -, -, -, -, m, -, -, hr⟩ := hy
+      exact (hr (by decide +kernel) (by decide +kernel)).2
+    rw [chain_is_the_copy (by decide +kernel) rfl rfl hc, base_still]
+  have hL : AttestationsSettled gateBase A := by
+    have h := hA.last
+    rw [hAb] at h ⊢
+    exact h
+  obtain ⟨hRW, hT⟩ := settled_chain (moves_of_settled hL)
   obtain ⟨-, -, -, -, hno, hlin, -⟩ := keeps4_fields hRW.1
   have hno' : A.s.openRuns = [] := by rw [hno]; decide +kernel
   have hlin' : A.s.lingers = false := by rw [hlin]; decide +kernel
@@ -205,22 +227,24 @@ def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeld
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/
 theorem planted_passes_rejected :
-    ¬ SettlePassesFor (settleWith (patched gateBase heldOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase doneOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase waiterOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase rowOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase allocOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase ownerOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase attestsOut)) ∧
-    ¬ SettlePassesFor (settleWith (patched gateBase tellOut)) := by
-  have key : ∀ out : Stepping, SettlePassesFor (settleWith (patched gateBase out)) →
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase heldOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase doneOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase waiterOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase rowOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase allocOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase ownerOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase attestsOut)) ∧
+    ¬ SettlePassesFor (settleWith (patchedSettle gateBase tellOut)) := by
+  have key : ∀ out : Stepping, SettlePassesFor (settleWith (patchedSettle gateBase out)) →
       ∃ A, RoundsFrame gateBase A ∧ A.s.tasks = gateBase.s.tasks ∧
         (later out).s.agentWaiters = A.s.agentWaiters ∧ (later out).s.rows = A.s.rows ∧
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
-    rw [settleWith_patched_at gateBase out rfl] at hS
+    obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    rw [show R = releaseVerifying { s := gateBase.s, effects := [], «at» := gateBase.«at» } from hR0,
+      releaseVerifying_of_none _ (by decide +kernel)] at hA
+    rw [settleWith_patchedSettle_at gateBase out rfl (releaseVerifying_of_none _ (by decide +kernel))] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
     rw [hD0] at hS
@@ -271,21 +295,25 @@ theorem copy_facts :
 /-- Each planted `Settle` differs from the copy's in its one field: the dropped start is neither closed nor mooted,
 the next effect after the planted allocator takes id 3, the dropped start's episode, and the spurious tell is sent. -/
 theorem planted_differ :
-    ((settleWith (patched gateBase heldOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskHeld ∧
-    ((settleWith (patched gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskDone ∧
-    ((settleWith (patched gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).«at» = 1 ∧
-    (settleWith (patched gateBase waiterOut) gateBase.s gateBase.«at»).1.agentWaiters = [] ∧
-    (settleWith (patched gateBase waiterOut) gateBase.s gateBase.«at»).2 = [] ∧
-    (settleWith (patched gateBase rowOut) gateBase.s gateBase.«at»).1.rows = [] ∧
-    (settleWith (patched gateBase allocOut) gateBase.s gateBase.«at»).1.lastEffect + 1 = w0.episode ∧
-    (settleWith (patched gateBase ownerOut) gateBase.s gateBase.«at»).1.owner = "L-9/architect" ∧
-    (settleWith (patched gateBase attestsOut) gateBase.s gateBase.«at»).1.attests = false ∧
-    (settleWith (patched gateBase tellOut) gateBase.s gateBase.«at»).2 = [junkTell] := by
-  rw [settleWith_patched_at gateBase heldOut rfl, settleWith_patched_at gateBase doneOut rfl,
-    settleWith_patched_at gateBase waiterOut rfl,
-    settleWith_patched_at gateBase rowOut rfl, settleWith_patched_at gateBase allocOut rfl,
-    settleWith_patched_at gateBase ownerOut rfl, settleWith_patched_at gateBase attestsOut rfl,
-    settleWith_patched_at gateBase tellOut rfl]
+    ((settleWith (patchedSettle gateBase heldOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskHeld ∧
+    ((settleWith (patchedSettle gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).state = TaskDone ∧
+    ((settleWith (patchedSettle gateBase doneOut) gateBase.s gateBase.«at»).1.tasks.getD 0 default).«at» = 1 ∧
+    (settleWith (patchedSettle gateBase waiterOut) gateBase.s gateBase.«at»).1.agentWaiters = [] ∧
+    (settleWith (patchedSettle gateBase waiterOut) gateBase.s gateBase.«at»).2 = [] ∧
+    (settleWith (patchedSettle gateBase rowOut) gateBase.s gateBase.«at»).1.rows = [] ∧
+    (settleWith (patchedSettle gateBase allocOut) gateBase.s gateBase.«at»).1.lastEffect + 1 = w0.episode ∧
+    (settleWith (patchedSettle gateBase ownerOut) gateBase.s gateBase.«at»).1.owner = "L-9/architect" ∧
+    (settleWith (patchedSettle gateBase attestsOut) gateBase.s gateBase.«at»).1.attests = false ∧
+    (settleWith (patchedSettle gateBase tellOut) gateBase.s gateBase.«at»).2 = [junkTell] := by
+  have hr := releaseVerifying_of_none gateBase (by decide +kernel)
+  rw [settleWith_patchedSettle_at gateBase heldOut rfl hr,
+    settleWith_patchedSettle_at gateBase doneOut rfl hr,
+    settleWith_patchedSettle_at gateBase waiterOut rfl hr,
+    settleWith_patchedSettle_at gateBase rowOut rfl hr,
+    settleWith_patchedSettle_at gateBase allocOut rfl hr,
+    settleWith_patchedSettle_at gateBase ownerOut rfl hr,
+    settleWith_patchedSettle_at gateBase attestsOut rfl hr,
+    settleWith_patchedSettle_at gateBase tellOut rfl hr]
   decide +kernel
 
 /-- `m` left waiting for nothing while the gate is shut. -/
@@ -302,6 +330,8 @@ theorem movedOut_rejected : ¬ AttestationsSettled gateBase movedOut := by
 
 /-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.base_facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms base_facts
+/-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.base_still' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms base_still
 /-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.gate_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_chain
 /-- info: 'Workflow.Acceptance.Settle.SettleGateFrame.gate_later' depends on axioms: [propext, Classical.choice, Quot.sound] -/

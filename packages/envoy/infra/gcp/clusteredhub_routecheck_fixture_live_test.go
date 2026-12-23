@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/net/http2"
 
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -129,7 +130,6 @@ type stagedHub struct {
 	natsServer, release    string
 	servers                []*stagedServer
 	routePorts             []int
-	routeURLs              string
 	passwordVar, routesVar string
 }
 
@@ -259,6 +259,8 @@ func (h *stagedHub) beforeAuthorization() {
 			until = at
 		}
 	}
+	// A real span: the check compares the times the runtime read real servers' lines with their
+	// containers' starts (routes/log.go, startDelay), which no fake clock moves.
 	time.Sleep(time.Until(until))
 }
 
@@ -357,7 +359,8 @@ func monitorGet(url string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	// ReadAll reports incomplete input; closing its read-only body cannot alter the bytes read.
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
@@ -747,7 +750,11 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(local)}}
 	conn, err := dialer.DialContext(testwait.Context(t), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the refused route: %v", err)
+		}
+	}()
 	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"tls_required":false,"name":"stranger","cluster":"envoy-nats"}` + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	awaitAnswers(t, conn)
@@ -759,16 +766,14 @@ func refusedRouteLogin(t *testing.T, local string, port int) string {
 	return strings.TrimSpace(answer)
 }
 
-// requireNoStrayReaches fails t, naming the server, when a client dialing 127.0.0.1 at port
-// reaches the nats-server named name that listens at host:port: a client another test left
-// dialing 127.0.0.1, at a port the kernel has since given this server, must not reach it. A dial
-// the kernel refuses reaches nothing; a listener that answers at 127.0.0.1:port is another
-// program's when the whole first line it sends does not name this server. Anything else, a dial
-// that is neither taken nor refused or a listener that sends no whole line before this binary's
-// waits give up, says nothing of which program listens there, and fails rather than pass. The
-// control is the same read at host:port, whose INFO must name it, so a read that could not see a
-// server's name fails here rather than pass. Off Linux every server listens on 127.0.0.1, so there
-// is no other address to dial.
+// A port free on 127.0.0.1 can be picked as both ends of a TCP dial to itself. A different
+// source address makes that self-connection impossible without retrying the probe.
+func strayAddressDialer() net.Dialer {
+	return net.Dialer{LocalAddr: &net.TCPAddr{IP: testport.LoopbackIP()}}
+}
+
+// A stale client can change the counted login refusals if 127.0.0.1 reaches this server.
+// Off Linux, tests have no separate loopback address to distinguish from 127.0.0.1.
 func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	t.Helper()
 	if runtime.GOOS != "linux" {
@@ -778,16 +783,36 @@ func requireNoStrayReaches(t *testing.T, name, host string, port int) {
 	own := net.JoinHostPort(host, strconv.Itoa(port))
 	require.Contains(t, firstLine(t, own), named, "control: the INFO %s sends at %s names it", name, own)
 	stray := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", stray)
+	dialer := strayAddressDialer()
+	conn, err := dialer.DialContext(testwait.Context(t), "tcp", stray)
 	if err != nil {
 		require.ErrorIs(t, err, syscall.ECONNREFUSED, "a dial of %s was neither taken nor refused, so whether it reaches %s is unknown", stray, name)
 		t.Logf("a client at %s reaches nothing (%v); %s listens at %s", stray, err, name, own)
 		return
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray connection: %v", err)
+		}
+	}()
 	awaitAnswers(t, conn)
-	info, err := bufio.NewReader(conn).ReadString('\n')
-	require.NoError(t, err, "the listener at %s sent no whole line, so whether it is %s is unknown", stray, name)
+	reader := bufio.NewReader(conn)
+	prefix, err := reader.Peek(1)
+	require.NoError(t, err, "the listener at %s sent no first byte. Whether it is %s is unknown", stray, name)
+	// Pulumi monitors send binary SETTINGS, not a newline-terminated greeting.
+	if prefix[0] == 0 {
+		frame, err := http2.NewFramer(nil, reader).ReadFrame()
+		require.NoError(t, err, "the listener at %s sent an invalid HTTP/2 frame", stray)
+		settings, ok := frame.(*http2.SettingsFrame)
+		if !ok {
+			t.Fatalf("the listener at %s sent %T, not an HTTP/2 SETTINGS greeting", stray, frame)
+		}
+		require.False(t, settings.IsAck(), "the listener at %s sent a SETTINGS acknowledgement, not a server greeting", stray)
+		t.Logf("a client at %s reaches an HTTP/2 listener, not %s, which listens at %s", stray, name, own)
+		return
+	}
+	info, err := reader.ReadString('\n')
+	require.NoError(t, err, "the listener at %s sent no whole line. Whether it is %s is unknown", stray, name)
 	require.NotContains(t, info, named, "a client at %s reached %s, which listens at %s", stray, name, own)
 	t.Logf("a client at %s reaches another listener, not %s, which listens at %s", stray, name, own)
 }
@@ -797,7 +822,11 @@ func firstLine(t *testing.T, address string) string {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", address)
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the INFO connection: %v", err)
+		}
+	}()
 	awaitAnswers(t, conn)
 	line, err := bufio.NewReader(conn).ReadString('\n')
 	require.NoError(t, err)
@@ -811,7 +840,11 @@ func strayRouteLogin(t *testing.T, s *stagedServer) {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.route)))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the stray route: %v", err)
+		}
+	}()
 	_, err = conn.Write([]byte(`CONNECT {"user":"route","pass":"` + strings.Repeat("s", 32) + `","verbose":false,"pedantic":false,"name":"stray"}` + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	awaitAnswers(t, conn)
@@ -830,7 +863,11 @@ func clientLine(t *testing.T, s *stagedServer, text string) string {
 	t.Helper()
 	conn, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", net.JoinHostPort(s.host, strconv.Itoa(s.client)))
 	require.NoError(t, err)
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the forged-line client: %v", err)
+		}
+	}()
 	_, err = conn.Write([]byte(`CONNECT {"verbose":false,"pedantic":false,"protocol":1}` + "\r\nPING\r\n"))
 	require.NoError(t, err)
 	awaitAnswers(t, conn)

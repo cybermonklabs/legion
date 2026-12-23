@@ -990,7 +990,9 @@ describe("a ! command in envoy.json", () => {
     const stop = answerWaitingCommands(signals);
     try {
       // The control: the same command waited for synchronously holds the loop, so no tick answers
-      // it, and its bound ends it still waiting. Read before the loop runs again.
+      // it, and its bound ends it still waiting. Read before the loop runs again. The bound is
+      // spawnSync's own, in real time: a synchronous wait holds every timer of this process, a fake
+      // clock's too, so only that bound can end it.
       const held = Bun.spawnSync(["/bin/sh", "-c", waiting("control", "x").slice(1)], {
         timeout: 2_000,
       });
@@ -1575,11 +1577,19 @@ describe("a ! command in envoy.json", () => {
           error: `${refused.file}: dispatch.token's command did not finish within 10 s, and does not run again in this process`,
         });
       }
-      // The longest bound the runner keeps, and the values `setTimeout` would cut to 1 ms, all let a
-      // 0.5 s command finish. Each command waits on a FIFO the row holds open for writing once the
-      // command has opened it to read; the row moves the clock 0.5 s, then closes it, and the
-      // command prints its value.
-      for (const bound of ["2147483647", "2147483648", "4294967296", "4294967297"]) {
+      // The longest limit the runner keeps, and the values `setTimeout` would cut to 1 ms, each let a
+      // command whose clock stands 1 ms short of the limit the runner keeps for it give its value.
+      // Bun's fake `setTimeout` cuts a delay of 2^31 ms or more to 1 ms, as the real one does, so a
+      // runner that armed one would kill the command's group at the first ms here too. Each command
+      // waits on a FIFO the row holds open for writing once the command has opened it to read; the
+      // row moves the clock to 1 ms short of the limit, then closes it, and the command prints its
+      // value.
+      for (const [bound, limitMs] of [
+        ["2147483647", 2_147_483_647],
+        ["2147483648", 10_000],
+        ["4294967296", 10_000],
+        ["4294967297", 10_000],
+      ] as const) {
         const gate = path.join(home, `gate-${bound}`);
         expect(Bun.spawnSync(["mkfifo", gate]).exitCode).toBe(0);
         const reading = read(bound, `cat ${shellQuote(gate)} >/dev/null; printf ${USER_TOKEN}`);
@@ -1594,7 +1604,7 @@ describe("a ! command in envoy.json", () => {
           return true;
         });
         const before = groupKills();
-        jest.advanceTimersByTime(500);
+        jest.advanceTimersByTime(limitMs - 1);
         expect({ bound, killed: groupKills() - before }).toEqual({ bound, killed: 0 });
         if (held !== undefined) closeSync(held);
         expect((await reading).settings).toMatchObject({ enabled: true, token: USER_TOKEN });
@@ -2179,14 +2189,15 @@ describe("a leftover askgate section", () => {
 // a FIFO, whose read waits until something writes it, and two writers race for it: this process's
 // own 10 ms interval, which writes it itself at the first tick a reader has it open, and a writer
 // started beside it that writes other text after `LATE_WRITER_MS`. What the read gets says whether
-// the event loop ran while it waited, however loaded the machine.
+// the event loop ran while it waited, however loaded the machine. Both writers run on real time:
+// the race is between this process's loop and another process, and a fake clock would tick when
+// the row told it to, which shows nothing of the loop.
 describe("a file the settings read reads", () => {
   /** When the late writer writes. A read that waits without holding the event loop gets the
    *  tick's text within one tick of its open: from the race's start to the tick's write took 10 to
    *  151 ms (median 12 ms) over 165 reads of these four rows, 40 runs at a 1-minute load of 700 to
-   *  1070 on this repository's 288-CPU dev box, 2026-11-21. 5 s is 33 times the slowest, past the
-   *  three times `docs/testing.md` asks; only the control, and a read that holds the loop, wait it
-   *  out. */
+   *  1070 on this repository's 288-CPU dev box, 2026-11-21. At 33 times the slowest read, 5 s is
+   *  long enough that only the control and a read that holds the event loop wait it out. */
   const LATE_WRITER_MS = 5_000;
 
   /** A FIFO at `file` that this process's 10 ms interval writes `ticked` into, at the first tick a

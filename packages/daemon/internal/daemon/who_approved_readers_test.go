@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -49,9 +50,6 @@ func whoMakers() []whoMaker {
 	smoke := dispatch.Actor{Kind: "user", ID: "smoke"}
 	return []whoMaker{
 		{name: "a person", actor: smoke, kind: new("person"), person: true},
-		// A person through a session is Dispatch's `act` beside the person's own actor, which the
-		// daemon's actor does not keep: the rule reads the person.
-		{name: "a person through a session", actor: smoke, kind: new("person"), person: true},
 		{name: "a person with no kind key", actor: smoke, person: true},
 		{name: "a carry of a person's approval", actor: smoke, kind: new("person"), carries: new(1), person: true},
 		{name: "a session", actor: dispatch.Actor{Kind: "session", ID: "session-architect"}, kind: new("person")},
@@ -234,7 +232,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 		{name: "the re-parent seed's read of the new parent's approval", version: 7, want: opensFor("R1's path", "today's words"),
 			run: func(t *testing.T, m whoMaker, logs *syncBuffer, log *slog.Logger) (string, []string) {
 				pool, records, engine := whoStore(t, log, "", "")
-				client := &reparentDispatch{versions: map[string]string{reparentDoc + "@7": ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"}}
+				client := &reparentDispatch{versions: map[string][]dispatch.DocumentBlock{reparentDoc + "@7": reparentRequirement}}
 				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
 				client.approval = m.approval(7, 7)
 				client.approval.IssueKey = reparentParent
@@ -322,7 +320,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 					_, _ = io.WriteString(w, history)
 				}))
 				t.Cleanup(server.Close)
-				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))}
+				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))}
 				if err := rig.reconcile(0); err != nil {
 					t.Fatalf("reconcile the tree's news: %v", err)
 				}
