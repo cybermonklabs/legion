@@ -14,15 +14,15 @@
 -- Where the migration cannot tell what to start, it stops and names the row. The check
 -- store/obsolete_holds_precheck.sql counts each such stop before the upgrade
 -- (docs/rollbacks/20261223002503_obsolete_holds.md).
--- An issue held for its plan's unrecorded needs (hold reason plan-sinks) keeps that hold, which the
--- workflow core keeps from boot on, and its copy. Each task held beneath it is released as any
--- other, but no start, obligation or point is written for the issue while its plan's needs stay
--- unrecorded. The version that records them ends the hold and starts each released task that
--- stands at a step, a retro or a merge with no open run (workflow's endSinksHold); a step whose
--- run stays open under a failed claim is the ordinary failed claim, which `legion claims retry`
--- starts again. A released task whose step waits for its agent with no held start behind it
--- (agent_wait_effect 0) has that wait cleared, as the record ends a step's wait: the core keeps no
--- wait it holds no start for, so that version starts the step.
+-- An issue held for its plan's unrecorded needs (hold reason plan-sinks), a hold this release no
+-- longer has, is released as an issue held for any other reason, and each task held beneath it as
+-- any other. No writer of this release stores a plan of two or more tasks at an issue's generation
+-- with no needs among them, and no release takes an issue's merge from such a plan unless one of
+-- its tasks stands at its merge with every other done or left; the upgrade stops at any other such
+-- plan of an issue that has not merged, naming its version and its tasks. The release before ends
+-- that stop when its architect registers the version that records the needs. The marks that
+-- release kept of workers lost under the hold (processed_events source sinks-held-worker-lost)
+-- are deleted: no hold of this release reads them.
 -- A task held at a group of steps that run together (plan_steps.together) is released as any
 -- other where no member past the group's lead stands on an open run whose report the join has not
 -- taken (plan_tasks.join_reported). The lead gets its saved entry back where the hold stopped its
@@ -36,7 +36,10 @@
 -- or remove a pending start the old release can deliver. Entry repair of a debt with no saved text
 -- resumes on roll-forward. Re-arm only this migration, to visit new obsolete holds written meanwhile.
 -- The two retired queued notices are not recreated on rollback. If the old release queues either
--- again, roll-forward retires it without changing any normal pending start or other notice.
+-- again, roll-forward retires it without changing any normal pending start or other notice. The
+-- deleted marks of workers lost under the hold of a plan's unrecorded needs are not recreated
+-- either: the upgrade met no plan that hold holds, and the release before writes such a mark again
+-- for a worker it loses under a hold it takes after the rollback.
 -- This release counts a step's return to itself as a move (phase.MovePairs, phase.IsMovePair): a
 -- hook prompt (outbox kind hook_prompt) can name implementing-implementing, testing-testing or
 -- reviewing-reviewing. The preceding release refuses such a row at every attempt (its
@@ -54,13 +57,12 @@
 -- commit;
 
 create temporary table obsolete_hold_issues on commit drop as
-select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children') as held_copy,
+select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children', 'plan-sinks') as held_copy,
   coalesce(i.held_from, 'admitted') as old_place,
-  not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned,
-  i.phase = 'held' and coalesce(i.hold_reason, '') = 'plan-sinks' as sinks_held
+  not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned
 from issues i
 where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
-  and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children')
+  and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children', 'plan-sinks')
     or exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
       and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')));
 
@@ -84,7 +86,7 @@ select t.*, i.project, i.tree, i.next_change, i.next_change_start_number, i.next
   i.default_branch, i.slot_binding_tree, i.slot_binding_generation,
   coalesce(nullif(t.branch, ''), 'legion/' || i.key) as work_branch,
   coalesce(retro.retro_beside_merge, false) as beside_merge, retro.opened_at as retro_opened_at,
-  case when h.held_copy then held.held_at end as held_at, h.sinks_held,
+  case when h.held_copy then held.held_at end as held_at,
   coalesce(i.children_wait_owner=t.task and i.children_wait_start is not null,false) as kept_child_wait,
   regexp_replace(lower(i.project), '[^a-z0-9]', '', 'g') as project_token
 from obsolete_hold_issues h
@@ -253,11 +255,6 @@ begin
       if w.running_kind = 'retro' and w.beside_merge then
         raise exception 'obsolete hold names a retro beside its merge at a serial place: issue %, generation %, task %',
           w.issue, w.generation, w.task;
-      end if;
-      if w.sinks_held then
-        -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
-        -- the version that ends the hold starts what then stands with no open run.
-        continue;
       end if;
       if v_has_run and r.run = 'ended' then
         continue;
@@ -514,19 +511,35 @@ begin
   end loop;
 end $$;
 
+-- A plan of two or more tasks at its issue's generation with no needs among them, of an issue that
+-- has not merged (stands and is held from neither verifying nor done), unless one of its tasks
+-- stands at its merge and every other is done or left (record.MergingTaskOf): no writer of this
+-- release stores it, and no release takes the issue's merge from it.
+do $$
+declare
+  p record;
+begin
+  select i.key as issue, i.generation,
+    (select max(v.version) from issue_plans v where v.issue = i.key and v.generation = i.generation) as version,
+    string_agg(t.task, ', ' order by t.task collate "C") as sinks
+  into p
+  from issues i join plan_tasks t on (t.issue, t.generation) = (i.key, i.generation)
+  where i.issue_state not in ('done', 'verifying') and i.status <> 'done'
+    and case when i.phase = 'held' then coalesce(i.held_from, '') else i.phase end not in ('done', 'verifying')
+  group by i.key, i.generation
+  having count(*) >= 2 and bool_and(t.needs = '{}')
+    and not (count(*) filter (where t.running_kind = 'merge') = 1
+      and bool_and(t.running_kind = 'merge' or t.state in ('done', 'left')))
+  order by i.key limit 1;
+  if found then
+    raise exception 'plan of two or more tasks records no needs: issue %, generation %, version %, sinks %',
+      p.issue, p.generation, p.version, p.sinks;
+  end if;
+end $$;
+
 update plan_tasks t set state=case when t.running_kind='' then 'waiting' else 'running' end,
   hold_reason='',hold_origin_unknown=false
 from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.generation,h.task);
-
--- A task released beneath a hold for its plan's unrecorded needs whose step waits for its agent
--- with no held start behind it: the core's loader builds no waiter for that wait, and nothing above
--- writes a held start beneath the hold, so the wait ends here with what its start kept (the
--- record's endsStepWait), and the version that ends the hold starts the step.
-update plan_tasks t set step_wait='',step_wait_since=null,start_reason='',step_wait_from='',start_report='',start_task='',
-  start_moved_back=false,start_fresh=false,start_readmission=null,start_pull_known=false,start_pull_repo='',
-  start_pull_number=0,start_first=false
-from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.generation,h.task)
-  and h.sinks_held and t.step_wait='agent' and t.agent_wait_effect=0;
 
 -- A copy held for an owner's stop of a task that ranked first is recomputed too: a task this
 -- migration released and that runs stands the issue at its phase, and with none running the
@@ -535,13 +548,12 @@ from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.genera
 -- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it. A copy at awaiting_children
 -- is recomputed too: with the wait's owner set aside, a task this migration released beside the
 -- wait and that runs stands the issue at its phase, where admission gives its start a slot, and with
--- none running the copy stays at awaiting_children. An issue held for its plan's unrecorded needs
--- keeps its copy: the workflow core writes it again at the boot.
+-- none running the copy stays at awaiting_children.
 with standing as (
   select h.issue,h.generation,h.held_copy,h.old_place,
     best.state,best.phase,best.hold_reason,best.role,best.origin_unknown,i.children_wait_start is not null as child_wait,
     not h.unplanned as planned
-  from obsolete_hold_issues h join issues i on i.key=h.issue and i.generation=h.generation and not h.sinks_held
+  from obsolete_hold_issues h join issues i on i.key=h.issue and i.generation=h.generation
   left join lateral (
     select t.state, (case t.running_kind when 'retro' then 'retro' when 'merge' then 'merging'
       when 'step' then coalesce(p.phase,'step') else 'admitted' end) as phase,
@@ -574,3 +586,7 @@ from released r where (i.key,i.generation)=(r.issue,r.generation)
 -- Neither old notice can be decoded after its writer and kind are removed. Their queue rows are
 -- not the approval or workflow records that prompted them.
 delete from outbox where kind='notice' and payload->>'kind' in ('resting-root','retro-held');
+
+-- The marks of workers lost under the hold of a plan's unrecorded needs, which the hold kept for
+-- the version that ended it (workflow's holdLostWorker): no hold of this release reads them.
+delete from processed_events where source = 'sinks-held-worker-lost';

@@ -16,13 +16,12 @@
 -- earlier member's, and this check reads each member's episode from the counter as it stands. So it
 -- can count a stop for a spent episode that the migration would mint past, and it misses none.
 with hold_issues as (
-  select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children') as held_copy,
+  select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children', 'plan-sinks') as held_copy,
     coalesce(i.held_from, 'admitted') as old_place,
-    not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned,
-    i.phase = 'held' and coalesce(i.hold_reason, '') = 'plan-sinks' as sinks_held
+    not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned
   from issues i
   where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
-    and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children')
+    and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children', 'plan-sinks')
       or exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
         and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')))
 ),
@@ -40,7 +39,7 @@ hold_tasks as (
     i.default_branch, i.slot_binding_tree, i.slot_binding_generation,
     coalesce(nullif(t.branch, ''), 'legion/' || i.key) as work_branch,
     coalesce(retro.retro_beside_merge, false) as beside_merge, retro.opened_at as retro_opened_at,
-    case when h.held_copy then held.held_at end as held_at, h.sinks_held,
+    case when h.held_copy then held.held_at end as held_at,
     coalesce(i.children_wait_owner=t.task and i.children_wait_start is not null,false) as kept_child_wait,
     regexp_replace(lower(i.project), '[^a-z0-9]', '', 'g') as project_token
   from hold_issues h
@@ -183,7 +182,6 @@ paths as (
           and p.completed_at > '0001-01-01 00:00:00+00')) is true then 'released'
       when (q.running_kind = 'retro' and q.retro_opened_at is not null) is true then 'released'
       when (q.running_kind = 'retro' and q.beside_merge) is true then 'obsolete hold names a retro beside its merge at a serial place'
-      when q.sinks_held is true then 'released'
       when (q.has_run and q.r_run = 'ended') is true then 'released'
       when (q.has_run and (q.r_run <> 'open' or q.r_entry <= 0)) is true then 'obsolete hold has no numbered current entry'
       when q.has_run and (q.generation <= 0 or not starts_with(q.r_claim, q.claim_prefix) or length(q.r_claim) = length(q.claim_prefix)) is true
@@ -253,6 +251,19 @@ obligations as (
     end as stop
   from owed o
 ),
+-- A plan of two or more tasks at its issue's generation with no needs among them, of an issue that
+-- has not merged, unless one of its tasks stands at its merge and every other is done or left: the
+-- migration's stop after its loop.
+unrecorded_needs as (
+  select i.key as issue
+  from issues i join plan_tasks t on (t.issue, t.generation) = (i.key, i.generation)
+  where i.issue_state not in ('done', 'verifying') and i.status <> 'done'
+    and case when i.phase = 'held' then coalesce(i.held_from, '') else i.phase end not in ('done', 'verifying')
+  group by i.key, i.generation
+  having count(*) >= 2 and bool_and(t.needs = '{}')
+    and not (count(*) filter (where t.running_kind = 'merge') = 1
+      and bool_and(t.running_kind = 'merge' or t.state in ('done', 'left')))
+),
 stops as (
   select 'obsolete hold has work but no current plan' as stop, issue from unplanned_work
   union all
@@ -261,6 +272,8 @@ stops as (
   select path, issue from paths where path not in ('released', 'owes')
   union all
   select stop, issue from obligations where stop <> 'released'
+  union all
+  select 'plan of two or more tasks records no needs', issue from unrecorded_needs
 )
 select c.condition, count(s.issue) as rows, coalesce(array_agg(distinct s.issue order by s.issue) filter (where s.issue is not null), '{}') as issues
 from (values
@@ -277,7 +290,8 @@ from (values
   (11, 'obsolete hold obligation has no matching live projection'),
   (12, 'obsolete hold obligation has no matching undelivered detail'),
   (13, 'obsolete hold start names another episode'),
-  (14, 'obsolete hold would reuse a spent obligation episode')
+  (14, 'obsolete hold would reuse a spent obligation episode'),
+  (15, 'plan of two or more tasks records no needs')
 ) as c (n, condition)
 left join stops s on s.stop = c.condition
 group by c.n, c.condition
