@@ -809,6 +809,12 @@ d_arrival=$(grep -rh --include='*.jsonl' -F "$(marker d2)" "$omp_home/.omp/profi
   jq -cR --arg d "${d_lost:-none}" 'fromjson? | select(.msg=="stagefault: lost a send of a task on its way to the session" and .delivery==$d) | {time, delivery, send}' "$evidence"/logs/daemon_b2.log | head -n 3
   printf 'first answer: %s\nfirst arrival of d2 in a session file (time, type, customType or role): %s\n' "${d_answer:-none}" "${d_arrival:-none}"
   printf "daemon sends of d2 that reached a session (user messages): %s\nd's session: %s -> %s\n" "$(user_prompts_of d2)" "$d_session" "$d_now"
+  # The plugin's word that the turn its answer started carries that task, which confirms the
+  # delivery by that turn; and every later answer to d's asks (D4 while d2's step stays open).
+  printf 'carried (the delivery confirmed by the turn the answer started):\n'
+  jq -cR --arg c "$d_claim" 'fromjson? | select(.claim==$c and (.msg|test("carries the task its ask was answered"))) | {time, msg, delivery}' "$evidence"/logs/daemon_b2.log | head -n 2
+  printf "every answer to d's asks:\n"
+  jq -cR --arg c "$d_claim" 'fromjson? | select(.msg=="api: answered a claim'"'"'s ask for its task" and .claim==$c) | {time, rule, delivery, task_attempt}' "$evidence"/logs/daemon_b2.log
 } >"$evidence/captures/case-a-arrival.txt"
 if [ -n "$d_lost" ] && [ "$d_rule" = D3 ] && [ "$d_delivery" = "$d_lost" ] && [[ $d_arrival == *custom_message*legion-phase-reminder* ]] &&
   [ "$(prompts_of d2)" -ge 1 ] && [ "$(user_prompts_of d2)" -eq 0 ] && [ "$d_now" = "$d_session" ]; then
