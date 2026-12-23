@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/parent-approval", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/parent-approvals", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Use this route to approve a child's spec or test plan as the architect of its parent issue. " +
 			"Use it only when both issues belong to the same project. " +
@@ -35,7 +35,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"If a person requests changes, Dispatch blocks parent approval until a person approves the document. " +
 			"A parent approval leaves any open request for a person's approval unchanged. " +
 			"Use dispatch request-approval on the child issue to ask the person to approve that version.",
-		Handler: s.recordParentApproval, Resource: "parent-approval", Kind: kindCollection,
+		Handler: s.recordParentApproval, Resource: "parent-approvals", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: parentApprovalInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: parentApprovalResponse{},
 			Also:     []routeAnswer{{Status: http.StatusOK, Body: parentApprovalResponse{}}},

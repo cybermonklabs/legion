@@ -78,7 +78,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig, fixture.project, method, fixture.path(pattern))
+		response := call.sendAs(t, rig, fixture, method, pattern)
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -109,15 +109,20 @@ type v2CreateCall struct {
 	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes
 	// (callerIsProjectDaemon), rather than as alice.
 	daemon bool
+	// sendPrepared is for a call that must create its own target and credential.
+	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-// sendAs sends the call as method to path: as the project's daemon where the call says so, a
-// POST as postCall.send sends it, and any other method's JSON body from alice, which is how each
-// /api/v2 PATCH and PUT v2CreateCalls holds is sent.
-func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, project, method, path string) *httptest.ResponseRecorder {
+// sendAs sends the prepared request where supplied; otherwise it sends to the fixture's path
+// as its project's daemon, as postCall.send sends a POST, or as alice for a PATCH or PUT.
+func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
+	if c.sendPrepared != nil {
+		return c.sendPrepared(t, rig, fixture, method, pattern)
+	}
+	path := fixture.path(pattern)
 	if c.daemon {
-		return rig.asProjectDaemon(t, method, path, project, c.body)
+		return rig.asProjectDaemon(t, method, path, fixture.project, c.body)
 	}
 	if method == http.MethodPost {
 		return c.send(t, rig.handler, path)
@@ -176,6 +181,18 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
+	},
+	"POST /api/v2/issues/{key}/parent-approvals": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			request, _ := parentApprovalCreateRequest(t, rig.handler, fixture.issue, rig.broker.Says)
+			path := strings.Replace(pattern, "{key}", request.Path["key"], 1)
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request.As.Broker.presenting(t, method, path, request.As.Token, request.Body))
+			requireTaken(t, "record a new parent approval", response, http.StatusCreated)
+			return response
+		},
 	},
 	// A restore is one routeRow served at both versions with no /api/v1 routeDecl in postCalls; this
 	// Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, creating no row of

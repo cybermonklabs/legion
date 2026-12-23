@@ -23,7 +23,7 @@ const argv = [
 
 const approvalRequest = {
   method: "POST",
-  path: "/api/v2/issues/CHILD-2/parent-approval",
+  path: "/api/v2/issues/CHILD-2/parent-approvals",
   authorization: `Bearer ${token}`,
   body: {
     spec_version: 2,
@@ -90,7 +90,7 @@ async function cli(answer: Response, args: string[] = argv) {
               authorization: request.headers.get("Authorization"),
               body: text === "" ? undefined : JSON.parse(text),
             });
-            if (request.method !== "POST" || path !== "/api/v2/issues/CHILD-2/parent-approval") {
+            if (request.method !== "POST" || path !== "/api/v2/issues/CHILD-2/parent-approvals") {
               return Response.json({ error: "unexpected request" }, { status: 400 });
             }
             return answer.clone();

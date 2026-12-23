@@ -37,7 +37,7 @@ One issue, `READER-1`, holds a document in each approval state a reader is given
 - `draft`: `draft.md`, which nobody reviewed.
 
 A child of `BRK-1` supplies the `parent_approved` event. Its parent architect approves the
-child's spec through `POST /api/v2/issues/{key}/parent-approval`.
+child's spec through `POST /api/v2/issues/{key}/parent-approvals`.
 
 ## The files
 

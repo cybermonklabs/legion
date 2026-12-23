@@ -275,7 +275,7 @@ function answerFor(
     }
   }
   if (segments[2] === "issues" && segments.length >= 4) {
-    if (segments[1] === "v2" && rest === "parent-approval" && method === "POST") {
+    if (segments[1] === "v2" && rest === "parent-approvals" && method === "POST") {
       return response(
         { reviews: [{ id: "parent-review", version: 2, artifact_id: artifactBody().id }] },
         201

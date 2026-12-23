@@ -1059,7 +1059,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		if route.Method == http.MethodGet {
 			continue
 		}
-		body := "{}"
+		body := routeProbeBody(route)
 		probe, member, arm, union := unionProbe(route, nil)
 		if union {
 			body = probe

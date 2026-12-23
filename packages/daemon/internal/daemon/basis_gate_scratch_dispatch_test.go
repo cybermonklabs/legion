@@ -2086,7 +2086,7 @@ func TestGrandchildCanOpenItsOwnGateAfterParentApproval(t *testing.T) {
 			req.Header.Set("Authorization", "DPoP "+token)
 		})
 	}
-	status, answer := asArchitect(owner, "/api/v2/issues/"+nearer.Key+"/parent-approval", map[string]any{
+	status, answer := asArchitect(owner, "/api/v2/issues/"+nearer.Key+"/parent-approvals", map[string]any{
 		"spec_version": 1, "divides": map[string]string{"read-title": fartherRef},
 	})
 	if status != http.StatusCreated {

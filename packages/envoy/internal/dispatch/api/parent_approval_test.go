@@ -812,7 +812,7 @@ func (f parentApprovalFixture) verification(t *testing.T, issue, text string) up
 
 func (f parentApprovalFixture) approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.rig.serve(f.caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/parent-approval", token, input))
+	return f.rig.serve(f.caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/parent-approvals", token, input))
 }
 
 func (f parentApprovalFixture) requireReview(t *testing.T, artifactID string, version int) {

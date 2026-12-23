@@ -455,6 +455,11 @@ func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
 			if missing.Param != sightStatements[route.ProjectOf].value {
 				continue
 			}
+			// A named project credential meets the project check even on a route
+			// that also admits unscoped callers. The tour checks that refusal directly.
+			if route.Scope == scopeProject && missing.Code == apicode.ProjectScope {
+				continue
+			}
 			compared++
 			if code, _ := sightNotFound(route); code != missing.Code {
 				t.Errorf("%s: the gate answers a hidden {%s} %s, and the route a missing one %s", step.route(), missing.Param, code, missing.Code)

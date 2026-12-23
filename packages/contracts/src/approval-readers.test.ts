@@ -417,7 +417,7 @@ describe("the review routes' answers, as the route table generates them (G15)", 
       expect(
         valueAt(V2, [
           "paths",
-          "/api/v2/issues/{key}/parent-approval",
+          "/api/v2/issues/{key}/parent-approvals",
           "post",
           "responses",
           status,

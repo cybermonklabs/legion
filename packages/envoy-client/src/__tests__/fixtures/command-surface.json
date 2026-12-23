@@ -2244,7 +2244,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/parent-approval",
+          "path": "/api/v2/issues/DSP-1/parent-approvals",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

@@ -580,7 +580,7 @@ export async function parentApproveCommand(context: CommandContext): Promise<Dis
   const { spec_version, verification_version, divides, carries } = args;
   const answer = await client.sendRoute(
     "POST",
-    `/api/v2/issues/${encodeURIComponent(issue)}/parent-approval`,
+    `/api/v2/issues/${encodeURIComponent(issue)}/parent-approvals`,
     JSON.stringify({ spec_version, verification_version, divides, carries })
   );
   const payload = "payload" in answer ? asObject(answer.payload) : null;
