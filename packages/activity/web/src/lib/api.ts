@@ -42,9 +42,10 @@ export function scopeParams(root: string, related?: readonly string[]) {
   return params;
 }
 
-export function useTree(rootKey: string, related?: readonly string[]) {
+export function useTree(rootKey: string, related?: readonly string[], enabled = true) {
   return useQuery({
     queryKey: ["tree", rootKey, related],
+    enabled,
     queryFn: ({ signal }) => api<Tree>(`/api/tree?${scopeParams(rootKey, related)}`, { signal }),
   });
 }

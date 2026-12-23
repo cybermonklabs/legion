@@ -59,6 +59,18 @@ Open the linked session or issue to inspect the original records.
 
 See [the agent query guide](docs/agents.md) for Ask, Discovery, and examples of direct SQL reads.
 
+## Read the fleet
+
+`GET /api/fleet` reads the current session roster and recorded launch trees.
+Use `at` for an ISO timestamp with an offset, `hours` for the lookback window (1–168, default 24), and `quiet` for the activity threshold in minutes (1–10,080, default 60).
+A historical read shows only pods whose currently present session container was already running at the cutoff.
+It cannot reconstruct past box sessions or pods that have since been removed.
+
+The server needs `envoy`, `kubectl`, and `tq` on `PATH` to read Fleet.
+Set `ACTIVITY_FLEET_BOX_HOSTS` to a comma-separated list of box hostnames (the default is the local hostname).
+Set `ACTIVITY_FLEET_POD_CONTEXTS` to a comma-separated list of Kubernetes contexts (the default is the current context), and `ACTIVITY_FLEET_POD_NAMESPACE` to the session namespace (default `agent-sessions`).
+Set `ACTIVITY_FLEET_TQ_PYTHON` to the Python interpreter for the installed transcript query tool if its location cannot be read from `tq`.
+
 ## Read the source views
 
 Named statements use ClickHouse parameters and the team reader.

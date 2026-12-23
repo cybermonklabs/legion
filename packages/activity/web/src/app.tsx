@@ -38,6 +38,7 @@ function locationState(): Address {
 }
 
 function addressUrl(address: Address) {
+  if (address.view?.standalone) return `/${address.view.id}`;
   const params = scopeParams(address.rootKey, address.related);
   params.set("hours", String(address.hours));
   return `/${address.view?.id ?? "timeline"}?${params}`;
@@ -101,7 +102,8 @@ function TreePicker({ address, select }: { address: Address; select: (keys: stri
 export function App() {
   const [address, setAddress] = useState(locationState);
   const [windowRange, setWindowRange] = useState(() => recentWindow(address.hours));
-  const tree = useTree(address.rootKey, address.related);
+  const standalone = address.view?.standalone === true;
+  const tree = useTree(address.rootKey, address.related, !standalone);
   useEffect(() => {
     function restore() {
       const next = locationState();
@@ -117,7 +119,8 @@ export function App() {
     if (next.hours !== address.hours) setWindowRange(recentWindow(next.hours));
     setAddress(next);
   }
-  const View = address.view?.Component;
+  const ScopedView = address.view?.standalone ? undefined : address.view?.Component;
+  const StandaloneView = address.view?.standalone ? address.view.Component : undefined;
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
       <header className="shrink-0 border-b border-border bg-surface">
@@ -133,7 +136,7 @@ export function App() {
           </span>
           <nav
             aria-label="Activity views"
-            className="order-last flex w-full flex-wrap justify-between gap-x-2 sm:order-none sm:w-auto sm:justify-start sm:gap-5"
+            className="order-last flex w-full flex-wrap justify-between gap-x-1 sm:order-none sm:w-auto sm:justify-start sm:gap-5"
           >
             {views.map((view) => (
               <a
@@ -158,39 +161,41 @@ export function App() {
               </a>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <TreePicker
-              address={address}
-              select={([rootKey, ...related]) => {
-                if (rootKey) navigate({ ...address, rootKey, related });
-              }}
-            />
-            {address.view?.clock !== false && (
-              <select
-                aria-label="Time window"
-                value={address.hours}
-                className="min-h-9 rounded-md border border-border-strong bg-bg px-2 text-sm"
-                onChange={(event) =>
-                  navigate({ ...address, hours: Number(event.currentTarget.value) })
-                }
-              >
-                {windowChoices.map(([hours, label]) => (
-                  <option key={hours} value={hours}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          {!standalone && (
+            <div className="ml-auto flex items-center gap-2">
+              <TreePicker
+                address={address}
+                select={([rootKey, ...related]) => {
+                  if (rootKey) navigate({ ...address, rootKey, related });
+                }}
+              />
+              {address.view?.standalone !== true && address.view?.clock !== false && (
+                <select
+                  aria-label="Time window"
+                  value={address.hours}
+                  className="min-h-9 rounded-md border border-border-strong bg-bg px-2 text-sm"
+                  onChange={(event) =>
+                    navigate({ ...address, hours: Number(event.currentTarget.value) })
+                  }
+                >
+                  {windowChoices.map(([hours, label]) => (
+                    <option key={hours} value={hours}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
         </div>
       </header>
       <main className="mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col px-4 pt-4 pb-3 sm:px-6 sm:pt-5">
-        {tree.isPending && (
+        {!standalone && tree.isPending && (
           <p role="status" className="text-sm text-text-muted">
             Reading issue trees…
           </p>
         )}
-        {tree.error && (
+        {!standalone && tree.error && (
           <div className="flex items-start gap-3">
             <p role="alert" className="pt-2 text-sm text-danger">
               {tree.error.message}
@@ -204,17 +209,20 @@ export function App() {
             </Button>
           </div>
         )}
-        <TimeWindowContext.Provider value={windowRange}>
-          <Suspense
-            fallback={
-              <p role="status" className="text-sm text-text-muted">
-                Reading view…
-              </p>
-            }
-          >
-            {tree.data && View && <View tree={tree.data} rootKey={address.rootKey} />}
-          </Suspense>
-        </TimeWindowContext.Provider>
+        <Suspense
+          fallback={
+            <p role="status" className="text-sm text-text-muted">
+              Reading view…
+            </p>
+          }
+        >
+          {StandaloneView && <StandaloneView />}
+          {tree.data && ScopedView && (
+            <TimeWindowContext.Provider value={windowRange}>
+              <ScopedView tree={tree.data} rootKey={address.rootKey} />
+            </TimeWindowContext.Provider>
+          )}
+        </Suspense>
       </main>
     </div>
   );

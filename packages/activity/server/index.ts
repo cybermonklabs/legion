@@ -5,6 +5,7 @@ import { RequestError, type Route } from "./routes";
 import { createStore, type Store, StoreReadError } from "./store";
 import { askRoute } from "./views/ask";
 import { discoveryRoutes } from "./views/discovery";
+import { fleetRoute } from "./views/fleet";
 import { roundsRoute } from "./views/rounds";
 import { statusSinceRoute } from "./views/status-since";
 import { timelineRoutes } from "./views/timeline";
@@ -19,6 +20,7 @@ const routes: Route[] = [
   whenDoneRoute,
   askRoute,
   ...discoveryRoutes,
+  fleetRoute,
 ];
 const registered = new Map(routes.map((route) => [`${route.method} ${route.path}`, route]));
 const dist = process.env.ACTIVITY_WEB_DIR

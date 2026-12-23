@@ -49,7 +49,6 @@ export function FleetView() {
       if (at) params.set("at", at);
       return api<FleetReading>(`/api/fleet?${params}`, { signal });
     },
-    retry: false,
     refetchOnWindowFocus: false,
   });
   const result = reading.data;
