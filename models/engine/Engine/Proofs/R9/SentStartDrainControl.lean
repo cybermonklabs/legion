@@ -34,7 +34,7 @@ private theorem completeLaunch (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (fenced merge) .dispatch (.drain (.complete 0 startAddr))
       (dispose (fenced merge) startAddr .completed) :=
   .drain _ rfl (.complete _ _ 0 startAddr ⟨3, .start, .a2, 0⟩ 0
-    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.zero_lt_succ 0))
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by change 0 < 1; decide))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 private def startCompleted (merge : OpaqueMerge.State) := dispose (fenced merge) startAddr .completed
@@ -53,7 +53,7 @@ private theorem completeAdmissionGrant (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (readyCancelled merge) .dispatch (.drain (.complete 0 grantAddr))
       (dispose (readyCancelled merge) grantAddr .completed) :=
   .drain _ rfl (.complete _ _ 0 grantAddr ⟨3, .admissionGrant 0, .a2, 0⟩ 0
-    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.zero_lt_succ 0))
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, by decide⟩ rfl (by change 0 < 1; decide))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 /-- An original path from empty boot records the start's disposition as
