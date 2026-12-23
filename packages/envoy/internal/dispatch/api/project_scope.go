@@ -81,7 +81,7 @@ package api
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
 // project-scoped. What every caller sees, a credential that names no project included, is the
-// sight gate's to hold, just inside this check on a write and on every read (sight.go).
+// sight gate's to hold, just outside this check on a write and on every read (sight.go).
 //
 // Beside the list, this check holds three kinds of write to what its caller reads now: one whose
 // path names a document by its id (readsDocumentByID), one whose path names an ask by its id, and a
