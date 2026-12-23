@@ -32,7 +32,7 @@ cd "$(dirname "$0")/../.."
 
 design=false
 design_base=
-design_scope=()
+design_changed_only=false
 case ${1:-} in
   --design)
     design=true
@@ -57,8 +57,8 @@ case ${1:-} in
         exit 2
       fi
     fi
-    # Remove changed-file selection when both source trees have migrated.
-    design_scope=(--changed --since="$design_base")
+    # At t-finish, remove changed-file selection to lint both migrated source trees in full.
+    design_changed_only=true
     ;;
 esac
 if [[ $# != 0 ]]; then
@@ -156,7 +156,7 @@ echo "check-biome-tree: Biome skipped no file for its size"
 if ! "$design"; then
   exit 0
 fi
-if [[ -z $design_base && ${#design_scope[@]} -ne 0 ]]; then
+if "$design_changed_only" && [[ -z $design_base ]]; then
   echo "check-biome-tree: design lint not applicable (base=none, files=0)"
   exit 0
 fi
@@ -168,10 +168,28 @@ if [[ ! -x $design_biome ]]; then
   echo "check-biome-tree: $design_biome is missing; run bun install first" >&2
   exit 2
 fi
+
+design_paths=(.)
+if "$design_changed_only"; then
+  # The base is already an ancestor. Compare trees without reading blobs for rename detection,
+  # and check Git's exit status before treating an empty result as an empty scope.
+  GIT_NO_LAZY_FETCH=1 git diff --name-only -z --no-renames --diff-filter=ACMT "$design_base" HEAD \
+    -- packages/dispatch/web/src packages/proof-editor/src > "$log" || {
+    diff_status=$?
+    echo "check-biome-tree: could not list changed design files from base $design_base (git diff exited $diff_status)" >&2
+    exit 2
+  }
+  mapfile -d '' -t design_paths < "$log"
+  if [[ ${#design_paths[@]} -eq 0 ]]; then
+    echo "check-biome-tree: design lint not applicable (base=$design_base, files=0)"
+    exit 0
+  fi
+fi
+
 design_status=0
 "$design_biome" lint --config-path=biome.design.jsonc --only=plugin --colors=off \
   --max-diagnostics=none --no-errors-on-unmatched --error-on-warnings \
-  "${design_scope[@]}" . 2>&1 | tee "$log" || design_status=$?
+  -- "${design_paths[@]}" 2>&1 | tee "$log" || design_status=$?
 checked=$(grep -E '^Checked [0-9]+ files? in ' "$log") || checked=
 if [[ $checked =~ ^Checked\ ([0-9]+)\ files?\ in\  ]]; then
   files=${BASH_REMATCH[1]}
