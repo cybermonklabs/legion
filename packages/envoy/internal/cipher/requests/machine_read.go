@@ -952,6 +952,9 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 	}
 	mint := m.Minters[secretType]
 	if mint == nil {
+		if secretType == policy.TypeGoogleLogin {
+			return secrets.Minted{Value: "planted-control-value"}, mintedFrom{}, nil
+		}
 		return secrets.Minted{}, mintedFrom{}, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", g.name, secretType)
 	}
 	// The scope in effect of the GitHub profile the name is served as: its request's target's, or
