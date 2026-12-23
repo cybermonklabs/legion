@@ -18,7 +18,9 @@ private theorem handoverKeepsTransfer (s : NativeDrain.State) (f : TimedFleet.St
     KeepsTransfer s (s.handoverGrants f issue target epoch) := by
   intro i addr _
   simp only [NativeDrain.State.handoverGrants, NativeDrain.State.setRows]
-  split <;> rfl
+  split <;> rename_i same
+  · rw [same]
+  · rfl
 
 private theorem afterFleetKeepsTransfer (s : RuleRunner.NativeState) (f g : TimedFleet.State) (e : TimedFleet.Event) :
     KeepsTransfer s.drain (s.captureFleet f e g).drain := by
@@ -52,7 +54,8 @@ private theorem drainKeepsTransfer {s t : NativeDrain.State} {f g p e}
   case authorizeStartCancellation | cancelStart | cancel | complete =>
     intro i addr _
     simp only [NativeDrain.State.setRows]
-    split <;> rfl
+    split <;> rename_i same
+    all_goals first | rfl | rw [same]
   case transfer =>
     expose_names
     intro issue addr unchanged
@@ -120,7 +123,7 @@ theorem disposedTransferPointerPersists {rules : Rules} (r : Runner rules) (n m 
     have still := Outbox.nativeDispositionPersists r n issue addr result done (n+(k+1)) (by omega)
     cases sender : r.senderEvent (n+k) with
     | some action =>
-      rw [((r.senderMoveAt (n+k) action).mp sender).2.1]
+      rw [← Nat.add_assoc, ((r.senderMoveAt (n+k) action).mp sender).2.1]
       exact previous
     | none =>
       have step := r.valid (n+k)

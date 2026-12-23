@@ -291,4 +291,21 @@ theorem currentRunHasCurrentOrReplacement (r : Runner Original) (n m : Nat) (key
 
 #print axioms currentRunHasCurrentOrReplacement
 
+/-- Reading the same run epoch after an actual active sample proves the
+run still has an active issue, not merely that its numeric row exists. -/
+theorem currentAtSameLaterKey (r : Runner Original) (n m : Nat) (key : EscalationKey)
+    (later : n ≤ m) (current : (timed (r.state n)).current key) (observed : Issue)
+    (present : (world (r.state m)).dispatch.issues key.issue = some observed)
+    (scope : observed.key key.issue = key) : (timed (r.state m)).current key := by
+  obtain ⟨initial, known, initialKey, active⟩ := current
+  obtain ⟨row, found, footprint, _⟩ := issueFootprintPersists r n m key.issue key.epoch later initial known
+    (Or.inr ⟨congrArg EscalationKey.epoch initialKey, active⟩)
+  have same := Option.some.inj (found.symm.trans present)
+  subst row
+  rcases footprint with newer | ⟨_, live⟩
+  · exact (Nat.ne_of_lt newer (congrArg EscalationKey.epoch scope).symm).elim
+  · exact ⟨observed, present, scope.symm, live⟩
+
+#print axioms currentAtSameLaterKey
+
 end Engine.V7.Contracts.Proofs.R9ARecovery

@@ -1,4 +1,5 @@
 import Engine.Proofs.R9ARecovery.ActionHistory
+import Engine.Proofs.R9ARecovery.DecisionEffect
 import Engine.Proofs.R9.OutboxFrames
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
@@ -16,10 +17,19 @@ private def WorkBirth (s t : TimedFleet.State) : Prop :=
   ∀ id duty, s.fleet.workRequests id = none → t.fleet.workRequests id = some duty →
     s.fleet.workReplies id = none ∧ t.fleet.workReplies id = none ∧ duty.effect.ready (NativeDrain.world s)
 
+private def RejectionBirth (s t : TimedFleet.State) : Prop :=
+  ∀ id envelope, (NativeDrain.world s).dispatch.workRejections id = none →
+    (NativeDrain.world t).dispatch.workRejections id = some envelope →
+    s.fleet.workRequests envelope.transport = some (.commit id envelope.decision) ∨
+      ((NativeDrain.world t).agents.decisions id = some envelope.decision ∧
+        t.fleet.workReplies envelope.transport = some .preconditionFailed ∧
+        ∃ next, t.refusalDuties (.work envelope.transport) = some next ∧ next.key = envelope.decision.key)
+
 private structure RefusalFrame (s t : TimedFleet.State) : Prop where
   envelopes : RetainsEnvelopes (NativeDrain.world s) (NativeDrain.world t)
   replies : RetainsReplies s t
   birth : WorkBirth s t
+  rejection : RejectionBirth s t
 
 private theorem unchangedWorkRefusals {s t : TimedFleet.State}
     (envelopes : (NativeDrain.world t).dispatch.workRejections = (NativeDrain.world s).dispatch.workRejections := by rfl)
@@ -28,7 +38,8 @@ private theorem unchangedWorkRefusals {s t : TimedFleet.State}
     (requests : t.fleet.workRequests = s.fleet.workRequests := by rfl) : RefusalFrame s t :=
   ⟨fun id _ known => (congrFun envelopes id).trans known,
     (fun id _ known => ⟨(congrFun replies id).trans known, congrFun duties (.work id)⟩),
-    fun id _ absent wrote => by rw [(congrFun requests id).trans absent] at wrote; cases wrote⟩
+    (fun id _ absent wrote => by rw [(congrFun requests id).trans absent] at wrote; cases wrote),
+    fun id _ absent wrote => by rw [(congrFun envelopes id).trans absent] at wrote; cases wrote⟩
 
 private theorem keepInsert {α : Type} {table : Table Nat α} {i j : Nat} {old new : α}
     (fresh : table i = none) (known : table j = some old) : put table i (some new) j = some old := by
@@ -85,6 +96,87 @@ private theorem fleetKeepsEnvelopes {s t : Fleet.State} {p e} (move : Fleet.Step
     case worldEvent => exact coreKeepsEnvelopes (by assumption)
     all_goals exact (show False from by assumption).elim
 
+private theorem rejectionFromWorkStep {s t : WorkState} {p e} (move : WorkStep s p e t)
+    (allowed : Fleet.allowWork e) (query : Nat) (envelope : WorkRejection)
+    (absent : s.engine.world.dispatch.workRejections query = none)
+    (wrote : t.engine.world.dispatch.workRejections query = some envelope) :
+    s.requests envelope.transport = some (.commit query envelope.decision) ∨
+      e = .rejectDecision query envelope.transport := by
+  cases move <;> try solve | rw [absent] at wrote; cases wrote
+  case engine => exact allowed.elim
+  case external => exact allowed.elim
+  case execute =>
+    -- A core work effect never writes an additional rejection envelope.
+    cases ‹Move _ _ _ _› <;> (rw [absent] at wrote; cases wrote)
+  case refuse =>
+    expose_names
+    cases duty with
+    | deliver report => change s.engine.world.dispatch.workRejections query = _ at wrote; rw [absent] at wrote; cases wrote
+    | commit decisionId decision =>
+      simp only [WorkState.refuse] at wrote
+      split at wrote
+      · by_cases same : query = decisionId
+        · subst query
+          have exactEnvelope : (⟨id, decision⟩ : WorkRejection) = envelope := Option.some.inj (by simpa [put] using wrote)
+          subst envelope
+          exact Or.inl sent
+        · rw [put, ite_eq_right same, absent] at wrote
+          cases wrote
+      · rw [absent] at wrote
+        cases wrote
+  case rejectDecision =>
+    expose_names
+    by_cases same : query = obligation
+    · subst query
+      have exactEnvelope : (⟨transport, d⟩ : WorkRejection) = envelope := Option.some.inj (by
+        simpa [WorkState.rejectDecision, put] using wrote)
+      subst envelope
+      exact Or.inr rfl
+    · simp [WorkState.rejectDecision, put, same, absent] at wrote
+
+private theorem fleetRejectionBirth {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
+    (query : Nat) (envelope : WorkRejection) (absent : s.engine.world.dispatch.workRejections query = none)
+    (wrote : t.engine.world.dispatch.workRejections query = some envelope) :
+    s.workRequests envelope.transport = some (.commit query envelope.decision) ∨
+      e = .work (.rejectDecision query envelope.transport) := by
+  have noChange : (t.engine.world.dispatch.workRejections query = s.engine.world.dispatch.workRejections query) → False :=
+    fun eq => by rw [eq, absent] at wrote; cases wrote
+  cases move <;> try exact (noChange rfl).elim
+  case engine =>
+    cases ‹V7.Step _ _ _ _› <;> try exact (noChange rfl).elim
+    cases ‹Move _ _ _ _› <;> exact (noChange rfl).elim
+  case work =>
+    rcases rejectionFromWorkStep (by assumption) (by assumption) query envelope absent wrote with sent | direct
+    · exact Or.inl sent
+    · exact Or.inr (congrArg Fleet.Action.work direct)
+  case terminal =>
+    cases ‹TerminalStep _ _ _ _› <;> try exact (noChange rfl).elim
+    case accept => cases ‹TerminalCommit _ _ _› <;> exact (noChange rfl).elim
+    all_goals exact (show False from by assumption).elim
+  case admission =>
+    cases ‹Admission.Step _ _ _ _› <;> try exact (noChange rfl).elim
+    case answer =>
+      apply False.elim
+      apply noChange
+      simp only [Fleet.State.applyAdmission, Admission.State.answer]
+      split <;> try rfl
+      split <;> try rfl
+      split <;> rfl
+    all_goals exact (show False from by assumption).elim
+
+private theorem timedRejectionBirth {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t) :
+    RejectionBirth s t := by
+  intro id envelope absent wrote
+  rcases fleetRejectionBirth (TimedFleet.projectsFleet move) id envelope absent wrote with sent | direct
+  · exact Or.inl sent
+  · have label : e = .base (.work (.rejectDecision id envelope.transport)) := by
+      cases e <;> first | exact congrArg TimedFleet.Event.base direct | cases direct
+    subst e
+    obtain ⟨d, _, author, exactEnvelope, _, reply, duty⟩ := timedReject move
+    have exactDecision : d = envelope.decision := congrArg WorkRejection.decision (Option.some.inj (exactEnvelope.symm.trans wrote))
+    subst d
+    exact Or.inr ⟨author, reply, _, duty, rfl⟩
+
 private theorem workBirthFromEnqueue {s t : WorkState} {p e} (move : WorkStep s p e t) (query : Nat) (duty : DispatchDuty)
     (absent : s.requests query = none) (wrote : t.requests query = some duty) :
     s.replies query = none ∧ t.replies query = none ∧ duty.effect.ready s.engine.world := by
@@ -99,6 +191,11 @@ private theorem workBirthFromEnqueue {s t : WorkState} {p e} (move : WorkStep s 
     · change put _ id (some duty_1) query = some duty at wrote
       rw [put, ite_eq_right same, absent] at wrote
       cases wrote
+
+  case refuse | rejectDecision =>
+    change s.requests query = some duty at wrote
+    rw [absent] at wrote
+    cases wrote
 
 private theorem workReplyOnce {s t : WorkState} {p e} (move : WorkStep s p e t) (id : Nat) (reply : WorkReply)
     (saved : s.replies id = some reply) : t.replies id = some reply := by
@@ -159,7 +256,7 @@ private theorem timedKeepsRefusals {s t : TimedFleet.State} {p e} (move : TimedF
     RefusalFrame s t := by
   have work := Fleet.stepProjectsWork (TimedFleet.projectsFleet move)
   refine ⟨fleetKeepsEnvelopes (TimedFleet.projectsFleet move), ?_,
-    fun id duty old wrote => workBirthFromEnqueue work id duty old wrote⟩
+    (fun id duty old wrote => workBirthFromEnqueue work id duty old wrote), timedRejectionBirth move⟩
   intro id reply saved
   refine ⟨workReplyOnce work id reply saved, ?_⟩
   cases move <;> try rfl
@@ -181,7 +278,9 @@ private theorem dutyKeepsRefusals {s t f g z z' p e} (move : NativeDuties.Step s
     RefusalFrame f g := by
   cases move <;> try exact unchangedWorkRefusals
   case delivery => cases ‹NativeDuties.Duty› <;> exact unchangedWorkRefusals
-  case finalized => exact finalKeepsRefusals (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have frame := finalKeepsRefusals (‹NativeFinalization.Step _ _ _ _ _ _›)
+    exact ⟨frame.envelopes, frame.replies, frame.birth, frame.rejection⟩
 
 private theorem readyKeepsRefusals {s : TimedFleet.State} {t : World} {id ticket}
     (move : Move (NativeDrain.world s) .daemon (.receiveRunning id) t) :
@@ -300,5 +399,33 @@ theorem storedWorkRequestHasPendingBirth (r : Runner Original) (boot : Boots r) 
       exact ⟨birth, Nat.lt_trans earlier (Nat.lt_succ_self n), absent, wrote, waiting, ready⟩
 
 #print axioms storedWorkRequestHasPendingBirth
+
+/-- A saved rejection envelope either has its own still-retained sender
+request, or the exact direct handler already wrote its reply and duty. -/
+theorem storedRejectionHasExactOutcome (r : Runner Original) (boot : Boots r) (n id : Nat) (d : AuthoredDecision)
+    (transport : Nat)
+    (stored : (world (r.state n)).dispatch.workRejections id = some ⟨transport, d⟩) :
+    (fleet (r.state n)).workRequests transport = some (.commit id d) ∨ AuthoredDecisionRefused (r.state n) id d := by
+  induction n with
+  | zero =>
+    obtain ⟨_, _, _, empty⟩ := boot.1
+    change (r.state 0).fleet.fleet.engine.world.dispatch.workRejections id = _ at stored
+    rw [empty] at stored
+    cases stored
+  | succ n previous =>
+    cases before : (world (r.state n)).dispatch.workRejections id with
+    | none =>
+      rcases (refusalFrameAt r n).rejection id ⟨transport, d⟩ before stored with sent | ⟨authored, reply, next, recorded, key⟩
+      · exact Or.inl ((R9.canonicalRequestsPersist r n).2 transport (.commit id d) sent (n+1) (by omega))
+      · exact Or.inr ⟨authored, transport, Or.inr stored, reply, next, recorded, key⟩
+    | some other =>
+      have kept := (refusalFrameAt r n).envelopes id other before
+      have same := Option.some.inj (kept.symm.trans stored)
+      subst other
+      rcases previous before with sent | refused
+      · exact Or.inl ((R9.canonicalRequestsPersist r n).2 transport (.commit id d) sent (n+1) (by omega))
+      · exact Or.inr (authoredDecisionRefusalPersists r n (n+1) id d (by omega) refused)
+
+#print axioms storedRejectionHasExactOutcome
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

@@ -164,8 +164,25 @@ private noncomputable def fenced (s : RuleRunner.State) : RuleRunner.State :=
   let row := ((world s).dispatch.issues 0).getD { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
   let f := NativeDrain.reflect s.fleet 0 row .a2 1
   { s with fleet := f, native := { s.native with
-      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
       dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem decisionFixtureFence (s : RuleRunner.State)
+    (row : Issue) (found : (world s).dispatch.issues 0 = some row)
+    (epoch : row.modeEpoch = 0) (a2 : NativeDrain.issueMode row = .a2)
+    (live : (s.native.drain.ledger s.fleet 0).process ≠ .crashed)
+    (active : (s.native.drain.ledger s.fleet 0).phase = .active .a2)
+    (stamp : (s.native.drain.ledger s.fleet 0).epoch = 0) (coherent : s.modeIssue = none) (untracked : s.gap = none) :
+    RuleRunner.Step Original s .dispatch (.drain (.fence 0 .a1)) (fenced s) := by
+  have native := NativeDrain.Step.fence s.native.drain s.fleet 0 row .a2 .a1 found live active a2
+    (stamp.trans epoch.symm) (by decide)
+  have rowValue : ((world s).dispatch.issues 0).getD { row := ⟨.todo, true, ⟨1, 0⟩⟩ } = row := by rw [found]; rfl
+  have known : NativeDrain.Step s.native.drain s.fleet .dispatch (.fence 0 .a1)
+      (fenced s).native.drain (fenced s).fleet := by
+    simpa only [fenced, rowValue, epoch, Nat.zero_add] using native
+  have actual := RuleRunner.Step.drain s rfl known (by intro _ attached; rw [coherent] at attached; cases attached)
+    (Or.inr (Or.inr (by intro attached; rw [coherent] at attached; cases attached))) trivial
+  simpa only [fenced, untracked, Option.map_none] using actual
 
 private def ordinaryRefused (s : RuleRunner.State) : RuleRunner.State :=
   let f := fleet s
@@ -223,9 +240,7 @@ theorem endedAuthorAndFencedWorkHaveDifferentOutcomes (merge : OpaqueMerge.State
       cases kind <;> cases impossible
     · rintro _ ⟨kind, _⟩ impossible
       cases kind <;> cases impossible
-  have fenceEdge : RuleRunner.Step Original sent .dispatch (.drain (.fence 0 .a1)) stale :=
-    .drain sent rfl (.fence _ _ 0 _ .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
-      (by intro _ impossible; cases impossible) (Or.inr (Or.inr (by intro h; cases h))) trivial
+  have fenceEdge := decisionFixtureFence sent _ rfl rfl rfl (by intro h; cases h) rfl rfl rfl rfl
   have notReady : ¬ commitDuty.effect.ready (world stale) := by
     rintro ⟨_, row, _, _, _, found, _, allowed, _, _⟩
     have epoch : row.modeEpoch = 1 :=
@@ -447,9 +462,7 @@ theorem authoredWorkDecisionCancelsWithoutWorkReply (merge : OpaqueMerge.State) 
   let down := fenced signed
   let done := cancelledDecision down
   let row := ((world signed).dispatch.issues 0).getD { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
-  have fence : RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) down :=
-    .drain signed rfl (.fence _ _ 0 row .a2 .a1 rfl (by intro h; cases h) rfl rfl rfl (by decide))
-      (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+  have fence := decisionFixtureFence signed row rfl rfl rfl (by intro h; cases h) rfl rfl rfl rfl
   have cancel : RuleRunner.Step Original down .dispatch (.drain (.cancel 0 decisionAddress)) done :=
     .drain down rfl (.cancel _ _ 0 decisionAddress decisionStamp
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩

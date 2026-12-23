@@ -55,8 +55,16 @@ private theorem authorAsk (merge : OpaqueMerge.State) :
 private noncomputable def fenced (s : RuleRunner.State) : RuleRunner.State :=
   let f := NativeDrain.reflect s.fleet 0 root .a2 1
   { s with fleet := f, native := { s.native with
-      drain := s.native.drain.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+      drain := (s.native.drain.freezeWorkers s.fleet 0 1).setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
       dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a1) } }
+
+private theorem askFixtureFence (merge : OpaqueMerge.State) :
+    let s := authored (R9.dutyDepartureState merge 8)
+    RuleRunner.Step Original s .dispatch (.drain (.fence 0 .a1)) (fenced s) := by
+  dsimp only
+  exact .drain _ rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro impossible; cases impossible)
+    rfl rfl rfl (by decide)) (by intro _ impossible; cases impossible)
+    (Or.inr (Or.inr (by intro impossible; cases impossible))) trivial
 
 private noncomputable def cancelled (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := { s.native with
@@ -88,10 +96,7 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
     induction n with
     | zero => exact .initial
     | succ n ih => exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
-  have fence : RuleRunner.Step Original authored .dispatch (.drain (.fence 0 .a1)) down :=
-    .drain authored rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro impossible; cases impossible)
-      rfl rfl rfl (by decide)) (by intro _ impossible; cases impossible)
-      (Or.inr (Or.inr (by intro impossible; cases impossible))) trivial
+  have fence := askFixtureFence merge
   have cancel : RuleRunner.Step Original down .dispatch (.drain (.cancel 0 address)) done :=
     .drain down rfl (.cancel _ _ 0 address stamp
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
@@ -115,7 +120,7 @@ theorem typedAskCancellationIsARecoveryDisposition {rules : Rules} (r : Runner r
     (input : InputTrace) (origin n issue id : Nat)
     (exactEdge : AskCancellationAt r origin n issue id) :
     DispositionAt r (project r input) origin n issue (.ask id) .cancelled :=
-  Or.inr ⟨id, rfl, exactEdge⟩
+  Or.inr (Or.inl ⟨id, rfl, exactEdge⟩)
 
 #print axioms typedAskCancellationIsARecoveryDisposition
 
@@ -152,10 +157,7 @@ theorem authoredAskCarriesAtSameRunFence (merge : OpaqueMerge.State) :
     induction n with
     | zero => exact .initial
     | succ n ih => exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
-  have fence : RuleRunner.Step Original signed .dispatch (.drain (.fence 0 .a1)) down :=
-    .drain signed rfl (.fence _ _ 0 root .a2 .a1 rfl (by intro impossible; cases impossible)
-      rfl rfl rfl (by decide)) (by intro _ impossible; cases impossible)
-      (Or.inr (Or.inr (by intro impossible; cases impossible))) trivial
+  have fence := askFixtureFence merge
   have transfer : RuleRunner.Step Original down .dispatch (.drain (.transfer 0 address 8)) done :=
     .drain down rfl (.transfer _ _ 0 address stamp 8 { root with modeEpoch := 1 } 1
       ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩

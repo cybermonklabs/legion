@@ -316,7 +316,7 @@ theorem queuedNativeDecisionEventuallyRecordsOutcome (r : Runner Original) (boot
 
 #print axioms queuedNativeDecisionEventuallyRecordsOutcome
 
-private theorem debtPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
+theorem decisionDebtPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
     (owed : OwedRecord) (known : (world (r.state n)).dispatch.obligations id = some owed) :
     (world (r.state m)).dispatch.obligations id = some owed := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
@@ -334,12 +334,13 @@ theorem authoredDecisionUsesObservedDebt (r : Runner Original) (boot : Boots r) 
     owed.key = d.key ∧ (world (r.state m)).dispatch.obligations id = some owed := by
   obtain ⟨born, before, debt, _, _, _, original, key, _⟩ :=
     storedDecisionHasExactAuthoredDebt r boot m id d authored
-  have debtAtDecision := debtPersists r born m id (Nat.le_of_lt before) debt original
-  have owedAtDecision := debtPersists r n m id later owed known
+  have debtAtDecision := decisionDebtPersists r born m id (Nat.le_of_lt before) debt original
+  have owedAtDecision := decisionDebtPersists r n m id later owed known
   have same := Option.some.inj (debtAtDecision.symm.trans owedAtDecision)
   subst debt
   exact ⟨key, owedAtDecision⟩
 
 #print axioms authoredDecisionUsesObservedDebt
+#print axioms decisionDebtPersists
 
 end Engine.V7.Contracts.Proofs.R9ARecovery

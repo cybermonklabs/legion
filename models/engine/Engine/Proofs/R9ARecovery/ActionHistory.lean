@@ -320,6 +320,13 @@ theorem authoredAskPersists (r : Runner Original) (n m id : Nat) (later : n ≤ 
 #print axioms authoredDecisionPersists
 #print axioms authoredAskPersists
 
+theorem recordedDecisionPersists (r : Runner Original) (n m id : Nat) (later : n ≤ m)
+    (work : V3.WorkRequest) (saved : (world (r.state n)).dispatch.decided id = some work) :
+    (world (r.state m)).dispatch.decided id = some work :=
+  rowPersistsBetween (fun k => (historyAt r k).2.2.1) n m id later work saved
+
+#print axioms recordedDecisionPersists
+
 private theorem authoredAtBoth {α : Type} {table : Nat → Table Nat α}
     (history : ∀ n, RowPersists (table n) (table (n+1))) (n m id : Nat) {a b : α}
     (first : table n id = some a) (second : table m id = some b) : a = b := by

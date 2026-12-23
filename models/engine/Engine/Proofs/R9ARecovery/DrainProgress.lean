@@ -30,6 +30,36 @@ private theorem quietDrainMayCancel (s : RuleRunner.State) (key : EscalationKey)
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   exact ⟨.drain event, out, ⟨phase, epoch, effect, disposition, Or.inl rfl⟩, move, Or.inr (Or.inl normal)⟩
 
+theorem ordinaryNonStartHandler {issue : Nat} {address : NativeDrain.Addr} {event : RuleRunner.Event}
+    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address event) :
+    event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
+      ∃ id, event = .drain (.transfer issue address id) := by
+  cases event <;> try exact False.elim observed
+  case drain action =>
+    cases action <;> try exact False.elim observed
+    case cancel i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inl rfl
+    case complete i a => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inl rfl)
+    case transfer i a id => obtain ⟨rfl, rfl⟩ := observed; exact Or.inr (Or.inr ⟨id, rfl⟩)
+    case cancelStart i id => exact (notStart (congrArg Prod.fst observed.2).symm).elim
+
+theorem ordinaryNonStartHandlerIsDraining {rules : Rules} (r : Runner rules) (n issue : Nat)
+    (address : NativeDrain.Addr)
+    (notStart : address.1 ≠ .start) (observed : OrdinaryDispositionEvent issue address (r.event n)) :
+    ∃ old target, IssueDrainPhase (r.state n) issue old target := by
+  rcases ordinaryNonStartHandler notStart observed with cancel | complete | ⟨id, transfer⟩
+  · have step := (r.nativeStepAt n _ cancel (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+  · have step := (r.nativeStepAt n _ complete (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+  · have step := (r.nativeStepAt n _ transfer (by intro _ impossible; cases impossible)).drainEffect
+    cases step
+    exact (by assumption : NativeDrain.InDrain _ _ _).2
+
+#print axioms ordinaryNonStartHandler
+#print axioms ordinaryNonStartHandlerIsDraining
+
 /-- For an ordinary pending effect, the live drain always permits its exact
 cancellation. Fair service may choose transfer instead; either way we
 recover the actual first authoritative write, not a later sampled row. -/
@@ -60,16 +90,7 @@ theorem survivingUnreceivedEffectGetsFirstDrainRecord (r : Runner Original) (boo
         rw [fresh] at same
         cases same
     obtain ⟨phase, epoch, effect, receipt, row, found, scope, rowEpoch⟩ := kept k later before
-    have label : (r.event k = .drain (.cancel key.issue address) ∨ r.event k = .drain (.complete key.issue address) ∨
-        ∃ id, r.event k = .drain (.transfer key.issue address id)) := by
-      generalize selected : r.event k = e at event ⊢
-      cases e <;> try exact False.elim event
-      case drain action =>
-        cases action <;> try exact False.elim event
-        case cancel i a => obtain ⟨rfl, rfl⟩ := event; exact Or.inl rfl
-        case complete i a => obtain ⟨rfl, rfl⟩ := event; exact Or.inr (Or.inl rfl)
-        case transfer i a id => obtain ⟨rfl, rfl⟩ := event; exact Or.inr (Or.inr ⟨id, rfl⟩)
-        case cancelStart i id => exact (notStart (congrArg Prod.fst event.2).symm).elim
+    have label := ordinaryNonStartHandler notStart event
     exact ⟨k, later, nativeDispositionSelectionWrites r boot k fence key stamp row
       ⟨phase, epoch, effect, before, label⟩ found scope rowEpoch older⟩
   · have pending (m : Nat) (later : n ≤ m) :
