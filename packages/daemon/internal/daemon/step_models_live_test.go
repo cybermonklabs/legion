@@ -71,13 +71,6 @@ import (
 
 // ---- the model stand-in of one driven pane, and the responses it served --------------------------
 
-// stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
-// every request, as a model's own latency. A step's start read is made before its prompt reaches
-// the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that prompt starts. The pane's response before the read is kept away from it by the
-// completion that makes the read, which waits for the pane to go quiet (awaitQuiet).
-const stepModelsAnswerDelay = 3 * time.Second
-
 // stepModelsReply is the text a stand-in answers a turn it makes no call in, the tool's result
 // among them.
 const stepModelsReply = "Standing by for the daemon's next task."
@@ -112,10 +105,11 @@ type servedResponse struct {
 	// Side is a request that is no turn of a conversation. It is the plugin's own side question, a
 	// harness's own upkeep call, or a call of another model than the one the pane asks for. An
 	// upkeep call offers no tool.
-	Side    bool      `json:"side,omitempty"`
-	Asked   string    `json:"asked"`
-	Model   string    `json:"model"`
-	EndedAt time.Time `json:"endedAt"`
+	Side      bool      `json:"side,omitempty"`
+	Asked     string    `json:"asked"`
+	Model     string    `json:"model"`
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt"`
 	// Turn says what asked for this answer (stepModelsTurn.shape). Step and Place say which step of
 	// the script and which of its answers it was, 0 for an answer of no step's turn.
 	Turn  string `json:"turn"`
@@ -134,8 +128,8 @@ func (s servedResponse) main() bool {
 //   - ended: a text block and a shell call under one id, then a subagent call. Then the call of the
 //     `legion` tool that completes the step with its report, answered only once the issue's other
 //     pane has gone quiet (awaitQuiet). Then the text that ends the turn after the tool's result.
-//     The end read comes as the third response's call is applied. The fourth waits three seconds,
-//     so it ends after that read. The record answers the three calls of the set model and none of
+//     The end read comes as the third response's call is applied, before that tool's result asks
+//     for the fourth response. The record answers the three calls of the set model and none of
 //     the subagent's.
 //   - stopped: the first two as above, then the `legion` tool's declare_wait, the one declaration
 //     of a phase worker that waits, which keeps the phase reminder from starting another turn, and
@@ -194,13 +188,13 @@ type stepModelsStandin struct {
 	next, step, inStep int
 	inTurn             bool
 	list               []servedResponse
-	// asking is how many Messages requests this stand-in holds unanswered, and answered when it
-	// last ended an answer of any kind. running is how many of the subagents its answers started
+	// asking is how many Messages requests this stand-in holds unanswered. running is how many
+	// of the subagents its answers started
 	// have not yet reported to the agent's own conversation (stepModelsSubagentReport). They are
 	// what tells the driver, and the partner's completion, that the pane has settled (settled).
-	asking   int
-	answered time.Time
-	running  int
+	asking  int
+	running int
+	changed chan struct{}
 }
 
 // newStepModelsStandin serves one pane's endpoint under name. For an Oh My Pi implementer, name is
@@ -254,6 +248,7 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		_, _ = io.WriteString(w, `{"input_tokens":1000}`)
 		return
 	}
+	requestedAt := time.Now()
 	s.mu.Lock()
 	s.asking++
 	partner := s.partner
@@ -261,7 +256,10 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	defer func() {
 		s.mu.Lock()
 		s.asking--
-		s.answered = time.Now()
+		if s.changed != nil {
+			close(s.changed)
+			s.changed = nil
+		}
 		s.mu.Unlock()
 	}()
 	turn := readStepModelsTurn([]byte(body))
@@ -317,15 +315,13 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		answer, turnEnded = s.answerAt(turn.tools, script, place, report)
 	}
 
-	// The same wait before every answer, a model's own latency. So a read made before a prompt is
-	// more than the comparator's two seconds from the response that prompt earns.
-	time.Sleep(stepModelsAnswerDelay)
 	if completes && partner != nil && !s.awaitQuiet(req.Context(), partner) {
 		return
 	}
 	if startsSubagent {
 		s.startedSubagent()
 	}
+	served.StartedAt = requestedAt
 	served.ID = answer(w)
 	served.EndedAt = time.Now()
 	s.mu.Lock()
@@ -393,15 +389,11 @@ func (s *stepModelsStandin) reportOf(asked context.Context, step int) (string, b
 // completion starts partner's step, and the daemon reads partner's calls for that step's start as
 // it applies the completion. The daemon hands a ready task over at once, while the other agent may
 // still be in its turn, and each harness starts a turn of its own after that one when its
-// background subagent reports. Without the hold, that turn's response ends within the comparator's
-// two seconds of the start read, and the comparator takes no step of partner's. stopTask holds an
-// end read the same way.
+// background subagent reports. stopTask holds an end read the same way.
 func (s *stepModelsStandin) awaitQuiet(asked context.Context, partner *stepModelsStandin) bool {
-	poll := time.NewTicker(100 * time.Millisecond)
-	defer poll.Stop()
-	for !partner.settled(stepModelsAnswerDelay) {
+	for changed := partner.unsettled(); changed != nil; changed = partner.unsettled() {
 		select {
-		case <-poll.C:
+		case <-changed:
 		case <-s.stopped:
 			return true
 		case <-asked.Done():
@@ -506,14 +498,24 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 	return s.step, script, s.inStep
 }
 
-// settled says whether this stand-in holds no request, has answered none for at least d, and has
-// had the report of every subagent its answers started (running). A report still to come is a
-// request the stand-in answers stepModelsAnswerDelay later, while the pane is quiet, on either
-// harness.
-func (s *stepModelsStandin) settled(d time.Duration) bool {
+// settled says whether the stand-in has finished its scripted turn and had the report of every
+// subagent its answers started, with no outstanding Messages request.
+func (s *stepModelsStandin) settled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.asking == 0 && s.running == 0 && time.Since(s.answered) >= d
+	return !s.inTurn && s.asking == 0 && s.running == 0
+}
+
+func (s *stepModelsStandin) unsettled() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.inTurn && s.asking == 0 && s.running == 0 {
+		return nil
+	}
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
 }
 
 // pairWith makes partner the stand-in whose quiet this one's completions wait for (awaitQuiet).
@@ -1629,14 +1631,8 @@ func (r *stepModelsLive) driveTurns() {
 	}
 }
 
-// settleIssue waits until the pane of issue's other claim than token's has settled for
-// stepModelsAnswerDelay (settled), before token's step may complete. That completion starts the
-// issue's next step on that other claim, and the daemon makes the step's start read then. So the
-// read is more than the comparator's two seconds from that claim's last response, the report turn
-// either harness starts some seconds after the claim's previous step among them: a report turn
-// that ends within those two seconds of the start read makes the comparator take no step of that
-// claim's harness. If the pane never settles, the failure names what it still owes (where), its
-// subagents not reported among it.
+// settleIssue waits until the pane of issue's other claim than token's has settled before
+// token's step may complete and start the next step on that other claim.
 func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) {
 	r.t.Helper()
 	other := issue.implementer
@@ -1644,9 +1640,9 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 		other = issue.tester
 	}
 	pane := r.panes[other]
-	// The question reads the stand-in's own fields alone, so it is asked at the stand-in's own
-	// 100 ms (awaitQuiet).
-	if !testwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool { return pane.settled(stepModelsAnswerDelay) }) {
+	ctx, cancel := context.WithTimeout(context.Background(), stepModelsWait)
+	defer cancel()
+	if !r.panes[token].awaitQuiet(ctx, pane) {
 		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
 			stepModelsWait, other, token, pane.where())
 	}
@@ -1669,12 +1665,8 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 }
 
 // stopTask is the architect's stop of issue's task a once the claim whose step another fact ends
-// sits idle. The stop also waits until its stand-in has settled for three seconds (settled): no
-// request held, no answer ended in that time and no subagent's report still to come. So the end
-// read is more than the comparator's two seconds from the claim's last response. That includes the
-// turn either harness starts of its own when the step's background subagent reports, after the
-// claim has gone idle. If the pane never settles, the failure names the claim's state and the
-// pane's subagents not reported (where).
+// sits idle and its stand-in has settled, including any turn the harness starts when its
+// background subagent reports.
 func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()
 	pane := r.panes[event.token]
@@ -1686,7 +1678,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		r.seen[event.token] = held
 		state = held.State
 		idle := held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)
-		return idle && pane.settled(stepModelsAnswerDelay)
+		return idle && pane.settled()
 	})
 	if !settled {
 		r.fails("the stop of the task", "timed out after %s waiting for %s to sit idle with its stand-in settled: the claim is %s, and %s",
@@ -1697,8 +1689,8 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	if status != http.StatusOK {
 		r.fails("the stop of the task", "stop_task of %s's task %s = %d %s, want 200", issue.key, stepModelsTask, status, body)
 	}
-	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled for %s: the architect stopped %s's task %s",
-		event.token, event.step+1, stepModelsAnswerDelay, issue.key, stepModelsTask)
+	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
+		event.token, event.step+1, issue.key, stepModelsTask)
 }
 
 // readSteps reads `dispatch steps --issue <key>` as the person until it holds the issue's records,
@@ -1767,7 +1759,13 @@ func (r *stepModelsLive) keepEvidence() {
 			} else if err := copyEvidenceFile(held.SessionFile, r.evidenceFileAt(name)); err != nil {
 				r.t.Errorf("keep the transcript of %s: %v", token, err)
 			}
-			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane)}
+			var responseWindows [][2]time.Time
+			for _, response := range pane.servedList() {
+				if response.main() {
+					responseWindows = append(responseWindows, [2]time.Time{response.StartedAt, response.EndedAt})
+				}
+			}
+			agents[string(token)] = stepModelsAgent{Harness: pane.harness, Transcript: name, SetModel: r.setModelOf(pane), ResponseWindows: responseWindows}
 		}
 	}
 	r.writeEvidenceJSON("agents.json", agents)
@@ -1777,9 +1775,10 @@ func (r *stepModelsLive) keepEvidence() {
 // transcript and the model the run's settings gave its role. A relative path names the transcript
 // from the file's own directory.
 type stepModelsAgent struct {
-	Harness    runtime.Backend `json:"harness"`
-	Transcript string          `json:"transcript"`
-	SetModel   string          `json:"setModel"`
+	Harness         runtime.Backend `json:"harness"`
+	Transcript      string          `json:"transcript"`
+	SetModel        string          `json:"setModel"`
+	ResponseWindows [][2]time.Time  `json:"responseWindows,omitempty"`
 }
 
 // copyEvidenceFile copies the file at from to to, 0600.

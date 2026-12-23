@@ -197,8 +197,11 @@ func TestLateCompletionsThroughTheRealLegionToolLive(t *testing.T) {
 	proveLateCompletionPairing(t, runtime.BackendOmp, "")
 }
 
-//nolint:paralleltest // fixtureenv.Live restores the script's environment outside Bazel, and the proof can set LEGION_E2E_DAEMON_LOG with t.Setenv. Outside Bazel that environment can name LEGION_OMP_PATH; the Bazel run keeps TestMain's guard and its gh stand-in instead of restoring the runner's.
+//nolint:paralleltest // Only the Bazel parent can run in parallel; the subprocess and non-Bazel proof own their process environment.
 func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
+	if os.Getenv("LEGION_E2E_STEP_MODELS_EVIDENCE") != "" && os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+		t.Parallel()
+	}
 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") == "" {
 		fixtureenv.Live(t)
 	}
@@ -287,11 +290,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
-		// CI runs this test through Bazel, in daemon_step_models_chain_test, before
-		// TestStepModelsLive. The target's runner, step-models-chain-run.sh, makes that test's
-		// evidence directory and names daemon.log in it as LEGION_E2E_DAEMON_LOG. This proof's
-		// daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of their
-		// own inside it, made before any of them opens a file.
+		// The Bazel runner names daemon.log in the step-models evidence directory. Keep this
+		// proof's daemon, Dispatch and pane logs in their own directory beside it.
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
 			if err := os.MkdirAll(evidence, 0o700); err != nil {
@@ -624,7 +624,7 @@ func (r *lateCompletionLive) implementerCompletes() {
 // does not carry; then the operator's own task (`legion claims deliver`) gives the implementer a
 // second turn, and the stand-in's turn calls handoff_complete again with the same report. The
 // step records the tool's answer and every line the daemon wrote for the implementer's claim from
-// the delivery until a settle after the tool answered, and holds that the issue is still in
+// the delivery until its turn ends, and holds that the issue is still in
 // testing and that Dispatch still holds the one implement record. Step 6 judges the answers, the
 // number of requests among them: the negative control's tool refuses this call itself, naming the
 // push of the tester's commit, so its run reaches step 6 with no line for the call.
@@ -634,11 +634,11 @@ func (r *lateCompletionLive) finishedImplementerRepeats() {
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again.", "report": r.report("implement")})
 	implementer := r.token(claim.RoleImplementer)
-	lines := r.settledAnswers(mark, implementer)
+	lines := r.answersAfterTurn(mark, implementer)
 	for _, line := range lines {
 		r.note("daemon: %s", answeredLine(line))
 	}
-	r.note("read back: requests the daemon answered for the implementer's claim between the delivery and %s after the tool's answer: %d", liveSettle, len(lines))
+	r.note("read back: requests the daemon answered for the implementer's claim in that turn: %d", len(lines))
 	if after := r.issue(r.key); after.Phase != phase.Testing {
 		t.Fatalf("%s is in %s after the finished implementer's repeat, want testing: a completion of a phase the issue left moves nothing", r.key, after.Phase)
 	}
@@ -675,15 +675,15 @@ func (r *lateCompletionLive) testerCompletes() {
 // given a second turn by the operator's own task (`legion claims deliver`), and the stand-in's
 // turn calls handoff_complete again with verdict pass and the same report. The step records the
 // tool's answer and the daemon's line for it, and holds that the call made one request: the daemon
-// wrote exactly one line for the tester's claim from the delivery until a settle after the tool
-// answered, so the plugin's retry, which runs only while the daemon gives no answer, sent nothing
+// wrote exactly one line for the tester's claim between delivery and the end of its turn, so
+// the plugin's retry, which runs only while the daemon gives no answer, sent nothing
 // more; and that Dispatch still holds the one test record. Step 6 judges the answer.
 func (r *lateCompletionLive) finishedTesterRepeats() {
 	result, mark := r.repeatCompletion(claim.RoleTester, lateTesterRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Testing is done; reporting it again.", "verdict": "pass", "report": r.report("test")})
 	line := r.settledAnswer("the finished tester's repeat", mark, r.token(claim.RoleTester))
 	r.note("daemon: %s", answeredLine(line))
-	r.note("read back: the daemon answered the tester's claim once between the delivery and %s after the tool's answer", liveSettle)
+	r.note("read back: the daemon answered the tester's claim once in that turn")
 	r.oneRecord("test", r.testRecord)
 	r.testerRepeat = lateAnswer{result: result, lines: []loggedRecord{line}}
 }
@@ -936,21 +936,23 @@ func (r *lateCompletionLive) answersSince(mark time.Time, token claim.Token) []l
 	})
 }
 
-// settledAnswers is every line the daemon wrote for token's claim after mark, read liveSettle
-// after the tool answered the call a step made, so the line of each request that call made has
-// been written: none when the tool refused the call itself.
-func (r *lateCompletionLive) settledAnswers(mark time.Time, token claim.Token) []loggedRecord {
-	time.Sleep(liveSettle)
+// answersAfterTurn is every line the daemon wrote for token's claim from mark until the turn the
+// call ran in ended: none when the tool refused the call itself.
+func (r *lateCompletionLive) answersAfterTurn(mark time.Time, token claim.Token) []loggedRecord {
+	r.await(fmt.Sprintf("the turn of %s to end after the tool answered", token), time.Minute, func() bool {
+		state := r.claim(token).State
+		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+	})
 	return r.answersSince(mark, token)
 }
 
 // settledAnswer is the daemon's one line for the completion a step's call made: it waits for the
-// first line for token's claim written after mark, then reads settledAnswers, and fails unless
+// first line for token's claim written after mark, then reads answersAfterTurn, and fails unless
 // exactly one such line was written, which is one request for the call.
 func (r *lateCompletionLive) settledAnswer(what string, mark time.Time, token claim.Token) loggedRecord {
 	r.t.Helper()
 	r.await("the daemon's line for "+what, time.Minute, func() bool { return len(r.answersSince(mark, token)) > 0 })
-	lines := r.settledAnswers(mark, token)
+	lines := r.answersAfterTurn(mark, token)
 	if len(lines) != 1 {
 		described := make([]string, 0, len(lines))
 		for _, line := range lines {
