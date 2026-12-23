@@ -53,8 +53,18 @@ private theorem trainKeepsOwed {s t : NativeFinalization.State} {f next p e}
     (step : NativeFinalization.Step s f p e t next) :
     (NativeDrain.world next).dispatch.obligations = (NativeDrain.world f).dispatch.obligations := by
   cases step <;> try rfl
-  unfold NativeFinalization.recordFleet
-  split <;> rfl
+  case record =>
+    unfold NativeFinalization.recordFleet
+    split <;> rfl
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split <;> rfl
+
+private theorem boundedOpenOwed (f : TimedFleet.State) (key : EscalationKey) (id : Nat)
+    (prior : BoundedRows (NativeDrain.world f).dispatch.obligations) :
+    BoundedRows (NativeDrain.world (NativeDuties.openOwed f key id)).dispatch.obligations :=
+  boundedPut prior
+
 
 private theorem failedWorkerKeepsSources (s : NativeDuties.State) (f t : TimedFleet.State)
     (event : NativeDuties.FailureEdge) (id : Nat) :
@@ -151,9 +161,10 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       try exact ⟨boundedPut obligations, boundedPut sources⟩
     case finalized =>
       expose_names
-      refine ⟨boundedPut ?_, boundedPut sources⟩
-      rw [trainKeepsOwed recorded]
-      exact obligations
+      have prior : BoundedRows (NativeDrain.world t).dispatch.obligations := by
+        rw [trainKeepsOwed recorded]
+        exact obligations
+      exact ⟨boundedOpenOwed _ _ _ prior, boundedPut sources⟩
     all_goals exact ‹False›.elim
   case finalization =>
     expose_names
@@ -173,6 +184,8 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
       · exact boundedTimedOwed (Audit.originalStep publish) obligations
       · exact obligations
     · rw [capturedSources]; exact sources
+  case openChoice => exact ⟨boundedPut obligations, sources⟩
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
 
 /-- Boot starts with empty tables. Each genuine finite prefix leaves an unused
 identity for an atomic Dispatch source commit. -/

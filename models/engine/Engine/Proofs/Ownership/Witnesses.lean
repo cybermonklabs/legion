@@ -223,7 +223,10 @@ private def configureTrainRun : Runner Original := by
   let selection := trainPrefix (.select delivery)
     (.select _ _ _ approvedIssue rfl (by intro bad; cases bad)) trivial result rfl rfl
   have approveMove : NativeFinalization.Step passed created.fleet .dispatch (.approve delivery 13) approved approvedFleet :=
-    .approve _ _ _ _ createdIssue rfl rfl rfl rfl (by decide) exactEvidence
+    .approve _ _ _ _ createdIssue rfl rfl rfl rfl (by decide)
+      ⟨exactEvidence.1, fun task required => by
+        obtain ⟨who, pass, noAuthor⟩ := exactEvidence.2 task required
+        exact ⟨who, pass, Or.inr noAuthor⟩⟩
   let approval := consRun (frame created.fleet passed) .dispatch (.finalization (.approve delivery 13))
     selection (.finalization _ trivial approveMove (frameKeeps _ _ _ _)) (Or.inr (Or.inl trivial)) rfl
   let verification := trainPrefix (.pass delivery 3 5)
@@ -231,7 +234,8 @@ private def configureTrainRun : Runner Original := by
       NativeFinalization.State.addImplementer, put, delivery]⟩ (by intro bad; cases bad))
     trivial approval rfl rfl
   let request := trainPrefix (.candidate delivery 13) (.candidate _ _ _ _ rfl) trivial verification rfl rfl
-  let authored := trainPrefix (.implementation delivery 3 4) (.implementation _ _ _ _ _ rfl (by simp [State.isImplementer]))
+  let authored := trainPrefix (.implementation delivery 3 4)
+    (.implementation _ _ _ _ _ rfl (by simp [NativeFinalization.State.isImplementer]))
     trivial request rfl rfl
   exact consRun (RuleRunner.grantLaunchState merge 0) .dispatch
     (.fleet (.base (.engine (.engine (.create 0))))) authored

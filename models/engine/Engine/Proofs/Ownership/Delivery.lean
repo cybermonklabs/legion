@@ -93,7 +93,7 @@ private theorem admissionDelivery {s t : Admission.State} {p e} (move : Admissio
     (ordinary : Fleet.allowAdmission e) : DeliveryFrame s.world.dispatch.issues t.world.dispatch.issues := by
   cases move <;> try exact deliveryRefl _
   case answer => exact answerDelivery _ _
-  case stopWaiting => expose_names; exact replaceDelivery found rfl
+  case stopWaiting => expose_names; exact stopFamilyDelivery found
   all_goals exact ordinary.elim
 
 private theorem workDelivery {s t : WorkState} {p e} (move : WorkStep s p e t)
@@ -246,6 +246,7 @@ private theorem nativeCredits {s t : RuleRunner.State} {p e limits}
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact unchangedProtected (timedDelivery (Audit.originalStep publish) (by intro i mismatch; cases mismatch))
     · exact unchangedProtected (deliveryRefl _)
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
 
 theorem finalizedDelivery (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (fits : FitsInputs r input) : FinalizedDelivery r (project r input) := by

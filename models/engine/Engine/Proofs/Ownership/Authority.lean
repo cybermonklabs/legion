@@ -21,6 +21,12 @@ private theorem drainFleetFrame {s t f next p e} (move : NativeDrain.Step s f p 
 private theorem trainFleetFrame {s t f next p e} (move : NativeFinalization.Step s f p e t next)
     (fact : FleetFact) (other : p ≠ fact.owner) : next.read fact = f.read fact := by
   cases move <;> try rfl
+  case observeOpen =>
+    unfold NativeFinalization.observeOpenFleet
+    split
+    · cases fact <;> first | rfl | exact (other rfl).elim | next field =>
+        cases field <;> first | rfl | exact (other rfl).elim
+    · rfl
   case record key result x found outcome fresh =>
     by_cases selected : s.selected (key.issue, key.pr) = some key.revision
     · simp only [NativeFinalization.recordFleet, ite_eq_left selected]
@@ -130,6 +136,13 @@ private theorem fleetOwnership {s t : RuleRunner.State} {p e} (move : RuleRunner
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact writesOnlyOwnedFacts (Audit.originalStep publish) fact other
     · rfl
+  case openChoice =>
+    cases fact <;> first | rfl | exact (other rfl).elim | next f =>
+      cases f <;> first | rfl | exact (other rfl).elim
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case retireOlder =>
+    cases fact <;> first | rfl | exact (other rfl).elim | next f =>
+      cases f <;> first | rfl | exact (other rfl).elim
 
 private def LaneFrames (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event) : Prop :=
     (p ≠ .dispatch → t.mode.phase = s.mode.phase ∧ t.mode.epoch = s.mode.epoch ∧
@@ -205,6 +218,10 @@ private theorem laneFrames {s t p e} (move : RuleRunner.Step Original s p e t) :
       cases impossible
   case eligibility =>
     cases marked : s.gap <;> simp [LaneFrames, marked] <;> grind
+  case applyStop =>
+    cases marked : s.gap <;>
+      simp [LaneFrames, RuleRunner.Rules.stopGap, marked, GapControls.State.reconcile, GapControls.State.cursor,
+        GapControls.Cursor.withFleet] <;> grind
   all_goals simp [LaneFrames] <;> grind
 
 theorem singleOwner (r : Runner Original) : singleOwnership r := by
