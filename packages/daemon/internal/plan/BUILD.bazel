@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "plan_test",
+    size = "small",
     srcs = [
         "compare_test.go",
         "issue_test.go",
@@ -43,7 +44,6 @@ go_test(
         "words_test.go",
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
-    deadline = 900,  # keep
     embed = [":plan"],
     tags = ["x86_64"],
     deps = [

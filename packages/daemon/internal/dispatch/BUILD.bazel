@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "dispatch_test",
+    size = "small",
     srcs = [
         "approval_readers_test.go",
         "artifact_changes_test.go",
@@ -63,7 +64,6 @@ go_test(
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":dispatch"],
     services = ["postgres"],
     tags = [

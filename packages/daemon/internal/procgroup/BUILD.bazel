@@ -13,8 +13,8 @@ go_library(
 
 go_test(
     name = "procgroup_test",
+    size = "small",
     srcs = ["procgroup_test.go"],
-    deadline = 900,  # keep
     embed = [":procgroup"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],

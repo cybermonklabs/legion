@@ -10,11 +10,11 @@ go_library(
 
 go_test(
     name = "podsafety_test",
+    size = "small",
     srcs = ["podsafety_test.go"],
     data = [
         "//packages/daemon:docker/worker.Dockerfile",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":podsafety"],
     env_inherit = [
         # The pinned Oh My Pi its two real-binary tests run (testbin.OMP): the path names the bytes.

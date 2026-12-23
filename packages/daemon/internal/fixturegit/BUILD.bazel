@@ -45,8 +45,8 @@ go_library(
 
 go_test(
     name = "fixturegit_test",
+    size = "small",
     srcs = ["gitcache_test.go"],
-    deadline = 900,  # keep
     embed = [":fixturegit"],
     tags = ["x86_64"],
 )
@@ -55,6 +55,7 @@ go_test(
 # keep
 go_test(
     name = "jj_pin_lookup_test",
+    size = "small",
     srcs = ["jj_pin_lookup_test.go"],
     embed = [":fixturegit"],
 )

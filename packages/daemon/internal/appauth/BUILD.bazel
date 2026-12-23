@@ -35,6 +35,7 @@ go_library(
 
 go_test(
     name = "appauth_test",
+    size = "small",
     srcs = [
         "agent_secrets_stub_test.go",
         "appauth_test.go",
@@ -50,7 +51,6 @@ go_test(
         "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":appauth"],
     tags = ["x86_64"],
     deps = [

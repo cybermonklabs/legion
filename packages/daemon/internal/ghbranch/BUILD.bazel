@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "ghbranch_test",
+    size = "small",
     srcs = [
         "ghbranch_test.go",
         "holds_test.go",
@@ -29,7 +30,6 @@ go_test(
         "refusal_test.go",
         "reset_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":ghbranch"],
     tags = ["x86_64"],
     deps = [

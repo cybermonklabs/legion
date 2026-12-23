@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "ghroute_test",
+    size = "small",
     srcs = [
         "help_read_test.go",
         "help_walk_test.go",
@@ -41,7 +42,6 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
         "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":ghroute"],
     tags = ["x86_64"],
     deps = [

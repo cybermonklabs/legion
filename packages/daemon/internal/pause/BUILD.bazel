@@ -18,12 +18,12 @@ go_library(
 
 go_test(
     name = "pause_test",
+    size = "small",
     srcs = [
         "commit_outcome_test.go",
         "main_test.go",
         "pause_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":pause"],
     services = ["postgres"],
     tags = [

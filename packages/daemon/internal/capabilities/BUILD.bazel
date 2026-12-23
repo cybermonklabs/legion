@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "capabilities_test",
+    size = "small",
     srcs = [
         "capabilities_test.go",
         "deployment_test.go",
@@ -40,7 +41,6 @@ go_test(
         "//packages/contracts:fixtures/capability-redaction-plugin-report.json",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":capabilities"],
     tags = ["x86_64"],
     deps = [

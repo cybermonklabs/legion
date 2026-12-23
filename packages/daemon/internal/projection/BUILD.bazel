@@ -29,6 +29,7 @@ go_library(
 
 go_test(
     name = "projection_test",
+    size = "small",
     srcs = [
         "admission_block_test.go",
         "assignments_test.go",
@@ -61,7 +62,6 @@ go_test(
         "why_next_change_start_test.go",
         "why_state_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":projection"],
     services = ["postgres"],
     tags = [

@@ -19,8 +19,8 @@ go_library(
 
 go_test(
     name = "modeltoken_test",
+    size = "small",
     srcs = ["modeltoken_test.go"],
-    deadline = 900,  # keep
     embed = [":modeltoken"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],

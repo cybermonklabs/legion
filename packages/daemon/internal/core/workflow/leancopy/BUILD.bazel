@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "leancopy_test",
+    size = "small",
     srcs = [
         "acceptance_lean_test.go",
         "c5_helpers_lean_test.go",
