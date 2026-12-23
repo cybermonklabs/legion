@@ -178,6 +178,7 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# Metrics, mention distribution, and generated schedules use synthetic samples.
 # gazelle:exclude mentions_test.go
 # gazelle:exclude metrics_test.go
 # gazelle:exclude schedule_test.go
@@ -322,6 +323,7 @@ go_test(
     deps = ["@com_github_google_pprof//profile"],
 )
 
+# Exercise reference seed planning and idempotent writes against a local HTTP server.
 # gazelle:exclude ref_seed_cases_test.go
 # keep
 go_test(
@@ -566,6 +568,7 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
+# The restart report and backlog publisher use fixed CPU samples and synthetic frames.
 # gazelle:exclude restart_test.go
 # gazelle:exclude restartreport_test.go
 # keep
