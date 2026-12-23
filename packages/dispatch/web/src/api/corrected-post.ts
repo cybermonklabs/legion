@@ -288,6 +288,8 @@ export const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "delivery-settings": "the delivery timeline's configuration",
   "doc-summary": "a document's name and owner for a link's card (census C.15)",
   "document-read": "the version of a document the reader last read",
+  "force-start-open": "in-flight Force start actions and pending request identifiers",
+  "force-start-result": "Force start decisions and their refusal reasons",
   github: "GitHub's own answer for an unfurl",
   "github-account":
     "the reader's linked GitHub account status: its state, numeric id, login and connection generation",
