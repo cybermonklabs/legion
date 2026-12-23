@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// storedText is the one SQL reader for a single text value in these write tests.
 func storedText(t *testing.T, database *store.Store, what, query string, args ...any) string {
 	t.Helper()
 	var text string

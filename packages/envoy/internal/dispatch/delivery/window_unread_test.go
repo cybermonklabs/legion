@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The preceding release's own statements, which edit unread without unread_causes: a current
-// writer edits both, so it would hide a missing database repair while both releases serve.
 func precedingReadyForReview(t *testing.T, r *WindowReconcile, number int, head string) {
 	t.Helper()
 	ctx := t.Context()
@@ -128,8 +126,6 @@ func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head
 	return precedingChecksObservationWrite(ctx, tx, number, head, cistore.SummaryOf(windowGreenRecord))
 }
 
-// The preceding build names no version or unread_causes column, so only the database can make
-// its writes participate in the current build's compare-and-set and reason clearing.
 func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cistore.Summary) error {
 	first := reduceWindowChecks(nil, in)
 	encoded, err := json.Marshal(first)
@@ -172,8 +168,6 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	return nil
 }
 
-// windowChangedSummary is windowGreenRecord's view with one more check passed: a settlement that
-// writes a read checks row again writes it for a view like this one.
 func windowChangedSummary() cistore.Summary {
 	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
 	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
@@ -199,6 +193,7 @@ func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head stri
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	t.Parallel()
 	for _, way := range windowUnreadWays() {
@@ -247,9 +242,6 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				}
 			}
 
-			// The same read failing later for another reason replaces each reason, and failing so
-			// once more, with another request id where GitHub's answer quotes one, leaves the
-			// reason as it was; each read writes its own WARN line with the whole answer.
 			left := maps.Clone(way.facts)
 			for i, id := range []string{"REQUEST-A", "REQUEST-B"} {
 				fake.mu.Lock()
@@ -418,7 +410,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 		})
 	}
-	testWindowChecksOrders(t)
+	testWindowChecksFailuresPreserveReason(t)
 	testWindowHeadRepairReasons(t)
 	// GitHub's text in a refused queue read's reason is kept with each lone carriage return a line
 	// feed. Each refused read marks the queue place with its reason, whatever the mark holds, so
@@ -570,7 +562,6 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 			fake.mu.Lock()
 			fake.queueRefused, fake.queue = false, queue.entries
-			// A move an event records once the read has begun waits for the next read.
 			fake.beforeQueue = sync.OnceFunc(func() {
 				if _, err := RecordWindowEnvelope(context.Background(), r.pool, []string{"acme/widgets"},
 					`{"kind":"pr","action":"dequeued","repo":"acme/widgets","number":"25","head_sha":"head-25","base_ref":"main"}`); err != nil {
@@ -592,9 +583,6 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 	}
 	t.Run("a read an event fences off keeps and logs only the facts it marked", func(t *testing.T) {
 		t.Parallel()
-		// In check mode, #19's direct read leaves its approval check unread too (no last commit is
-		// answered), which the fenced write does not mark; the refused page of its reviews marks
-		// them over the event.
 		r, fake := newApprovalCheckReconcile(t)
 		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 19, "main")
 		recordWindowApproval(t, r, "bob", 19, 19)

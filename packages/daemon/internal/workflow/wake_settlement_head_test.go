@@ -12,15 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// wakeRecordAt records the wake rig's pull request at head, as newWakeRig records it at head1:
-// open, with no settlement and no head run.
 func wakeRecordAt(t *testing.T, rig wakeRig, head string) {
 	t.Helper()
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}})
 }
 
-// noWake fails the test unless the outbox holds no start row and LEGION-208 no resume, after what.
 func noWake(t *testing.T, rig wakeRig, what string) {
 	t.Helper()
 	if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
@@ -53,9 +50,7 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
 	for _, tc := range []struct {
-		name string
-		// from is the head the record is put at before the facts of before, "" for the rig's own
-		// head1.
+		name    string
 		from    string
 		before  []intake.Fact
 		runOpen bool
@@ -85,16 +80,6 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 			rig.apply("head", settlement("head1", "build"))
 			oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1", "build")
 
-			// The pod comes back and is released again. The first wake's start is what brings it
-			// back, and the outbox deletes that start once it has run it (outboxRan), so the pod is
-			// back only after its start ran. The test runs it here because a wake of a role whose
-			// start is still queued takes nothing (wakeReleased, Pods.StartQueued), a gate this
-			// pull request added, which main's wake did not read. Left queued, that start would
-			// turn the later settlement away, and it would turn the redelivery away whatever the
-			// rule says. ran is that start, which the assertions below count with the ones the
-			// outbox still holds. Then a release that suspends the implementer, recorded after
-			// the wake's resume, which the next wake's take closes as the resume of a pod gone
-			// away (wakeReleased), and the claim released once more.
 			ran := wakeStarts(t, rig.pool)
 			outboxRan(t, rig.pool)
 			seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
@@ -135,11 +120,9 @@ func TestWakeOnSettlementOfAnOldHeadWakesNobody(t *testing.T) {
 func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
-	// priorHead is the head the record held before head0's synchronize arrived.
 	const priorHead = "head-prior"
 	for _, tc := range []struct {
-		name string
-		// from is the head the record is put at before the facts of before.
+		name    string
 		from    string
 		before  []intake.Fact
 		runOpen bool
@@ -223,8 +206,6 @@ func TestWakeOnSettlementOfAnEarlyHeadWakesNobody(t *testing.T) {
 // a newer run of a told check as no change whatever its word, the settlement of (j) wakes nobody.
 func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
 	t.Parallel()
-	// titled is build's run and a pr-title run of id concluded success, as each title or body edit
-	// runs it again: a newer run that keeps its word.
 	titled := func(id int64) []record.AttemptRun {
 		return []record.AttemptRun{{Name: "build", ID: 1}, wordedRun("pr-title", id, "success")}
 	}
@@ -234,9 +215,6 @@ func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
 	rig.apply("head", head)
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
 
-	// The pod comes back and is released again, as in TestWakeOnSettlementOfAnOldHeadWakesNobody,
-	// which says why: the wake's start runs, a release suspends the implementer after the wake's
-	// resume, and the claim is released once more. ran is that start.
 	ran := wakeStarts(t, rig.pool)
 	outboxRan(t, rig.pool)
 	seedRelease(t, rig.pool, "implementer", wakeAt.Add(time.Minute))
@@ -270,7 +248,6 @@ func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
 		}
 	}
 
-	// edited is the runs (h) left, with build's of id build and pr-title's of id title.
 	edited := func(build, title int64) []record.AttemptRun {
 		return append([]record.AttemptRun{{Name: "build", ID: build}, wordedRun("pr-title", title, "success"), skippedRun(laneLabel, 10)},
 			lanesSkipped(6)...)
@@ -286,8 +263,6 @@ func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
 		t.Fatalf("pod resumes after build failed = %v, want the first wake's and a second %s wake of the implementer", resumes, pods.WakeChecks)
 	}
 
-	// The pod comes back and is released again after the second wake, as after the first, so (i)
-	// meets a released implementer. ran is the two wakes' starts.
 	ran = append(ran, wakeStarts(t, rig.pool)...)
 	outboxRan(t, rig.pool)
 	seedRelease(t, rig.pool, "implementer", wakeAt.Add(2*time.Minute))
@@ -308,8 +283,6 @@ func TestASettlementThatOnlyAddsSkippedChecksWakesNobody(t *testing.T) {
 		t.Fatalf("(i) a newer pr-title run alone queued %d role messages, want none", got-told)
 	}
 
-	// The pod comes back and is released again after the third wake, as after the first, so (j)
-	// meets a released implementer. ran is the three wakes' starts.
 	ran = append(ran, wakeStarts(t, rig.pool)...)
 	outboxRan(t, rig.pool)
 	seedRelease(t, rig.pool, "implementer", wakeAt.Add(3*time.Minute))

@@ -39,9 +39,6 @@ _FONTS_CONF = """\
 </fontconfig>
 """
 
-# Keep LD_LIBRARY_PATH in the browser process tree. Setting it on the test itself would also
-# change what Node, Bun and PostgreSQL load. Leave the binary beside its resources so the browser
-# can use its own executable path to find them and start its child processes.
 _LAUNCHER = """\
 #!/bin/sh
 set -eu
@@ -65,8 +62,6 @@ def _extract_deb(rctx, package, archive):
     rctx.extract(payloads[0], output = "runtime")
     rctx.delete(staging)
 
-# An archive's own launcher script that assigns LD_LIBRARY_PATH would drop the directories the
-# wrapper set, so its assignment keeps the inherited value after the archive's own directories.
 def _keep_library_path(rctx, script):
     lines = rctx.read(script).split("\n")
     assignments = [
@@ -134,8 +129,6 @@ _playwright_browsers = repository_rule(
     doc = "A Playwright browser and its declared Linux library and font inputs.",
 )
 
-# Playwright's browsers.json (1.64.1 in bun.lock) names each revision below. Update the archive
-# URLs, digests and directory names together when Playwright changes a revision.
 _FFMPEG = {
     "ffmpeg-1013": [
         "ee986434d158f74fb5d9c5ff1092026ceedb63f324fe90b5be89460926b7b679",
@@ -156,7 +149,6 @@ def _metadata(module_ctx):
         root_module_direct_dev_deps = [],
     )
 
-# Chromium revision 1248 is Chrome for Testing 156.0.8078.4.
 def _chromium_impl(module_ctx):
     _playwright_browsers(
         name = "playwright_chromium_linux_amd64",
@@ -185,8 +177,6 @@ chromium = module_extension(
     doc = "Registers the pinned Chromium runtime for Linux x86-64.",
 )
 
-# Firefox revision 1555 is Playwright's build of Firefox 157.0. Its media probe looks for FFmpeg's
-# libavcodec, which the lock leaves out, so on a machine that has one Firefox loads the machine's.
 def _firefox_impl(module_ctx):
     _playwright_browsers(
         name = "playwright_firefox_linux_amd64",
@@ -207,10 +197,6 @@ firefox = module_extension(
     doc = "Registers the pinned Firefox runtime for Linux x86-64.",
 )
 
-# WebKit revision 2370 is Playwright's build of WebKit 27.2. Playwright launches pw_run.sh, which
-# runs the WPE MiniBrowser for a headless page; that launcher script sets its own library path.
-# WPE draws through a surfaceless EGL display: libglvnd reads Mesa's vendor file from the declared
-# tree, and Mesa its software driver, or WebKit aborts with EGL_NOT_INITIALIZED.
 def _webkit_impl(module_ctx):
     _playwright_browsers(
         name = "playwright_webkit_linux_amd64",

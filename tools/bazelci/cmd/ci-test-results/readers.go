@@ -13,7 +13,6 @@ import (
 	"strings"
 )
 
-// supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
 var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "ci-reading-v18", "ci-reading-v23", "kept-bun-v1"}
 
 type readerPin struct {
@@ -52,17 +51,11 @@ var bunReports []byte
 //go:embed pinned/bun_test_record.py
 var bunRecord []byte
 
-// bunPins are the Bun reader and the record module it imports, in the order writeBunReader writes
-// bunReports and bunRecord. Each copy is the .github/scripts file of the same tree, not of a fixed
-// commit, so a command built from a commit runs that commit's reader;
-// TestBunReaderCopiesAreTheTreesScripts fails CI when a copy or its hash differs from its script.
 var bunPins = []readerPin{
 	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_reports.py", SHA256: "b193d678b4250d6c8e2d47b85e51671a696b539b6ecb9ce1387105ce13b5ae38", Source: ".github/scripts/bun_test_reports.py"},
 	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_record.py", SHA256: "2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf", Source: ".github/scripts/bun_test_record.py"},
 }
 
-// readerOptions are the fixed typed options of the kept comparator. Base and Head are the
-// provider's own derived report paths, never manifest input.
 type readerOptions struct {
 	Packages []string `json:"packages,omitempty"`
 	Base     []string `json:"base,omitempty"`
@@ -73,7 +66,6 @@ func readerArguments(profile string, o readerOptions) ([]string, error) {
 	if profile != "kept-go-v9" {
 		return nil, fmt.Errorf("unsupported reader profile %q", profile)
 	}
-	// The base side is empty only when the provider found every package absent at the base.
 	if len(o.Packages) == 0 || len(o.Head) == 0 {
 		return nil, fmt.Errorf("%s needs packages and nonempty head reports", profile)
 	}
@@ -140,8 +132,6 @@ func writePrivate(name string, content []byte) error {
 	return errors.Join(err, f.Close())
 }
 
-// writeModel writes a native profile's model and its report lines, and answers the profile's exit
-// status: 0 only when nothing failed.
 func writeModel(output, kind, name string, model any, lines []string, failed int, record *invocation) (int, error) {
 	content, err := json.MarshalIndent(model, "", "  ")
 	if err != nil {
@@ -171,8 +161,6 @@ func childEnv(extra ...string) []string {
 	return append(env, extra...)
 }
 
-// readerExit gives a reader's exit status and launch error from its run's error. A normal exit,
-// zero or not, is data; any other end is an error of running the label.
 func readerExit(ctx context.Context, err error, label string) (int, error) {
 	var exit *exec.ExitError
 	switch {
@@ -184,7 +172,6 @@ func readerExit(ctx context.Context, err error, label string) (int, error) {
 	return -1, fmt.Errorf("run %s: %w", label, errors.Join(err, ctx.Err()))
 }
 
-// A normal reader exit is data, not a launch error: the comparator's exit 1 stays intact.
 func runPinnedReader(ctx context.Context, profile string, o readerOptions, scriptPath, outputDir string) (int, error) {
 	pin, ok := readerPins[profile]
 	if !ok {

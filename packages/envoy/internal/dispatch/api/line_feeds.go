@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// lineFeedsOf is text with line feeds alone (pmdoc.LineFeeds), as a write stores an optional text:
-// nil for nil, text itself where it holds no carriage return, and otherwise a new string, so the
-// text the caller decoded is left as it was.
 func lineFeedsOf(text *string) *string {
 	if text == nil {
 		return nil

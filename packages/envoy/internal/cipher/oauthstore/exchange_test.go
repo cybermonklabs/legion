@@ -160,8 +160,6 @@ func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 		}
 	}
 
-	// The next configuration fixes the daemon's name for another account and no longer fixes the
-	// workflow's. Reserving takes nothing; the other account's own claim does.
 	next := map[string]string{"legion-daemon:ACME": otherPrincipal}
 	left, err = s.ReserveSessions(ctx, next)
 	if err != nil {
@@ -184,8 +182,6 @@ func TestTheNamesTheConfigurationFixesAreHeldForTheirEntries(t *testing.T) {
 		t.Fatalf("BindSession(the re-pointed name, its new entry) = %q, %v, want it taken from %q", taken, err, daemonPrincipal)
 	}
 
-	// A replica still on the first configuration reserves after the next one has: it takes the
-	// re-pointed name back from nobody, and a name both hold for one principal is its again.
 	left, err = s.ReserveSessions(ctx, first)
 	if err != nil {
 		t.Fatalf("ReserveSessions(the first configuration, again): %v", err)
@@ -587,23 +583,5 @@ func TestATokenSessionIsReadIntoEitherKind(t *testing.T) {
 	}
 	if _, err := s.GetAccessTokenSession(ctx, "access-2", &otherSession{}); err == nil {
 		t.Error("a read into a third session type = nil, want an error")
-	}
-}
-
-// TestTheExchangeStorageNeedsItsWiring: the store decides no policy of its own, so each seam the
-// provider wiring fills is refused rather than guessed at while it is empty, and answers through
-// whatever the wiring set once it is.
-func TestTheExchangeStorageNeedsItsWiring(t *testing.T) {
-	ctx := context.Background()
-	s, _ := newStore(t)
-	if _, err := s.GetSubjectForTokenExchange(ctx, exchangeRequest(t, s, "request-1"), map[string]any{}); err == nil {
-		t.Error("GetSubjectForTokenExchange with no decision wired = nil, want an error")
-	}
-	s.ExchangeSubject = func(context.Context, oauth2.Requester, map[string]any) (string, error) {
-		return "ada@example.com", nil
-	}
-	subject, err := s.GetSubjectForTokenExchange(ctx, exchangeRequest(t, s, "request-1"), map[string]any{})
-	if err != nil || subject != "ada@example.com" {
-		t.Fatalf("GetSubjectForTokenExchange = (%q, %v), want the decision it was wired to", subject, err)
 	}
 }

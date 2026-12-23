@@ -28,8 +28,6 @@ func TestConfigCheckRefusesARoleOverlayThePaneCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Each path is a YAML double-quoted string: a plain scalar ends or turns into a flow indicator at
-	// a '?', ',' or ']' the test's temporary directory may hold.
 	config, _ := workflowConfig(t, 13370, "role_config_files: {implementer: ["+strconv.Quote(present)+"]}\n")
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
@@ -59,7 +57,7 @@ func TestConfigCheckRefusesARoleOverlayNoPodMountHolds(t *testing.T) {
 		"        - {name: operator-route, config_map: {name: legion-operator-route}}\n" +
 		"      volume_mounts:\n" +
 		"        - {volume: operator-route, mount_path: /etc/legion-operator}\n"
-	const secretsGap = "" // the fixture's broker, which dispatch_url needs, closes the secrets row
+	const secretsGap = ""
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 
 	config := kubernetesCheckConfig(t, pod+"role_config_files: {implementer: [/etc/legion-operator/fallback.yml], merger: [/etc/legion-operator/fallback.yml]}\n")

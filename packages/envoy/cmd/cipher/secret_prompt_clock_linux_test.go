@@ -1,4 +1,3 @@
-// packages/envoy/cmd/cipher/secret_prompt_clock_linux_test.go
 //go:build linux && (amd64 || arm64)
 
 // The value prompt's deadline on a fake clock (promptClock): the timer that wakes the reader at the
@@ -88,8 +87,6 @@ func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (contro
 	}
 	read, ended := stopReaderFirst(t)
 	out := make(chan deadlineStep, 16)
-	// A send never holds the reader: a step past the buffer comes from a prompt the steps
-	// before it have already failed.
 	report := func(step deadlineStep) {
 		select {
 		case out <- step:
@@ -228,7 +225,6 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 					w.deadlinePassed()
 					continue
 				}
-				// The byte the watcher writes for a signal it took (run), with no signal sent.
 				if _, err := w.notify.Write([]byte{byte(sig)}); err != nil {
 					t.Fatal(err)
 				}
@@ -265,7 +261,6 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd(t *testing.T) {
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
-	// The deadline's timer writes its byte as the move fires it, and the move waits for that.
 	controller, terminal, steps := startDeadlineEntry(t, deadline, func() { fake.Set(deadline) })
 	fake.AwaitArmedAt(t, "the value deadline", deadline)
 	if _, err := controller.Write([]byte(deadlineEntryHead)); err != nil {
@@ -299,12 +294,8 @@ func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	read, ended := stopReaderFirst(t)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
-	// Registered after stopReaderFirst's cleanup, so it runs first: a drain this test holds below
-	// goes on to the stop.
 	t.Cleanup(release)
-	// steps takes the held read and the answer; each is sent once, so the buffer holds both.
 	steps := make(chan deadlineStep, 2)
-	// The terminal turns the typed carriage return into a line feed.
 	lineEnded, eventAnswered, held := false, false, false
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 		if eventAnswered && !held {

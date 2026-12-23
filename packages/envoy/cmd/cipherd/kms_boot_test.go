@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // bootGitHub is a stub GitHub whose GET /app answers the App id appID, whose one installation is on
@@ -191,18 +192,14 @@ func TestBootLogsTheBoundVersionsFingerprintInGitHubsForm(t *testing.T) {
 	if _, err := loadFirstPolicy(t.Context(), policyLoader(cfg, nil, local, profiles, metrics.New(), reader, newGitHubApp(cfg, nil, &secrets.KMS{Signers: kms.Client()})), reader, metrics.New(), firstGroupReadsWait); err != nil {
 		t.Fatalf("loadFirstPolicy: %v", err)
 	}
-	var line string
-	for deadline := time.Now().Add(10 * time.Second); line == ""; time.Sleep(10 * time.Millisecond) {
+	line := testwait.Until(t, "the boot's "+bindingLine+" line", func() (string, bool) {
 		for candidate := range strings.Lines(logged.String()) {
 			if strings.Contains(candidate, bindingLine) {
-				line = candidate
+				return candidate, true
 			}
 		}
-		if line == "" && time.Now().After(deadline) {
-			t.Fatalf("the boot logged no %s line within 10 s; the log reads:\n%s", bindingLine, logged.String())
-		}
-	}
-	// The text handler quotes a value that holds '=', as base64's padding does.
+		return "", false
+	})
 	for _, want := range []string{"level=INFO", "app=123456", "kms_key_version=" + policytest.FixtureKMSKeyVersion, "public_key_fingerprint=" + strconv.Quote(fingerprint)} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("the binding line is %q; want it to carry %s", line, want)

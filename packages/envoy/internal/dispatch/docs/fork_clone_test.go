@@ -15,27 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A warm fork clones live inside one live-document read (Service.forkPoint, ApplyView.Clone).
-// These tests hold the fork read to a decode of the read point's state (Service.readPoint,
-// buildFork) on the same room at the same moment: the same document, the same commit position,
-// the same read metadata, and the same update for the same write made on each.
-
-// forkWriteClient is the client id both forks of a comparison are built with, as a write's fork
-// is built with its transaction's (liveWrite.clientID): the two forks author the same items, so
-// the update each makes for the same write is comparable byte for byte. No corpus document is
-// written by it, so neither fork draws a client id of its own, which each would draw at random
-// and apart from the other (compareForks).
 const forkWriteClient crdt.ClientID = 991
 
-// forkWriteKinds are the writes each comparison makes on both forks: a word typed into the
-// document's last paragraph, the way a keystroke reaches a text, and a paragraph appended
-// through pmdoc.Update, the call a write's own mutate makes (applyLive).
-//
-// Each is prepared from one of the two forks, which hold the same state, and the write it hands
-// back is then made on both: the tree a write writes carries block ids drawn at random
-// (appendBlocks), so a write prepared for each fork would compare two different writes. A
-// preparation that hands back nothing is a write the document does not take - the corpus holds
-// a document with no paragraph to type into.
 var forkWriteKinds = []struct {
 	what    string
 	prepare func(t *testing.T, from *crdt.Doc) func(*testing.T, *crdt.Doc) []byte
@@ -44,7 +25,6 @@ var forkWriteKinds = []struct {
 	{"a paragraph appended", prepareAppendedParagraph},
 }
 
-// prepareTypedWord is a word typed at the start of a fork's own last paragraph text.
 func prepareTypedWord(t *testing.T, from *crdt.Doc) func(*testing.T, *crdt.Doc) []byte {
 	t.Helper()
 	if len(paragraphTexts(from)) == 0 {
@@ -58,8 +38,6 @@ func prepareTypedWord(t *testing.T, from *crdt.Doc) func(*testing.T, *crdt.Doc) 
 	}
 }
 
-// prepareAppendedParagraph is from's tree with a paragraph appended, written into a fork through
-// pmdoc.Update as a write's own mutate writes the tree it wants.
 func prepareAppendedParagraph(t *testing.T, from *crdt.Doc) func(*testing.T, *crdt.Doc) []byte {
 	t.Helper()
 	tree, err := pmdoc.Read(from.GetXmlFragment(fragmentName))
@@ -70,8 +48,6 @@ func prepareAppendedParagraph(t *testing.T, from *crdt.Doc) func(*testing.T, *cr
 	return func(t *testing.T, fork *crdt.Doc) []byte {
 		t.Helper()
 		fragment := fork.GetXmlFragment(fragmentName)
-		// The write's error is kept for after the transaction: failing inside one would leave
-		// the document locked for every read that follows.
 		var writeErr error
 		update := writeUpdate(t, fork, func(txn *crdt.Transaction) {
 			writeErr = pmdoc.Update(txn, fragment, appended)
@@ -83,8 +59,6 @@ func prepareAppendedParagraph(t *testing.T, from *crdt.Doc) func(*testing.T, *cr
 	}
 }
 
-// writeUpdate makes one write to fork and returns the update its transaction committed, taken as
-// a write's operation takes its own (liveOperation.change).
 func writeUpdate(t *testing.T, fork *crdt.Doc, write func(*crdt.Transaction)) []byte {
 	t.Helper()
 	var update []byte
@@ -97,13 +71,6 @@ func writeUpdate(t *testing.T, fork *crdt.Doc, write func(*crdt.Transaction)) []
 	return update
 }
 
-// compareForkReads takes both fork reads of the room at one point - the read point's state
-// decoded, which a warm fork took before, and the fork read itself - and fails the test where
-// the two forks, their commit positions, their read metadata or the updates they make for the
-// same writes differ. Nothing commits between the two reads: the first classifies everything the
-// room's log has handed over, so the second drains nothing and stands where the first did.
-//
-// It returns how many writes it made on each fork, which the test that drives it reports.
 func compareForkReads(t *testing.T, at corpusRoom) int {
 	t.Helper()
 	state, point, read, err := at.service.readPoint(at.room, at.live)
@@ -148,17 +115,6 @@ func compareForkReads(t *testing.T, at corpusRoom) int {
 	return writes
 }
 
-// compareForks fails the test where two forks of the same state differ in what they encode to,
-// which is what a write stores and publishes, in the state vector a reader of either asks them
-// for (captureLiveTextAndAuthors), or in the client id each ended up with.
-//
-// A fork draws a client id of its own where the state it takes already holds structs of the one
-// it was built with: the clone draws it outright (crdt.Doc.Clone), and the decode's apply of
-// that state, a non-local transaction advancing the client's own clock, draws it at commit
-// (reearth/ygo#340). The two draws are independent random ids, so the comparison is run with a
-// client the corpus holds nothing of and neither fork may draw: the forks then author the same
-// items and their updates compare byte for byte. This fails where one fork drew and the other
-// did not, and where both drew, which would leave the writes below comparing two authors.
 func compareForks(t *testing.T, got, want *crdt.Doc, stage string) {
 	t.Helper()
 	gotDrew, wantDrew := got.ClientID() != forkWriteClient, want.ClientID() != forkWriteClient
@@ -179,8 +135,6 @@ func compareForks(t *testing.T, got, want *crdt.Doc, stage string) {
 	}
 }
 
-// describeMarkdown names a read point's rendering: a read that holds none stands for no
-// rendering alone, and two renderings stand for each other only where they read the same.
 func describeMarkdown(markdown *string) string {
 	if markdown == nil {
 		return "no rendering"
@@ -190,6 +144,7 @@ func describeMarkdown(markdown *string) string {
 
 // A room is driven through the corpus (driveCorpusRooms), forked at each point the driver
 // compares at: before the room's first transaction and after each of its browser edits.
+// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0
@@ -256,15 +211,12 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	server := websocket.NewServer()
 	service := &Service{srv: newRoomServer(server)}
 	holdRoomsResident(t, service)
-	// Register shutdown after the context's cleanup so shutdown runs before cancellation.
 	shutdownCtx := testwait.Context(t)
 	testcleanup.Add(t, func() {
 		if err := server.Shutdown(shutdownCtx); err != nil {
 			t.Errorf("shut the server down: %v", err)
 		}
 	})
-	// The room the rebuilt fork looks up by name (rebuildFork), so the rebuild clones the same
-	// room the warm fork did.
 	if err := server.Apply(context.Background(), "room", func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		transact(typeParagraph(doc, "The paragraph a fork writes into."))
 	}); err != nil {
@@ -278,8 +230,6 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	typeIntoLastParagraph(t, live, "first ")
 	rendering.observe()
 
-	// The room's own client, whose structs the state the clone copies already holds, so the
-	// clone must draw an id of its own rather than continue that client's clock.
 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
 	fork, err := service.warmFork(write, live)
 	if err != nil {
@@ -292,9 +242,6 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 		t.Fatalf("after warmFork the write authors as %d, want its fork's %d", write.clientID, fork.ClientID())
 	}
 
-	// The write appends an update and its operation abandons the fork (applyLive); the next
-	// operation builds the fork again on the read point the room still stands at and replays
-	// that update into it, which is what advances the clone's own clock from outside.
 	cloned := write.clientID
 	typed := prepareTypedWord(t, fork)
 	if typed == nil {

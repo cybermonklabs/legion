@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // The admission pass writes when a slot holder began to wait on another issue while it keeps its
 // slot (record.Slot.WaitsSince), the time the slots reading dates the holder state `issue` by: the
 // pass's clock at the pass whose judgement first finds the holder waiting, kept by every later

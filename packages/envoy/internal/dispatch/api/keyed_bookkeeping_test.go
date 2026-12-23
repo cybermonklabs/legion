@@ -17,30 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keyedBookkeepingKey is alice's key, the one every case of
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock holds.
 const keyedBookkeepingKey = "held-bookkeeping"
 
-// keyedBookkeepingSeed inserts alice's key as a claim leaves it: attempt 1, leased now, with no
-// answer, no recovery point and no committed mark.
 const keyedBookkeepingSeed = `
 	insert into request_keys (login, idempotency_key, request_digest, method, path)
 	values ('alice', $1, 'digest', 'POST', '/test/a/writes')
 `
 
-// keyedBookkeepingEnd is what one bookkeeping operation returned: claimRequestKey's claim and
-// whether it answered the request itself, and the zero value for the settlement and the release.
 type keyedBookkeepingEnd struct {
 	claim    requestKeyClaim
 	answered bool
 }
 
-// keyedBookkeepingOperation is one of the keyed layer's three bookkeeping operations, as
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock runs it. seed commits the row the operation
-// finds, and is nil where it finds none; hold takes, in holder, the lock that the operation's
-// statement waits on; call runs the operation for request, whose client has gone away. freed reads
-// what the operation did once the key was released before its deadline. expired reads what it
-// answered once its deadline came with the key still held, and is nil where the row alone tells.
 type keyedBookkeepingOperation struct {
 	name    string
 	seed    func(t *testing.T, database *store.Store)
@@ -82,9 +70,6 @@ func TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock(t *testing.T) {
 	}
 }
 
-// runKeyedBookkeepingCase runs the case name of TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock:
-// operation with its key held, then the key released before the operation's deadline or, where
-// expire is set, the server's clock moved to that deadline with the key still held.
 func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepingOperation, expire bool) {
 	ctx := context.Background()
 	fake := clocktest.New(fakeClockEpoch)
@@ -150,8 +135,6 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	requireRequestKeyRow(t, database, before, name+" after the holder's rollback")
 }
 
-// keyedBookkeepingOperations is the claim, the settlement and the release, each as
-// TestKeyedBookkeepingWaitsForItsRowsOnTheServerClock runs it.
 func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	seed := func(t *testing.T, database *store.Store) {
 		t.Helper()
@@ -173,8 +156,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	return []keyedBookkeepingOperation{
 		{
 			name: "claim",
-			// An uncommitted insert of the same key holds the claim's insert on the key's unique
-			// index until the holder ends; its rollback leaves the claim free to insert the key.
 			hold: func(t *testing.T, holder pgx.Tx) {
 				t.Helper()
 				if _, err := holder.Exec(context.Background(), keyedBookkeepingSeed, keyedBookkeepingKey); err != nil {
@@ -205,7 +186,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			// The failed insert is answered through refuseKeyed, which for a route with no refusal of
-			// its own goes through writeAuthenticationError to writeHandlerError: a 500 INTERNAL.
 			expired: func(t *testing.T, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {
 				t.Helper()
 				if !end.answered || end.claim.attempt != 0 || response.Code != http.StatusInternalServerError ||
@@ -264,8 +244,6 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 	}
 }
 
-// requestKeyRow is the row of alice's key in database, every column of it as one JSON text, or ""
-// where the key has no row.
 func requestKeyRow(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var row string
@@ -281,8 +259,6 @@ func requestKeyRow(t *testing.T, database *store.Store) string {
 	return row
 }
 
-// requireRequestKeyRow fails t unless alice's key holds the row it held before the operation ran
-// (requestKeyRow): no row where it held none, and every column as it was.
 func requireRequestKeyRow(t *testing.T, database *store.Store, before, when string) {
 	t.Helper()
 	if row := requestKeyRow(t, database); row != before {

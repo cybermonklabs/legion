@@ -38,8 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		Scope: scopeProject, ProjectOf: projectPathComment,
-		IDs: v2CommentIDs(),
-		// The thread's margin record is projected again (projectThreadMark), held to its size bound.
+		IDs:     v2CommentIDs(),
 		LoneCRs: loneCRV2CorrectionRule(func(in commentBodyInput) *model.Actor { return in.Actor }),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, ifMatchMissingRefusal, notAuthorRefusal, commentInvalidRefusal,

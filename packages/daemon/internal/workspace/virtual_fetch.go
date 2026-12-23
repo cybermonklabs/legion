@@ -38,11 +38,11 @@ type virtualFetch struct {
 // HEAD's, so a default branch renamed since the issue was admitted is followed as a checkout
 // follows it. It answers the branches, each ref's commit.
 func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string) (map[string]string, error) {
-	head, branches, err := remoteRefs(ctx, run, f.request, gitDir, f.held, f.deadline, "refs/heads/*")
+	listing, err := remoteRefs(ctx, run, f.request, gitDir, f.held, f.deadline, "refs/heads/*")
 	if err != nil {
 		return nil, err
 	}
-	defaults, err := issueDefaults(f.request.Repo, head, branches, f.defaultBranch)
+	defaults, err := issueDefaults(f.request.Repo, listing.Head, listing.Refs, f.defaultBranch)
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +53,7 @@ func (f *virtualFetch) advertise(ctx context.Context, run Runner, gitDir string)
 		f.defaultBranch = defaults[0]
 	}
 	f.defaults = defaults
-	return branches, nil
+	return listing.Refs, nil
 }
 
 // transfer runs `git fetch <args…>` into gitDir as a transfer from GitHub (transferWithRetries), in

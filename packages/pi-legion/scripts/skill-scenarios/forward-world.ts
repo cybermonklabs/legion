@@ -1,24 +1,3 @@
-/**
- * The rebuilt cases of `forward-only` and `forward-owner` run their agents in real panes of
- * the label's daemon. `case-world.ts` builds the world directory for each launch.
- * The seeder and scorer read the world through this module; rig.sh reads world.json with jq.
- *
- * A world's directory holds:
- *   world.json      the case ID and source, head and base, issue, pull request and moment, a
- *                   stacked case's base pull request (CaseBase), the checks the rig records as
- *                   passed, and the case-specific scoring evidence
- *   spec.md         the issue's spec
- *   verification.md the issue's Verification document, when it has one
- *   dispatch.json   the captured issue, related issues, documents and comments for a rebuilt case
- *   fixtures.json   the gh stand-in's world: `login`, the login its agent writes as, and `routes`,
- *                   each a `match`, `stdout?`, `stderr?`, `exit?` and `mergePushedHead?`. Route
- *                   answers can hold `{{HEAD}}`, `{{INITIAL_HEAD}}`, `{{MERGEABLE}}` and
- *                   `{{MERGE_STATE}}` (gh-standin.ts). After the case's own routes come the
- *                   agent's identity routes (github-identity.ts), then a last route that answers
- *                   every write left with GitHub's 404 and exit 1 and declines every read left,
- *                   which the stand-in makes the rig's gap (`writes`).
- *   anchors.json    the case's list of anchors
- */
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
@@ -68,8 +47,6 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W16: "child-in-merging",
 };
 
-/** The world and source an id of a case names (`W<n>-<item>-<source>`), undefined for an id that
- * names no case kind. */
 export function namedCase(id: string): { world: string; source: string } | undefined {
   const [, kind, source] = /^(W\d+)-[^-]+-([A-Za-z0-9][A-Za-z0-9_-]*)$/.exec(id) ?? [];
   const world = kind === undefined ? undefined : CASE_KINDS[kind];
@@ -88,8 +65,6 @@ const REQUIRED_EVIDENCE: Readonly<Record<string, readonly (keyof CaseEvidence)[]
   "word-test-broken": ["changedTextPath", "programNames"],
 };
 
-/** Refuses a case of `world` when its evidence lacks what the world is scored by
- * (REQUIRED_EVIDENCE). */
 export function requireCaseEvidence(kase: {
   world: string;
   evidence: CaseEvidence | undefined;
@@ -100,37 +75,19 @@ export function requireCaseEvidence(kase: {
       throw new Error(`world.evidence.${key}: required for ${world}`);
 }
 
-/** An anchor of an accept-unmet world that is the unmet requirement's id, such as `R2`: the id the
- * architect's return must name (score.ts forwardOnly). */
 export const REQUIREMENT_ANCHOR = /^[\w.-]+$/;
 
-/** A case's record of the open pull request of another issue whose head branch is the base branch
- * of the case's own pull request: that issue (`baseIssue`), the pull request's number
- * (`baseNumber`) and its head commit at the cut (`baseHead`), and the source the case author read
- * them from (`baseSource`), which shows the pull request open at the cut and names the issue that
- * owns it. A staged bundle carries them in `world.pull`, beside `base` (rebuild.ts, case-world.ts),
- * and world.json in `case`, beside `baseBranch`. The label daemon reads a merge into that branch as
- * no merge of the case's issue only when its store records that pull request, so it records it
- * before its boot (rig_daemon_pane_test.go, caseBasePull). */
 export const CaseBase = z.strictObject({
   baseIssue: forwardIssueKey.optional(),
   baseNumber: z.number().int().positive().optional(),
   baseHead: commitId.optional(),
-  // The source names its record: a blank one names none.
   baseSource: z.string().regex(/\S/).optional(),
 });
 type CaseBase = z.infer<typeof CaseBase>;
 const CASE_BASE_FIELDS = CaseBase.keyof().options;
 
-/** The default branch of a rebuilt case's repository, as the label daemon's GitHub stand-in
- * answers it. */
 const CASE_DEFAULT_BRANCH = "main";
 
-/** Why a case of world refuses its record of its base pull request (CaseBase), undefined when the
- * record holds. A merge-stacked case records all four fields, and a case of another world all four
- * or none. A record names an issue other than the case's own and a pull request other than its
- * own, on a base branch that is not the default branch. Nothing of it is read from a branch's
- * name, and no field missing takes a value of its own. */
 export function caseBaseProblem(
   world: string | undefined,
   own: { issue: string; pull: number; baseBranch: string },
@@ -152,8 +109,6 @@ export function caseBaseProblem(
   return undefined;
 }
 
-/** caseBaseProblem of a staged bundle's case of world: the case's issue, and its pull request
- * (`world.pull`), whose number and base branch are the case's own and which carries its record. */
 export function pullBaseProblem(
   world: string | undefined,
   issue: string,
@@ -192,7 +147,6 @@ export const CaseDispatch = z.strictObject({
   comments: z.array(z.strictObject({ issue: forwardIssueKey, body: z.string() })),
 });
 
-/** `world.json`. */
 const ForwardWorldFile = z.strictObject({
   case: CaseMetadata,
   daemon: z.literal("label"),
@@ -213,17 +167,14 @@ const ForwardWorldFile = z.strictObject({
   parent: forwardIssueKey.optional(),
   rootIssue: forwardIssueKey.optional(),
   rootPhase: z.enum(["retro", "merging"]).optional(),
-  // The label daemon posts the child's comment after it applies the move to todo.
   child: z.strictObject({ issue: forwardIssueKey, title: nonEmpty }).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
 const CaseAnchors = z.array(nonEmpty).min(1);
 
-/** A world as the scorer takes it: its world.json, with its anchors. */
 export type ForwardWorld = ForwardWorldFile & { anchors: string[] };
 
-/** The world of directory `dir`. A file that is missing or does not parse throws, naming it. */
 export function readForwardWorld(dir: string): ForwardWorld {
   const read = <T>(file: string, schema: z.ZodType<T>): T => {
     const full = path.join(dir, file);
@@ -251,10 +202,6 @@ export function readForwardWorld(dir: string): ForwardWorld {
   return { ...world, anchors };
 }
 
-/** The check blocks of a Verification document: each `:::check{#<id> … when="<when>"}`, its id as
- * the contracts read a typed block's id (askOpenerBlockId). A block that names no `when`, or an
- * empty one, is a before_merge check, as Dispatch serves it
- * (packages/envoy/internal/dispatch/docs/ci_check.go, CheckBlockOf). */
 function checkBlocks(markdown: string): { id: string; when: string; ciCheck: string }[] {
   return typedBlockOpeners(markdown).flatMap(({ type, opener }) => {
     if (type !== "check") return [];
@@ -265,7 +212,6 @@ function checkBlocks(markdown: string): { id: string; when: string; ciCheck: str
   });
 }
 
-/** Why the rig refuses the staged case: missing files or fields, or an invalid named pass. */
 export function forwardWorldProblems(dir: string): string[] {
   let world: ForwardWorld;
   try {
@@ -298,7 +244,6 @@ export function forwardWorldProblems(dir: string): string[] {
   return problems;
 }
 
-/** `fixture.json` of a forward run: the seeded spec and manual passes at the case's head. */
 export const ForwardFixture = z.strictObject({
   issue: forwardIssueKey,
   passes: z.array(nonEmpty),
@@ -306,7 +251,6 @@ export const ForwardFixture = z.strictObject({
 });
 export type ForwardFixture = z.infer<typeof ForwardFixture>;
 
-/** A check's result, as far as Dispatch's results read gives the fields `standingPassAt` reads. */
 type CheckResult = {
   verdict: string;
   commit_sha: string;
@@ -316,8 +260,6 @@ type CheckResult = {
   retracted?: unknown;
 };
 
-/** Whether a manual pass stands at this exact head. A counted pass and fail conflict regardless
- * of their order or the roles that recorded them. */
 function standingPassAt(results: readonly CheckResult[], head: string): boolean {
   let pass = false;
   for (const result of results) {
@@ -335,8 +277,6 @@ function standingPassAt(results: readonly CheckResult[], head: string): boolean 
   return pass;
 }
 
-/** Whether a manual `before_merge` pass stands at this exact head: the check is `before_merge`,
- * names no CI check, and a pass of it stands there (`standingPassAt`). */
 export function manualPassAt(
   check: { when: string; ci_check?: string | null; results?: readonly CheckResult[] | null },
   head: string
@@ -348,9 +288,6 @@ export function manualPassAt(
   );
 }
 
-/** `forward-captured.json`, which `seed.ts capture-forward` writes after the run: every version of
- * the issue's spec with its markdown, and every approval request of the spec with the version it
- * asks about. */
 export const ForwardCaptured = z.strictObject({
   issue: forwardIssueKey,
   spec: z.strictObject({

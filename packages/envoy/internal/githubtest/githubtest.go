@@ -29,12 +29,8 @@ import (
 
 // Spec is what a fake GitHub server is made of beyond its own handler.
 type Spec struct {
-	// Token, when set, is the bearer every request must carry; one that does not gets 401.
-	Token string
-	// Record, when set, is called with each request before the handler, from the server's own
-	// goroutine, so a recorder a test reads keeps a lock of its own.
+	Token  string
 	Record func(*http.Request)
-	// Handle is the caller's own switch, its default arm included.
 	Handle http.HandlerFunc
 }
 
@@ -56,7 +52,7 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 	t.Cleanup(func() { owns.Delete(own) })
 	server := httptest.NewServer(http.StripPrefix(own, recordedHandler(t, func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(context.WithValue(r.Context(), ownPath{}, own))
-		if r.URL.Path == "" { // the fake's base itself, which GitHub names as its root
+		if r.URL.Path == "" {
 			r.URL.Path, r.URL.RawPath = "/", ""
 		}
 		if spec.Record != nil {
@@ -74,10 +70,8 @@ func Serve(t *testing.T, spec Spec) *httptest.Server {
 	return server
 }
 
-// ownPath is the context key under which Serve hands its handler the fake's own path.
 type ownPath struct{}
 
-// owns holds the own path of each fake still serving, for Path.
 var owns sync.Map
 
 // drawn holds the own path of every fake this process has served, closed ones included, for

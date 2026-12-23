@@ -27,8 +27,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:       routeShape{Status: http.StatusOK, Response: askWriteV2{}},
 		Authorities: []authorityRule{askAskedOfAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
-		IDs: v2AskIDs(),
-		// A reword of a block ask rewrites its block (docs.SetAskBlockText).
+		IDs:     v2AskIDs(),
 		LoneCRs: loneCRV2AskPatchRule,
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, assigneeNotSignedInRefusal, valuePastBoundRefusal, actSessionInputRefusal,

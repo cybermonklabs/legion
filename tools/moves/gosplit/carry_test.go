@@ -30,8 +30,6 @@ const (
 	otherFile = "package model\n\n// Other is the package's other file's.\nfunc Other() string { return \"other\" }\n"
 )
 
-// modelMap splits pkg/model/model.go into part files beside the package's other files, which
-// pkg/model/model_*.go selects, with split.go and join.go, each built with common.go.
 func modelMap() manifest.Manifest {
 	program := func(name string) []string {
 		return []string{"go", "run", name, "common.go", "-local", "example.com/m", "table", modelFile}
@@ -45,9 +43,6 @@ func modelMap() manifest.Manifest {
 	}
 }
 
-// commitMove commits, on the branch checked out in dir, modelMap with split.go, join.go,
-// common.go and the table tab in its registry directory, as a map author copies them there, then
-// the move that applies it, and checks the move out.
 func commitMove(t *testing.T, dir, tab string) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,8 +78,6 @@ func commitMove(t *testing.T, dir, tab string) {
 	testrepo.Git(t, dir, "reset", "-q", "--hard", move)
 }
 
-// carryClean carries the branch checked out in dir across main, and fails t unless the carry is
-// clean. It returns what the carry printed.
 func carryClean(t *testing.T, dir string) string {
 	t.Helper()
 	var stdout, printed bytes.Buffer
@@ -95,7 +88,6 @@ func carryClean(t *testing.T, dir string) string {
 	return stdout.String()
 }
 
-// carried checks that HEAD of dir holds under pkg/ the files of want alone, each with its content.
 func carried(t *testing.T, dir string, want map[string]string) {
 	t.Helper()
 	var paths []string

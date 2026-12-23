@@ -26,6 +26,7 @@ import (
 // the workflow core then takes the pass of entry 1 as c's, one entry behind c's run, at the head c's pull
 // request stands at.
 func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, false)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
@@ -40,6 +41,7 @@ func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
 // entry 2 is the claim's one open run. The completion is still task e's, of its step 1, at entry 1: the
 // route resolves the entry's run from the store, not from the latest run of each place.
 func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T) {
+	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
@@ -54,6 +56,7 @@ func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T
 // task (reviewTarget), task e's #51 here, and not to task c's #52, whose run on the same claim is the
 // open run of the latest start.
 func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)
 	c := h.stored(reviewer.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}
@@ -70,14 +73,6 @@ func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testi
 	}
 }
 
-// twoTasksOfOneClaim records LEGION-213 with a plan of two tasks, e and c, each one step of role
-// (testing for the tester, review for the reviewer) that role's claim works, and no attestation. For
-// the reviewer, each task also has its own branch and its own open pull request on acme/widgets, e's
-// #51 and c's #52, which each run names from its start. The issue is seeded in implementing, so the
-// seed's own run is the implementer's and the claim runs only the runs below. The claim's run of e's
-// step 1 started at entry 1, and the claim works that entry's task. Its run of c's step 1 started
-// later, at entry 2, and is open; no task of it reached the claim. With reentered, e's run of entry 1
-// has ended and e's step 1 was entered again at entry 3, whose run started after c's and ended too.
 func twoTasksOfOneClaim(t *testing.T, role claim.Role, reentered bool) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

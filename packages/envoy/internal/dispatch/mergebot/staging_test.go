@@ -58,6 +58,7 @@ type stagingReads struct {
 	onJobs    func(int64)
 	pull      map[int]mergebot.PullRequestState
 	pullErr   error
+	pullErrs  map[int]error // a failed read of one pull request, beside pullErr's of every one
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, repo string, run int64) (out []mergebot.RunJob, err error) {
@@ -170,6 +171,9 @@ func (g *stagingReads) Changes(_ context.Context, repo string, n int, head strin
 }
 func (g *stagingReads) PullRequest(_ context.Context, repo string, n int) (out mergebot.PullRequestState, err error) {
 	defer func() { g.recordCall("PullRequest", []any{repo, n}, out, err) }()
+	if err := g.pullErrs[n]; err != nil {
+		return mergebot.PullRequestState{}, err
+	}
 	return g.pull[n], g.pullErr
 }
 

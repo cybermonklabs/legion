@@ -16,6 +16,7 @@ import (
 // un-snooze and a thread's read mark, which answer no 404 for an id they do not hold, and a 404 on
 // every other route. The check fails closed rather than hand the handler a mark that names no id
 // (markedByID), whose reads by id would then find the ask.
+// If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}

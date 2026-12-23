@@ -143,8 +143,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("a subject delete marker is no entry", func(t *testing.T) {
-		// A stream with subject delete markers writes one in place of a key's last message that
-		// left it, naming why in Nats-Marker-Reason and naming no KV-Operation.
 		const sid = "ses_marked"
 		first, second, _ := instanceVectors(t)
 		for _, v := range []presenceVector{first, second} {
@@ -213,9 +211,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Equal(t, revision, session.Entries[0].Revision)
 	})
 
-	// Failures of the enumeration that a cluster sends only when it is short of a leader or
-	// changing under the read, met through a stand-in of the stream's JetStream API
-	// (standInRead). Each answers an outage, never a session that holds fewer keys.
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
 		first, _, _ := instanceVectors(t)
 		session, err := standInRead(t, "ses_a", infoPage(2, 0, 1, "n1", first.Key))
@@ -233,8 +228,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("a later page that names no leader is an outage", func(t *testing.T) {
-		// The first page names its leader; the second, which holds the rest of the total, names
-		// none, as a member that answers while the stream has no leader sends it.
 		first, second, _ := instanceVectors(t)
 		session, err := standInRead(t, "ses_a",
 			infoPage(2, 0, 1, "n1", first.Key),
@@ -247,8 +240,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 
 	t.Run("an enumeration short of its total is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
-		// The second page holds the one subject the rest of the total leaves, and it is a subject
-		// the first page named, so the pages name two distinct subjects of the three they count.
 		session, err := standInRead(t, "ses_a",
 			infoPage(3, 0, 2, "n1", first.Key, second.Key),
 			infoPage(3, 2, 2, "n1", first.Key),
@@ -260,8 +251,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 
 	t.Run("a page that holds fewer subjects than its limit and the rest of the total is an outage", func(t *testing.T) {
 		first, _, _ := instanceVectors(t)
-		// The page counts three subjects and may hold two, yet holds one, as a member answering
-		// while the stream changes under the read can send it.
 		session, err := standInRead(t, "ses_a", infoPage(3, 0, 2, "n1", first.Key))
 		var outage *presence.Outage
 		require.ErrorAs(t, err, &outage, "the read of a page short of its limit answered %+v", session)
@@ -270,9 +259,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 
 	t.Run("an enumeration whose total shrinks between pages is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
-		// The first page counts three subjects and holds two; the second counts two, so it holds
-		// none past offset 2. A subject that left the stream between the pages moved the rest
-		// one place down, and the third subject the first page counted is on no page.
 		session, err := standInRead(t, "ses_a",
 			infoPage(3, 0, 2, "n1", first.Key, second.Key),
 			infoPage(2, 2, 2, "n1"),
@@ -283,12 +269,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("pages read while the stream stored and removed a message are an outage", func(t *testing.T) {
-		// keys are four presence keys of ses_a, in the order the server pages them. The stream
-		// holds the first three when the first page is read; then the first leaves it and the
-		// fourth is stored, so the total stays three while the third moves to offset 1, which the
-		// second page, from offset 2, passes over. Only the stream's state, each answer's
-		// count of messages and last sequence, shows the change: in the second page, or, since
-		// the server reads a page's state before its subjects, only in an answer after the last.
 		keys := make([]string, 4)
 		for i, id := range []string{"a", "b", "c", "d"} {
 			key, err := native.PresenceKey("ses_a", id)
@@ -319,10 +299,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("an unanswered read is an outage beside a refusal of another request of the stream", func(t *testing.T) {
-		// The stand-in leaves the read's stream info unanswered. Once it is asked, a direct get of
-		// a key, which KVRead does not grant, goes out on the read's connection, so the server's
-		// violation names the bucket's stream and no request of the read; the read then ends as its
-		// context does.
 		s := startStandIn(t)
 		asked := make(chan struct{}, 1)
 		_, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(*natsgo.Msg) {
@@ -352,8 +328,6 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("a key that is no presence key is passed over", func(t *testing.T) {
-		// YR decodes to "a" only by ignoring its padding bits, so no id's encoding is YR, and no
-		// writer through Write makes the key.
 		const sid = "ses_odd"
 		first, _, _ := instanceVectors(t)
 		_, err := r.kv.Put(ctx, sid+".YR", []byte(first.Value))

@@ -1,48 +1,20 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "deadline_test")
+load("//bazel/sh:defs.bzl", "harness_test")
 
-# Job test-arm64: the search-measure helpers' nineteen unittest modules in scripts/search-measure.
-# Stand-ins answer for Dispatch, kubectl and the model gateway on 127.0.0.1, so the tests need no
-# cluster and no outside network; pg_test.py reads Envoy's DSN corpus, copy_run_job.py reads
-# Envoy's corpus-copy-tables.txt when it is imported, and the Job's stand-in Dispatch servers start
-# under scripts/e2e/lib's held-port.py. stream_test's CopyIntoPostgresTest runs the real psql
-# against the Postgres the postgres service starts (LEGION_TEST_PG_DSN), and fails under
-# GITHUB_ACTIONS without one. harness_test takes services only for a harness of this package, so
-# this target is the deadline_test harness_test makes of a label src, with the service added. The
-# copy-run modules (copy_*_test) check log frames, command admission and scoring, script and
-# restore execution in the Job, rate estimates, token refresh, query cache keys and coverage waits.
-deadline_test(
+harness_test(
     name = "unittest_test",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "scripts/search-measure",
-        "pg_test",
-        "stream_test",
-        "measure_test",
-        "quality_run_test",
-        "quality_score_test",
-        "quality_judge_test",
-        "quality_rerank_test",
-        "quality_outcome_test",
-        "quality_gate_test",
-        "quality_leave_out_test",
-        "quality_candidates_test",
-        "dispatch_read_test",
-        "copy_frames_test",
-        "copy_run_test",
-        "copy_run_job_test",
-        "copy_rates_test",
-        "copy_token_test",
-        "copy_cache_test",
-        "copy_coverage_test",
-    ],
-    data = glob(["**"]) + [
-        "//:bazel_pins",
+    size = "medium",
+    src = "unittest.test.sh",
+    data = glob(
+        ["**"],
+        exclude = ["unittest.test.sh"],
+    ) + [
         "//packages/envoy/scripts:reads_scripts_search_measure",
         "//scripts/e2e/lib:reads_scripts_search_measure",
     ],
+    parts = "--list",
     services = ["postgres"],
+    shard_count = 3,
 )
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
