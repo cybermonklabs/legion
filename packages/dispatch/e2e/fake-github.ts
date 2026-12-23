@@ -33,16 +33,16 @@ import { harnessPorts } from "./harness-ports";
 
 // Minimal GitHub App API for the architecture-source access check, the
 // architecture importer, the delivery reconcile, the CI reconcile's head reads, the issue header's
-// GitHub link, a reference card and the results read: the installation lookup, the
-// installation-token mint, the repository read that proves the minted token works, the exact
-// branch read a source's save makes, the commit/tree/blob reads a sync walks, the commits read
-// whose 422 says a repository holds no such commit, empty delivery listings, and a seeded pull
-// request, read as a pull request and as the issue GitHub also answers it as, with its head's check
-// runs (each with its commit and the pull requests it lists), check suites and workflow runs, its
-// commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository state through
-// /__fixture/repos and read /__fixture/requests for the check_runs counts by repository and
-// commit, each snippet's file reads, and the paths counts of non-fixture GETs by pathname; a
-// commit's check-suites read is counted under the route family `check_suites`, keyed
+// GitHub link, a reference card and the results read: the installation lookup, an installation's
+// read by its id, the installation-token mint, the repository read that proves the minted token
+// works, the exact branch read a source's save makes, the commit/tree/blob reads a sync walks, the
+// commits read whose 422 says a repository holds no such commit, empty delivery listings, and a
+// seeded pull request, read as a pull request and as the issue GitHub also answers it as, with its
+// head's check runs (each with its commit and the pull requests it lists), check suites and
+// workflow runs, its commits, and the GraphQL read of a GitHub snippet. Tests seed per-repository
+// state through /__fixture/repos and read /__fixture/requests for the check_runs counts by
+// repository and commit, each snippet's file reads, and the paths counts of non-fixture GETs by
+// pathname; a commit's check-suites read is counted under the route family `check_suites`, keyed
 // `<owner>/<repo>@<sha>`, as every route below is. The server reaches this via
 // DISPATCH_GITHUB_API_BASE.
 //
@@ -491,6 +491,9 @@ interface FakeRepo {
    *  installation object lists them (`events`): `["repository"]` unless a row names another list,
    *  `[]` for a repository whose installation sends Dispatch no repository event. */
   readonly installation_events?: readonly string[];
+  /** Seconds from each mint of a token of this repository's installation to the expiry the mint
+   *  answers; an hour, GitHub's, when unset. */
+  readonly token_lifetime_s?: number;
   /** Files of the repository by path, which a GitHub snippet's GraphQL read
    *  (`query GitHubSnippet`) answers in each commit a ref of it names: a commit the repository
    *  holds, or a branch of `branches`, at the repository's head. Any other ref names nothing, as
@@ -1669,10 +1672,14 @@ const fake = {
       /^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)
     ) {
       bootstrap.token_mint++;
+      const id = Number(url.pathname.split("/")[3]);
+      const lifetime = [...repos.values()].find(
+        (repo) => repo.installation_id === id && repo.token_lifetime_s !== undefined
+      )?.token_lifetime_s;
       return Response.json(
         {
-          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
-          token: `ghs_fake_${url.pathname.split("/")[3]}`,
+          expires_at: new Date(Date.now() + (lifetime ?? 60 * 60) * 1000).toISOString(),
+          token: `ghs_fake_${id}`,
         },
         { status: 201 }
       );
@@ -1691,6 +1698,22 @@ const fake = {
           permissions: permissionsOf(repo),
         }))
       );
+    }
+
+    // The client reads an installation by its id for its grant where no lookup or list left one,
+    // as after a mint GitHub refused.
+    const byId = url.pathname.match(/^\/app\/installations\/(\d+)$/);
+    if (request.method === "GET" && byId !== null) {
+      const id = Number(byId[1]);
+      const repo = [...repos.values()].find((each) => each.installation_id === id);
+      if (repo === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
+      return Response.json({
+        account: { login: "acme" },
+        app_slug: "dispatch-e2e",
+        events: eventsOf(repo),
+        id,
+        permissions: permissionsOf(repo),
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/installation/repositories") {

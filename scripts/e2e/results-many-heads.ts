@@ -17,8 +17,10 @@ import {
 } from "./lib/dispatch-results-rig";
 import { holdForStatementCost, productionStatementMs } from "./lib/pg-delay-proxy";
 import {
+  type AppCallRule,
   answerBoundMs,
   answerBoundProblems,
+  appCallRetryProblems,
   atAnswerProblems,
   type ColdReadFigures,
   type CredentialRow,
@@ -96,6 +98,7 @@ import {
   textDiff,
   textOf,
   unreadAttributionProblems,
+  withoutAppRoutes,
 } from "./results-many-heads-answers";
 import {
   envelopeOf,
@@ -211,7 +214,11 @@ type Dependency =
   | "repository"
   | "commit-list"
   | "pull-unproven"
-  | "pull-merge";
+  | "pull-merge"
+  | AppCall;
+type AppCall = "installation" | "mint";
+const isAppCall = (dependency: Dependency): dependency is AppCall =>
+  dependency === "installation" || dependency === "mint";
 interface Diagnosis {
   readonly dependency: Dependency;
   readonly status: 502 | 429 | 403;
@@ -243,7 +250,7 @@ type Judge =
   | { readonly kind: "words"; readonly released: string }
   | { readonly kind: "concurrent"; readonly to: string }
   | { readonly kind: "credentials"; readonly base: string }
-  | { readonly kind: "history"; readonly beside?: string }
+  | { readonly kind: "history"; readonly beside?: string; readonly oracle?: string }
   | { readonly kind: "history-control" }
   | { readonly kind: "stop-control" }
   | { readonly kind: "hang" }
@@ -621,6 +628,8 @@ function historyCellsOf(): Cell[] {
     "merge",
     "check-runs",
     "repository",
+    "installation",
+    "mint",
   ] as const) {
     for (const status of [502, 429] as const) {
       cells.push(
@@ -628,6 +637,7 @@ function historyCellsOf(): Cell[] {
           diagnosis: { dependency, status },
           history: "diagnosis",
           id: `c9j-${dependency}-${status}-head`,
+          ...(isAppCall(dependency) ? { judge: appCallJudge } : {}),
           plan: "9j",
           reads: [
             dependency === "history" || dependency === "pull"
@@ -732,7 +742,7 @@ function dependenciesOf(cell: Cell): string[] {
     case "credentials":
       return [j.base];
     case "history":
-      return j.beside === undefined ? [] : [j.beside];
+      return [j.beside, j.oracle].filter((id): id is string => id !== undefined);
     default:
       return [];
   }
@@ -1419,6 +1429,45 @@ function primaryLimitOf(installation: number): {
   };
 }
 
+// Each answer of the planted key is the fault's: a failed lookup or mint is kept by nothing, so
+// each later ask of the token in the read asks GitHub again, and a fault spent before the read
+// ends would let a later ask answer.
+const appCallFaultCount = 1_000_000;
+
+// Inside githubapp's tokenExpirySlack, five minutes, so the client takes no minted token of the
+// planted installation as live and mints again at each ask, though the rate reading minted one as
+// the server started.
+const staleTokenLifetimeS = 60;
+
+const appCallJudge: Judge = { kind: "history", oracle: "c1-json" };
+
+interface AppCallFault {
+  readonly repo: string;
+  readonly path: string;
+  readonly rule: AppCallRule;
+}
+
+// A linked repository's: the branch checks rest on the own repository alone, so the failure leaves
+// them to answer as the oracle does. The read asks for the repository's token once for its
+// repository read and once for the check runs of each of its heads.
+function appCallOf(call: AppCall, status: number, manifest: Manifest): AppCallFault {
+  const repo = manifest.linked[0] ?? "";
+  const installation = manifest.installations[repo] ?? 0;
+  const asks = 1 + manifest.open_heads.filter((head) => head.repo === repo).length;
+  const limit = status === 429;
+  return call === "installation"
+    ? {
+        path: `/repos/${repo}/installation`,
+        repo,
+        rule: { asks, key: repo, limit, route: "installation", status },
+      }
+    : {
+        path: `/app/installations/${installation}/access_tokens`,
+        repo,
+        rule: { asks, key: String(installation), limit, route: "access_token", status },
+      };
+}
+
 function diagnosisOf(
   diagnosis: Diagnosis,
   manifest: Manifest
@@ -1488,6 +1537,22 @@ function diagnosisOf(
           status,
         },
       };
+    case "installation":
+    case "mint": {
+      const call = appCallOf(diagnosis.dependency, status, manifest);
+      return {
+        fault: fault({ count: appCallFaultCount, key: call.rule.key, route: call.rule.route }),
+        target: {
+          holds: [
+            `mint installation token for ${call.repo}`,
+            ...(call.rule.limit ? [] : [call.path]),
+          ],
+          names: { dependency: dependencies.defaultBranch },
+          repo: call.repo,
+          status,
+        },
+      };
+    }
   }
 }
 
@@ -1951,6 +2016,41 @@ async function prepareReread(
   await fixture(stack, "PATCH", `/__fixture/repos/${manifest.own}`, { commit_pulls: commitPulls });
 }
 
+// The rate reading's first pass mints a token of each installation as the server starts, and a
+// rate limit the planted call meets holds every later call the App's key signs. So each mint of
+// that pass, and the own repository's installation lookup, which a read of the second issue makes,
+// lands before the fault is set, and the limit holds no read of the own repository.
+async function prepareAppCall(stack: Stack, manifest: Manifest): Promise<string> {
+  const installations = [
+    ...Object.values(manifest.installations),
+    manifest.history.installation,
+  ].map(String);
+  const routes = async () => objectOf((await fixture(stack, "GET", "/__fixture/requests")).routes);
+  const answered = (route: JsonValue | undefined, key: string, status: number) =>
+    (numberOf(objectOf(objectOf(objectOf(route)[key]).statuses)[String(status)]) ?? 0) > 0;
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    const minted = (await routes()).access_token;
+    const waiting = installations.filter((id) => !answered(minted, id, 201));
+    if (waiting.length === 0) break;
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `the rate reading minted no token of installation ${waiting.join(", ")} within 60 s`
+      );
+    }
+    await Bun.sleep(250);
+  }
+  await dispatchCall(stack.dispatch_url, "GET", issuePath(manifest.merged_only_issue, "/results"), {
+    Authorization: `Bearer ${agentToken}`,
+  });
+  if (!answered((await routes()).installation, manifest.own, 200)) {
+    throw new Error(
+      `the read of ${manifest.merged_only_issue} looked up no installation of ${manifest.own}`
+    );
+  }
+  return `before the fault was set, the rate reading had minted a token of each installation (${installations.join(", ")}) and a read of ${manifest.merged_only_issue} had looked up the installation of ${manifest.own}`;
+}
+
 async function beforeServer(id: string, stack: Stack): Promise<void> {
   const cell = cellsOf().find((each) => each.id === id);
   if (cell === undefined) throw new Error(`no cell ${id}`);
@@ -1971,6 +2071,12 @@ async function beforeServer(id: string, stack: Stack): Promise<void> {
   const reread = cell.hang ?? cell.diagnosis?.dependency;
   if (reread === "pull-unproven" || reread === "pull-merge") {
     await prepareReread(reread, stack, manifest);
+  }
+  if (cell.diagnosis?.dependency === "mint") {
+    const { repo } = appCallOf("mint", cell.diagnosis.status, manifest);
+    await fixture(stack, "PATCH", `/__fixture/repos/${repo}`, {
+      token_lifetime_s: staleTokenLifetimeS,
+    });
   }
   if (cell.coldRead !== undefined) await prepareColdRead(cell.coldRead, stack, manifest);
   for (const [name, value] of Object.entries(settings)) console.log(`${name}=${value}`);
@@ -2315,10 +2421,12 @@ function equalityProblems(
   return problems;
 }
 
+function githubRequestsOf(cellDir: string, record: ReadRecord): JsonObject {
+  return objectOf(parsedJson(readFileSync(join(cellDir, record.github.file), "utf8")));
+}
+
 function routesOf(cellDir: string, record: ReadRecord): JsonObject {
-  return objectOf(
-    objectOf(parsedJson(readFileSync(join(cellDir, record.github.file), "utf8"))).routes
-  );
+  return objectOf(githubRequestsOf(cellDir, record).routes);
 }
 
 function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
@@ -2374,17 +2482,21 @@ function heldCommits(routes: JsonObject, record: ReadRecord, manifest: Manifest)
   return commits;
 }
 
+function linkedResultsOf(manifest: Manifest): Map<string, string> {
+  return new Map(
+    manifest.recorded
+      .filter((each) => each.repo !== manifest.own)
+      .map((each) => [each.id, each.repo])
+  );
+}
+
 function failedDiscoveryRuleOf(
   fault: FaultName | undefined,
   manifest: Manifest,
   held: ReadonlySet<string> = new Set()
 ): FailedDiscoveryRule {
   const t = manifest.targets;
-  const linkedResults = new Map(
-    manifest.recorded
-      .filter((each) => each.repo !== manifest.own)
-      .map((each) => [each.id, each.repo])
-  );
+  const linkedResults = linkedResultsOf(manifest);
   if (fault === "5b2") {
     const installation = heldInstallation(manifest);
     const repos = new Set(
@@ -2399,6 +2511,7 @@ function failedDiscoveryRuleOf(
       looseBranchChecks: true,
       own: manifest.own,
       repos,
+      unreadCI: new Set(),
     };
   }
   const keys: readonly string[] =
@@ -2414,6 +2527,7 @@ function failedDiscoveryRuleOf(
     looseBranchChecks: false,
     own: manifest.own,
     repos: new Set(keys.map((key) => key.slice(0, key.indexOf("@")))),
+    unreadCI: new Set(),
   };
 }
 
@@ -2563,6 +2677,102 @@ function serverLinesOf(dir: string): LogFields[] {
   return existsSync(log) ? logLinesOf(readFileSync(log, "utf8")) : [];
 }
 
+interface AppCallEvidence {
+  readonly planted: AppCallFault;
+  readonly requests: JsonObject;
+  readonly failed: ReadonlySet<string>;
+}
+
+// failed is every repository whose reads the planted failure reached: the planted one and, where
+// GitHub answered a rate limit, each linked repository the read had looked up no installation of
+// before the limit came, since the limit holds every later call the App's key signs. The own
+// repository's installation was looked up before the fault was set (prepareAppCall).
+function appCallEvidenceOf(
+  call: AppCall,
+  status: number,
+  dir: string,
+  record: ReadRecord,
+  manifest: Manifest
+): AppCallEvidence {
+  const planted = appCallOf(call, status, manifest);
+  const requests = githubRequestsOf(dir, record);
+  const failed = new Set([planted.repo]);
+  if (planted.rule.limit) {
+    const looked = objectOf(objectOf(requests.routes).installation);
+    for (const repo of manifest.linked) {
+      if (looked[repo] === undefined) failed.add(repo);
+    }
+  }
+  return { failed, planted, requests };
+}
+
+// A failed discovery in any repository leaves every `before_merge` comparison of the issue unread,
+// as the pull request it missed could be a head of any of them; the branch checks rest on the own
+// repository, whose merges are known, and answer as the oracle does.
+function appCallAnswerProblems(
+  answer: JsonValue,
+  oracle: JsonValue,
+  failed: ReadonlySet<string>,
+  manifest: Manifest
+): string[] {
+  const checks = manifest.checks.filter((check) => check.issue === "main");
+  const problems = [
+    ...readFailedProblems(
+      answer,
+      checks.filter((check) => check.when === "before_merge").map((check) => check.id)
+    ),
+    ...failedDiscoveryProblems(answer, oracle, {
+      commits: new Set(),
+      freeSubjects: [],
+      linkedResults: linkedResultsOf(manifest),
+      looseBranchChecks: false,
+      own: manifest.own,
+      repos: failed,
+      unreadCI: failed,
+    }),
+  ];
+  for (const { id } of checks.filter((check) => check.when !== "before_merge")) {
+    const diff = answerDiff(checkOf(answer, id), checkOf(oracle, id));
+    if (diff.length > 0) {
+      problems.push(
+        `${id}: answers otherwise than the oracle, though it rests on no read the failure reached: ${diff.slice(0, 3).join("; ")}`
+      );
+    }
+  }
+  return problems;
+}
+
+function appCallVerdict(
+  call: AppCall,
+  status: number,
+  oracleId: string,
+  dir: string,
+  read: LoadedRead,
+  manifest: Manifest
+): { problems: string[]; notes: string[] } {
+  const { failed, planted, requests } = appCallEvidenceOf(call, status, dir, read.record, manifest);
+  const { rule } = planted;
+  const counts = objectOf(objectOf(objectOf(requests.routes)[rule.route])[rule.key]);
+  const oracleRead = firstReadOf(oracleId);
+  const oracle = oracleRead === undefined ? undefined : answerOf(oracleRead);
+  const answer = answerOf(read);
+  const problems = [
+    ...answerBoundProblems(read.record.request?.elapsed_ms ?? null),
+    ...appCallRetryProblems(requests, rule),
+  ];
+  if (oracle === undefined) problems.push(`${oracleId} holds no complete answer to judge against`);
+  else if (answer !== undefined) {
+    problems.push(...appCallAnswerProblems(answer, oracle, failed, manifest));
+  }
+  return {
+    notes: [
+      `${rule.route} ${rule.key}: ${numberOf(counts.requests) ?? 0} requests, by status ${JSON.stringify(counts.statuses ?? {})}; the read asks for the token of ${planted.repo} at most ${rule.asks} times`,
+      `the repositories whose reads the failure reached: ${[...failed].join(", ")}`,
+    ],
+    problems,
+  };
+}
+
 function hangVerdict(
   kind: HangKind,
   dir: string,
@@ -2678,8 +2888,10 @@ function historyVerdict(
       continue;
     }
     const once = cell.concurrent !== true;
+    const routes = routesOf(dir, read.record);
+    const appCall = cell.diagnosis !== undefined && isAppCall(cell.diagnosis.dependency);
     problems.push(
-      ...boundProblems(read, routesOf(dir, read.record), once).map(
+      ...boundProblems(read, appCall ? withoutAppRoutes(routes) : routes, once).map(
         (problem) => `read ${index + 1}: ${problem}`
       )
     );
@@ -2984,8 +3196,22 @@ function historyVerdict(
       break;
     }
     case "diagnosis": {
-      if (cell.diagnosis !== undefined && first !== undefined) {
-        diagnosed.push(diagnosedOf(first, "read", diagnosisOf(cell.diagnosis, manifest).target));
+      const diagnosis = cell.diagnosis;
+      if (diagnosis !== undefined && first !== undefined) {
+        diagnosed.push(diagnosedOf(first, "read", diagnosisOf(diagnosis, manifest).target));
+        if (isAppCall(diagnosis.dependency)) {
+          const oracle = (cell.judge.kind === "history" ? cell.judge.oracle : undefined) ?? "";
+          const verdict = appCallVerdict(
+            diagnosis.dependency,
+            diagnosis.status,
+            oracle,
+            dir,
+            first,
+            manifest
+          );
+          problems.push(...verdict.problems);
+          notes.push(...verdict.notes);
+        }
       }
       notes.push(
         "a failed stored-heads read cannot be planted in the real process: api/results_diagnostics_test.go's rows prove it; a GitHub that never answers a route is cell 9m's"
@@ -3297,6 +3523,10 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const firstDelays = cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell);
   const delays: Readonly<Record<string, unknown>>[] = [firstDelays];
   await fixture(stack, "PUT", "/__fixture/delays", firstDelays);
+  const prepared =
+    cell.diagnosis !== undefined && isAppCall(cell.diagnosis.dependency)
+      ? await prepareAppCall(stack, manifest)
+      : undefined;
   await fixture(stack, "PUT", "/__fixture/faults", faults);
   const gate = cell.fault === "5b2" ? rateLimitGate(manifest) : null;
   const server = provenance.servers[cell.server];
@@ -3330,7 +3560,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     await fixture(stack, "PUT", "/__fixture/faults", faults);
   }
   const reads: ReadRecord[] = [];
-  const notes: string[] = [];
+  const notes: string[] = prepared === undefined ? [] : [prepared];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);
@@ -3846,6 +4076,96 @@ function negativeControls(
       (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(reread)),
       (problem) => problem.includes("no diagnostic line of its request names")
     );
+  }
+  for (const call of ["installation", "mint"] as const) {
+    for (const status of [502, 429] as const) {
+      const id = `c9j-${call}-${status}-head`;
+      const record = loadCell(id)?.reads[0];
+      const answer = record === undefined ? undefined : answerOf(loadRead(cellDirOf(id), record));
+      const evidence =
+        record === undefined
+          ? undefined
+          : appCallEvidenceOf(call, status, cellDirOf(id), record, manifest);
+      const judgedAnswer = (value: JsonValue) =>
+        oracle === undefined || evidence === undefined
+          ? []
+          : appCallAnswerProblems(value, oracle, evidence.failed, manifest);
+      let known: JsonValue | undefined;
+      let moved: JsonValue | undefined;
+      if (answer !== undefined && oracle !== undefined) {
+        const was = checkOf(oracle, "h-selectors");
+        known = structuredClone(answer);
+        for (const check of checksOfAnswer(known).filter(
+          (each) => each.block_id === "h-selectors"
+        )) {
+          check.pass_stands = structuredClone(was.pass_stands);
+          check.results = structuredClone(was.results);
+        }
+        moved = structuredClone(answer);
+        for (const check of checksOfAnswer(moved).filter((each) => each.block_id === "c-default")) {
+          check.pass_stands = { answer: "unknown", reason: "read_failed" };
+        }
+      }
+      plant(
+        `${id}'s answer with h-selectors' pass and results, which the failure leaves not known, put back to the oracle's`,
+        [id, "c1-json"],
+        known,
+        judgedAnswer,
+        (problem) => problem.startsWith("h-selectors: a pass stands")
+      );
+      plant(
+        `${id}'s answer with c-default, which rests on no read the failure reached, reading its pass unknown for read_failed`,
+        [id, "c1-json"],
+        moved,
+        judgedAnswer,
+        (problem) => problem.startsWith("c-default: answers otherwise than the oracle")
+      );
+      plant(
+        `${id}'s log with the status taken out of its cause lines' errors`,
+        [id],
+        linesOfCell(id)?.map((line) =>
+          line.msg === diagnosticFields.causeMessage
+            ? {
+                ...line,
+                error: textOf(line.error).replaceAll(`status ${status}`, "status unknown"),
+              }
+            : line
+        ),
+        (value) => diagnosticsProblems(objectsOf(value), diagnosedOfCell(id)),
+        (problem) => problem.includes("no diagnostic line of its request names")
+      );
+      const { rule } = appCallOf(call, status, manifest);
+      const past = (rule.limit ? 1 : rule.asks) + 1;
+      let counted: JsonObject | undefined;
+      let after: JsonObject | undefined;
+      if (evidence !== undefined) {
+        counted = structuredClone(evidence.requests);
+        const counts = objectOf(objectOf(objectOf(counted.routes)[rule.route])[rule.key]);
+        counts.requests = past;
+        counts.statuses = { [String(status)]: past };
+        after = structuredClone(evidence.requests);
+        const log = after.log;
+        if (Array.isArray(log)) {
+          const last = Math.max(0, ...objectsOf(log).map((entry) => numberOf(entry.seq) ?? 0));
+          log.push({ key: manifest.own, route: "installation", seq: last + 1, status: 200 });
+        }
+      }
+      plant(
+        `${id}'s GitHub counts with ${past} requests of ${rule.route} ${rule.key}`,
+        [id],
+        counted,
+        (value) => appCallRetryProblems(value, rule),
+        (problem) => problem.startsWith(`${rule.route} ${rule.key}: ${past} requests`)
+      );
+      if (!rule.limit) continue;
+      plant(
+        `${id}'s GitHub log with a lookup of ${manifest.own}'s installation after the limit`,
+        [id],
+        after,
+        (value) => appCallRetryProblems(value, rule),
+        (problem) => problem.includes("reached GitHub after the limit")
+      );
+    }
   }
   type WidthPlant = readonly [
     string,

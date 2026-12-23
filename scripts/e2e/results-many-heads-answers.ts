@@ -341,6 +341,7 @@ export interface FailedDiscoveryRule {
   readonly linkedResults: ReadonlyMap<string, string>;
   readonly freeSubjects: readonly string[];
   readonly looseBranchChecks: boolean;
+  readonly unreadCI: ReadonlySet<string>;
 }
 
 export function failedDiscoveryProblems(
@@ -383,12 +384,21 @@ export function failedDiscoveryProblems(
       const oracleSubjects = new Map(
         subjectsOf(before).map((subject) => [basisKey(objectOf(subject.basis)), subject])
       );
+      const words = (one: JsonObject) => `${textOf(one.answer)}:${textOf(one.reason)}`;
       for (const subject of subjectsOf(check)) {
-        const key = basisKey(objectOf(subject.basis));
+        const basis = objectOf(subject.basis);
+        const key = basisKey(basis);
         const was = oracleSubjects.get(key);
-        const words = (one: JsonObject) => `${textOf(one.answer)}:${textOf(one.reason)}`;
-        if (was === undefined) problems.push(`${id}: a subject the oracle does not name, ${key}`);
-        else if (words(subject) !== words(was)) {
+        const repo = textOf(basis.repo) || rule.own;
+        if (isObject(check.ci) && rule.unreadCI.has(repo)) {
+          if (words(subject) !== "unknown:read_failed") {
+            problems.push(
+              `${id}: the subject ${key} reads ${words(subject)}, want unknown:read_failed, since its check runs are read with a token of ${repo}, which the read could not have`
+            );
+          }
+        } else if (was === undefined) {
+          problems.push(`${id}: a subject the oracle does not name, ${key}`);
+        } else if (words(subject) !== words(was)) {
           problems.push(
             `${id}: the subject ${key} reads ${words(subject)}, the oracle ${words(was)}`
           );
@@ -627,6 +637,69 @@ export function oncePerKeyProblems(routes: JsonValue): string[] {
   return problems;
 }
 
+// The calls the App's key signs for a repository's token. The client keeps no failed lookup or
+// mint, so one read asks a key of these routes again at each later ask of the token
+// (githubapp.Client.RepositoryToken).
+export const appRoutes: readonly string[] = [
+  "installation",
+  "installation_grant",
+  "access_token",
+  "installations",
+];
+
+export function withoutAppRoutes(routes: JsonValue): JsonObject {
+  return Object.fromEntries(
+    Object.entries(objectOf(routes)).filter(([route]) => !appRoutes.includes(route))
+  );
+}
+
+export interface AppCallRule {
+  readonly route: string;
+  readonly key: string;
+  readonly status: number;
+  readonly asks: number;
+  readonly limit: boolean;
+}
+
+export function appCallRetryProblems(requests: JsonValue, rule: AppCallRule): string[] {
+  const all = objectOf(requests);
+  const counts = objectOf(objectOf(objectOf(all.routes)[rule.route])[rule.key]);
+  const asked = numberOf(counts.requests) ?? 0;
+  const at = `${rule.route} ${rule.key}`;
+  if (asked === 0) return [`${at}: no request, so the planted failure reached no call of the read`];
+  const problems: string[] = [];
+  const answered = numberOf(objectOf(counts.statuses)[String(rule.status)]) ?? 0;
+  if (answered !== asked) {
+    problems.push(`${at}: ${answered} of its ${asked} requests answered ${rule.status}, want each`);
+  }
+  if (rule.limit && asked > 1) {
+    problems.push(
+      `${at}: ${asked} requests, want 1: the limit GitHub answered holds every later call the App's key signs for its Retry-After`
+    );
+  }
+  if (!rule.limit && asked > rule.asks) {
+    problems.push(
+      `${at}: ${asked} requests, past ${rule.asks}, one try for each ask of the token the read makes`
+    );
+  }
+  if (!rule.limit) return problems;
+  const log = objectsOf(all.log);
+  const limited = log.find((entry) => entry.route === rule.route && entry.key === rule.key);
+  const since = numberOf(limited?.seq) ?? Number.POSITIVE_INFINITY;
+  const after = log.filter(
+    (entry) => appRoutes.includes(textOf(entry.route)) && (numberOf(entry.seq) ?? 0) > since
+  );
+  if (after.length > 0) {
+    problems.push(
+      `${after.length} calls the App's key signs reached GitHub after the limit, inside its Retry-After: ${after
+        .slice(0, 3)
+        .map((entry) => `${textOf(entry.route)} ${textOf(entry.key)}`)
+        .join(", ")}`
+    );
+  }
+  return problems;
+}
+
 export function linkedHeadReadProblems(routes: JsonValue, heads: readonly LinkedHead[]): string[] {
   const asked = objectOf(routes);
   const problems: string[] = [];
@@ -755,6 +828,7 @@ export interface DiagnosedTarget {
     Partial<Record<"branch" | "commit" | "dependency" | "merge" | "number", string>>
   >;
   readonly status?: number;
+  readonly holds?: readonly string[];
   readonly message?: string;
 }
 
@@ -775,6 +849,7 @@ function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
     textOf(line.repo) === target.repo &&
     Object.entries(target.names).every(([key, value]) => textOf(line[key]) === value) &&
     (target.status === undefined || textOf(line.error).includes(`status ${target.status}`)) &&
+    (target.holds ?? []).every((text) => textOf(line.error).includes(text)) &&
     (target.message === undefined || line.msg === target.message)
   );
 }
@@ -782,8 +857,9 @@ function namesTarget(line: LogFields, target: DiagnosedTarget): boolean {
 function targetText(target: DiagnosedTarget): string {
   const names = Object.entries(target.names).map(([key, value]) => `${key}=${value}`);
   const status = target.status === undefined ? "" : ` and status ${target.status}`;
+  const holds = (target.holds ?? []).map((text) => ` and "${text}"`).join("");
   const message = target.message === undefined ? "" : ` in a line "${target.message}"`;
-  return `${target.repo} with ${names.join(", ")}${status}${message}`;
+  return `${target.repo} with ${names.join(", ")}${status}${holds}${message}`;
 }
 
 export interface DiagnosedRead {
