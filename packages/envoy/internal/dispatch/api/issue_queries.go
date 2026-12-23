@@ -1777,7 +1777,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		return err
 	}
 	var stored refs.StoredBacklinkCount
-	if storedRead {
+	if storedRead && parts.countForm == backlinkCountDefault {
+		query, arguments := issueRowReadQuery(ctx, key, parts.progress)
+		first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
+			return scanRow(row)
+		})
+		first.Queue(`select pg_catalog.sum(c.count)::int from public.issue_backlink_counts c where c.issue_key = $1 and c.definition_id = $2`,
+			key, definition.ID).Query(func(rows pgx.Rows) error { return refs.ScanStoredBacklinkCount(rows, &stored) })
+	} else if storedRead {
 		statement, rowArgs := issueRowStoredCountRead(ctx, parts.progress)
 		refs.QueueStoredBacklinkCountRow(first, statement, key, definition, who, &stored, func(row pgx.Row, count **int) error {
 			return scanRow(row, count)
