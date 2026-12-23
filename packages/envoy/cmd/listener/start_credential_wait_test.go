@@ -72,10 +72,15 @@ const shortCredentialWait = 5 * time.Second
 // nkeyAuthorization is a server's authorization that admits fallback, as its no_auth_user, and each
 // user entry of users, and refuses every other nkey. The server holds an nkey user, so it sends a
 // nonce, and a client presenting any other nkey is refused with the server's authorization
-// violation rather than with nats.go's "nkeys not supported by the server".
-func nkeyAuthorization(fallback string, users ...string) string {
+// violation rather than with nats.go's "nkeys not supported by the server". The time a connection
+// has to send its CONNECT is the time left to t's give-up (untilGiveUp), in place of the server's
+// 2 s: the server answers a CONNECT that comes later "Authentication Timeout", which is no refusal
+// of the credential, so a try of a start that a loaded machine slowed would end as a failed dial
+// does, and a row that reads each try's refusal and the wait after it would read another error and
+// another wait.
+func nkeyAuthorization(t testing.TB, fallback string, users ...string) string {
 	entries := append([]string{nkeyUser(fallback)}, users...)
-	return fmt.Sprintf("authorization {\n  users = [ %s ]\n}\nno_auth_user: %q\n", strings.Join(entries, ", "), fallback)
+	return fmt.Sprintf("authorization {\n  timeout: %q\n  users = [ %s ]\n}\nno_auth_user: %q\n", untilGiveUp(t), strings.Join(entries, ", "), fallback)
 }
 
 // nkeyUser is the user entry of the nkey user whose public key is public, which may do anything.
@@ -90,7 +95,9 @@ func nkeyUserDenied(public, subject string) string {
 
 // serveStartRoutes serves the listener's probe routes over start (registerProbeRoutes), as main
 // serves them from Phase 4 on, with no dependencies set yet and no copied bucket found missing,
-// which is the state they are in while the start's connect runs. It returns their base URL.
+// which is the state they are in while the start's connect runs. It returns their base URL. The
+// server waits for a request's headers until t's give-up (untilGiveUp): a header read it ended
+// sooner would close the connection under a probe, which the test sends once and fails on.
 func serveStartRoutes(t *testing.T, start *natsStart) string {
 	t.Helper()
 	var deps atomic.Pointer[listenerDeps]
@@ -100,7 +107,7 @@ func serveStartRoutes(t *testing.T, start *natsStart) string {
 	if err != nil {
 		t.Fatalf("listen for the probe routes: %v", err)
 	}
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: untilGiveUp(t)}
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 	return "http://" + listener.Addr().String()
@@ -700,16 +707,16 @@ func TestTheListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 	}{
 		{
 			name:      "the server does not know the nkey",
-			refusing:  func(_, fallback string) string { return nkeyAuthorization(fallback) },
-			admitting: func(public, fallback string) string { return nkeyAuthorization(fallback, nkeyUser(public)) },
+			refusing:  func(_, fallback string) string { return nkeyAuthorization(t, fallback) },
+			admitting: func(public, fallback string) string { return nkeyAuthorization(t, fallback, nkeyUser(public)) },
 			refusal:   authorizationViolation,
 		},
 		{
 			name: "the nkey's grant lacks the stream's info",
 			refusing: func(public, fallback string) string {
-				return nkeyAuthorization(fallback, nkeyUserDenied(public, streamInfoSubject))
+				return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 			},
-			admitting: func(public, fallback string) string { return nkeyAuthorization(fallback, nkeyUser(public)) },
+			admitting: func(public, fallback string) string { return nkeyAuthorization(t, fallback, nkeyUser(public)) },
 			refusal:   `Permissions Violation for Publish to "` + streamInfoSubject + `"`,
 		},
 	} {
@@ -800,7 +807,7 @@ func startResponderEdgeServer(t *testing.T) (edgeStartServer, *streamResponder) 
 	var rig edgeStartServer
 	rig.seed, rig.public = testnats.User(t)
 	_, rig.fallback = testnats.User(t)
-	rig.server, rig.uri = testnats.StartConfig(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public)), nil, true)
+	rig.server, rig.uri = testnats.StartConfig(t, nkeyAuthorization(t, rig.fallback, nkeyUser(rig.public)), nil, true)
 	return rig, startStreamResponder(t, rig.uri, 2)
 }
 
@@ -833,7 +840,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 	)
 	wantWaits := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second}
 	run := newListenerStartRun(t)
-	rig := startEdgeStartServer(t, func(_, fallback string) string { return nkeyAuthorization(fallback) })
+	rig := startEdgeStartServer(t, func(_, fallback string) string { return nkeyAuthorization(t, fallback) })
 	cfg, edge := edgeStartRun(t, rig.uri)
 	start, clock := heldStart(t, rig.seed)
 	base := serveStartRoutes(t, start)
@@ -851,7 +858,7 @@ func TestAnEdgeListenerStartWaitsOutACredentialRefusal(t *testing.T) {
 			t.Fatalf("/livez answered %d while the server refused the edge listener's nkey, want 204", status)
 		}
 	})
-	if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public))); err != nil {
+	if err := rig.server.Reload(t, nkeyAuthorization(t, rig.fallback, nkeyUser(rig.public))); err != nil {
 		t.Fatalf("reload the server with an authorization that admits the edge listener: %v", err)
 	}
 	held.end()
@@ -893,7 +900,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 	const watchdog = 60 * time.Second
 	readRefusal := `Permissions Violation for Publish to "` + streamInfoSubject + `"`
 	refusingRead := func(public, fallback string) string {
-		return nkeyAuthorization(fallback, nkeyUserDenied(public, streamInfoSubject))
+		return nkeyAuthorization(t, fallback, nkeyUserDenied(public, streamInfoSubject))
 	}
 
 	t.Run("a read the grant refuses and then holds is waited out", func(t *testing.T) {
@@ -914,7 +921,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 				t.Fatalf("/healthz answered %d %v while the grant refused the edge listener's read of the stream, want 503 naming %q", status, fields, readRefusal)
 			}
 		})
-		if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public))); err != nil {
+		if err := rig.server.Reload(t, nkeyAuthorization(t, rig.fallback, nkeyUser(rig.public))); err != nil {
 			t.Fatalf("reload the server with a grant that holds the edge listener's read: %v", err)
 		}
 		held.end()
@@ -956,7 +963,7 @@ func TestAnEdgeListenerStartWaitsOutARefusedReadOfTheStream(t *testing.T) {
 		run := newListenerStartRun(t)
 		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)
-		_, uri := testnats.StartConfig(t, nkeyAuthorization(fallback, nkeyUser(public)), []string{"-js"}, true)
+		_, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback, nkeyUser(public)), []string{"-js"}, true)
 		cfg, edge := edgeStartRun(t, uri)
 		start, clock := heldStart(t, seed)
 		run.begin(cfg, edge, start, clock)
@@ -1051,7 +1058,7 @@ func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConne
 	// holds back.
 	run.nextRead(t, clock)
 	responder.awaitHeldBack(t, 1)
-	if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback)); err != nil {
+	if err := rig.server.Reload(t, nkeyAuthorization(t, rig.fallback)); err != nil {
 		t.Fatalf("reload the server without the edge listener's user: %v", err)
 	}
 	w, got := run.next(t, clock)
@@ -1075,7 +1082,7 @@ func TestAnEdgeListenerStartWaitsOutAnAuthorizationRefusalItsReadMeetsAsTheConne
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || !strings.Contains(strings.ToLower(fmt.Sprint(fields["error"])), lastError) {
 		t.Fatalf("/healthz answered %d %v while the start waited out a refusal, want 503 naming %q", status, fields, lastError)
 	}
-	if err := rig.server.Reload(t, nkeyAuthorization(rig.fallback, nkeyUser(rig.public))); err != nil {
+	if err := rig.server.Reload(t, nkeyAuthorization(t, rig.fallback, nkeyUser(rig.public))); err != nil {
 		t.Fatalf("reload the server with the edge listener's user: %v", err)
 	}
 	w.end()
@@ -1252,11 +1259,11 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 			run := newListenerStartRun(t)
 			seed, public := testnats.User(t)
 			_, fallback := testnats.User(t)
-			cluster := testnats.StartClusterConfig(t, 3, nkeyAuthorization(fallback))
+			cluster := testnats.StartClusterConfig(t, 3, nkeyAuthorization(t, fallback))
 			forwarder := startRotatingForwarder(t, cluster.URLs())
 			start, clock := heldStart(t, seed)
 			reload := func(reload memberReload) {
-				if err := cluster.ReloadMember(t, reload.member, nkeyAuthorization(fallback, nkeyUser(public))); err != nil {
+				if err := cluster.ReloadMember(t, reload.member, nkeyAuthorization(t, fallback, nkeyUser(public))); err != nil {
 					t.Fatalf("reload server %s with an authorization that admits the listener: %v", cluster.Name(reload.member), err)
 				}
 			}
@@ -1322,7 +1329,7 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 		run := newListenerStartRun(t)
 		seed, public := testnats.User(t)
 		_, fallback := testnats.User(t)
-		server, uri := testnats.StartConfig(t, nkeyAuthorization(fallback), []string{"-js"}, true)
+		server, uri := testnats.StartConfig(t, nkeyAuthorization(t, fallback), []string{"-js"}, true)
 		start, clock := heldStartWaiting(t, seed, shortCredentialWait)
 		run.beginStep(config.Service{MachineID: "start-bound", NATSURLs: []string{uri}, NATSReplicas: 1}, nil, start, clock, testnats.SeedOnly(seed))
 		got, waits := run.finish(t, clock, shortCredentialWait)
