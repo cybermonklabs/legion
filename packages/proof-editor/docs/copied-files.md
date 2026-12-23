@@ -351,8 +351,8 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     The code moved from the copy keeps the fork's MIT license, whose notice heads each of the two files; the rest of `./typed-block-content` is legion's own.
     `src/typed-block-commands.ts` imports `creatable` from `./typed-block-attributes`, and `findBlock` and `blockPointerRefusal` from `./block-pointer-targets`, legion's own, which reads the open document, so that `./block-pointers`, through which those values are read, loads no editor stack either.
 
-95. `src/dispatch-marks.ts` reads Dispatch's mark spans through `./dispatch-spans`, which loads no editor stack, so the web app's held text pairs a body's mark spans as the parse does.
-    `DispatchMarkNode`, the span parse's `MdastNode`, `isDispatchHtml`, `parseAttributes`, `parseDispatchHtml`, `DispatchSpanToken` and `parseDispatchSpanToken` moved there whole from the copy, and all but `parseAttributes` are exported.
+95. `src/dispatch-marks.ts` reads Dispatch's mark spans through `./dispatch-spans`, which loads no editor stack, so the web app's held text pairs a body's mark spans as the parse does, and reads a Proof mark span's tag with the same `parseAttributes` that the fork's `remark-proof-marks.ts` holds a copy of.
+    `DispatchMarkNode`, the span parse's `MdastNode`, `isDispatchHtml`, `parseAttributes`, `parseDispatchHtml`, `DispatchSpanToken` and `parseDispatchSpanToken` moved there whole from the copy, and all are exported.
     That code keeps the fork's MIT license, whose notice heads `./dispatch-spans`.
 
 ## The two micromark copies

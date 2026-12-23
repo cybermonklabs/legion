@@ -50,10 +50,6 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     return this.inFlight !== undefined || this.queued.length > 0;
   }
 
-  get unavailable(): boolean {
-    return this.noWorker;
-  }
-
   wait(
     key: string,
     make: () => Job,

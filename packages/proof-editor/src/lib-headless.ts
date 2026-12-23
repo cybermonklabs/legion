@@ -38,9 +38,9 @@ export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 export interface HeadlessProofEditor {
   schema: Schema;
   /**
-   * Parses markdown into a document whose every block carries a `blockId`, reading a soft
-   * break as `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says
-   * (`'refuse'` by default).
+   * Parses markdown into a document whose every block carries a `blockId`, outside read-only
+   * mode, reading a soft break as `softBreaks` says (`'space'` by default) and raw HTML as
+   * `rawHtml` says (`'refuse'` by default).
    *
    * Throws for a source the schema has no node for: a mark span of a kind this schema does not
    * carry. Outside read-only mode, with a `blockSchema`, it also
@@ -58,8 +58,8 @@ export interface HeadlessProofEditor {
 }
 
 export interface HeadlessProofOptions {
-  /** Mints block ids for parsed documents; defaults to random uuids. Fixture
-   *  generators and tests pass a deterministic one. */
+  /** Mints block ids for parsed documents outside read-only mode; defaults to random uuids.
+   *  Fixture generators and tests pass a deterministic one. */
   blockId?: BlockIdGenerator;
   /** Typed block schema fetched from the document service before construction. */
   blockSchema?: BlockSchema;
@@ -70,7 +70,10 @@ export interface HeadlessProofOptions {
    *  paragraph-line directive refusals are not applied, and a typed block kept typed loses the
    *  block schema's `server` attributes, so they read at their defaults. The live (browser)
    *  editor's typed-block step makes the same drawing decision but keeps those attributes
-   *  (`remarkLiveTypedBlocks`). The default, false, with a `blockSchema` keeps the parser's
+   *  (`remarkLiveTypedBlocks`). A block keeps the id its markdown names and is given no other,
+   *  as the document service's display read gives none: nothing a reader is shown is keyed on an
+   *  id the parse invents, and a plan role's header draws its id as the role's name. The
+   *  default, false, with a `blockSchema` keeps the parser's
    *  directive refusals listed at `parseMarkdown`, which the pmdoc fixture generators rely on to
    *  refuse what the document service refuses, and draws a typed block whose content breaks its
    *  content rule as its literal lines through `remarkUnfitTypedBlocks` rather than dropping it.
@@ -179,7 +182,10 @@ export async function createHeadlessProof(
       // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
       // id was missing (see ./editor/schema/leaf-marks.ts). It holds no mark Go's reader
       // refuses, as the live editor's parses hold none (./editor/schema/refused-marks.ts).
-      return withoutLeafMarks(withoutRefusedMarks(withBlockIds(parse(markdown), mint)));
+      const parsed = parse(markdown);
+      return withoutLeafMarks(
+        withoutRefusedMarks(options.readOnly ? parsed : withBlockIds(parsed, mint))
+      );
     } catch (error) {
       // A throw leaves this ParserState's stack open, so its next parses would throw too. Drop
       // it; the next parse of this policy builds a fresh one (about 0.03 ms).

@@ -1,5 +1,3 @@
-import { parseDispatchSpanToken } from "@legion/proof-editor/dispatch-spans";
-
 import { autolinkEnd, constructEnd, type HTMLReader, paragraphHTMLReader } from "./code-ranges";
 import {
   bareAddressEnd,
@@ -8,6 +6,8 @@ import {
   isPunctuation,
   isWhiteSpace,
   labelKey,
+  labelText,
+  MarkSpans,
 } from "./held-text-characters";
 import { linkDrawn, nameReferences, type ReferenceNaming } from "./markdown-engine";
 
@@ -26,7 +26,7 @@ export function inlineWords(
 
 // Only an address (`://`) draws as words other than its own, so a run with none skips the read
 // a page of runs would pay for each.
-function namedText(text: string, naming: ReferenceNaming): string {
+export function namedText(text: string, naming: ReferenceNaming): string {
   if (!text.includes("://")) return text;
   return nameReferences(text, naming, { addresses: [], named: [] }).words;
 }
@@ -77,7 +77,7 @@ class InlineScan {
   private from = 0;
   private unclosedTicks: Set<number> | undefined;
   private html: HTMLReader | undefined;
-  private marks = 0;
+  private readonly marks = new MarkSpans();
   private readonly fixed = new Set<number>();
 
   constructor(
@@ -211,11 +211,7 @@ class InlineScan {
     const end = constructEnd(this.html, at, text.length);
     if (end < 0) return at + 1;
     if (text.startsWith("<!--", at)) return this.replace(at, end, "");
-    const token = parseDispatchSpanToken(text.slice(at, end));
-    if (token?.type === "open" || (token?.type === "close" && this.marks > 0)) {
-      this.marks += token.type === "open" ? 1 : -1;
-      return this.replace(at, end, "");
-    }
+    if (this.marks.takes(text.slice(at, end))) return this.replace(at, end, "");
     return this.replace(at, end, text.slice(at, end), true);
   }
 
@@ -280,7 +276,7 @@ class InlineScan {
     NOTE_CALL.lastIndex = at;
     const call = NOTE_CALL.exec(this.text);
     if (call === null || !this.notes.has(labelKey(call[1]))) return undefined;
-    return this.replace(at, NOTE_CALL.lastIndex, call[1], true);
+    return this.replace(at, NOTE_CALL.lastIndex, labelText(call[1]), true);
   }
 
   private closeBracket(at: number): number {

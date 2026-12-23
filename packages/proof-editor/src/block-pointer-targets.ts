@@ -28,8 +28,11 @@ export function findBlock(
 export function blockPointerRefusal(
   doc: ProseMirrorNode,
   type: BlockTypeSchema,
+  // The block as it stands before the command, or null for one the command inserts.
   prior: ProseMirrorNode | null,
   attrs: Readonly<Record<string, unknown>>,
+  // The document's unversioned reference; without one nothing is refused here, since only a
+  // pointer into this document can be checked against its blocks.
   documentRef: string | undefined
 ): string | undefined {
   if (documentRef === undefined) {

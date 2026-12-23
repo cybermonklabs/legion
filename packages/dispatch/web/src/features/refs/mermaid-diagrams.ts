@@ -203,11 +203,7 @@ export function requestMermaidDrawing(source: string, draw: LateDraw): () => voi
 
 export function mermaidFigureLines(source: string): string[] {
   const drawn = drawings.get(sourceKey(source));
-  if (drawn === undefined) {
-    return typeof Worker === "undefined" || mermaidQueue.unavailable
-      ? []
-      : [MERMAID_SOURCE_SUMMARY];
-  }
+  if (drawn === undefined) return [];
   if ("error" in drawn) return [drawn.error, MERMAID_SOURCE_SUMMARY];
   return [
     ...Array.from(drawn.svg.querySelectorAll("text"), (label) => label.textContent ?? ""),

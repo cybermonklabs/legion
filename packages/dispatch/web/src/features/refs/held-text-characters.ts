@@ -1,3 +1,4 @@
+import { parseAttributes } from "@legion/proof-editor/dispatch-spans";
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import { classifyCharacter } from "micromark-util-classify-character";
 
@@ -145,6 +146,59 @@ function trailStop(text: string, from: number): number {
   }
 }
 
+// micromark's normalizeIdentifier: only ASCII white space collapses, and case folds in full.
 export function labelKey(label: string): string {
-  return label.trim().replace(/\s+/gu, " ").toLowerCase();
+  return label
+    .replace(/[\t\n\r ]+/g, " ")
+    .replace(/^ | $/g, "")
+    .toLowerCase()
+    .toUpperCase();
+}
+
+// A footnote's label as the renderer draws it: escapes and character references decoded.
+export function labelText(label: string): string {
+  if (!label.includes("\\") && !label.includes("&")) return label;
+  let text = "";
+  for (let at = 0; at < label.length; at += 1) {
+    const character = label[at];
+    if (character === "\\" && isAsciiPunctuation(label.charCodeAt(at + 1))) {
+      text += label[at + 1];
+      at += 1;
+      continue;
+    }
+    const reference = character === "&" ? characterReference(label, at) : undefined;
+    if (reference !== undefined) {
+      text += reference[0];
+      at = reference[1] - 1;
+      continue;
+    }
+    text += character;
+  }
+  return text;
+}
+
+const SPAN_OPEN = /^<span\b([^>]*)>$/i;
+const SPAN_CLOSE = /^<\/span\s*>$/i;
+
+// The parse pairs Proof's mark spans (remarkProofMarks) and then Dispatch's, each kind apart, and
+// a paired tag draws nothing.
+export class MarkSpans {
+  private proof = 0;
+  private dispatch = 0;
+
+  takes(html: string): boolean {
+    const tag = html.trim();
+    if (SPAN_CLOSE.test(tag)) {
+      if (this.proof > 0) this.proof -= 1;
+      else if (this.dispatch > 0) this.dispatch -= 1;
+      else return false;
+      return true;
+    }
+    const open = SPAN_OPEN.exec(tag);
+    const attributes = open === null ? null : parseAttributes(open[1].trim());
+    if (attributes?.["data-proof"]) this.proof += 1;
+    else if (attributes?.["data-dispatch"]) this.dispatch += 1;
+    else return false;
+    return true;
+  }
 }

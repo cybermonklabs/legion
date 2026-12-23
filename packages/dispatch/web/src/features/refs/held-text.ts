@@ -2,8 +2,8 @@ import {
   isDispatchHtml,
   type MdastNode,
   parseDispatchHtml,
-  parseDispatchSpanToken,
 } from "@legion/proof-editor/dispatch-spans";
+import { withoutComments } from "@legion/proof-editor/raw-html";
 import { directiveAttrs, typedBlockRefusal } from "@legion/proof-editor/typed-block-attributes";
 import { contentFits, standsIn } from "@legion/proof-editor/typed-block-content";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
@@ -11,16 +11,17 @@ import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
 import { compiledBlockSchema } from "../doc/schema";
 import { typedBlockHeader, typedBlockHeaderWords } from "../doc/typed-block-drawing";
 import { autolinkEnd, constructEnd, paragraphHTMLReader } from "./code-ranges";
-import { characterReference, labelKey } from "./held-text-characters";
-import { inlineWords } from "./held-text-inline";
+import { characterReference, labelKey, labelText, MarkSpans } from "./held-text-characters";
+import { inlineWords, namedText } from "./held-text-inline";
 import type { ReferenceNameLookup, ReferenceNaming } from "./markdown-engine";
 import { isMermaidLanguage, mermaidFigureLines } from "./mermaid-diagrams";
 
 // The renderer's rules read without its parse: a parse costs about 3.6 ms per KB, and a page of
 // earlier turns lands two hundred messages at once.
 export function heldWords(markdown: string, names?: ReferenceNameLookup): string {
-  // CommonMark reads U+0000 as U+FFFD, as the renderer's parser does.
-  const text = markdown.includes("\0") ? markdown.replaceAll("\0", "\uFFFD") : markdown;
+  // CommonMark reads U+0000 as U+FFFD, and the renderer's parser drops a leading byte order mark.
+  const unmarked = markdown.charCodeAt(0) === 0xfeff ? markdown.slice(1) : markdown;
+  const text = unmarked.includes("\0") ? unmarked.replaceAll("\0", "\uFFFD") : unmarked;
   const lines = text.split(LINE_END);
   const matterEnd = frontMatterEnd(lines);
   // The renderer's parser reads a `---` that opens a body as front matter to the body's end, and
@@ -29,7 +30,7 @@ export function heldWords(markdown: string, names?: ReferenceNameLookup): string
   const naming = names === undefined ? undefined : { names };
   const blocks = new HeldBlocks(naming, containers);
   for (let at = 0; at <= matterEnd; at += 1) blocks.push(lines[at], "written");
-  for (let at = matterEnd + 1; at < lines.length; at += 1) blocks.read(withoutTabs(lines[at]));
+  for (let at = matterEnd + 1; at < lines.length; at += 1) blocks.read(lines[at]);
   return blocks.words();
 }
 
@@ -60,19 +61,29 @@ function withoutTabs(line: string): string {
 
 type Container =
   | { kind: "quote" }
-  | { kind: "item"; indent: number; bare: boolean; ended: boolean }
+  | {
+      kind: "item";
+      indent: number;
+      // Opened with nothing after its marker, so a blank line before its first words ends it.
+      bare: boolean;
+      ended: boolean;
+    }
   | { kind: "note" }
   | {
       kind: "directive";
       fence: number;
       indent: number;
       name: string;
+      // Whether the schema accepts the opener, so the read-only parse draws a typed block until
+      // its content proves to break its rule or it stands where its type may not.
       drawn: boolean;
       opening: string;
       line: number;
+      labelled: boolean;
       label: number | undefined;
       children: Child[];
       list: string | undefined;
+      options: Options | undefined;
     };
 
 type Child = string | TypedChild;
@@ -80,12 +91,18 @@ type Child = string | TypedChild;
 type TypedChild = {
   name: string;
   line: number;
+  labelled: boolean;
   label: number | undefined;
   opening: string;
   close: number | undefined;
   fence: string;
   children: Child[];
+  options: (Options & { to: number }) | undefined;
+  end: number;
 };
+
+// An ask's own list, whose items its card draws as option rows after all the ask holds.
+type Options = { from: number; to: number | undefined; items: number[] };
 
 function childType(child: Child): string {
   return typeof child === "string" ? child : child.name;
@@ -93,7 +110,7 @@ function childType(child: Child): string {
 
 const NOTE_INDENT = 4;
 
-type LineKind = "written" | "inline" | "row";
+type LineKind = "written" | "named" | "inline" | "row" | "gone";
 
 type Leaf =
   | { readonly kind: "none" }
@@ -104,21 +121,20 @@ type Leaf =
       readonly indent: number;
       readonly summary: number;
     }
-  | { readonly kind: "indented"; lazy: boolean }
   | {
-      readonly kind: "html";
-      readonly end: RegExp | undefined;
-      inComment: boolean;
-      head: string;
-      shown: boolean;
-      raw: string;
-      readonly first: number;
+      readonly kind: "indented";
+      // Opened on a line some container did not reach, with no line of its own since: the
+      // renderer's parser then holds the line that ends it to no rule for interrupting.
+      lazy: boolean;
     }
+  | { readonly kind: "html"; readonly end: RegExp | undefined; raw: string }
   | { readonly kind: "table" };
 
 const NO_LEAF: Leaf = { kind: "none" };
 const TABLE: Leaf = { kind: "table" };
 
+// "after code": the line ends indented code, which the renderer's parser holds open past blank
+// lines, so a list item opens on it only as one that interrupts a paragraph may.
 type LeafStep = "took" | "on" | "after code";
 
 const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
@@ -134,9 +150,10 @@ const HTML_BLOCKS: readonly (readonly [RegExp, RegExp | undefined])[] = [
 ];
 
 const BLOCK_TYPES = new Map(compiledBlockSchema.types.map((type) => [type.name, type]));
-// micromark-extension-directive's grammar, as proof-editor's directive-container.ts reads it.
-const DIRECTIVE_OPEN =
-  /(:{3,})([^\p{P}\p{S}\s](?:(?:[^\p{P}\p{S}\s]|[-_])*[^\p{P}\p{S}\s])?)(\[(?:[^[\]\\\n]|\\.|\[(?:[^[\]\\\n]|\\.)*\])*\])?/uy;
+// micromark-extension-directive's grammar, as proof-editor's directive-container.ts reads it, and
+// its bound there (maxDirectiveNesting) on the directives an opener may stand inside.
+const DIRECTIVE_OPEN = /(:{3,})([^\p{P}\p{S}\s](?:(?:[^\p{P}\p{S}\s]|[-_])*[^\p{P}\p{S}\s])?)/uy;
+const MAX_DIRECTIVE_NESTING = 32;
 const DIRECTIVE_CLOSE = / {0,3}(:{3,})[ \t]*$/y;
 const LINE_REST = /[ \t]*$/y;
 const SHORTCUT_ATTRIBUTE = /([#.])([^"'<=>`#.} \t\r\n]+)(?=[#.} \t])/y;
@@ -185,8 +202,8 @@ class HeldBlocks {
   private readonly notes = new Set<string>();
   private leaf: Leaf = NO_LEAF;
   private bareItem = false;
-  private readonly undrawn: number[] = [];
-  private readonly marks = new Map<Container | undefined, number>();
+  private readonly marks = new Map<Container | undefined, MarkSpans>();
+  private readonly asks: TypedChild[] = [];
 
   constructor(
     private readonly naming: ReferenceNaming | undefined,
@@ -198,7 +215,8 @@ class HeldBlocks {
     this.kinds.push(kind);
   }
 
-  read(line: string): void {
+  read(raw: string): void {
+    const line = withoutTabs(raw);
     const bareItem = this.bareItem;
     this.bareItem = false;
     const reached = this.reachContainers(line);
@@ -207,7 +225,7 @@ class HeldBlocks {
     const all = matched === this.containers.length;
     const indent = indentAt(line, pos);
     const blank = pos + indent >= line.length;
-    const step = this.continueLeaf(line, all, pos, indent, blank);
+    const step = this.continueLeaf(raw, line, all, pos, indent, blank);
     if (step === "took") return;
     if (!all) {
       const leaf = this.leaf;
@@ -276,6 +294,7 @@ class HeldBlocks {
   }
 
   private continueLeaf(
+    raw: string,
     line: string,
     all: boolean,
     pos: number,
@@ -294,7 +313,7 @@ class HeldBlocks {
           this.endFence(leaf);
           this.leaf = NO_LEAF;
         } else {
-          this.push(line.slice(pos + Math.min(indent, leaf.indent)), "written");
+          this.push(fromColumn(raw, pos + Math.min(indent, leaf.indent)), "written");
         }
         return "took";
       }
@@ -316,8 +335,6 @@ class HeldBlocks {
           this.push(blank ? "" : line.slice(pos + 4), "written");
           return "took";
         }
-        // The renderer's parser holds indented code open past blank lines, so a list item that
-        // ends it is held to the rule for one that interrupts a paragraph.
         this.leaf = NO_LEAF;
         return leaf.lazy ? "on" : "after code";
       case "table":
@@ -361,14 +378,14 @@ class HeldBlocks {
         this.child("footnote_definition");
         this.containers.push({ kind: "note" });
         this.notes.add(labelKey(note[1]));
-        this.push(note[1], "written");
+        this.push(labelText(note[1]), "written");
         pos = at + note[0].length;
         pos += indentAt(line, pos);
         item = false;
         any = true;
         continue;
       }
-      const opener = line[at] === ":" ? directiveOpener(line, at) : undefined;
+      const opener = line[at] === ":" ? this.directiveOpener(line, at) : undefined;
       if (opener !== undefined) {
         this.openDirective(opener, at - pos, line.slice(at));
         return undefined;
@@ -380,6 +397,9 @@ class HeldBlocks {
       LIST_MARKER.lastIndex = at;
       const marker = LIST_MARKER.exec(line)?.[0] ?? "";
       this.child(marker.length > 1 ? "ordered_list" : "bullet_list", marker.at(-1));
+      const parent = this.containers.at(-1);
+      const options = parent?.kind === "directive" ? parent.options : undefined;
+      if (options !== undefined && options.to === undefined) options.items.push(this.lines.length);
       const indent = at - pos + width;
       pos = Math.min(at + width, line.length);
       const bare = pos + indentAt(line, pos) >= line.length;
@@ -440,15 +460,7 @@ class HeldBlocks {
       const rest = line.slice(at);
       const html = HTML_BLOCKS.find(([start]) => start.test(rest));
       if (html !== undefined || isTagLine(rest)) {
-        const block: Leaf = {
-          end: html?.[1],
-          first: this.lines.length,
-          head: "",
-          inComment: false,
-          kind: "html",
-          raw: "",
-          shown: false,
-        };
+        const block: Leaf = { end: html?.[1], kind: "html", raw: "" };
         this.leaf = block;
         this.html(line.slice(pos), block);
         return;
@@ -468,26 +480,29 @@ class HeldBlocks {
   private endFence(leaf: Extract<Leaf, { kind: "fence" }>): void {
     if (leaf.summary < 0) return;
     const drawn = mermaidFigureLines(this.lines.slice(leaf.summary + 1).join("\n"));
-    if (drawn.length === 0) this.undrawn.push(leaf.summary);
+    if (drawn.length === 0) this.kinds[leaf.summary] = "gone";
     else this.lines[leaf.summary] = drawn.join("\n");
   }
 
   private openDirective(opener: DirectiveOpener, indent: number, opening: string): void {
     this.closeParagraph();
+    const parent = this.containers.at(-1);
+    if (parent?.kind === "directive" && parent.options !== undefined) {
+      parent.options.to ??= this.lines.length;
+    }
     const { attributes, fence, label, name } = opener;
     const type = BLOCK_TYPES.get(name);
     const drawn =
       type !== undefined &&
       typedBlockRefusal(compiledBlockSchema, { attributes, name }) === undefined;
     const line = this.lines.length;
-    if (!drawn) this.push(opening, "written");
+    if (!drawn) this.push(opening, "named");
     // An ask's card draws no header.
     else if (type.name === "ask") this.push("", "written");
     else {
       const values = directiveAttrs(type, attributes, compiledBlockSchema.version);
-      this.push(typedBlockHeaderWords(typedBlockHeader(name, values, type)).join(" "), "written");
+      this.push(typedBlockHeaderWords(typedBlockHeader(name, values, type)).join(" "), "named");
     }
-    const labelLine = label === undefined ? undefined : drawn ? this.lines.length : -1;
     if (label !== undefined && drawn) this.push(label, "inline");
     this.containers.push({
       children: label === undefined ? [] : ["paragraph"],
@@ -495,11 +510,13 @@ class HeldBlocks {
       fence,
       indent,
       kind: "directive",
-      label: labelLine,
+      label: label !== undefined && drawn ? this.lines.length - 1 : undefined,
+      labelled: label !== undefined,
       line,
       list: undefined,
       name,
       opening,
+      options: undefined,
     });
   }
 
@@ -516,14 +533,19 @@ class HeldBlocks {
   private endDirective(index: number, fence: string | undefined): void {
     const directive = this.containers[index];
     if (directive.kind !== "directive") return;
+    const options = directive.options;
     const block: TypedChild = {
       children: directive.children,
       close: fence === undefined ? undefined : this.lines.length,
+      end: this.lines.length,
       fence: fence ?? "",
       label: directive.label,
+      labelled: directive.labelled,
       line: directive.line,
       name: directive.name,
       opening: directive.opening,
+      options:
+        options === undefined ? undefined : { ...options, to: options.to ?? this.lines.length },
     };
     if (fence !== undefined) this.push("", "written");
     const typed =
@@ -532,6 +554,7 @@ class HeldBlocks {
     const parent = this.containers[index - 1];
     const holder = parent?.kind === "directive" ? parent.name : undefined;
     const standing = this.place(typed ? [block] : this.drawAsText(block), holder);
+    if (block.options !== undefined && standing.includes(block)) this.asks.push(block);
     if (parent?.kind !== "directive") return;
     parent.list = undefined;
     parent.children.push(...standing);
@@ -549,8 +572,10 @@ class HeldBlocks {
   // The renderer's drawn block shows its label on its opening line alone.
   private drawAsText(block: TypedChild): Child[] {
     this.lines[block.line] = block.opening;
-    if (block.label !== undefined && block.label >= 0) this.lines[block.label] = "";
-    const held = block.label === undefined ? block.children : block.children.slice(1);
+    this.kinds[block.line] = "named";
+    if (block.label !== undefined) this.lines[block.label] = "";
+    block.options = undefined;
+    const held = block.labelled ? block.children.slice(1) : block.children;
     if (block.close === undefined) return ["paragraph", ...held];
     this.lines[block.close] = block.fence;
     return ["paragraph", ...held, "paragraph"];
@@ -561,6 +586,15 @@ class HeldBlocks {
     if (parent?.kind !== "directive" || (marker !== undefined && parent.list === marker)) return;
     parent.children.push(type);
     parent.list = marker;
+    // A list with no question before it leaves the ask malformed, and its card draws no rows.
+    if (
+      type === "bullet_list" &&
+      parent.drawn &&
+      parent.name === "ask" &&
+      parent.children.length > 1
+    ) {
+      parent.options = { from: this.lines.length, items: [], to: undefined };
+    }
   }
 
   // CommonMark lets no empty item, nor one numbered from other than 1, interrupt a paragraph.
@@ -598,7 +632,7 @@ class HeldBlocks {
         FENCE_OPEN.lastIndex = at;
         return FENCE_OPEN.test(line);
       case ":":
-        return opens && directiveOpener(line, at) !== undefined;
+        return opens && this.directiveOpener(line, at) !== undefined;
       case "[":
         NOTE_LABEL.lastIndex = at;
         return opens && NOTE_LABEL.test(line);
@@ -632,72 +666,25 @@ class HeldBlocks {
   }
 
   private html(line: string, block: Extract<Leaf, { kind: "html" }>): void {
-    if (block.end?.test(line)) this.leaf = NO_LEAF;
     block.raw = block.raw === "" ? line : `${block.raw}\n${line}`;
-    let kept = block.head;
-    block.head = "";
-    let from = 0;
-    for (;;) {
-      if (block.inComment) {
-        const close = commentClose(line, from);
-        if (close < 0) break;
-        from = close;
-        block.inComment = false;
-      }
-      const open = line.indexOf("<!--", from);
-      if (open < 0) {
-        kept += line.slice(from);
-        break;
-      }
-      kept += line.slice(from, open);
-      from = open + 4;
-      block.inComment = true;
-      if (line[from] === ">") {
-        from += 1;
-        block.inComment = false;
-      } else if (line.startsWith("->", from)) {
-        from += 2;
-        block.inComment = false;
-      }
-    }
-    if (kept.trim() !== "") block.shown = true;
-    if (block.inComment && this.leaf === block) {
-      block.head = kept;
-    } else if (kept.trim() !== "" || line.trim() === "") {
-      this.push(kept, "written");
-    }
-    if (this.leaf !== block) this.htmlEnded(block);
+    if (block.end?.test(line)) this.endHtml(block);
   }
 
+  // The renderer pairs mark spans into marks that draw no tags, drops a block of nothing but
+  // comments, and wraps any other block in a paragraph.
   private endHtml(block: Extract<Leaf, { kind: "html" }>): void {
-    if (block.head !== "") this.push(block.head, "written");
-    block.head = "";
     this.leaf = NO_LEAF;
-    this.htmlEnded(block);
-  }
-
-  // The renderer drops a block of nothing but comments, pairs Dispatch's mark spans into marks
-  // that draw no tags, and wraps any other block in a paragraph.
-  private htmlEnded(block: Extract<Leaf, { kind: "html" }>): void {
     const level = this.containers.at(-1);
-    const open = this.marks.get(level) ?? 0;
-    const token = parseDispatchSpanToken(block.raw);
-    if (token?.type === "open" || (token?.type === "close" && open > 0)) {
-      this.marks.set(level, token.type === "open" ? open + 1 : open - 1);
-      this.lines.length = block.first;
-      this.kinds.length = block.first;
-      return;
+    let marks = this.marks.get(level);
+    if (marks === undefined) {
+      marks = new MarkSpans();
+      this.marks.set(level, marks);
     }
+    if (marks.takes(block.raw)) return;
     const spans = isDispatchHtml(block.raw) ? parseDispatchHtml(block.raw) : null;
-    if (spans === null) {
-      if (block.shown) this.child("paragraph");
-      return;
-    }
-    this.lines.length = block.first;
-    this.kinds.length = block.first;
-    const text = spanText(spans);
-    for (const line of text.split("\n")) this.push(line, "written");
-    if (text.trim() !== "") this.child("paragraph");
+    const shown = spans === null ? withoutComments(block.raw).trim() : spanText(spans);
+    for (const line of shown.split("\n")) this.push(line, "written");
+    if (shown.trim() !== "") this.child("paragraph");
   }
 
   private closeParagraph(heading = false): void {
@@ -733,22 +720,51 @@ class HeldBlocks {
     if (leaf.kind === "html") this.endHtml(leaf);
     this.closeParagraph();
     for (let at = this.containers.length - 1; at >= 0; at -= 1) this.endDirective(at, undefined);
-    const { kinds, lines, undrawn } = this;
-    if (leaf.kind === "fence" && leaf.summary >= 0) undrawn.push(leaf.summary);
-    for (const at of undrawn.sort((one, other) => other - one)) {
-      lines.splice(at, 1);
-      kinds.splice(at, 1);
-    }
+    const { kinds, lines, naming } = this;
+    if (leaf.kind === "fence" && leaf.summary >= 0) kinds[leaf.summary] = "gone";
     for (let at = 0; at < lines.length; at += 1) {
-      if (kinds[at] === "inline") {
-        lines[at] = inlineWords(lines[at], this.links, this.notes, this.naming);
-      } else if (kinds[at] === "row") {
+      const kind = kinds[at];
+      if (kind === "inline") {
+        lines[at] = inlineWords(lines[at], this.links, this.notes, naming);
+      } else if (kind === "row") {
         lines[at] = rowCells(lines[at])
-          .map((cell) => inlineWords(cell, this.links, this.notes, this.naming))
+          .map((cell) => inlineWords(cell, this.links, this.notes, naming))
           .join(" ");
+      } else if (kind === "named" && naming !== undefined) {
+        lines[at] = namedText(lines[at], naming);
       }
     }
-    return lines.join("\n");
+    for (const ask of this.asks) this.optionRows(ask);
+    return lines.filter((_, at) => kinds[at] !== "gone").join("\n");
+  }
+
+  // The card splits each item's text at its first ": " into the option's label and description,
+  // and draws no row at all where an item has no label, the ask then being malformed. Its lines
+  // keep their count, so the lines of every other ask stay where they were read.
+  private optionRows({ end, options }: TypedChild): void {
+    if (options === undefined) return;
+    const { from, items, to } = options;
+    const { kinds, lines } = this;
+    const rows: string[] = [];
+    for (const [index, start] of items.entries()) {
+      const text = lines.slice(start, items[index + 1] ?? to).join("\n");
+      const separator = text.indexOf(": ");
+      if ((separator < 0 ? text : text.slice(0, separator)).trim() === "") return;
+      rows.push(separator < 0 ? text : `${text.slice(0, separator)}\n${text.slice(separator + 2)}`);
+    }
+    const filled = [...rows, ...Array<string>(to - from - rows.length).fill("")];
+    lines.splice(from, end - from, ...lines.slice(to, end), ...filled);
+    kinds.splice(
+      from,
+      end - from,
+      ...kinds.slice(to, end),
+      ...filled.map((): LineKind => "written")
+    );
+  }
+
+  private directiveOpener(line: string, at: number): DirectiveOpener | undefined {
+    const around = this.containers.filter((container) => container.kind === "directive");
+    return around.length < MAX_DIRECTIVE_NESTING ? directiveOpener(line, at) : undefined;
   }
 }
 
@@ -764,6 +780,13 @@ function directiveOpener(line: string, at: number): DirectiveOpener | undefined 
   const open = DIRECTIVE_OPEN.exec(line);
   if (open === null) return undefined;
   let end = DIRECTIVE_OPEN.lastIndex;
+  let label: string | undefined;
+  if (line[end] === "[") {
+    const close = labelEnd(line, end);
+    if (close < 0) return undefined;
+    label = line.slice(end + 1, close - 1);
+    end = close;
+  }
   let attributes: Record<string, string> = {};
   if (line[end] === "{") {
     const read = directiveAttributes(line, end);
@@ -772,7 +795,27 @@ function directiveOpener(line: string, at: number): DirectiveOpener | undefined 
   }
   LINE_REST.lastIndex = end;
   if (!LINE_REST.test(line)) return undefined;
-  return { attributes, fence: open[1].length, label: open[3]?.slice(1, -1), name: open[2] };
+  return { attributes, fence: open[1].length, label, name: open[2] };
+}
+
+// As the directive's label factory reads one: its brackets balance at most 32 deep, a backslash
+// takes a bracket or a backslash after it, and the thousandth such escape ends the label.
+function labelEnd(line: string, from: number): number {
+  let depth = 0;
+  let escapes = 0;
+  for (let at = from + 1; at < line.length && escapes <= 999; at += 1) {
+    const character = line[at];
+    const next = line[at + 1];
+    if (character === "\\" && (next === "[" || next === "\\" || next === "]")) {
+      at += 1;
+      escapes += 1;
+    } else if (character === "[" && ++depth > 32) {
+      return -1;
+    } else if (character === "]" && depth-- === 0) {
+      return at + 1;
+    }
+  }
+  return -1;
 }
 
 // As mdast-util-directive reads them: the last `#` is `id`, and each class joins `class`.
@@ -847,17 +890,17 @@ function decoded(text: string): string {
   return words + text.slice(from);
 }
 
-// A browser also ends a comment at `--!>`.
-function commentClose(text: string, from: number): number {
-  for (
-    let dashes = text.indexOf("--", from);
-    dashes >= 0;
-    dashes = text.indexOf("--", dashes + 1)
-  ) {
-    if (text[dashes + 2] === ">") return dashes + 3;
-    if (text[dashes + 2] === "!" && text[dashes + 3] === ">") return dashes + 4;
+// Code keeps a tab as written, which a drawn Mermaid figure is cached by, and only the columns an
+// indent takes off a tab read as spaces.
+function fromColumn(raw: string, column: number): string {
+  if (!raw.includes("\t")) return raw.slice(column);
+  let at = 0;
+  let width = 0;
+  while (width < column && at < raw.length) {
+    width = raw[at] === "\t" ? width + 4 - (width % 4) : width + 1;
+    at += 1;
   }
-  return -1;
+  return " ".repeat(width - column) + raw.slice(at);
 }
 
 function rowCells(row: string): string[] {

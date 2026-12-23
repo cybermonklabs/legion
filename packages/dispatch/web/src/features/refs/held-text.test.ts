@@ -10,9 +10,11 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Actor } from "../../api/types";
+import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { heldWords } from "./held-text";
 import { cachedReferenceNames } from "./held-text-references";
 import { MarkdownBody } from "./MarkdownBody";
+import { TextAskCard } from "./markdown-cards";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { resetMermaidDiagrams } from "./mermaid-diagrams";
 import type { DrawnSource, MermaidReply, MermaidRequest } from "./mermaid-render.worker";
@@ -22,8 +24,8 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// What a page draws in a box of its own bounds a word: a block, a diagram's text, and each part of
-// a typed block's header, a flex row's item.
+// What a page draws in a box of its own bounds a word: a block, a diagram's text, each part of a
+// typed block's header, a flex row's item, and an element the stylesheet sets `display: block`.
 const BLOCKS: Record<string, true> = {
   BLOCKQUOTE: true,
   BR: true,
@@ -57,55 +59,103 @@ const BLOCKS: Record<string, true> = {
 
 const UNDRAWN: Record<string, true> = { STYLE: true, desc: true, style: true, title: true };
 
+// An ask's card frames per-message state the held form leaves out: its header (the urgency, the
+// word "Decision", the state), the answer, the text-only notice and the tick of a chosen option.
+// Of the card only each option row's label and description stand, and the app's stylesheet hides
+// the list they are read from.
+const CARD_STATE = [
+  "[data-dispatch-ask-header]",
+  "[data-dispatch-ask-text-only]",
+  "[data-dispatch-ask-record] > p",
+  "[data-dispatch-ask-record] li > [role=img]",
+  '[data-dispatch-ask-options="rows"] > [data-proof-block-content] > ul',
+].join(", ");
+
 function drawnText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-  if (!(node instanceof Element) || UNDRAWN[node.tagName]) return "";
+  if (!(node instanceof Element) || UNDRAWN[node.tagName] || node.matches(CARD_STATE)) return "";
   let text = "";
   for (const child of (node.shadowRoot ?? node).childNodes) text += drawnText(child);
-  return BLOCKS[node.tagName] || node.parentElement?.tagName === "HEADER" ? ` ${text} ` : text;
+  return BLOCKS[node.tagName] ||
+    node.classList.contains("block") ||
+    node.parentElement?.tagName === "HEADER"
+    ? ` ${text} `
+    : text;
 }
 
 function wordsOf(text: string): string[] {
   return text.split(/\s+/u).filter((word) => word !== "");
 }
 
-// Without `cache`, references read as written, as the held text reads them with no lookup.
+const stillOut = () => new Promise<never>(() => {});
+
+const READS = [
+  "getAgentArtifact",
+  "getArchitecture",
+  "getAsk",
+  "getComment",
+  "getIssueCollaborators",
+  "getIssueSummary",
+  "getKnownSessions",
+  "getMessage",
+  "getProjectArtifact",
+  "getProjectDocumentSummary",
+  "getReferenceTargets",
+  "getReferences",
+  "listAgentStates",
+  "listAgents",
+  "listUsers",
+] as const;
+
+function emptyCache(): QueryClient {
+  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+}
+
+// As the app draws a body: its references resolved from `cache`, whose reads never answer, and an
+// ask's card mounted.
 async function fullWords(
   markdown: string,
-  { cache, figures = 0 }: { cache?: QueryClient; figures?: number } = {}
+  { cache = emptyCache(), figures = 0 }: { cache?: QueryClient; figures?: number } = {}
 ): Promise<string[]> {
+  const spies = READS.map((read) => spyOn(api, read).mockImplementation(stillOut));
   const view = renderWithQueries(
     createElement(MarkdownBody, {
       markdown,
       preservePaintedNodes: true,
-      resolveReferences: cache !== undefined,
+      resolveReferences: true,
       softBreaks: "line",
       taskComments: WHOLE_TEXT,
       wholeText: true,
     }),
-    cache === undefined
-      ? undefined
-      : {
-          wrapper: ({ children }: { children: ReactNode }) =>
-            createElement(
-              QueryClientProvider,
-              { client: cache },
-              createElement(MemoryRouter, null, children)
-            ),
-        }
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: cache },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(TextAskCard.Provider, { value: TextAskBlockCard }, children)
+          )
+        ),
+    }
   );
   try {
     const body = view.container.firstElementChild as HTMLElement;
     await waitFor(() => {
       expect(body.hasAttribute("data-markdown-pending")).toBe(false);
+      expect(body.querySelector("[data-markdown-pending]")).toBeNull();
       expect(body.querySelectorAll("figure.dispatch-mermaid")).toHaveLength(figures);
     });
     expect(body.hasAttribute("data-markdown-source")).toBe(false);
     return wordsOf(drawnText(body));
   } finally {
     view.unmount();
+    for (const spy of spies) spy.mockRestore();
   }
 }
+
+const OPEN_DIRECTIVES = Array.from({ length: 32 }, (_, depth) => `:::d${depth}`).join("\n");
 
 // Held words must be the full form's, in order, so find reaches each and none moves at the swap.
 const CASES: readonly (readonly [string, string])[] = [
@@ -430,6 +480,48 @@ const CASES: readonly (readonly [string, string])[] = [
     ':::ask{#ask-1 urgency="high"}\nWhich transport?\n\n* REST\n* gRPC\n:::',
   ],
   [
+    "an ask's card keeps its question and each option's label and description, and none of its state",
+    ':::ask{#ask-1 urgency="high"}\nWhich transport?\n\n- REST: plain **HTTP**\n- gRPC\n:::',
+  ],
+  [
+    "an ask's card draws its options after the readings the ask holds",
+    "::::ask\nWhich?\n\n- A: the first\n- B\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+  ],
+  [
+    "a plan role with no id its author wrote draws no id",
+    ':::plan_role{type="agent"}\nReviews each change.\n:::',
+  ],
+  [
+    "an inline Proof mark span draws the words it marks and none of its tags",
+    'See <span data-proof="authored" data-by="ai:claude">*this*</span> now.',
+  ],
+  [
+    "a block-level Proof mark span draws the words it marks and none of its tags",
+    '<span data-proof="authored" data-by="user:alice">\n\nMarked **words**.\n\n</span>\n\nTail.',
+  ],
+  [
+    "a byte order mark before the text is no character of it",
+    "\uFEFF- [x] Shipped.\n\n:::ask{#ask-1}\nWhich?\n\n- REST\n:::",
+  ],
+  [
+    "an ask its list opens is malformed, and its list draws in place",
+    ":::ask{#ask-1}\n- REST: Matches the platform\n- gRPC: Adds streaming\n:::\n\nAfter.",
+  ],
+  [
+    "a footnote's label draws its escapes and character references decoded",
+    "See[^a\\*], [^f&amp;g] and [^n&#32;o].\n\n[^a\\*]: One.\n\n[^f&amp;g]: Four.\n\n[^n&#32;o]: Nine.",
+  ],
+  [
+    "a footnote call meets its definition by full case mapping",
+    "A sharp s[^ß] and a dotted capital[^İ].\n\n[^SS]: Its definition.\n\n[^i̇]: Its definition.",
+  ],
+  ["a label with brackets nested two deep", ":::callout[a [b [c]] d]\nsee\n:::"],
+  ["an opener inside 32 open directives", `${OPEN_DIRECTIVES}\n:::callout\nsee`],
+  [
+    "a comment opener a dropped comment joins in a block of HTML",
+    "<div>\n<!<!---->-- hidden -->\nshown\n</div>",
+  ],
+  [
     "a typed block inside the parent its type names draws its header",
     "::::decision{#d-1}\nThe decision.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::\n\nafter",
   ],
@@ -442,6 +534,45 @@ const CASES: readonly (readonly [string, string])[] = [
 for (const [name, markdown] of CASES) {
   test(`held text shows the words of the full form: ${name}`, async () => {
     expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown));
+  });
+}
+
+// Hand-built input no writer makes may differ from the full form in markup characters alone: a
+// character reference, an ordered list's marker, a delimiter run, a quote or bullet marker. It
+// never drops or adds a word, a run of letters or digits.
+const CONTRIVED: readonly (readonly [string, string])[] = [
+  [
+    "an attribute's character reference with no `;`",
+    ':::callout{title="Ship &amp tell"}\nsee\n:::',
+  ],
+  [
+    "an attribute's numeric reference to a C1 control",
+    ':::callout{title="Price &#128; now"}\nsee\n:::',
+  ],
+  [
+    "an ordered item after code that a line of spaces keeps",
+    "1. a\n\n          x\n          \n2. b\n\nNext.",
+  ],
+  ["a link's strong struck words", "[**~~**d**~~**](https://e.com/u)"],
+  ["a quote nested 101 deep", `${"> ".repeat(101)}x`],
+  ["a list item chained 51 deep", `${"- ".repeat(51)}x`],
+];
+
+const ORDERED_MARKER = /^\d{1,9}[.)]$/;
+
+function wordsWithoutMarkup(words: readonly string[]): string[] {
+  return words.flatMap((word) =>
+    ORDERED_MARKER.test(word)
+      ? []
+      : (word.replace(/&#?[0-9A-Za-z]+;?/g, " ").match(/[\p{L}\p{N}]+/gu) ?? [])
+  );
+}
+
+for (const [name, markdown] of CONTRIVED) {
+  test(`held text of hand-built input differs from the full form in markup alone: ${name}`, async () => {
+    expect(wordsWithoutMarkup(wordsOf(heldWords(markdown)))).toEqual(
+      wordsWithoutMarkup(await fullWords(markdown))
+    );
   });
 }
 
@@ -508,6 +639,14 @@ function diagramWorker(answer: DrawnSource): typeof Worker {
   } as unknown as typeof Worker;
 }
 
+function waitingWorker(): typeof Worker {
+  return class {
+    addEventListener(): void {}
+    postMessage(): void {}
+    terminate(): void {}
+  } as unknown as typeof Worker;
+}
+
 const MERMAID: readonly (readonly [string, string, typeof Worker | undefined, number])[] = [
   [
     "a Mermaid fence draws its figure's labels and its source under the figure's summary",
@@ -532,6 +671,18 @@ const MERMAID: readonly (readonly [string, string, typeof Worker | undefined, nu
     "Flow:\n\n```mermaid\ngraph TD\n  A -->\n```\n\nafter",
     diagramWorker({ error: "Parse error on line 2" }),
     1,
+  ],
+  [
+    "a Mermaid fence whose lines a tab indents draws its figure's labels",
+    "Flow:\n\n```mermaid\ngraph TD\n\tA --> B\n```\n\nafter",
+    diagramWorker({ markup: DRAWN_SVG }),
+    1,
+  ],
+  [
+    "a Mermaid figure still waiting on the worker draws its source alone",
+    "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+    waitingWorker(),
+    0,
   ],
   [
     "a Mermaid fence on a page with no renderer draws its source alone",
@@ -562,8 +713,6 @@ test("plain prose and its line breaks are kept as written", () => {
   const prose = "First line.\n\nSecond line,\n  indented.\n";
   expect(heldWords(prose)).toBe(prose);
 });
-
-const stillOut = () => new Promise<never>(() => {});
 
 const ALICE: Actor = { id: "alice", kind: "user" };
 const PLANNER: Actor = {
@@ -812,6 +961,14 @@ const REFERENCED: readonly (readonly [string, string])[] = [
     "a block of a deleted document draws as the deleted line, naming its deleter",
     `See ${DELETED_BLOCK} first.`,
   ],
+  [
+    "an address in a typed block's header draws as its name",
+    ':::callout{title="See dispatch://CORE-1"}\nsee\n:::',
+  ],
+  [
+    "an address on the opening line of a directive drawn as text draws as its name",
+    "Lead.\n\n:::note[Ask dispatch://CORE-1]\nsee\n:::",
+  ],
 ];
 
 // The full form names these from the agent registry: the rows hold while it has not answered, as
@@ -823,35 +980,12 @@ const UNNAMED: readonly (readonly [string, string])[] = [
   ],
 ];
 
-const READS = [
-  "getAgentArtifact",
-  "getArchitecture",
-  "getAsk",
-  "getComment",
-  "getIssueCollaborators",
-  "getIssueSummary",
-  "getKnownSessions",
-  "getMessage",
-  "getProjectArtifact",
-  "getProjectDocumentSummary",
-  "getReferenceTargets",
-  "getReferences",
-  "listAgentStates",
-  "listAgents",
-  "listUsers",
-] as const;
-
 for (const [name, markdown] of [...REFERENCED, ...UNNAMED]) {
   test(`held text names references from the cache the full form reads: ${name}`, async () => {
-    const spies = READS.map((read) => spyOn(api, read).mockImplementation(stillOut));
-    try {
-      const cache = seededCache();
-      expect(wordsOf(heldWords(markdown, cachedReferenceNames(cache)))).toEqual(
-        await fullWords(markdown, { cache })
-      );
-    } finally {
-      for (const spy of spies) spy.mockRestore();
-    }
+    const cache = seededCache();
+    expect(wordsOf(heldWords(markdown, cachedReferenceNames(cache)))).toEqual(
+      await fullWords(markdown, { cache })
+    );
   });
 }
 
