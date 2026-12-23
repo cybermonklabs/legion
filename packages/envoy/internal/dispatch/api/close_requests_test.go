@@ -111,10 +111,8 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T) {
 	t.Parallel()
 	rig, caller, parent, revision := newWorkLedgerRig(t)
-	child := createTestIssue(t, rig.handler, "WORK", "Unfinished child")
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set parent_key=$2 where key=$1`, child, parent); err != nil {
-		t.Fatal(err)
-	}
+	child := createdIssue(t, "create child under the managing parent",
+		createIssueUnder(t, rig.handler, "WORK", "Unfinished child", parent, nil)).Key
 	post := func(holder, result string, reason *string) engineevent.EngineHTTPAnswer {
 		t.Helper()
 		body := workLedgerBody(revision)

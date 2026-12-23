@@ -68,7 +68,7 @@ func testEngineCloseBasis(t *testing.T) {
 			t.Fatalf("decode %s: %v", wire, err)
 		}
 	}
-	request(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_repository": repo}, person, http.StatusOK)
+	request(http.MethodPatch, "/api/v2/projects/LEGION", map[string]string{"default_repository": repo}, signedInAsThePerson, http.StatusOK)
 	request(http.MethodPut, "/api/v2/repositories/"+repo+"/protected-bases", map[string]any{"base_refs": []string{"main"}}, person, http.StatusOK)
 	var verification struct {
 		Artifact struct {
