@@ -193,6 +193,7 @@ go_test(
         "oidcmint_test.go",
         "opendocs_day_test.go",
         "opendocs_lines_test.go",
+        "opendocs_series_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "pgpoll_test.go",
