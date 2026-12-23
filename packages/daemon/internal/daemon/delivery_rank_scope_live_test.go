@@ -99,11 +99,6 @@ func (p *deliveryRankProof) scopeRefused() {
 // makePrivateForDaemon keeps the browser owner as a separate control from the broker operator.
 func (r *rankProject) makePrivateForDaemon() {
 	r.t.Helper()
-	// The access route cannot switch a project to private, so set its initial visibility in
-	// the isolated store without changing the browser owner.
-	if _, err := r.board.pool.Exec(r.t.Context(), `update projects set visibility='private' where key=$1`, r.cfg.Project); err != nil {
-		r.t.Fatal(err)
-	}
 	status, body := dispatchAnswerWith(r.t, r.baseURL, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
 		req.Header.Set("X-Dispatch-User", scratchBrokerOperator)
 	})
@@ -112,6 +107,11 @@ func (r *rankProject) makePrivateForDaemon() {
 	}
 	path := "/api/v2/projects/" + r.cfg.Project + "/access/persons/" + url.PathEscape(scratchBrokerOperator)
 	dispatchCallAs(r.t, r.baseURL, http.MethodPut, path, nil, nil, asPerson)
+	// Grant access first so a running daemon can still read when the project becomes private.
+	// The access route cannot switch visibility to private; set it in the isolated store.
+	if _, err := r.board.pool.Exec(r.t.Context(), `update projects set visibility='private' where key=$1`, r.cfg.Project); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // scopeHidden is c-scope's hidden step: a private issue that stands above D and E of A is blocked
