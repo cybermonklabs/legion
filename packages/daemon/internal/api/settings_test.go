@@ -89,6 +89,7 @@ var settingsEmitted = map[string]string{
 	"Config.NatsURLs":                                "nats_urls",
 	"Config.DispatchURL":                             "dispatch_url",
 	"Config.DispatchTokenBroker":                     "dispatch_token_broker (absent while false)",
+	"Config.BlockerMergeEndsWait":                    "blocker_merge_ends_wait (absent while false)",
 	"Config.Projects":                                "projects",
 	"Config.Gates":                                   "gates",
 	"Config.GitHubApps":                              "github_apps",
@@ -125,6 +126,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Resources":                           "runtime.kubernetes.resources",
 	"Kubernetes.AgentSecrets":                        "runtime.kubernetes.agent_secrets",
 	"Kubernetes.SessionStore":                        "runtime.kubernetes.session_store (the kind alone: neither the Secret key nor the instance and login behind it is emitted)",
+	"Kubernetes.CaptureSessionEvidence":              "runtime.kubernetes.capture_session_evidence",
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
@@ -286,6 +288,14 @@ var settingsExcluded = map[string]string{
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
 	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route every registered session reads (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
+
+	// The virtual block, which the Sandbox runtime alone reads.
+	"SandboxConfig.Virtual":      "not shown yet: runtime.kubernetes.sandbox.virtual, which only the Sandbox runtime reads (internal/daemon's sandboxConfig) and no pod or plugin reads from GET /legion/v1/state; a pod that mounts a virtual workspace is told so by its own spec (the legion.dev/workspace label, LEGION_WORKSPACE under /vws/workspaces)",
+	"VirtualConfig.Issues":       "not shown yet: runtime.kubernetes.sandbox.virtual.issues, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.Repositories": "not shown yet: runtime.kubernetes.sandbox.virtual.repositories, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.DiskSize":     "not shown yet: runtime.kubernetes.sandbox.virtual.disk_size, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.Listing":      "not shown yet: runtime.kubernetes.sandbox.virtual.listing, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
+	"VirtualConfig.GitCache":     "not shown yet: runtime.kubernetes.sandbox.virtual.git_cache, part of the virtual block, which the settings leave out whole (SandboxConfig.Virtual)",
 
 	// The `answers` block and the tmux session database's file, which the loader reads and checks
 	// and no other daemon code reads yet.
@@ -476,8 +486,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
-		"memory_guard", "volume_trim", "sandbox",
+		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
+		"repository_cache", "idle_release", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
@@ -1391,6 +1401,29 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 			raw, present := keysOf(t, encoded)["dispatch_token_broker"]
 			if got := string(raw); present != (tc.want != "") || got != tc.want {
 				t.Fatalf("settings.dispatch_token_broker = %q (present %t), want %q", got, present, tc.want)
+			}
+		})
+	}
+}
+
+func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		on   bool
+		want string
+	}{
+		"on":  {true, "true"},
+		"off": {false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := settingsFixtureConfig(t)
+			cfg.BlockerMergeEndsWait = tc.on
+			encoded, err := json.Marshal(SettingsOf(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, present := keysOf(t, encoded)["blocker_merge_ends_wait"]
+			if got := string(raw); present != (tc.want != "") || got != tc.want {
+				t.Fatalf("settings.blocker_merge_ends_wait = %q (present %t), want %q", got, present, tc.want)
 			}
 		})
 	}

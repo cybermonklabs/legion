@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -10,13 +11,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -546,7 +551,7 @@ func TestWindowRefreshFileReadWakesTheEvaluator(t *testing.T) {
 	g.filesRefused[7] = false
 	g.mu.Unlock()
 	conn := listenConn(t, t.Context(), r.pool, mergewindow.MergeWindowChannel)
-	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, &windowPassCost{}); err != nil {
+	if err := r.readApprovedFiles(t.Context(), windowRepo{full: "acme/widgets", owner: "acme", name: "widgets"}, []int{7}, nil, &windowPassCost{}); err != nil {
 		t.Fatalf("the files read failed: %v", err)
 	}
 	requireNotifiedBeforeMarker(t, t.Context(), r.pool, conn, mergewindow.MergeWindowChannel, "the refresh's file read", true)
@@ -702,5 +707,526 @@ func TestAPassListsThirtyPagesOfFilesOnceForEachHead(t *testing.T) {
 	requireOwners(t, "the pass after #7's push", codeOwnersPass(t, r)[7], owned, sjawharOwns("skills/x/SKILL.md"), false)
 	if listed := pages(); listed != 60 {
 		t.Fatalf("the pass after #7's push listed %d pages of its files, want all 30 again", listed-30)
+	}
+}
+
+// Rewriting or replacing a base can change the file list without a push to the pull request's head.
+func TestAForcedBasePushReadsTheMatchingFileListOnce(t *testing.T) {
+	t.Parallel()
+	const repo, sibling, base = "acme/widgets", "acme/other", "stack/base"
+	const path = "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	for _, tc := range []struct {
+		name, ref, before, after string
+		forced                   any
+		want                     int
+	}{
+		{"forced base", "refs/heads/" + base, "a", "b", true, 2},
+		{"base deletion", "refs/heads/" + base, "a", "0", false, 2},
+		{"base creation", "refs/heads/" + base, "0", "b", false, 2},
+		{"SHA-256 base deletion", "refs/heads/" + base, strings.Repeat("a", 64), strings.Repeat("0", 64), false, 2},
+		{"SHA-256 base creation", "refs/heads/" + base, strings.Repeat("0", 64), strings.Repeat("b", 64), false, 2},
+		{"ordinary base", "refs/heads/" + base, "a", "b", false, 1},
+		{"late legacy base push", "refs/heads/" + base, "a", "b", nil, 2},
+		{"legacy nonmoving notification", "refs/heads/" + base, "a", "a", nil, 1},
+		{"forced unrelated", "refs/heads/other", "a", "b", true, 1},
+		{"forced case-distinct branch", "refs/heads/Stack/base", "a", "b", true, 1},
+		{"forced matching tag", "refs/tags/" + base, "a", "b", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+			r := newCodeOwnersReconcileOf(t, g, repo, sibling)
+			for _, name := range []string{repo, sibling} {
+				seedWindowHead(t, t.Context(), r.pool, name, 9, base)
+			}
+			target := windowTestPull(9, base)
+			target["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+			g.pulls = append(g.pulls, target)
+			requireOwners(t, "initial files", codeOwnersPass(t, r)[9], owned, nil, false)
+			g.mu.Lock()
+			g.files = map[int][]any{9: {file(path, "")}, 7: {file(path, "")}}
+			g.mu.Unlock()
+			var pushedAt time.Time
+			if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&pushedAt); err != nil {
+				t.Fatal(err)
+			}
+			applyPush := func(delivery, before, after string, at time.Time) bool {
+				t.Helper()
+				if len(before) == 1 {
+					before = strings.Repeat(before, 40)
+				}
+				if len(after) == 1 {
+					after = strings.Repeat(after, 40)
+				}
+				push := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "push", Delivery: delivery, Body: map[string]any{
+					"ref": tc.ref, "before": before, "after": after, "forced": tc.forced,
+					"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": at.Format(time.RFC3339Nano)},
+				}})
+				wrote, err := RecordWindowEnvelope(withDeliveryID(t.Context(), delivery), r.pool, []string{repo, sibling}, push.Payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return wrote
+			}
+			counts := func(step string, want int) {
+				t.Helper()
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				if g.listed[repo+"#9"] != want || g.listed[sibling+"#9"] != 1 || g.listed[repo+"#7"] != 1 || g.listed[repo+"#8"] != 1 {
+					t.Fatalf("%s: read #9 %d times, want %d; read sibling #9, #7 and #8 %d, %d and %d times, want one each",
+						step, g.listed[repo+"#9"], want, g.listed[sibling+"#9"], g.listed[repo+"#7"], g.listed[repo+"#8"])
+				}
+			}
+			if wrote := applyPush("base-push", tc.before, tc.after, pushedAt); tc.name == "forced unrelated" && !wrote {
+				t.Fatal("recording a move without notifying an evaluator did not report the saved mark")
+			}
+			snapshot := codeOwnersPass(t, r)
+			counts("first pass after push", tc.want)
+			var wantOwners []mergewindow.CodeOwnerSet
+			if tc.want == 2 {
+				wantOwners = sjawharOwns(path)
+			}
+			requireOwners(t, "after push", snapshot[9], owned, wantOwners, false)
+			requireOwners(t, "on another base", snapshot[7], owned, nil, false)
+			want := tc.want
+			if tc.forced == true && want == 2 {
+				applyPush("same-fields-new-delivery", tc.before, tc.after, pushedAt)
+				codeOwnersPass(t, r)
+				want++
+				counts("after the same timed fields on a distinct delivery", want)
+				applyPush("second-base-push", "b", "c", pushedAt)
+				codeOwnersPass(t, r)
+				want++
+				counts("after a second push in the same second", want)
+				applyPush("", "b", "c", pushedAt)
+				codeOwnersPass(t, r)
+				want++
+				counts("after a raw push with no delivery identity", want)
+				applyPush("older-push", "d", "e", pushedAt.Add(-time.Minute))
+				codeOwnersPass(t, r)
+				counts("after an older push with a different tip", want)
+			}
+			if applyPush("base-push", tc.before, tc.after, pushedAt) {
+				t.Fatal("a replay reported a second write")
+			}
+			codeOwnersPass(t, r)
+			counts("after a replay", want)
+		})
+	}
+}
+
+func TestBootstrapSharesARequestBudgetBetweenPassAndApprovalRefresh(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	backlog := make([]int, 0, 20)
+	for n := 20; n < 40; n++ {
+		backlog = append(backlog, n)
+		seedWindowHead(t, ctx, r.pool, repo, n, "main")
+		g.pulls = append(g.pulls, windowTestPull(n, "main"))
+	}
+	codeOwnersPass(t, r)
+	migrateSavedWindowLists(t, r.pool)
+	// A live mark must not release older rows from the shared catch-up allowance.
+	if _, err := RecordWindowEnvelope(ctx, r.pool, []string{repo}, `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","forced":"true","after":"replacement"}`); err != nil {
+		t.Fatal(err)
+	}
+	// The 20 pull requests cost 20 pages and a confirmation each, above the catch-up budget.
+	pageFiles := make([]any, 2000)
+	for i := range pageFiles {
+		pageFiles[i] = file(fmt.Sprintf("docs/file-%d", i), "")
+	}
+	var confirmed atomic.Int32
+	g.mu.Lock()
+	g.paged = map[int][]any{}
+	for _, n := range backlog {
+		g.paged[n] = pageFiles
+	}
+	clear(g.fileReads)
+	g.slow = func() { confirmed.Add(1) }
+	g.mu.Unlock()
+	refresh := NewWindowReconcile(r.pool, r.github, &windowTestCI{}, []string{repo}, nil)
+	refresh.clock = clocktest.New(windowTestStart)
+	target, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.Pass(ctx) }()
+	refreshErr := refresh.readApprovedFiles(ctx, target, backlog, nil, &windowPassCost{})
+	if err := errors.Join(refreshErr, <-done); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	pages := 0
+	for _, count := range g.fileReads {
+		pages += count
+	}
+	g.mu.Unlock()
+	if attempts := pages + int(confirmed.Load()); attempts != 360 {
+		t.Fatalf("catch-up sent %d file pages and confirmations across both callers, want 360", attempts)
+	}
+	waiting := func() int {
+		t.Helper()
+		var count int
+		if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_files f
+			where not exists (select from merge_window_current_file_lists current where current.repo = f.repo and current.number = f.number)`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	held := waiting()
+	if held == 0 || held >= len(backlog) {
+		t.Fatalf("expected a partially serviced, still-unread backlog, got %d lists waiting", held)
+	}
+	t.Logf("both callers spent exactly 360 requests; %d saved lists stayed unread", held)
+	seedWindowHead(t, ctx, r.pool, repo, 100, "main")
+	g.mu.Lock()
+	g.pulls = append(g.pulls, windowTestPull(100, "main"))
+	g.files = map[int][]any{100: {file("skills/new/SKILL.md", "")}}
+	g.mu.Unlock()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	requireOwners(t, "new head while the catch-up is held", codeOwnersPass(t, r)[100], owned, sjawharOwns("skills/new/SKILL.md"), false)
+	if got := waiting(); got != held {
+		t.Fatalf("exhausted allowance released %d lists", held-got)
+	}
+	if _, err := r.pool.Exec(ctx, `update merge_window_file_bootstrap_budget
+		set last_admitted_at = clock_timestamp() - interval '1 hour 1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	codeOwnersPass(t, r)
+	if got := waiting(); got != 0 {
+		t.Fatalf("after the allowance reopens, %d lists are still unread", got)
+	}
+}
+
+func TestAQueuedBootstrapReadSkipsTheListAnotherCallerRepaired(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	migrateSavedWindowLists(t, r.pool)
+	target, heads, _, err := r.passFileHeads(ctx, repo)
+	if err != nil || len(heads) != 2 {
+		t.Fatalf("the scheduler chose %d lists with error %v, want two", len(heads), err)
+	}
+	if err := r.readApprovedFiles(ctx, target, []int{7}, nil, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.readHeadsFiles(ctx, target, heads, nil, &windowPassCost{}); err != nil {
+		t.Fatal(err)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[7] != 2 || g.fileReads[8] != 2 {
+		t.Fatalf("the already-repaired and pending lists were read %d and %d times, want two each", g.fileReads[7], g.fileReads[8])
+	}
+}
+
+func TestNewHeadsAreChosenBeforeTheBootstrapBacklog(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	ctx := t.Context()
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	for number := 20; number <= 120; number++ {
+		seedWindowHead(t, ctx, r.pool, repo, number, "main")
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
+		select repo, number, head_sha, base_ref, '{}', '', clock_timestamp()
+		from pull_request_heads where repo = $1 and number between 20 and 119`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
+		select repo, number, 'alice', number, 'APPROVED', head_sha, clock_timestamp(), true
+		from pull_request_heads where repo = $1 and number >= 20`, repo); err != nil {
+		t.Fatal(err)
+	}
+	migrateSavedWindowLists(t, r.pool)
+	_, heads, _, err := r.passFileHeads(ctx, repo)
+	if err != nil || len(heads) != 100 {
+		t.Fatalf("chosen heads = %d, err = %v; want 100", len(heads), err)
+	}
+	if got := heads[0].Number; got != 120 {
+		t.Fatalf("the first request is #%d; want new head #120 before the backlog", got)
+	}
+}
+
+func TestOrdinaryFilesAreReadBeforeAnotherRepositorysCatchUp(t *testing.T) {
+	t.Parallel()
+	for _, refresh := range []bool{false, true} {
+		name := "pass"
+		if refresh {
+			name = "approval-refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			const early, later = "acme/early", "acme/later"
+			g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}}
+			r := newCodeOwnersReconcileOf(t, g, early, later)
+			ctx := t.Context()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			migrateSavedWindowLists(t, r.pool)
+			if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 7`, later); err != nil {
+				t.Fatal(err)
+			}
+			if refresh {
+				if _, err := r.pool.Exec(ctx, `
+					update pull_request_reviews set write_access = false
+					where repo in ($1, $2) and state = 'APPROVED'`, early, later); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fake := r.clock.(*clocktest.Fake)
+			g.slowFiles = func(int) { fake.Advance(20 * time.Second) }
+			bounded, cancel := r.clock.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			if refresh {
+				_ = r.Refresh(bounded)
+			} else {
+				_ = r.readPassFiles(bounded, r.clock.Now(), []string{early, later}, &windowPassCost{})
+			}
+			var current bool
+			if err := r.pool.QueryRow(ctx, `select exists (select from merge_window_current_file_lists
+				where repo = $1 and number = 7)`, later).Scan(&current); err != nil {
+				t.Fatal(err)
+			}
+			if !current {
+				t.Fatal("the later repository's ordinary list did not finish before catch-up spent the shared deadline")
+			}
+		})
+	}
+}
+
+func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		drop view merge_window_current_file_lists;
+		drop table merge_window_base_force_pushes;
+		drop table if exists merge_window_file_bootstrap_budget;
+		delete from schema_migrations where version = 20261222175400`); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFlaglessPushAfterBootstrapUsesTheSharedAllowance(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/new/SKILL.md"
+	ctx := t.Context()
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	codeOwnersPass(t, r)
+	migrateSavedWindowLists(t, r.pool)
+	requireOwners(t, "after the bootstrap recovered the old list", codeOwnersPass(t, r)[7], owned, nil, false)
+	exhaust := func() {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, `
+			update merge_window_file_bootstrap_budget set used = 360, last_admitted_at = clock_timestamp()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := func(delivery, payload string) {
+		t.Helper()
+		if wrote, err := RecordWindowEnvelope(withDeliveryID(ctx, delivery), r.pool, []string{repo}, payload); err != nil || !wrote {
+			t.Fatalf("record %s: wrote %v, %v", delivery, wrote, err)
+		}
+	}
+	exhaust()
+	g.mu.Lock()
+	g.files = map[int][]any{7: {file(path, "")}}
+	g.mu.Unlock()
+	push("old-listener", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"a","after":"b"}`)
+	requireOwners(t, "after a flagless push with no allowance", codeOwnersPass(t, r)[7], owned, nil, true)
+	g.mu.Lock()
+	reads := g.fileReads[7]
+	g.mu.Unlock()
+	if reads != 2 {
+		t.Fatalf("the flagless push bypassed the allowance: read #7 %d times, want the two earlier reads", reads)
+	}
+	push("new-listener", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"b","after":"c","forced":"true"}`)
+	requireOwners(t, "after a known force push with no allowance", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	g.mu.Lock()
+	g.files = nil
+	g.mu.Unlock()
+	push("old-listener-again", `{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"c","after":"b"}`)
+	requireOwners(t, "after a second flagless push with no allowance", codeOwnersPass(t, r)[7], owned, nil, true)
+	if _, err := r.pool.Exec(ctx, `
+		update merge_window_file_bootstrap_budget set last_admitted_at = clock_timestamp() - interval '1 hour 1 second'`); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after allowance reopens", codeOwnersPass(t, r)[7], owned, nil, false)
+}
+
+// A delayed envelope can arrive after the first post-upgrade repair.
+func TestABasePushInTheBootstrapSecondFencesAListing(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	requireOwners(t, "before upgrading", codeOwnersPass(t, r)[7], owned, nil, false)
+	migrateSavedWindowLists(t, r.pool)
+	var at time.Time
+	if err := r.pool.QueryRow(t.Context(), `
+		select date_trunc('second', invalidated_at) from merge_window_base_force_pushes
+		where repo = $1 and base_ref = 'main'`, repo).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "after recovering the pre-upgrade list", codeOwnersPass(t, r)[7], owned, nil, false)
+	ctx := t.Context()
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), r.github,
+		events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
+	in.windowRepos = []string{repo}
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	push := func(delivery, before, after string, forced any, pushedAt string, files []any) {
+		t.Helper()
+		g.mu.Lock()
+		g.files = map[int][]any{7: files}
+		g.mu.Unlock()
+		envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{
+			Event: "push", Delivery: delivery, EventID: "event-" + delivery, TraceID: "trace-" + delivery,
+			Body: map[string]any{
+				"ref": "refs/heads/main", "before": strings.Repeat(before, 40), "after": strings.Repeat(after, 40), "forced": forced,
+				"repository": map[string]any{"full_name": repo, "name": "widgets", "owner": map[string]any{"login": "acme"}, "pushed_at": pushedAt},
+			}})
+		if err := client.Publish(envelope); err != nil {
+			t.Fatal(err)
+		}
+		awaitAcknowledged(t, client)
+	}
+	atGitHub := at.Format(time.RFC3339)
+	push("equal-second-move", "a", "b", true, atGitHub, []any{file(path, "")})
+	requireOwners(t, "after the equal-second push arrives", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	push("old-listener-move", "b", "c", nil, "", nil)
+	requireOwners(t, "after the untimed legacy envelope arrives", codeOwnersPass(t, r)[7], owned, nil, false)
+	push("return-in-same-second", "c", "b", true, atGitHub, []any{file(path, "")})
+	requireOwners(t, "after a distinct same-second return to the timed tip", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	push("next-timed-move", "b", "d", true, atGitHub, []any{file(path, "")})
+	requireOwners(t, "after another timed push", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+	push("ordinary-move", "d", "e", false, atGitHub, nil)
+	if _, err := r.pool.Exec(ctx, `delete from pull_request_window_files where repo = $1 and number = 7`, repo); err != nil {
+		t.Fatal(err)
+	}
+	requireOwners(t, "a listing taken on the advanced base", codeOwnersPass(t, r)[7], owned, nil, false)
+	push("legacy-rollback", "e", "d", nil, "", []any{file(path, "")})
+	requireOwners(t, "after an untimed rollback to a previously marked tip", codeOwnersPass(t, r)[7], owned, sjawharOwns(path), false)
+}
+
+// A pre-push listing that answers late cannot satisfy the new read.
+func TestAForcedBasePushFencesAListingInFlight(t *testing.T) {
+	t.Parallel()
+	const repo, base = "acme/widgets", "stack/base"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	seedWindowHead(t, t.Context(), r.pool, repo, 9, base)
+	target := windowTestPull(9, base)
+	target["stack"] = map[string]any{"number": 1, "baseRefName": "main"}
+	g.pulls = append(g.pulls, target)
+	forced := make(chan error, 1)
+	retarget := func(to string) error {
+		return UpsertPullRequestHead(t.Context(), r.pool, nil, PullRequestHead{
+			Repo: repo, Number: 9, HeadSHA: "head-9", HeadRef: "branch-9", BaseRef: to, State: "open",
+		})
+	}
+	recordForce := sync.OnceFunc(func() {
+		var pushErr error
+		defer func() { forced <- pushErr }()
+		if pushErr = retarget("main"); pushErr != nil {
+			return
+		}
+		var at time.Time
+		if pushErr = r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); pushErr != nil {
+			return
+		}
+		payload := fmt.Sprintf(`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/stack/base","before":"%s","after":"%s","forced":"true","pushed_at":%q}`,
+			strings.Repeat("a", 40), strings.Repeat("b", 40), at.Format(time.RFC3339Nano))
+		if _, pushErr = RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, payload); pushErr != nil {
+			return
+		}
+		pushErr = retarget(base)
+	})
+	g.slowFiles = func(number int) {
+		if number == 9 {
+			recordForce()
+		}
+	}
+	after := codeOwnersPass(t, r)
+	select {
+	case err := <-forced:
+		if err != nil {
+			t.Fatalf("record force push during listing: %v", err)
+		}
+	default:
+		t.Fatal("the file listing did not trigger the force push")
+	}
+	requireOwners(t, "listing that started before the force push", after[9], owned, nil, true)
+	g.mu.Lock()
+	g.files = map[int][]any{9: {file("skills/new/SKILL.md", "")}}
+	g.mu.Unlock()
+	requireOwners(t, "next pass", codeOwnersPass(t, r)[9], owned, sjawharOwns("skills/new/SKILL.md"), false)
+	codeOwnersPass(t, r)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[9] != 2 {
+		t.Fatalf("listed #9 %d times; want old listing and exactly one read after the force push", g.fileReads[9])
+	}
+}
+
+// An approval refresh must read the same stale lists that the evaluator rejects.
+func TestApprovalRefreshReadsAFileListInvalidatedByAForcePush(t *testing.T) {
+	t.Parallel()
+	const repo, path = "acme/widgets", "skills/new/SKILL.md"
+	owned := mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	requireOwners(t, "before the force push", codeOwnersPass(t, r)[7], owned, nil, false)
+	g.mu.Lock()
+	g.files = map[int][]any{7: {file(path, "")}}
+	g.mu.Unlock()
+	payload := fmt.Sprintf(`{"kind":"push","repo":"acme/widgets","ref":"refs/heads/main","before":"%s","after":"%s","forced":"true"}`,
+		strings.Repeat("a", 40), strings.Repeat("b", 40))
+	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{repo}, payload); err != nil {
+		t.Fatal(err)
+	}
+	target, err := settingRepo(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := r.readApprovedFiles(t.Context(), target, []int{7}, nil, &windowPassCost{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snapshot, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pulls := map[int]mergewindow.PullRequest{}
+	for _, p := range snapshot.PullRequests {
+		pulls[p.Number] = p
+	}
+	requireOwners(t, "after approval refresh", pulls[7], owned, sjawharOwns(path), false)
+	requireOwners(t, "waiting for a complete pass", pulls[8], owned, nil, true)
+	codeOwnersPass(t, r)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileReads[7] != 2 || g.fileReads[8] != 2 {
+		t.Fatalf("file listings for #7 and #8 = %d and %d; want one original read and one reread each", g.fileReads[7], g.fileReads[8])
 	}
 }
