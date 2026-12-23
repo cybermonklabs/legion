@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A webhook GitHub never delivers leaves the record at a head GitHub has moved past, and every
-// decision after it - a review, READY, a CI verdict - judged against that head. The per-issue read
-// is the backstop: it reads the issue's own pull request and applies the synchronize the webhook
-// would have carried, with GitHub's updated_at as its clock, so the record stands at the head
-// GitHub shows.
 func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -44,10 +39,6 @@ func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	if got := headReads(t, pool, "head-read"); got != 1 {
 		t.Fatalf("the read applied %d head facts, want 1", got)
 	}
-	// A second read of the same pull request finds the head it already applied and moves it no
-	// further: the read is safe to run twice. What that second read does apply is the
-	// mergeability fact every answering read applies, whose read time is what moved
-	// (applyMergeability).
 	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 		t.Fatalf("read the issue's pull request again: %v", err)
 	}
@@ -56,11 +47,6 @@ func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	}
 }
 
-// An issue's pull request is recorded only by its opened webhook, so one lost leaves the issue in
-// implementing with its pull request open on GitHub and its implementer waiting. The per-issue read
-// of an issue whose record holds no pull request looks up the open one on the issue's branch and
-// applies the opened that webhook would have carried, which records it and moves the issue on; it
-// then reads that pull request, as it reads a recorded one.
 func TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -83,10 +69,6 @@ func TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// An implementer that completed with no pull request open on its branch leaves its issue waiting in
-// implementing with nobody told. The per-issue read, the one its completion queues, finds no open
-// pull request there and tells the issue's architect - once per handoff commit, however often the
-// read runs.
 func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -111,10 +93,6 @@ func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
 	}
 }
 
-// The daemon reads an issue's pull request when one of its agents hands off: the completion is the
-// moment it decides the issue's next step, and the state it decides by must be GitHub's own. The
-// read is queued by the completion and made on the runtime's own goroutine, for that issue alone -
-// another issue's pull request is not read, and its record stands where its own webhooks left it.
 func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	t.Parallel()
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -165,8 +143,6 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	}
 }
 
-// seedSecondIssue records CAPTURE-2 in testing with its own pull request 87 open on its own branch
-// at head code, so a read of another issue that reaches for it is seen.
 func seedSecondIssue(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	records := record.NewStore()
@@ -186,10 +162,6 @@ func seedSecondIssue(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// issueReadStandIn is GitHub's REST API for acme/widgets with a pull request for each of two
-// issues - 86 on legion/CAPTURE-1 and 87 on legion/CAPTURE-2, both open at head pushed, where both
-// records stand at code - counting every path it answers, so a test can see which pull request a
-// read asked for and which it left alone.
 type issueReadStandIn struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -227,7 +199,6 @@ func newIssueReadStandIn(t *testing.T, updated time.Time) *issueReadStandIn {
 	return stand
 }
 
-// count is how often the stand-in answered path, and counts every path it answered.
 func (s *issueReadStandIn) count(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -244,16 +215,6 @@ func (s *issueReadStandIn) counts() map[string]int {
 	return counted
 }
 
-// The read stamp (record.PullRequest.StateReadAt) is the moment GitHub's answer was in hand, as
-// its own doc and intake.PullRequestMergeability.ReadAt's say, and never a later moment of the
-// read's own work. A per-issue read that finds GitHub showing a head the record has not recorded
-// follows that head before it applies what the answer said about merging it (followHead): it asks
-// GitHub for the branch's activity and applies the synchronize under the fact lock, which the
-// GitHub consumer's backlog can hold for a while. A stamp taken once the follow is over dates the
-// answer later than GitHub gave it, which is the freshness the stamp exists not to invent: a
-// reader then trusts a merge state as newer than it is by however long the follow took. So the
-// stamp must be no later than the first request the read makes after GitHub's answer, here the
-// activity read, which the stand-in holds for a moment to stand in for a slow follow.
 func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -463,9 +424,6 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 	}
 }
 
-// issueUnreadable is an engine's records whose first read of issue key, once armed, runs a
-// statement the database refuses, which aborts the transaction it runs in, and fails as that
-// statement does; every other read is the records' own.
 type issueUnreadable struct {
 	record.Store
 	key   string

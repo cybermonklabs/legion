@@ -22,15 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The daemon's durables on fresh names (ConsumerSpec.Names, durable_names.go): the compatibility
-// rows of the fixed names, the refusals of the fresh ones, and the readers, the checkpoints and
-// the operator's cleanup on the selection record. The race regressions are in
-// durable_names_race_test.go and, on the hooked server, durable_names_forced_order_test.go.
-
-// On fixed names, the default and "fixed" alike, OpenConsumers is main's: it creates the three
-// fixed names, updates them at the next boot, and writes nothing to intake_consumers, whose
-// sentinel is all it reads (TestFixedNamesRefuseADatabaseTheCutoverConverted): with the table gone
-// it opens the same.
 func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -76,11 +67,6 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	}
 }
 
-// On fresh names each durable's consumer is reached on a NATS connection of its own, named for its
-// generation, <logical>/<generation> (GenerationConnection), which a grant held to the daemon's
-// projects admits that one consumer on: the boot opens one for each current, a consumer made again
-// gets its own and the gone one's is closed, and Close closes them all. The control is the fixed
-// names, which open no connection beside the daemon's own.
 func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 	t.Parallel()
 	connections := func(t *testing.T, project string) []string {
@@ -127,8 +113,6 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 		if GenerationConnection(gone) != wake+"/"+strings.TrimPrefix(gone, wake+"~") {
 			t.Fatalf("GenerationConnection(%s) = %s, want the logical name, '/' and the generation", gone, GenerationConnection(gone))
 		}
-		// The auth service's grant (natsgrant's DaemonGenerationConnection and its held scope)
-		// tests this very pair, so a change to either side's rule fails its own test.
 		if got, want := GenerationConnection("legion-go-PUB-github~RFuDfoOI3HLgXUdIZvZnZx"), "legion-go-PUB-github/RFuDfoOI3HLgXUdIZvZnZx"; got != want {
 			t.Fatalf("GenerationConnection = %s, want %s, the name the grant reads a generation from", got, want)
 		}
@@ -148,11 +132,6 @@ func TestEachFreshNameIsReachedOnAConnectionOfItsOwn(t *testing.T) {
 	})
 }
 
-// On fixed names the daemon reads its database's cutover marker at the boot and refuses to start
-// once the operator's convert has written "done", naming consumer_names: the fixed names it would
-// create are the ones the cutover converted away, so creating them again would run today's race on
-// a converted store. With no marker, before any cutover, and after a rollback, which restores the
-// fixed names, it opens them as main does.
 func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -199,11 +178,6 @@ func TestFixedNamesRefuseADatabaseTheCutoverConverted(t *testing.T) {
 	}
 }
 
-// On fixed names the daemon reads its cutover marker again at every reconnect of its NATS
-// connection, not only at its boot: a daemon whose connection comes back after the operator's
-// convert, with no restart, stops at that reconnect, naming consumer_names, and never creates the
-// fixed name the convert removed. The control is today's start-only build, which goes on and
-// creates legion-go-<P>-github again at its next repositories change.
 func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -217,7 +191,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	go func() { ran <- consumers.Run(running, factMarks()) }()
 	github := githubConsumerName(spec.Project)
 
-	// The operator's convert: the marker done, the fixed names deleted.
 	cutover(t, pool, consumernames.CutoverDone)
 	for _, name := range fixedNames(spec.Project) {
 		if err := stream.DeleteConsumer(context.Background(), name); err != nil {
@@ -231,8 +204,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	testwait.Eventually(t, "the daemon's connection reconnected", func() bool {
 		return js.Conn().Stats().Reconnects > before && js.Conn().IsConnected()
 	})
-	// The repositories change that comes right after the reconnect: the start-only build creates
-	// the fixed GitHub name again here.
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
 	if err := consumers.SetRepositories(context.Background(), widgets); err == nil || !strings.Contains(err.Error(), "consumer_names") {
 		t.Errorf("SetRepositories after the reconnect = %v, want the refusal naming consumer_names", err)
@@ -240,8 +211,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	if heldInfo(t, stream, github) != nil {
 		t.Errorf("the stream holds %s again after the cutover", github)
 	}
-	// Run ends: on the refusal, or on its consumers the convert deleted, whichever it meets first;
-	// either way the daemon restarts, and its boot refuses the converted store.
 	select {
 	case err := <-ran:
 		if err == nil {
@@ -252,10 +221,6 @@ func TestFixedNamesStopAtTheFirstReconnectAfterTheCutover(t *testing.T) {
 	}
 }
 
-// The watch beside Run alone ends a fixed daemon at a reconnect past the cutover: the marker reads
-// done, the fixed consumers stay on the stream (so no consumer of Run's ends), no repositories
-// change comes, and Run still ends with the refusal naming consumer_names. The control is Run with
-// no watch, which goes on consuming.
 func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -291,12 +256,6 @@ func TestAFixedRunEndsAtAReconnectPastTheCutoverWithNoOtherCause(t *testing.T) {
 	}
 }
 
-// A fresh daemon creates each durable under a fresh name of its logical one, carrying the logical
-// name in its metadata, at the native policy a new project has today (DeliverNew) even under the
-// sentinel's boundary, with the record's start the created consumer's own delivered sequence + 1
-// and its last floor written, tagged with the sentinel's stream identity; no fixed name is made.
-// The next boot keeps each consumer and writes its floor again. The daemon's checkpoint stays keyed
-// by the logical name across the two boots, so a fact applied once is applied once (family 8).
 func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -371,10 +330,6 @@ func TestAFreshDaemonCreatesEachDurableAtAFreshNameAndKeepsItAcrossBoots(t *test
 	calls.noNameCreatedTwice(t, spec.Project)
 }
 
-// At the stream's consumer cap a fresh daemon's create is refused, and the daemon dials no
-// connection for its retired names: it cannot delete them (its grant has no consumer delete), so
-// reading each one first would open a connection per retired name for nothing (consumernames'
-// NoDelete). The boot stops with the cap's refusal, and the operator's cleanup frees the slots.
 func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -413,13 +368,6 @@ func TestAFreshDaemonAtTheConsumerCapDialsNoRetiredName(t *testing.T) {
 	}
 }
 
-// A create refused at the stream's consumer cap leaves no connection open. Each try reserves a
-// fresh candidate and dials its connection (consumernames.Config.Reserved), the refusal leaves
-// that candidate open for Step 0, and the next try retires it and reserves another. A
-// repositories change retries the open of the durable it serves (SetRepositories), so a daemon
-// at the cap would otherwise hold one connection more per try. After each refused try the daemon
-// holds no connection of the logical name. The control is the code before this row, which closed
-// none on a failed Ensure: one connection more per try.
 func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -450,12 +398,6 @@ func TestACreateRefusedAtTheCapLeavesNoConnectionOpen(t *testing.T) {
 	}
 }
 
-// A reader's Select leaves no connection open either. The state route and the boot's reconcile
-// read a record through info, whose Step 0 abandons a create another boot left open: it reads the
-// candidate on the candidate's own connection, finds it gone, and retires it. The daemon then
-// closes the connections of the names the record retired, never the current's nor an open
-// candidate's, which a repositories change settling beside it may still create. The control is the
-// code before this row, under which the abandoned candidate's connection stayed open.
 func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -485,14 +427,6 @@ func TestAReadThatAbandonsACreateLeavesNoConnectionOpen(t *testing.T) {
 	}
 }
 
-// A convert's replace left open, its candidate the current and its old the fixed name, is
-// settled by the fresh boot's Step 0: the daemon reads the fixed name on its own connection, whose
-// grant holds the fixed names' info, never on a generation's, which no fixed name has. A fixed name
-// the stream no longer holds closes the replace and the boot opens. One the stream still holds
-// stops the boot naming the delete the daemon cannot make, and the replace stays open for the
-// operator, who deletes the fixed name. The control is the code before this row, which read the
-// fixed name through a generation's connection and stopped every such boot, the fixed name gone or
-// not.
 func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -549,8 +483,6 @@ func TestAFreshBootSettlesAConvertsReplaceOnItsOwnConnection(t *testing.T) {
 	}
 }
 
-// A failed read is labelled with its own step on the ERROR line, not as a create: a boot whose dial
-// of the current's connection fails names op connect and the current, and nothing is created.
 func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -578,9 +510,6 @@ func TestAFailedDialIsLabelledConnect(t *testing.T) {
 	}
 }
 
-// A dial of a fresh name's connection is bounded by the caller's context, even when the dialer
-// ignores it, as natsauth's connect does: the boot stops when its context ends, names op connect,
-// and the connection that arrives late is closed, never kept.
 func TestADialEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -590,9 +519,6 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	spec := freshSpec(t, logs, js)
 	late := make(chan *nats.Conn, 1)
 	connect := spec.Connect
-	// The dial ignores its context and is held until release closes; the caller's context ends
-	// once the dial has begun, so OpenConsumers answers while the dial is still going or not at
-	// all.
 	dialing, release := make(chan struct{}), make(chan struct{})
 	var began sync.Once
 	t.Cleanup(func() {
@@ -627,11 +553,6 @@ func TestADialEndsWithItsContext(t *testing.T) {
 	testwait.Eventually(t, "the late connection closed", func() bool { return conn != nil && conn.IsClosed() })
 }
 
-// The fixed-name spy (`TestNoConsumerNameIsCreatedTwice`): across a project's first boot, a second
-// boot, a repositories change, a consumer deleted outside the daemon and the boot that makes it
-// again, and two daemons booting at once on one database and stream, the server is sent no create
-// of one name twice, no fixed name at all, and no delete from the daemon but each start's delete of
-// an earlier release's consumer (deletePreviousConsumers), which names none of its durables.
 func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	t.Parallel()
 	t.Run("boots, a repositories change and a missing current", func(t *testing.T) {
@@ -693,10 +614,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	})
 }
 
-// On fresh names, as on fixed ones (TestAFailedSetRepositoriesChangesNothing), a repositories
-// change that fails at its first read of the selection store changes nothing and stops nothing: the
-// GitHub consumer Run reads from keeps its connection, and an event published after the failure is
-// still applied, so the caller retries the change on a running daemon.
 func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -726,11 +643,6 @@ func TestAFailedFreshSetRepositoriesKeepsTheConsumerRunReads(t *testing.T) {
 	})
 }
 
-// Every reader of a daemon durable finds it through the record (`TestEveryReaderFindsTheCurrentName`),
-// with every fixed name gone from the stream: the boot's reconcile reads DispatchPosition, the state
-// route reads Lag, a mapping refresh updates the GitHub consumer's filters, and Run consumes. Lag
-// keeps the logical names for display.
-//
 //nolint:paralleltest // it requires every consumer's Lag and failure-sweep read answered within consumerLagBound, 2 s, a wall-clock bound the load of tests beside it can cross.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	pool := migratedPool(t)
@@ -791,16 +703,10 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	}
 }
 
-// A missing current is created again at the start its record proves, by start sequence: the last
-// floor of that very consumer on this stream + 1; else the saved start, when the last floor was read
-// on another stream, or from the predecessor, whose later floor never raises the saved start
-// (family 3).
 func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// record is the wake consumer's record with gone as its current, on the stream id, over
-		// messages 1 to 5.
+		name   string
 		record func(gone, id string) consumernames.Record
 		start  uint64
 	}{
@@ -844,16 +750,10 @@ func TestAMissingCurrentIsCreatedAgainAtTheStartItsRecordProves(t *testing.T) {
 	}
 }
 
-// Step 0 at a boot settles a create another daemon left open (family 2): a candidate the server
-// holds is adopted with no create; a candidate that lands while the boot waits out the settle age
-// is adopted too; one that never lands is retired once its reservation is two seconds old on this
-// boot's clock, and a fresh one is created at the saved start.
-//
 //nolint:paralleltest // its row of a candidate that lands during the boot lands it 300 ms in and requires it adopted before the reservation passes the 2 s settle age, a margin the load of tests beside it can eat.
 func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// lands is when the candidate reaches the server: before the boot, during it, or never.
+		name    string
 		lands   string
 		adopted bool
 	}{
@@ -869,8 +769,6 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 			wake := WakeConsumerName(spec.Project)
 			seqs := publishWakes(t, js, 3)
 			candidate := consumernames.FreshName(wake)
-			// The settle age is the reservation's on the boot's clock, so the never-lands row measures
-			// from here, not from the boot's start.
 			reserved := time.Now()
 			putRecord(t, pool, wake, consumernames.Record{Start: seqs[1], Op: &consumernames.Op{
 				Kind: consumernames.OpCreate, Owner: "another daemon", Candidate: candidate, ReservedAt: reserved,
@@ -924,12 +822,6 @@ func TestABootSettlesTheCreateAnotherDaemonLeftOpen(t *testing.T) {
 	}
 }
 
-// A daemon name is retired only after a create nobody answered, and the daemon itself never deletes
-// it (its grant has no consumer delete, and its one delete at a start is of an earlier release's
-// consumer, deletePreviousConsumers): the operator's status lists it from the daemon's records
-// (pgstore.Store.List on the daemon's database) and judges each record by the family's
-// naming (consumernames.CheckFamily), and its cleanup deletes it, once it has landed and the owner
-// check by the same naming passes (consumernames.OwnsFamily), and touches nothing the record selects.
 func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -944,8 +836,6 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	calls := watchConsumerCalls(t, js.Conn())
 	openIntake(t, js, pool, spec)
 	current := currentName(t, pool, wake)
-	// The unanswered create lands after the boot retired it, as the daemon sent it: with the
-	// logical name in its metadata, which the operator's cleanup checks before it deletes.
 	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{Durable: unanswered, FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
 		Metadata: map[string]string{consumernames.LogicalMetadataKey: wake}}); err != nil {
 		t.Fatalf("land the unanswered create: %v", err)
@@ -979,11 +869,6 @@ func TestARetiredDaemonNameIsListedByStatusAndDeletedByCleanup(t *testing.T) {
 	}
 }
 
-// On fresh names as on fixed ones, the daemon opens nothing on a server that can skip a message on
-// a consumer filtering on a wildcard and a literal at the same token (natsversion), and its refusal
-// comes before any selection record is read or written. The server here announces v2.10.29, the
-// release the hub ran before 2.15.1, to its clients (testnats.StartAnnouncing), as
-// TestOpenConsumersRefusesAServerThatSkipsAFilter's does.
 func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1010,10 +895,6 @@ func TestFreshNamesRefuseAServerThatSkipsAFilterAsFixedNamesDo(t *testing.T) {
 	}
 }
 
-// The hand-off consumer is the daemon's fourth durable and takes the same naming as the other
-// three. On fresh names its first open creates a fresh name of legion-go-<token>-answers, which its
-// selection record selects, and creates no fixed name; on a converted store the fixed names refuse
-// it as they refuse OpenConsumers.
 func TestTheHandoffConsumerTakesTheIntakesNaming(t *testing.T) {
 	t.Parallel()
 	logical := handoffConsumerName(captureToken)

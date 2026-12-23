@@ -13,15 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
-// its repository and number (Store.PutPullRequest), but for a record that does not say merged,
-// written onto a row that merged, which writes nothing: GitHub merges a pull request once, so it
-// was read before the merge. A merged record written onto a row that merged keeps where the row
-// merged (merged_into_issue_base). The same transaction names the own pull request of pr.Branch,
-// by its repository and its number, on each open run of the issue's generation on that branch
-// (nameRunsPullRequest, Run.PullRequest), so a run names the own pull request of its branch from
-// the first write of it, and a write of a linked pull request, of one onto another base or of one
-// of another repository never takes that place.
 func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
@@ -53,15 +44,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: encode moves: %w", describe, err)
 	}
-	// No head run is null.
 	var run []byte
 	if pr.Run != nil {
 		if run, err = json.Marshal(pr.Run); err != nil {
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	// No first conflicting read, ask to merge forward, forward read, conflict notice, review
-	// decision or direct review are null, as no head run is.
 	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision, directReview, reviewFences []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
@@ -102,16 +90,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if !pr.MergedAt.IsZero() {
 		mergedAt = &pr.MergedAt
 	}
-	// The row is the pull request of its repository and number (the key, and the unique index on
-	// the lowered repository and the number, migration 20261204192929), so a write replaces the row
-	// of that pull request in any spelling of its repository, and writes the spelling it carries,
-	// which what the pull request remembers of its settled heads follows (on update cascade). The
-	// row keeps the issue it was written for: a pull request belongs to one issue, and no write
-	// moves it to another. No task and no link is written: a row's task is the task whose branch it
-	// is on and its link the link its issue holds, each read at each read. A write that does not say
-	// merged, onto a row that merged, writes nothing: GitHub merges a pull request once, so every
-	// column of such a write was read before the merge. A write that says merged, onto a row that
-	// merged, keeps where it merged (merged_into_issue_base).
 	var issue string
 	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
@@ -157,8 +135,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.DismissedReviewIDs, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt, pr.ReviewAppliedHead, directReview, reviewFences,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// A write read before the merge of a merged row: nothing was written, so no issue write is
-		// noted, and the settled heads and the runs' pull requests stay as they are.
 		return nil
 	}
 	if err != nil {
@@ -171,11 +147,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-// nameRunsPullRequest names on each open run of issue's generation on branch the own pull request
-// of issue on that branch (ownOnBranch), by its repository and its number (Run.PullRequest), where
-// the run names another or none, and nothing where the branch holds no own pull request. An ended
-// run keeps the pull request it named, which is the history of its run; so does a run of an
-// earlier generation.
 func nameRunsPullRequest(ctx context.Context, tx pgx.Tx, issue, branch, describe string) error {
 	own, err := ownOnBranch(ctx, tx, issue, branch, describe, "nameRunsPullRequest")
 	if err != nil || own == nil {
@@ -238,10 +209,6 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 	return nil
 }
 
-// SetPullRequestBaseMoved records that the base of the pull request number of repo moved to after,
-// repo compared without case. It names the pull request's issue among the writes of ctx only where
-// a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and
-// keeps no mark.
 func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string, at time.Time) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
 		`update pull_requests set base_moved = $3, merge_read_fence = greatest(merge_read_fence, $4)
@@ -272,11 +239,6 @@ func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, 
 	return nil
 }
 
-// MovePullRequest writes to as the repository of the pull request number of repo, repo compared
-// without case, and as the repository each run of its issue names it by (Run.PullRequest), in the
-// same statement, so a run names the pull request it named under its new name. It names the pull
-// request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
-// the record holds no row of moves nothing, and keeps no mark.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
 		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
@@ -285,16 +247,11 @@ func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, 
 		select issue from moved`, repo, number, to)
 }
 
-// DeletePullRequest deletes the pull request number of repo, repo compared without case. It names
-// the pull request's issue among the writes of ctx only where it deleted a row (fact_writes.go): a
-// pull request the record holds no row of deletes nothing, and keeps no mark.
 func (s *Postgres) DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("delete pull request %s#%d", repo, number),
 		`delete from pull_requests where lower(repo) = lower($1) and number = $2 returning issue`, repo, number)
 }
 
-// writePullRequestOf runs statement, a write of one pull request's row that returns its issue,
-// and names that issue among the writes of ctx where it matched a row (noteIssueWrite).
 func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) error {
 	var issue string
 	err := tx.QueryRow(ctx, statement, args...).Scan(&issue)
@@ -308,7 +265,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	return nil
 }
 
-// PutConflictNotice is Store.PutConflictNotice.
 func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo string, number int, notice ConflictNoticeState) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set conflict_notice = $2 where issue = $1 and repo = $3 and number = $4 and head_sha = $5`,
 		issue, notice, repo, number, notice.Head)
@@ -321,9 +277,6 @@ func (s *Postgres) PutConflictNotice(ctx context.Context, tx pgx.Tx, issue, repo
 	return nil
 }
 
-// MarkPullRequestEndedWhileLeft is Store.MarkPullRequestEndedWhileLeft: it marks the row of repo's
-// pull request number as ended by a close or a merge the workflow wrote on the row alone while the
-// row's issue worked on another repository.
 func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	tag, err := tx.Exec(ctx, `update pull_requests set ended_while_left = true where lower(repo) = lower($1) and number = $2`, repo, number)
 	if err != nil {
@@ -363,12 +316,6 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 	return reopened, open, nil
 }
 
-// ReopenPullRequestEndedWhileLeft is Store.ReopenPullRequestEndedWhileLeft: the row of repo's pull
-// request number stands open again, its merge taken back and its mark cleared, where it carries the
-// mark, and it answers whether it did. A reopen GitHub made at reopenedAt (not nil) reopens only a
-// row whose clock is no later than reopenedAt, and moves the clock there: a reopen older than the
-// close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
-// reopenLeftRow), since GitHub never reopens a merge.
 func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
 		head_updated_at = greatest(head_updated_at, $4)

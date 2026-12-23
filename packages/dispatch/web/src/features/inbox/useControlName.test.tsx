@@ -15,7 +15,6 @@ beforeAll(async () => {
 
 afterEach(cleanup);
 
-/** A control named as an Inbox row's controls are. */
 function Named({ ask }: { ask: NamedAsk }): ReactNode {
   const { name, reads } = useControlName(ask, undefined);
   return (
@@ -26,9 +25,6 @@ function Named({ ask }: { ask: NamedAsk }): ReactNode {
   );
 }
 
-// A control's name carries its ask's question, and the ask is the record the question is, so a
-// `#id` in it names the question of the ask's document, as it does on the card. Handed no
-// record, the name keeps `#q2`.
 test("a #id in an Inbox row's question names the question of its ask in the controls' name", async () => {
   const answers = answerQuestionOf("ask", "ask-7");
   const ask = {

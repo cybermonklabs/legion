@@ -72,9 +72,6 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 	return r
 }
 
-// The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
-// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge. Where
-// H is an ancestor of U it is still that merge, never a commit whose one parent is U.
 func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	testrepo.Isolate(t)
 	for _, withMove := range []bool{true, false} {
@@ -152,8 +149,6 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	})
 }
 
-// A stacked child carries onto its parent's carried head P', with B = merge-base(P_old, C), after
-// the parent carried onto main.
 func TestLocalCarryStackedParentFirst(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -226,9 +221,6 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 	})
 }
 
-// After the parent squash-merged into main and main edited the parent's lines, the child carries
-// onto main over --base <the parent's last head it holds>; over merge-base(main, C) it would
-// re-merge the parent's commits against their squash and conflict.
 func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -268,8 +260,6 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 	}
 }
 
-// A --base that holds every commit of the branch's own first-parent history would merge nothing of
-// the branch: refused before anything is written, so the branch's work is never dropped.
 func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 	testrepo.Isolate(t)
 	dir := testrepo.Init(t, baseFiles())
@@ -290,9 +280,6 @@ func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 	}
 }
 
-// apply makes a move's moved files from its map, and takes main forward as the merge of main into
-// the move: each head passes the move's own map test as TestRegistryMoves runs it (check.Head),
-// which reads the map from the head, so a head that lost the move's registry directory fails.
 func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -396,8 +383,6 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 	}
 }
 
-// An unrelated history is not a map mismatch: apply keeps the history refusal and leaves the
-// branch exactly as it was, rather than advising an unrelated map cleanup.
 func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -510,8 +495,6 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 	})
 }
 
-// A command line the program does not take is refused like any other refusal: exit 1, with a
-// Next line, never exit 2, which means conflicts left.
 func TestUsageIsARefusal(t *testing.T) {
 	for _, args := range [][]string{{"a", "b"}, {"--no-such-flag"}, {"apply"}, {"specifiers", "HEAD", "main"}, {"specifiers", "--", "../outside"}} {
 		out := legionCarry(args...)
@@ -594,6 +577,9 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 		t.Fatalf("legion-carry did not send work to its bridge: %v", err)
 	}
 	defer conn.Close()
+	if len(bridgeDirs(t, tmp)) == 0 {
+		t.Fatal("the bridge acknowledged a parse without a temporary directory")
+	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -621,8 +607,6 @@ func bridgeDirs(t *testing.T, dir string) []string {
 	return names
 }
 
-// A shallow clone with a remote has no visible common history. Carry and apply must return the
-// same typed refusal.
 func TestCarryAndApplyAgreeOnIncompleteHistory(t *testing.T) {
 	testrepo.Isolate(t)
 	source := testrepo.Init(t, baseFiles())

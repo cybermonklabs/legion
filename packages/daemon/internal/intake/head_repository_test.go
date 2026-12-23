@@ -11,8 +11,6 @@ import (
 // headRepositoryActions are the pull-request actions on an issue's branch the decoder reads.
 var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
-// headRepositoryPayload is a pull-request event of repo on LEGION-208's branch for action, whose
-// head_repo is head, or none when head is noHeadRepo.
 func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
 	t.Helper()
 	payload := map[string]any{"kind": "pr", "repo": repo, "number": "42", "action": action,
@@ -28,17 +26,8 @@ func headRepositoryPayload(t *testing.T, repo, action string, head any) []byte {
 	return body
 }
 
-// noHeadRepo stands for a payload that carries no head_repo key at all.
 type noHeadRepo struct{}
 
-// A pull request's branch is a branch of its head repository, so a fork can name one as an issue's
-// branch is named. A pull-request event of a heard repository is taken only when its head_repo is
-// that same repository, compared without case: the event's repo and head_repo are the names GitHub
-// holds both repositories under at that moment, so after a transfer a repository at the old name
-// is another repository, even where the daemon hears both names of a configured rename. An event
-// whose head_repo is another repository, or names none (GitHub sends null once a fork is deleted,
-// and a listener before legion-envoy-v29.1.0 sent none), is no fact, whatever its action: nothing
-// of it reaches the workflow, which finds the issue by the branch name.
 func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 	t.Parallel()
 	transferred := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("cybermonklabs/legion")}
@@ -65,8 +54,6 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			})
 		}
 	}
-	// The control: the same events with the event's own repository as head_repo, in other
-	// capitals, are facts.
 	for _, action := range headRepositoryActions {
 		t.Run("own repository/"+action, func(t *testing.T) {
 			decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42", "CAPTURE", capturedRepositories, nil,
@@ -76,4 +63,14 @@ func TestAPullRequestWithoutItsOwnHeadRepositoryIsNoFact(t *testing.T) {
 			}
 		})
 	}
+	t.Run("foreign or absent head repositories are acknowledged rather than terminated", func(t *testing.T) {
+		const subject = "notifications.github.sjawhar.legion.pr.42"
+		for _, head := range []any{"contributor/legion", noHeadRepo{}} {
+			payload := headRepositoryPayload(t, "sjawhar/legion", "opened", head)
+			requireDroppedAck(t, subject, envelopeJSON(t, "dropped-head", "github", string(payload)), 1)
+		}
+		payload := headRepositoryPayload(t, "sjawhar/legion", "opened", "contributor/legion")
+		payload = []byte(strings.Replace(string(payload), "legion/LEGION-208", "contributor-change", 1))
+		requireDroppedAck(t, subject, envelopeJSON(t, "other-branch", "github", string(payload)), 1)
+	})
 }
