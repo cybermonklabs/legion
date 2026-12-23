@@ -488,7 +488,7 @@ func requireNoOwnRecord(t *testing.T, prior SessionEntry, own bool, what string)
 func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	r := openBindingRegistry(t, client)
+	r := openBindingRegistry(t, client, WithSessionTTL(time.Minute))
 	ctx := testwait.Context(t)
 	const sessionID = "ses_clear_foreign"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}}, nil); err != nil {
