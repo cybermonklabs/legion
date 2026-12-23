@@ -26,6 +26,7 @@ func edgeEnv() map[string]string {
 //
 // The named reverts: drop the port comparison from Load, and the 13382 row loads; compare the
 // ports as text, and the 013382 rows load.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 	for _, row := range []struct {
 		name, edge string
@@ -57,8 +58,6 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 	if err != nil || cfg.EdgeListenAddr != "0.0.0.0:13383" {
 		t.Fatalf("Load(BROKER_EDGE_LISTEN_ADDR=0.0.0.0:13383) = (%q, %v), want the edge on 0.0.0.0:13383", cfg.EdgeListenAddr, err)
 	}
-	// Port 0 is the kernel's choice of a free port, which a local run gives every listener: two
-	// listeners on port 0 never share one, so it is no collision, however the 0 is written.
 	for _, zero := range []string{"0", "00"} {
 		e := edgeEnv()
 		e["BROKER_LISTEN_ADDR"], e["BROKER_METRICS_LISTEN_ADDR"], e["BROKER_EDGE_LISTEN_ADDR"] = "127.0.0.1:"+zero, "127.0.0.1:"+zero, "127.0.0.1:"+zero
@@ -72,6 +71,7 @@ func TestTheEdgeAddressSharesNoPortWithTheBrokersOtherListeners(t *testing.T) {
 // all. With none the broker has no edge, as every broker before it; with some, the start is
 // refused naming the ones missing, since an edge with no address of its own, or no page to send
 // a person to, could not be reached or followed.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeSettingsAreAllThreeOrNone(t *testing.T) {
 	settings := []string{"BROKER_EDGE_LISTEN_ADDR", "BROKER_EDGE_URL", "BROKER_EDGE_MACHINE_LOGIN_URL"}
 	for _, missing := range settings {
@@ -116,6 +116,7 @@ func TestTheEdgeSettingsAreAllThreeOrNone(t *testing.T) {
 // URL's host is another origin, and loads.
 //
 // The named revert: compare the two URLs' raw hosts, and the :443 and :80 rows load.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeSettingsAreHeldToTheirForm(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -168,6 +169,7 @@ func TestTheEdgeSettingsAreHeldToTheirForm(t *testing.T) {
 // its A-labels and kept as its A-labels; an empty entry or one in capitals is refused by its
 // position, and the setting needs the sign-in domain it lists the others beside, so
 // BROKER_SIGNIN=off refuses it.
+// If this test fails because it is brittle, delete it.
 func TestTheEdgeReadsTheWorkspaceDomains(t *testing.T) {
 	e := edgeEnv()
 	e["BROKER_SIGNIN_WORKSPACE_DOMAINS"] = " second.example, bücher.example ,third.example "

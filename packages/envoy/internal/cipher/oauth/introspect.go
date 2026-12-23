@@ -141,7 +141,6 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 		return answer, nil
 	}
 	if bound, recorded := session.Extra[ClaimIntrospectors]; recorded {
-		// A claim that is no string is no list this broker wrote, and names no reader.
 		names, _ := bound.(string)
 		if !slices.Contains(strings.Fields(names), introspectorName(reader)) {
 			sessionName, _ := session.Extra[ClaimSession].(string)
@@ -150,7 +149,6 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 			return oauthwire.Introspection{}, nil
 		}
 	}
-	// Ordinary answers stay wire-compatible; only the delegated shape needs these new fields.
 	if session.Extra[ClaimProjectScope] == oauthwire.ProjectScopeDelegated {
 		answer.Subject = session.GetSubject()
 		answer.Act, err = storedTokenActor(session.Extra["act"])
@@ -174,10 +172,6 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	}
 	answer.CI = run
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
-		// The sign-in the token was traded from, which its own row names as every token of the
-		// login does (oauthstore.Store stores the credential its session's extra carries), so a
-		// verifier reads the principal the exchange bound its name under
-		// (oauthwire.ConsentedPrincipal).
 		answer.SignIn, _ = session.Extra[oauthwire.ExtraCredentialID].(string)
 	}
 	if answer.Person != "" {
@@ -192,23 +186,10 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	stored, present := session.Extra[ClaimProjects]
 	if !present {
 		if oauthwire.BaseProjectScope(answer.ProjectScope) == oauthwire.ProjectScopeNamed {
-			// A named token an exchange decided before the list stored its one project under
-			// another claim and none under this one. Read as no projects, it would pass as a named
-			// token naming none, the public-session account's shape, which holds it to no project;
-			// it is answered not live instead, so its holder trades again for a token of this
-			// release. A narrowed named token is read as its base word, so one stored with no list
-			// is not live either. A person token of that release stored no project claim at all,
-			// which meant then what an empty list means now, so it reads as naming none; a machine
-			// login's own token, which no exchange decided, carries neither claim.
 			return oauthwire.Introspection{}, nil
 		}
 		return p.withHold(ctx, answer, session)
 	}
-	// The stored claim is the list's space-joined spelling (ClaimProjects), which the store
-	// hands back as the string it wrote; one that is not a string or does not parse is a row this
-	// broker did not write: ErrStoredClaimMalformed, naming the row (malformedClaimOwner) so an
-	// operator reads which row to look at rather than an outage, and never a token naming no
-	// project.
 	text, ok := stored.(string)
 	if !ok {
 		return oauthwire.Introspection{}, fmt.Errorf("%w: %s stores its projects as a %T, not their string", ErrStoredClaimMalformed, malformedClaimOwner(session, answer.Session), stored)

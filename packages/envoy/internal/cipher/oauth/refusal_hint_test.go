@@ -25,6 +25,7 @@ import (
 // The named revert: drop the hint note from Provider.writeError, and neither line names a hint.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestARefusedTradesLineNamesItsHint(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)

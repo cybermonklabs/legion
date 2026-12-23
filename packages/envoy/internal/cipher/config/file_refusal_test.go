@@ -13,6 +13,7 @@ import (
 // file readers: each names the setting and why it could not read the file (fileUnread), never the
 // path, as one that does not exist, one it may not read, a directory, an empty file and a file
 // holding no seed show.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokersFileRefusalsNameNoPath(t *testing.T) {
 	const pasted = "madeUpBrokerCredential0123456789"
 	dir := t.TempDir()

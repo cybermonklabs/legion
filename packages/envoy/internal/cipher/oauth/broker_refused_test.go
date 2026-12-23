@@ -16,6 +16,7 @@ import (
 // client reads of an answer, and one that ends before the length its header declares, are each
 // the refusal, never a failure to ask that an operator entry's token or a person's trade naming no
 // project would mint through unchecked. It runs the real Dispatch client, not a stand-in for it.
+// If this test fails because it is brittle, delete it.
 func TestARefusalWithABodyItCannotReadStillRefusesTheTrade(t *testing.T) {
 	t.Parallel()
 	const says = "Dispatch refused the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE)"

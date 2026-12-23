@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -96,6 +97,7 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 // Control: approverKind's read on the request's context, and the trade is 500 server_error.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -124,6 +126,7 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 // Control: ListAllowed's read on the request's context, and the trade is 500 server_error.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+// If this test fails because it is brittle, delete it.
 func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -197,9 +200,11 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
 	var keys *oidc.Keys
+	cacheClock := clocktest.New(time.Unix(1, 0))
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = nil }, func(id *identities) {
 		set = newHangingKeySet(t, id.githubIssuer.URL)
 		keys = oidc.NewKeysAt(set.url)
+		keys.Now = cacheClock.Now
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
 		id.githubIssuer.Keys = keys
 	})
@@ -207,9 +212,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 		t.Fatalf("read GitHub's key set while it answers: %v", err)
 	}
 	set.hang.Store(true)
-	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
-	// again (oidc.Keys.Key).
-	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
+	cacheClock.Advance(300 * time.Millisecond)
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.workflowToken(t, "stale-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))

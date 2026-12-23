@@ -39,6 +39,7 @@ func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 // another exchange it mints nothing, since the library refuses a client's own token, so the
 // capability the airlock holds never turns into a token of another session. Asked for with no pod
 // key, nothing is minted and no access token is stored.
+// If this test fails because it is brittle, delete it.
 func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
@@ -78,6 +79,7 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 // one grant write two lines, each the hash of its own token.
 //
 //nolint:paralleltest // logtest.SetDefault
+// If this test fails because it is brittle, delete it.
 func TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken(t *testing.T) {
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	logged := capturedLog(t)

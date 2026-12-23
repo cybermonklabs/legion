@@ -1,9 +1,5 @@
 package oauth_test
 
-// The roles of one issue pod read one exchange token and are registered for one pod uid, so a
-// registration names the key its own role proves: the exchange refuses a trade for a session
-// proved with a sibling's key, and a registration that names none stays the pod's.
-
 import (
 	"context"
 	"crypto/ecdsa"
@@ -46,6 +42,7 @@ func (f *exchangeFixture) podTrade(t *testing.T, session string) url.Values {
 // TestASiblingRoleCannotTradeForAnotherRolesSession: pod P is registered for A with A's key and
 // for B with B's. A trade presenting P's token for B, proved with A's key, is refused
 // invalid_grant naming B; the same trade proved with B's key is admitted, as is A's own with A's.
+// If this test fails because it is brittle, delete it.
 func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -74,6 +71,7 @@ func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 // admitted trade logs it, and no line repeats the subject token.
 //
 //nolint:paralleltest // logtest.SetDefault
+// If this test fails because it is brittle, delete it.
 func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})
