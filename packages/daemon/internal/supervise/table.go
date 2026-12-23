@@ -308,8 +308,6 @@ type RequestStop struct {
 	By    SuspendSource
 	Asked bool
 
-	// The pre-lock stop may already have tried to reserve its order. Zero after a failed
-	// attempt lets the retirement write take its own mark when the store can write it.
 	retirementMark int64
 	markAttempted  bool
 }
@@ -330,13 +328,11 @@ type RequestIssueClose struct {
 type RequestOperatorClose struct{ Claim claim.Token }
 
 type RequestRetry struct {
-	Claim          claim.Token
-	FreshSession   bool
-	Readmission    Readmission
-	OneAttemptLeft bool
-	Start          StartWork
-	// CheckRetirement fences an outbox start against a stop that overtook it. It runs
-	// under the claim lock after repair, since the retirement may not have been written yet.
+	Claim           claim.Token
+	FreshSession    bool
+	Readmission     Readmission
+	OneAttemptLeft  bool
+	Start           StartWork
 	CheckRetirement func(context.Context) error
 }
 

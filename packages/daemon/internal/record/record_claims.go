@@ -104,17 +104,15 @@ type RoleClaim struct {
 	ActivityBackground      bool
 	ActivityBackgroundSince time.Time
 	ActivityNextReminderAt  time.Time
-	// RetiredAtWriteMark is the retiring request's place in outbox_write_mark_seq. It is
-	// compared with queued starts only while the claim is retired. Zero fences no start.
-	RetiredAtWriteMark int64
-	Role               claim.Role
-	GivenEntry         int64
-	RoleEntries        supervise.RoleEntries
-	LastReady          time.Time
-	Handshake          supervise.EntryHandshake
-	ServingRetroRun    supervise.RetroRun
-	ServingCheckLook   supervise.CheckLook
-	Pending            *supervise.Delivery
+	RetiredAtWriteMark      int64
+	Role                    claim.Role
+	GivenEntry              int64
+	RoleEntries             supervise.RoleEntries
+	LastReady               time.Time
+	Handshake               supervise.EntryHandshake
+	ServingRetroRun         supervise.RetroRun
+	ServingCheckLook        supervise.CheckLook
+	Pending                 *supervise.Delivery
 }
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {

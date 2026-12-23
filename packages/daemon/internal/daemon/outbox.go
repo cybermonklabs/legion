@@ -2733,7 +2733,6 @@ func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimStat
 	return checkWaitStart(payload) && supervise.FailedOrRetired(state)
 }
 
-// finishRejectedWake ends a rejected wake's unfinished resume without inventing a first turn.
 func (r *outbox) finishRejectedWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
 	machine *supervise.Machine, reason string) error {
 	if machine != nil && machine.Claim().LastStartRow > row.ID {
@@ -3288,7 +3287,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 					return r.startFenceError(ctx, row, payload, token, machine, err)
 				}
 			}
-			// Linger cleanup may have removed the workspace.
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
 				return err
 			}

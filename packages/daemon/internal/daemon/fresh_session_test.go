@@ -338,8 +338,6 @@ func TestTheOperatorsRetryAfterAnOwedStopStillStartsItsPhase(t *testing.T) {
 	route := "/legion/v1/operator/claims/" + string(rig.implementer)
 
 	func() {
-		// The repaired claim can be written with its pending delivery. Refuse both until
-		// the retry has queued its start, not just the stop's first PutClaim.
 		healthy := writes.now()
 		writes.use(refusing(healthy, rig.implementer, errors.New("the database did not answer the claim's write")))
 		defer writes.use(healthy)

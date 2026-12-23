@@ -159,7 +159,6 @@ func TestAStartQueuedWhileTheStopCutsTheLaunchCanStillRun(t *testing.T) {
 	if cause := testwait.Receive(t, "the stop cutting the first launch", cut); !errors.Is(cause, supervise.ErrStartStopped) {
 		t.Fatalf("launch cut by %v, want the stop's cause", cause)
 	}
-	// The first launch still holds the claim lock, so the later start is committed before the stop retires it.
 	start.Task = "Work on the later request."
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, start, now))
 	letLaunchReturn()
@@ -298,7 +297,6 @@ func TestAControllersStopHoldsWhenAnOutboxLaunchWaitsOutItsFailedStarts(t *testi
 				if rows := outboxRows(t, pool); rows != 0 {
 					t.Fatalf("after the canceled start: %d outbox rows, want none", rows)
 				}
-				// A start queued after the stop can still inherit an earlier queue time.
 				start.CreatedAt = now
 				start.NextAt = clock.Now()
 				enqueueOutbox(t, pool, records, start)

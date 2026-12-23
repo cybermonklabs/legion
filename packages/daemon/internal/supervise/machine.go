@@ -103,23 +103,22 @@ const (
 )
 
 type Claim struct {
-	Token           claim.Token
-	Project         string
-	Tree            string
-	Issue           string
-	Role            claim.Role
-	Generation      uint64
-	TreeEpoch       uint64
-	WakePlace       *wakepace.SavedPlace `json:"-"`
-	Session         string
-	SessionFile     string
-	AnsweredModel   string `json:"-"`
-	CompletedPhase  PhaseCompletion
-	WorkRevision    WorkRevision
-	WorkRevisionOp  string
-	WorkAdvance     WorkAdvance
-	CompletionWrite PhaseCompletion
-	// RetirementMark orders the retiring request against queued starts even if its write is owed.
+	Token                        claim.Token
+	Project                      string
+	Tree                         string
+	Issue                        string
+	Role                         claim.Role
+	Generation                   uint64
+	TreeEpoch                    uint64
+	WakePlace                    *wakepace.SavedPlace `json:"-"`
+	Session                      string
+	SessionFile                  string
+	AnsweredModel                string `json:"-"`
+	CompletedPhase               PhaseCompletion
+	WorkRevision                 WorkRevision
+	WorkRevisionOp               string
+	WorkAdvance                  WorkAdvance
+	CompletionWrite              PhaseCompletion
 	RetirementMark               int64 `json:"-"`
 	SessionAgent                 plan.AgentID
 	StepSuspended                bool
@@ -931,8 +930,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			// The cancelled launch finishes its queue row. It can do so only after the stop
-			// has a mark that distinguishes it from starts queued while the launch lets go.
 			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
 			request.markAttempted = true
 			ev = request
@@ -1242,8 +1239,6 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 	return m.releaseHeld(ctx, row, task)
 }
 
-// An outbox start must see the retirement owed by an earlier stop before it changes the
-// claim. These entry points bypass Handle, which normally repairs writes before a retry.
 func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
 	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
 		m.repair(ctx)

@@ -282,9 +282,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 }
 
 type OutboxRow struct {
-	ID   int64
-	Kind OutboxKind
-	// WriteMark orders the row's payload against a claim's stop or close, not its queue position.
+	ID             int64
+	Kind           OutboxKind
 	WriteMark      int64 `json:"-"`
 	Issue          string
 	Payload        json.RawMessage

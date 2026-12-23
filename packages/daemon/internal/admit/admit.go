@@ -3241,9 +3241,6 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-// A start written after the request that retired the worker is the way back into the
-// workflow. Compare write marks, not creation times: a new start can inherit the time
-// of the row it replaces (record.Store.EnqueueStart).
 func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	return held != nil && held.State == supervise.StateRetired && owed.WriteMark <= held.RetiredAtWriteMark
 }
