@@ -330,6 +330,13 @@ while test "$#" -gt 0; do
 done
 test "$method" = POST
 test -n "$api" && test -n "$ref" && test -n "$sha"
+if test -n "${WINIT_REF_CREATE_RACE-}"; then
+	"$WINIT_REAL_GIT" --git-dir="$WINIT_REMOTE" update-ref "$ref" "$WINIT_REF_CREATE_RACE" ""
+fi
+if test -n "${WINIT_REF_CREATE_ERROR-}"; then
+	printf 'gh: %s (HTTP 422)\n' "$WINIT_REF_CREATE_ERROR" >&2
+	exit 1
+fi
 "$WINIT_REAL_GIT" --git-dir="$WINIT_REMOTE" update-ref "$ref" "$sha" ""
 printf '{"ref":"%s","object":{"sha":"%s"}}\n' "$ref" "$sha"
 `
@@ -367,6 +374,127 @@ func TestWorkingCopyMovesOriginAndTheWorkspaceAfterASquash(t *testing.T) {
 			}
 			if got := v.commitAt(t, ws, "@-"); got != want {
 				t.Errorf("workspace parent = %s; want squash commit %s", got, want)
+			}
+		})
+	}
+}
+
+func TestWorkingCopyFallsBackWhenTheMergeBaseBranchDisappears(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, wantRef string
+	}{
+		{"recorded default takes precedence over live HEAD", "refs/heads/main"},
+		{"live HEAD when recorded default is gone", "refs/heads/release"},
+		{"live HEAD when no default was recorded", "refs/heads/release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v, ws, head := mergedIssue(t)
+			v.useRefCreateEndpoint(t)
+			const branch = "legion/" + workingCopyIssue
+			const ref = "refs/heads/" + branch
+			remote := v.env["WINIT_REMOTE"]
+			gitDir := "--git-dir=" + remote
+			cloneDir := "--git-dir=" + filepath.Join(v.clone(), ".git")
+			v.git(t, cloneDir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+			v.commitAddingAFile(t, remote, "refs/heads/main", "refs/heads/release", "release.txt", "the live default\n")
+			v.git(t, gitDir, "symbolic-ref", "HEAD", "refs/heads/release")
+			switch tc.name {
+			case "live HEAD when recorded default is gone":
+				v.git(t, gitDir, "update-ref", "-d", "refs/heads/main")
+				v.git(t, gitDir, "update-ref", "-d", ref)
+			case "live HEAD when no default was recorded":
+				v.git(t, cloneDir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+				v.git(t, gitDir, "update-ref", ref, head)
+			default:
+				v.git(t, gitDir, "update-ref", ref, head)
+			}
+			want := v.remoteCommit(t, tc.wantRef)
+
+			code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "deleted-merge-base", "--merged-head", head)
+			if code != 0 || stdout != ws+"\n" {
+				t.Fatalf("working-copy with a deleted merge base: exit %d, stdout %q, stderr %q; want %s", code, stdout, stderr, ws)
+			}
+			if got := v.remoteCommit(t, ref); got != want {
+				t.Errorf("origin %s = %s; want fallback %s at %s", branch, got, tc.wantRef, want)
+			}
+			if got := v.commitAt(t, ws, "@-"); got != want {
+				t.Errorf("workspace parent = %s; want fallback %s at %s", got, tc.wantRef, want)
+			}
+		})
+	}
+}
+
+func TestWorkingCopyRefusesToMoveABranchOnAnUnrecognizedOrigin(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	const branch = "legion/" + workingCopyIssue
+	const ref = "refs/heads/" + branch
+	v.git(t, "--git-dir="+v.env["WINIT_REMOTE"], "update-ref", ref, head)
+
+	// issueCopy has replaced origin with a different repository (a bare repo at a
+	// local path). It has the right branch and tip but is not the issue's origin.
+	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
+	if got := v.remoteCommit(t, ref); got != head {
+		t.Errorf("unrecognized origin's %s moved from %s to %s", branch, head, got)
+	}
+	if got := v.commitAt(t, ws, "@-"); got != head {
+		t.Errorf("workspace parent = %s; want it left at %s", got, head)
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "origin does not name the GitHub repository acme/widgets") {
+		t.Fatalf("working-copy on an unrecognized origin: exit %d, stdout %q, stderr %q; want a repository refusal", code, stdout, stderr)
+	}
+}
+
+func TestWorkingCopyConfirmsARefCreateRaceBeforeStarting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, message  string
+		created, start bool
+	}{
+		{"concurrent ref exists", "Reference already exists", true, true},
+		{"reported ref is absent", "Reference already exists", false, false},
+		{"422 for a different reason", "Reference does not point to a valid object", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v, ws, head := mergedIssue(t)
+			v.useRefCreateEndpoint(t)
+			const branch = "legion/" + workingCopyIssue
+			const ref = "refs/heads/" + branch
+			remote := v.env["WINIT_REMOTE"]
+			gitDir := "--git-dir=" + remote
+			v.git(t, gitDir, "update-ref", "-d", ref)
+			v.commitAddingAFile(t, remote, head, "refs/heads/racing-create", "racing.txt", "someone else's work\n")
+			later := v.remoteCommit(t, "refs/heads/racing-create")
+			v.env["WINIT_REF_CREATE_ERROR"] = tc.message
+			if tc.created {
+				v.env["WINIT_REF_CREATE_RACE"] = later
+			}
+
+			code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
+			if tc.created {
+				if got := v.remoteCommit(t, ref); got != later {
+					t.Errorf("concurrent ref = %s; want its creator's commit %s", got, later)
+				}
+			} else if got := v.git(t, gitDir, "for-each-ref", "--format=%(objectname)", ref); got != "" {
+				t.Errorf("origin %s = %s; want no ref", branch, got)
+			}
+			if tc.start {
+				if code != 0 || stdout != ws+"\n" {
+					t.Fatalf("working-copy after a concurrent create: exit %d, stdout %q, stderr %q; want %s", code, stdout, stderr, ws)
+				}
+				if got := v.commitAt(t, ws, "@-"); got != later {
+					t.Errorf("workspace parent = %s; want the concurrent ref's commit %s", got, later)
+				}
+			} else {
+				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.message) {
+					t.Fatalf("working-copy after a failed create: exit %d, stdout %q, stderr %q; want the create error %q", code, stdout, stderr, tc.message)
+				}
+				if got := v.commitAt(t, ws, "@-"); got != head {
+					t.Errorf("workspace parent = %s; want it left at %s", got, head)
+				}
 			}
 		})
 	}

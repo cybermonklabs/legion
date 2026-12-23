@@ -425,6 +425,31 @@ func assertRecoveredImplementationStart(t *testing.T, f *attestationFixture, att
 	}
 }
 
+func TestACarriedImplementerGetsTheCommandToPrepareItsBranch(t *testing.T) {
+	t.Parallel()
+	f, attempt := legacyImplementerStart(t)
+	key := f.issue.Key
+	branch := f.pulls["d"].Branch
+	oldOffer := preparedCopyOffer(branch, key+".d")
+	old := workingCopyLineOf(key+".d", "/old-copy") + "\n" + oldOffer + legacyImplementationBrief
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		return f.engine.store.KeepWaitedStart(t.Context(), tx, key, f.issue.Generation, "d", record.WaitedStart{
+			StepWaitFrom: phase.Reviewing, StartMovedBack: true, StartTask: old,
+		})
+	})
+
+	settleOnce(t, f.pool, f.engine, key)
+	assertRecoveredImplementationStart(t, f, attempt)
+	starts := startsOfTask(t, f.pool, key, claim.RoleImplementer, "d")
+	if len(starts) != 1 {
+		t.Fatalf("expected one carried implementation start, got %d", len(starts))
+	}
+	want := "legion working-copy --branch " + branch + " --from head-a"
+	if text := starts[0].Task; !strings.Contains(text, want) || !strings.Contains(text, "a at `head-a`") || strings.Contains(text, oldOffer) {
+		t.Fatalf("carried start did not replace its old preparation command with %q: %q", want, text)
+	}
+}
+
 // A plan with one implementation task still assigns it the issue's branch.
 func TestThePlansOneTaskStartsAtOnceOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()

@@ -3,7 +3,6 @@
 ## Principles
 
 - **A phase that ends when your part is pushed.** Your part is each requirement that does not need the code of another open pull request. Do not wait for CI, a review or a merge. Before your `implement` handoff, mark the pull request ready, read the CI results already settled at your head, and fix a required job that is red there. A `ci-ok` that failed because the pull request was a draft is no red job. A failed `ci-ok` whose message starts "Not tested: the merge window holds this pull request" is a hold, not a test failure, so hand off: the run that the hold's end starts replaces it. A job of the ready run that goes red later, or a finding, returns to you through a later step. A held phase stops the whole tree.
-- **Your task's branch and pull request.** Prepare the branch in `Working copy:` with the shared procedure in "In an issue's pod". Merge the input revisions your brief lists before you implement. Preserve local commits and fetched work. Push to that branch and open the task's pull request if it has none. Use the default branch as the base unless the task text names another.
 - **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
 
 ## Workflow
@@ -14,7 +13,7 @@ These steps follow the steps above. A reviewer step in your task's `Steps:` line
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, the diff range or search that shows the change cannot affect it, and the earlier negative control.
    - A `ci_check` is CI's: no role records it, and its result is the one CI derives at the head. It names only a job, other than `ci-ok`, that runs on the pull request. A check that names `ci-ok`, a test job, or a name that no run can answer, such as `<job>` for `<caller> / <job>`, is the architect's to rewrite: tell it. A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or, where the pod cannot run it, on the deployment's heavy-run route.
    - Each pull request's body holds one `Checks:` line, which names `dispatch results --issue <KEY>` and that pull request's full head commit. Copy no `Pull request line` into the body. Write the `Checks:` line at your handoff.
-8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Call `handoff_complete` with your `implement` handoff as `report`. Name the pull request number in the handoff note. On a refusal, do what it says; call again only if told to.
+8. **REQUIRED: complete when "use the change on its real surface" and step 7 pass.** Send the `implement` handoff below. On a refusal, follow its instructions. Call again only if it tells you to.
 
 When work returns to you with findings, a red test or a red job, fix it with `skill://executing-plans`. Then do "read your whole diff before your handoff" and each step after it again. Make the tester's failing check pass, and change it only through the architect.
 
@@ -22,6 +21,9 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 
 ## Working with Legion
 
+- **Prepare the task branch before you edit.** Use the branch in your brief's `Working copy:` line. Run the preparation command from the brief. For `--from`, use the first input commit in the brief or, with no inputs, the default branch tip. Use the `--base` and `--merged-head` command instead when the brief gives it for a next change. Follow the shared procedure in "In an issue's pod" to preserve local commits and fetched work. Merge any missing input revisions from the brief before you implement.
+- **Publish your implementation.** Push your work to the task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
+- **Send the `implement` handoff.** Call `handoff_complete` with the handoff as `report`. Include the pull request number in the handoff note.
 - **A stacked pull request.** Use a non-default base only when the task text calls for it. Stack only for code your work needs from another open issue in this repository. It cannot be an issue above yours, and your task's steps must name `acceptance:owner`. Else tell the architect which issue's code you need, and complete. Record the base branch and starting commit in the body's `Chain` line. After that issue merges, retarget to the default branch. The retarget alone starts no merge.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R <workspace> new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R <workspace> new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.

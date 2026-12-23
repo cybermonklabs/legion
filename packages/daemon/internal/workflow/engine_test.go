@@ -92,13 +92,11 @@ func TestGateRegistrationWithDesignGateOffStartsPlanningAndSeedsApprovalRead(t *
 	// of that set as well (record.PublishChangedGates). The planner's start is written last: the
 	// engine hands it to the workflow core, which decides it at the fact's settle, after the move's
 	// own rows.
-	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "issue_branch", "plan_record", "notice", "supervise"})
+	assertOutboxKinds(t, pool, []string{"design_gates_publish", "gate_seed", "notice", "plan_record", "notice", "supervise"})
 }
 
-// A child entering an open gate is recorded by its own fact and starts planning when the waiting
-// line reaches it, its own architect's start and then its planner's queued behind the row
-// creating the child's branch, which each start waits for, and the in_progress of the phase it
-// enters written over the todo Dispatch shows.
+// A child entering an open gate starts planning when the waiting line reaches it. Its own
+// architect starts first. The planning transition writes in_progress over the todo in Dispatch.
 func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,15 +125,8 @@ func TestRegisteredOpenGateRecordsChildAndStartsPlanningAtItsSlot(t *testing.T) 
 	// tells the architect above it (ChildStartedNotice): the child's move out of admitted tells
 	// nobody (noticeFor). The planner's start comes after that notice: the engine hands it to the
 	// workflow core, which decides it at the fact's settle.
-	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "notice", "supervise"})
-	var branchIssue string
-	var generation int
-	if err := pool.QueryRow(ctx, "select issue, (payload->>'generation')::int from outbox where kind = 'issue_branch'").Scan(&branchIssue, &generation); err != nil {
-		t.Fatalf("read the branch row: %v", err)
-	}
-	if branchIssue != "LEGION-209" || generation != 4 {
-		t.Fatalf("branch row = %s at generation %d, want the child's at the generation it entered, 4", branchIssue, generation)
-	}
+	assertOutboxKinds(t, pool, []string{"supervise", "dispatch_status", "plan_record", "notice", "supervise"})
+	assertPlannerStart(t, pool, "LEGION-209", 4)
 }
 
 // A pull request GitHub reopens is the same pull request: it keeps its newest review, which

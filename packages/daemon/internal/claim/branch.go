@@ -10,15 +10,14 @@ import (
 // issueBranchPrefix begins the GitHub branch of every issue Legion works.
 const issueBranchPrefix = "legion/"
 
-// JoinBranchSuffix ends the join branch of a task that needs several tasks, its branch and this
-// suffix: the task_branch row creates that branch at the first need's head as the row read it,
+// JoinBranchSuffix ends the join branch still prepared for a task without an implementation step.
+// A task_branch row creates it at the first need's head,
 // merges each need into it, and then merges it into the task's own branch, so the task's own work
 // stays out of the join (taskBranch and joinBranchAt in internal/daemon). notSlugs keeps it from
 // any slug, so that no task holds that branch, and this is the one source of its name.
 const JoinBranchSuffix = ".join"
 
-// IssueBranch is the GitHub branch issue is worked on, legion/<KEY>: the jj bookmark of its
-// workspace, the branch the daemon creates for it, and the head branch of its pull request.
+// IssueBranch names an issue's GitHub branch and workspace bookmark: legion/<KEY>.
 func IssueBranch(issue string) string { return issueBranchPrefix + issue }
 
 // BranchIssue is the issue whose branch branch is, and whether it is one: the issue's own branch

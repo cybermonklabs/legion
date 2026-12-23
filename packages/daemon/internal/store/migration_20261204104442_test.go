@@ -25,7 +25,7 @@ func queueHistoricalTaskAndWaitKinds(t *testing.T, st *Store) {
 }
 
 // The newer migration deletes the two historical task kinds before this rollback can exercise them.
-const taskWriteFixtureEnd = 20261222212319 - 1
+const taskWriteFixtureEnd = daemonTaskWritesRemovedVersion - 1
 
 // Main at 8d2eb382 holds the SQL-catalog drop but none of the feature migrations below. The
 // baseline applies exactly main's set through that drop, not all versions below its stamp.

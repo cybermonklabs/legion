@@ -44,7 +44,10 @@ type Standing struct {
 	workingCopy, lines, owners string
 	// offer tells the worker how to prepare the branch and working copy named in workingCopy.
 	offer string
-	phase phase.Phase
+	// The first step receives these preparations even when it resumes a saved brief.
+	prepareBranch bool
+	branchInputs  string
+	phase         phase.Phase
 	// pull is the line that names the pull requests of the worker's task, its own and, for the task
 	// that works the issue's links, each it links (pullRequestPart), which a resume names. own is
 	// that line of its own pull request alone, pullNotes what a start is told of that pull request
@@ -92,32 +95,43 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	return workingCopyOf(issue, at, name, dir), nil
 }
 
-// workingCopyOffer renders the branch preparation command. GitHub needs a commit ID to create a
-// branch, so the worker resolves the default branch tip when the brief has no input revision.
-func workingCopyOffer(issue record.Issue, branch, name, revision string) string {
+// workingCopyOffer renders the start commit or tells the worker which ref supplies it.
+func workingCopyOffer(issue record.Issue, branch, name, revision, startRef string) string {
 	from := shellprefix.Word(revision)
 	var resolve string
 	if from == "" {
+		if startRef == "" {
+			startRef = "HEAD"
+			if issue.DefaultBranch != "" {
+				startRef = "refs/heads/" + issue.DefaultBranch
+			}
+		}
 		from = "<revision>"
-		resolve = " Replace `<revision>` with the commit ID at the tip of the default branch on origin."
+		resolve = " Before you run `working-copy`, run `git ls-remote --exit-code origin " + shellprefix.Word(startRef) +
+			"`. Replace `<revision>` with the commit ID in the first column."
 	}
-	offer := "Run `legion working-copy --branch " + shellprefix.Word(branch) + " --from " + from +
+	offer := "Run " + workingCopyCommand(branch) + " --from " + from +
 		"` to create the branch on origin if missing and prepare this working copy." + resolve
 	if name != issue.Key {
-		offer += " If your `legion` does not support `working-copy --from`, run `" + taskCopyFallback(branch, name, revision, true) + "`."
+		offer += " If your `legion` does not support `working-copy --from`, run `" + taskCopyFallback(branch, name, revision, startRef, true) + "`."
 	}
 	return offer + workingCopyEnd
 }
 
-// preparedCopyOffer opens the working copy of a branch the daemon still prepares.
+// preparedCopyOffer opens the working copy of a branch already prepared on origin.
 func preparedCopyOffer(branch, name string) string {
-	return "`legion working-copy --branch " + branch + "` makes this task's working copy where it is not there yet and prints its directory." +
-		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name, "", false) + "`." + workingCopyEnd
+	return workingCopyCommand(branch) + "` makes this task's working copy where it is not there yet and prints its directory." +
+		" With a `legion` that has no working-copy command: `" + taskCopyFallback(branch, name, "", "", false) + "`." + workingCopyEnd
+}
+
+// workingCopyCommand is the prefix both offers write and WithTaskPreface recognizes.
+func workingCopyCommand(branch string) string {
+	return "`legion working-copy --branch " + shellprefix.Word(branch)
 }
 
 // taskCopyFallback runs in the shared clone to avoid snapshotting edits in the issue's workspace.
 // For an agent-prepared branch, create the remote ref over REST before fetching it.
-func taskCopyFallback(branch, name, revision string, create bool) string {
+func taskCopyFallback(branch, name, revision, startRef string, create bool) string {
 	dir := shellprefix.Word(strings.ToLower(name))
 	at, origin := shellprefix.Word(branch), shellprefix.Word(branch+"@origin")
 	setup := `(c=$(git -C "$LEGION_WORKSPACE" rev-parse --path-format=absolute --git-common-dir) && d="$(dirname "$LEGION_WORKSPACE")"/` + dir
@@ -132,7 +146,7 @@ func taskCopyFallback(branch, name, revision string, create bool) string {
 	sha := shellprefix.Word(revision)
 	var resolve string
 	if revision == "" {
-		resolve = `tip=$(git ls-remote --exit-code origin HEAD) && `
+		resolve = `tip=$(git ls-remote --exit-code origin ` + shellprefix.Word(startRef) + `) && `
 		sha = `"${tip%%[[:space:]]*}"`
 	}
 	return setup + ` && cd "${c%/*}" && { if git ls-remote --exit-code --heads origin ` + ref +
@@ -248,11 +262,46 @@ const workingCopyEnd = "\n"
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
 	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
-	start, end, ok := workingCopyLine(task, name, line)
+	start, end, ok := workingCopyLine(task, name)
 	if !ok || task[start:end] == line {
 		return task
 	}
 	return task[:start] + line + task[end:]
+}
+
+// WithTaskPreface keeps the working-copy line where WorkingCopyAtSend can find it and keeps any
+// branch preparation or working-copy offer directly after it.
+// The task must hold an owner's part, which marks where the label and fence must stay together.
+func WithTaskPreface(task, key, preface string) string {
+	if preface == "" {
+		return task
+	}
+	before, _, _, _ := ownersPart(task)
+	name := keptWorkingCopy(before, key)
+	start, end, ok := workingCopyLine(before, name)
+	if ok && start == 0 {
+		at := end + len(workingCopyEnd)
+		command := workingCopyCommand(claim.IssueBranch(name))
+		next := before[at:]
+		if strings.HasPrefix(next, "Run "+command+" --from ") || strings.HasPrefix(next, command+"`") {
+			if offer, _, found := strings.Cut(next, workingCopyEnd); found {
+				at += len(offer) + len(workingCopyEnd)
+			}
+		}
+		return task[:at] + preface + task[at:]
+	}
+	if !ok {
+		// An inline line whose directory end is not unique still opens the task after the continue line.
+		if start, ok = earlierWorkingCopy(before, name, workingCopyOpening(name)); !ok {
+			return preface + task
+		}
+	}
+	line, _, hasBreak := strings.Cut(before[start:], workingCopyEnd)
+	if !hasBreak {
+		return before + workingCopyEnd + preface + task[len(before):]
+	}
+	at := start + len(line) + len(workingCopyEnd)
+	return task[:at] + preface + task[at:]
 }
 
 // keptWorkingCopy is the name of the working copy (workingCopyName) whose line task, a task kept
@@ -285,8 +334,7 @@ func keptWorkingCopy(task, key string) string {
 
 // workingCopyLine returns the byte range of the working copy line of the working copy key in task
 // (workingCopyName: an issue key, or <KEY>.<part> for a task this release composed on a branch of
-// its own, keptWorkingCopy), including its full stop, for a send that writes line, the line of the
-// process the task goes to, in its place (WorkingCopyAtSend).
+// its own, keptWorkingCopy), including its full stop.
 //
 // This release's task and resumeText open every task with that line and end it with
 // workingCopyEnd (taskOpening), so the line runs from byte 0 up to the task's first
@@ -302,10 +350,10 @@ func keptWorkingCopy(task, key string) string {
 // the upgrade and its send still writes its line. The two shapes cannot be confused: one opens with
 // `Working copy:`, the other with `Continue `, and no title stands at byte 0 of either. A task that
 // opens with neither stays as it was composed, as one a release before the line existed holds none.
-func workingCopyLine(task, key, line string) (start, end int, ok bool) {
+func workingCopyLine(task, key string) (start, end int, ok bool) {
 	opening := workingCopyOpening(key)
 	if !strings.HasPrefix(task, opening) {
-		return earlierLine(task, key, opening, line)
+		return earlierLine(task, key, opening)
 	}
 	end = strings.Index(task, workingCopyEnd)
 	if end < 0 {
@@ -319,23 +367,12 @@ func workingCopyLine(task, key, line string) (start, end int, ok bool) {
 
 // earlierLine is workingCopyLine for a task an earlier release composed, which opened with the
 // continue line and held the working copy line of the issue key after it, with a space after the
-// line rather than a line break. The line starts where earlierWorkingCopy finds it, and nothing
-// but its words marks where it ends, so it ends at the full stop right after the branch, or, where
-// it names a directory, at the first full stop after `, directory ` that is followed by a space, a
-// line end or the end of the task.
-//
-// A directory that holds a full stop followed by a space breaks that rule: the line would end
-// inside the directory, and a send would write the new line in front of the rest of the kept
-// directory. So a task has no line here when the directory of line, the line the send would
-// write, holds a full stop followed by a space, and a send leaves it as it was kept. A kept line
-// whose own directory holds the two bytes, sent where the directory of line does not, is still cut
-// where they first stand: in this shape nothing marks where such a line ends but its directory.
-func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
+// line rather than a line break. A directory can contain a full stop followed by a space, so
+// its end is the unique directory component on that line that names the issue. Runtime
+// workspace directories end in that key. Leave an inline directory without a unique end alone.
+func earlierLine(task, key, opening string) (start, end int, ok bool) {
 	start, ok = earlierWorkingCopy(task, key, opening)
 	if !ok {
-		return 0, 0, false
-	}
-	if strings.Contains(line[len(opening):], ". ") {
 		return 0, 0, false
 	}
 	rest := start + len(opening)
@@ -345,18 +382,20 @@ func earlierLine(task, key, opening, line string) (start, end int, ok bool) {
 	if !strings.HasPrefix(task[rest:], workingCopyDirectory) {
 		return 0, 0, false
 	}
-	for at := rest + len(workingCopyDirectory); at < len(task); at++ {
-		if task[at] == '.' && endsEarlierLine(task, at+1) {
-			return start, at + 1, true
+	pathStart := rest + len(workingCopyDirectory)
+	line, _, _ := strings.Cut(task[pathStart:], workingCopyEnd)
+	for at := len(key) + 1; at < len(line); at++ {
+		keyStart := at - len(key)
+		if line[at] != '.' || line[keyStart-1] != '/' || (at+1 < len(line) && line[at+1] != ' ') ||
+			!strings.EqualFold(line[keyStart:at], key) {
+			continue
 		}
+		if end != 0 {
+			return 0, 0, false
+		}
+		end = pathStart + at + 1
 	}
-	return 0, 0, false
-}
-
-// endsEarlierLine reports whether a working copy line of an earlier release's task (earlierLine)
-// can end right before byte at of task: at the end of the task, or before a space or a line end.
-func endsEarlierLine(task string, at int) bool {
-	return at == len(task) || task[at] == ' ' || task[at] == '\n'
+	return start, end, end != 0
 }
 
 // earlierWorkingCopy is where the working copy line of the issue key, which opens with opening
@@ -657,6 +696,7 @@ func (e *Engine) readTaskPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull 
 // planTold carries the input snapshot for an implementing task or the daemon's repair instructions.
 type planTold struct {
 	inputs     map[string]string
+	inputRefs  map[string]string
 	implements bool
 	join       string
 	conflicts  []joinConflict
@@ -680,7 +720,16 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		if len(inputs) == 0 {
 			inputs, _ = stored.JoinInputs(task)
 		}
-		return planTold{inputs: inputs, implements: true}, nil
+		told := planTold{inputs: inputs, implements: true}
+		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
+			told.inputRefs = make(map[string]string, len(of.Needs))
+			for _, id := range of.Needs {
+				if need, ok := stored.TaskOf(id); ok {
+					told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
+				}
+			}
+		}
+		return told, nil
 	}
 	told := planTold{inputs: of.JoinedInputs}
 	if len(of.Needs) > 1 {
@@ -779,7 +828,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		branch = claim.IssueBranch(issue.Key)
 	}
 	name, _ := workingCopyName(issue.Key, branch)
-	if !told.implements && name != issue.Key {
+	if name != issue.Key && (!told.implements || place.Kind != record.PlaceStep) {
 		at.offer = preparedCopyOffer(branch, name)
 	}
 	lines := taskSentence(w)
@@ -796,12 +845,14 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	lines += stepsLine(words, w.Steps, w.Merges, w.RetroBesideMerge)
 	if told.implements {
 		if len(w.Needs) == 0 {
-			at.offer = workingCopyOffer(issue, branch, name, "")
-		} else if revision := told.inputs[w.Needs[0]]; revision != "" {
-			at.offer = workingCopyOffer(issue, branch, name, revision)
+			at.offer = workingCopyOffer(issue, branch, name, "", "")
+		} else if first := w.Needs[0]; told.inputs[first] != "" || told.inputRefs[first] != "" {
+			at.offer = workingCopyOffer(issue, branch, name, told.inputs[first], told.inputRefs[first])
 		}
 		if place.Position == 1 {
-			lines += startsFrom(w.Needs, told.inputs)
+			at.branchInputs = startsFrom(w.Needs, told.inputs, told.inputRefs)
+			lines += at.branchInputs
+			at.prepareBranch = at.offer != ""
 		}
 	} else {
 		if place.Position == 1 {
@@ -985,19 +1036,25 @@ func stepsLine(words []string, steps []record.PlanStep, merges, besideMerge bool
 	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
-// startsFrom names the revisions that the step must have on its task branch.
-func startsFrom(needs []string, inputs map[string]string) string {
+// startsFrom names the input commits, or the refs of older tasks with no recorded revision.
+func startsFrom(needs []string, inputs, refs map[string]string) string {
 	if len(needs) == 0 {
 		return ""
 	}
+	var missing strings.Builder
 	for _, id := range needs {
-		if inputs[id] == "" {
-			return " Read the recorded input commits for tasks " + strings.Join(needs, ", ") +
-				" before you prepare this branch. Do not start a task with needs at the default branch tip."
+		if inputs[id] != "" {
+			continue
 		}
+		ref := refs[id]
+		if ref == "" {
+			return " Read the recorded input commits for tasks " + strings.Join(needs, ", ") +
+				" before you prepare this branch."
+		}
+		fmt.Fprintf(&missing, " For task %s, read its input commit with `git ls-remote --exit-code origin %s`.", id, shellprefix.Word(ref))
 	}
-	return inputRevisions(needs, inputs) +
-		" Fetch these commit IDs from the task's origin. Before you work, merge each revision the task branch does not already contain. Resolve conflicts on this branch and push the resulting head."
+	return inputRevisions(needs, inputs) + missing.String() +
+		" Fetch the input commits from origin. Merge every input commit that this branch does not contain. Resolve conflicts on this branch and push the result."
 }
 
 func inputRevisions(needs []string, inputs map[string]string) string {

@@ -21,18 +21,12 @@ const testerVerdictLabel = "Tester's verdict"
 const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
-// at the standing at, which the start reads itself (standingPart): the task begun holds as written
-// (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
-// and else the task composed from where the work stands, begun's report (startReport, which keeps
-// only the commit of a deployment step whose verdict and summary at names:
-// deploymentReportInStanding), its saved selection and its reason (taskReported). A start whose
-// step waits for its agent keeps begun whole on its task's row, and the start after the wait is that
-// start again, so a move back keeps its report, its reason and its mark through the wait, a move
-// forward the report of the step
-// before, and a return from children its task.
+// over its current standing. The saved task supplies the work and report; a first step that now
+// prepares its branch receives the current preparation instructions. Otherwise the standing,
+// saved report, selection and reason supply the brief. An agent wait keeps all of begun.
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
-		return begun.StartTask
+		return refreshBranchPreparation(issue.Key, at, begun.StartTask)
 	}
 	if !begun.StartPull.Known {
 		// The preceding renderer kept the own pull request and its notes inside StartReport.
@@ -40,6 +34,31 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 		at.own, at.pullNotes = "", ""
 	}
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
+}
+
+func refreshBranchPreparation(key string, at Standing, saved string) string {
+	if !at.prepareBranch {
+		return saved
+	}
+	line := at.workingCopy + workingCopyEnd
+	name := keptWorkingCopy(saved, key)
+	if start, end, ok := workingCopyLine(saved, name); ok && start == 0 && end < len(saved) {
+		rest := saved[end+len(workingCopyEnd):]
+		if strings.HasPrefix(rest, at.offer) && strings.Contains(rest[len(at.offer):], strings.TrimSpace(at.branchInputs)) {
+			return saved
+		}
+		line, saved = saved[:end+len(workingCopyEnd)], rest
+		command := workingCopyCommand(claim.IssueBranch(name))
+		if strings.HasPrefix(saved, command+"`") || strings.HasPrefix(saved, "Run "+command+" --from ") {
+			if _, rest, ok := strings.Cut(saved, workingCopyEnd); ok {
+				saved = rest
+			}
+		}
+	}
+	if at.branchInputs == "" {
+		return line + at.offer + saved
+	}
+	return line + at.offer + strings.TrimSpace(at.branchInputs) + workingCopyEnd + saved
 }
 
 // keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation

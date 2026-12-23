@@ -52,16 +52,11 @@ var (
 //     branch yet.
 //   - With no local bookmark, a conflicted origin row is refused: only concurrent fetches leave
 //     one, and the next provisioning's fetch sets the row to origin's branch as it is then.
-//   - With no local bookmark, an untracked origin row is the issue's own branch, made on GitHub
-//     before this workspace existed: the branch the daemon creates at the default branch before any
-//     role of the issue starts (the daemon's issue_branch outbox row), a repository's fixture, or
-//     the branch an earlier pod of the issue pushed before its disk went with it. A fresh clone
-//     tracks the default branch alone, so such a branch is only a remote row. It is tracked, which
-//     creates the local bookmark
-//     at its commit, and the workspace starts there, so its commits are there and the issue's next
-//     push moves it. The bookmark is read again after the track: a fetch between the read and the
-//     track leaves it on a newer commit, where a workspace at the listed one could never move it,
-//     so that provisioning is refused and the next one starts at the bookmark.
+//   - With no local bookmark, track an untracked origin bookmark and start at its commit.
+//     A fresh clone tracks only the default branch. The issue or task branch can already exist
+//     on GitHub, for example if a worker prepared it or an earlier pod pushed it.
+//     Read the bookmark again after tracking it. If a fetch changed the target in the meantime,
+//     refuse this provisioning. The next provisioning starts at the new target.
 //   - With no local bookmark, a tracked origin row is a local deletion (`jj bookmark delete` in the
 //     shared clone) never pushed, where tracking changes nothing. It is refused by name, with the
 //     operator's three ways out: restore the bookmark (`jj bookmark set`); cancel the deletion
@@ -134,7 +129,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	}
 	if revision == "" {
 		if workspace.TaskCopy {
-			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin. Could not create workspace %s. Use the working-copy instructions in the task brief to prepare the branch on origin",
 				workspace.Bookmark, cloneDir, workspace.Dir)
 		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {

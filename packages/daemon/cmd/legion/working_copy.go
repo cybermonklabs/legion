@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -59,13 +60,20 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			run := func(args ...string) (string, error) {
 				return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
 			}
-			create := func(repo, ref, commit string) error {
+			create := func(repo, ref, commit string) (bool, error) {
 				gh, ok := lookpath.On(ws.getenv("PATH"), "gh")
 				if !ok {
-					return fmt.Errorf("the role's gh is not on PATH")
+					return false, fmt.Errorf("the role's gh is not on PATH")
 				}
 				_, err := run(gh, "api", "-X", "POST", "repos/"+repo+"/git/refs", "-f", "ref="+ref, "-f", "sha="+commit)
-				return err
+				if err != nil {
+					for line := range strings.SplitSeq(err.Error(), "\n") {
+						if line == "gh: Reference already exists (HTTP 422)" {
+							return true, err
+						}
+					}
+				}
+				return false, err
 			}
 			at, err := start.Prepare(run, create, tools["git"], tools["jj"], dir)
 			if err != nil {
@@ -79,7 +87,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 					warmTaskCopy(cmd, ws, copyDir)
 				}
 			} else if start.Base != "" {
-				reportWorkingCopyStart(cmd.ErrOrStderr(), dir, start.Branch, start.Base, at)
+				reportWorkingCopyStart(cmd.ErrOrStderr(), dir, start.Branch, at)
 			}
 			fmt.Fprintln(stdout, copyDir)
 			return nil
@@ -122,7 +130,7 @@ func warmTaskCopy(cmd *cobra.Command, ws workspaceProcess, dir string) {
 	}
 }
 
-func reportWorkingCopyStart(stderr io.Writer, dir, branch, base string, at workspace.StartedAt) {
+func reportWorkingCopyStart(stderr io.Writer, dir, branch string, at workspace.StartedAt) {
 	if at.Moved {
 		fmt.Fprintf(stderr, "The working copy %s moved from commit %s to %s, the head of %s after the merge.\n", dir, at.From, at.At, branch)
 	} else {
@@ -130,6 +138,6 @@ func reportWorkingCopyStart(stderr io.Writer, dir, branch, base string, at works
 	}
 	if at.BehindBase {
 		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold. Merge %s into %s before you start this task.\n",
-			base, branch, base, branch)
+			at.Base, branch, at.Base, branch)
 	}
 }

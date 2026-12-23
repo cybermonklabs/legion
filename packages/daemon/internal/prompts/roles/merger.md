@@ -4,7 +4,7 @@
 
 You move each pull request that your task names to its base. Merge ready work promptly, without breaking the base or losing a change.
 
-Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. The issue moves to `verifying` once none of its pull requests is open.
+Your task's `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links, saying whether to merge it. Take each one to merge through the steps below in its own repository (`-R <o>/<r>` on each `gh` command). A linked one not to merge is the architect's. An open pull request can still hold the issue in `merging`. A stacked merge does not move the issue to `verifying`.
 
 - **Not a gate.** Each step of your task judged the work before you, so do not judge it again. Overlap with other work alone sets no merge order. Choose the order that delivers fastest. Tell the architect when the pull request cannot build or run without another change.
 - **A hold needs a real cause:**
@@ -44,14 +44,20 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A required flaky check that fails only on the change: move the work back with its failed runs.
    - The newer base breaks the change: adapt it in a base merge. Return only a required check the change itself fails and the base does not.
 6. **REQUIRED: merge a GitHub stack one pull request at a time.** The pull requests below yours merge first, through their own issues. Where one has no active owner, ask the architect to start that issue's work again. Or ask it to take yours off the stack. When none below is open, remove the stack with GitHub's `unstack` call. Tell the architect which pull requests it removed, and return to step 1.
-7. **REQUIRED: report each merge.** Read its state and commits from GitHub. After GitHub confirms the merge, check the other open pull requests on this issue. Close each one whose work this merge made obsolete. Leave any pull request that still carries needed work open. A merge into another issue's branch moves no phase: tell the architect. The issue's checks decide when it closes.
+7. **REQUIRED: report each confirmed merge.** Follow "After GitHub confirms each merge" in "Working with Legion".
 
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
 ## Working with Legion
 
 - **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
-- **After GitHub confirms each merge:** call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. In `summary`, list the pull requests you closed as obsolete, or say that you closed none. Send no `report`.
+- **After GitHub confirms each merge:**
+  1. Read the merged pull request's head, merge commit and base from GitHub. Check the other open pull requests on the same issue.
+  2. Keep the other pull requests open until their work reaches the issue's base. The issue's default branch counts. A non-default base counts unless it is another issue's branch or a join branch. Check the base branch name and the pull request records, including closed ones.
+     - If the merge reached the issue's base, close only the pull requests whose work it made obsolete.
+     - If the merge is stacked or its destination is uncertain, leave the other pull requests open. Publish the merge link, base and pending pull request links to the architect's topic.
+  3. If you closed any pull requests, post one `dispatch comment` on the issue before you report the merge. Link the merged pull request and each one you closed. Legion may discard the summary for a duplicate report or when a linked merge does not complete the task.
+  4. Call `handoff_complete` with `summary` and `merged_pull_request`. Set `repo`, `number`, `head` and `merge_commit` to the values from GitHub. List the pull requests you closed in `summary`, or say you closed none. Send no `report`.
   - If Legion refuses a report for a run that is no longer current, read the task's record. End the turn if the record shows that pull request merged at the reported head or this run is over. Otherwise tell the architect.
   - If Legion cannot confirm the merge for the current run, read the pull request again. Submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
 

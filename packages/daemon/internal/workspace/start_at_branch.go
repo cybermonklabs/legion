@@ -16,7 +16,8 @@ type WorkingCopyStart struct {
 
 // Prepare ensures the branch exists on origin. For the issue's first or next change it also
 // starts the issue workspace; task workspaces are provisioned separately.
-func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), create func(repo, ref, commit string) error, git, jj, dir string) (StartedAt, error) {
+// A failed create reports whether the server said the ref already exists.
+func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), create func(repo, ref, commit string) (alreadyExists bool, err error), git, jj, dir string) (StartedAt, error) {
 	issue, err := locationOf(dir)
 	if err != nil {
 		return StartedAt{}, err
@@ -58,6 +59,13 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 			}
 		}
 	}
+	base := s.Base
+	if at == "" && base != "" {
+		base, at, err = fallbackStartTip(inGit, startRef)
+		if err != nil {
+			return StartedAt{}, err
+		}
+	}
 	if at == "" {
 		return StartedAt{}, fmt.Errorf("origin has no %s to start %s from", startRef, ref)
 	}
@@ -68,8 +76,25 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 			if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
 				return err
 			}
-			if err := create(issue.Repo.String(), ref, at); err != nil {
-				return fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
+			alreadyExists, err := create(issue.Repo.String(), ref, at)
+			if err == nil {
+				return nil
+			}
+			refusal := fmt.Errorf("create %s at %s on %s: %w", ref, at, issue.Repo, err)
+			if !alreadyExists {
+				return refusal
+			}
+			winner, _, err := originStartTips(inGit, ref, "")
+			if err != nil {
+				return fmt.Errorf("%w\nConfirm the ref on origin: %w", refusal, err)
+			}
+			if winner == "" {
+				return fmt.Errorf("%w\nOrigin still has no %s.", refusal, ref)
+			}
+			// A first start excluded the start revision's ancestry from its check for
+			// unheld work. Only take that path if the newly created ref holds that start.
+			if s.Base == "" && winner != at {
+				return fmt.Errorf("%w\nOrigin has %s at %s instead of the start revision %s.", refusal, ref, winner, at)
 			}
 			return nil
 		}
@@ -79,7 +104,12 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 			return StartedAt{}, err
 		}
 		if move {
-			prepare = func() error { return moveOriginBranch(inGit, ref, old, at) }
+			prepare = func() error {
+				if err := checkBranchOrigin(inGit, issue, gitDir); err != nil {
+					return err
+				}
+				return moveOriginBranch(inGit, ref, old, at)
+			}
 		}
 	}
 	if s.Base == "" {
@@ -89,16 +119,21 @@ func (s WorkingCopyStart) Prepare(run func(args ...string) (string, error), crea
 		// The new branch will hold the start revision's ancestry, even if no local bookmark does.
 		return startAtBranch(run, jj, dir, s.Branch, "", at, at, prepare)
 	}
-	if prepare == nil {
-		return StartAtBranch(run, jj, dir, s.Branch, s.Base, s.MergedHead)
+	started, err := startAtBranch(run, jj, dir, s.Branch, base, s.MergedHead, at, prepare)
+	if err == nil {
+		started.Base = base
 	}
-	return startAtBranch(run, jj, dir, s.Branch, s.Base, s.MergedHead, at, prepare)
+	return started, err
 }
 
 func originStartTips(git func(args ...string) (string, error), ref, startRef string) (old, at string, err error) {
-	refs, err := git("ls-remote", "origin", ref, startRef)
+	args := []string{"ls-remote", "origin", ref}
+	if startRef != "" {
+		args = append(args, startRef)
+	}
+	refs, err := git(args...)
 	if err != nil {
-		return "", "", fmt.Errorf("read %s and %s on origin: %w", ref, startRef, err)
+		return "", "", fmt.Errorf("read origin refs %s: %w", strings.Join(args[2:], " and "), err)
 	}
 	for line := range strings.SplitSeq(refs, "\n") {
 		if line == "" {
@@ -116,6 +151,50 @@ func originStartTips(git func(args ...string) (string, error), ref, startRef str
 		}
 	}
 	return old, at, nil
+}
+
+// fallbackStartTip prefers the recorded origin/HEAD branch if origin still has it.
+// Use its live tip, not the clone's cached commit. If the branch is gone, use live HEAD.
+func fallbackStartTip(git func(args ...string) (string, error), missingRef string) (base, at string, err error) {
+	const trackingPrefix = "refs/remotes/origin/"
+	recorded, err := git("for-each-ref", "--format=%(symref)", trackingPrefix+"HEAD")
+	if err != nil {
+		return "", "", fmt.Errorf("read the recorded default branch: %w", err)
+	}
+	args := []string{"ls-remote", "--symref", "origin", "HEAD"}
+	branch, isTrackingBranch := strings.CutPrefix(recorded, trackingPrefix)
+	recordedRef := "refs/heads/" + branch
+	if isTrackingBranch && branch != "" && recordedRef != missingRef {
+		args = append(args, recordedRef)
+	} else {
+		recordedRef = ""
+	}
+	refs, err := git(args...)
+	if err != nil {
+		return "", "", fmt.Errorf("read the default branch on origin: %w", err)
+	}
+	for line := range strings.SplitSeq(refs, "\n") {
+		value, ref, ok := strings.Cut(line, "\t")
+		if !ok || (ref != "HEAD" && ref != recordedRef) {
+			continue
+		}
+		if ref == "HEAD" {
+			if target, symbolic := strings.CutPrefix(value, "ref: "); symbolic {
+				if name, isBranch := strings.CutPrefix(target, "refs/heads/"); isBranch {
+					base = name
+				}
+				continue
+			}
+		}
+		if !commitID.MatchString(value) {
+			return "", "", fmt.Errorf("git ls-remote returned an invalid ref record for %s", ref)
+		}
+		if ref == recordedRef {
+			return branch, value, nil
+		}
+		at = value
+	}
+	return base, at, nil
 }
 
 func checkBranchOrigin(git func(args ...string) (string, error), issue Workspace, gitDir string) error {
@@ -201,6 +280,8 @@ type StartedAt struct {
 	From       string
 	At         string
 	BehindBase bool
+	// Base is the branch Prepare used for a next change, including a default fallback.
+	Base string
 }
 
 // startFetchKeeps is the setting the start's fetch names on its command line: keep the commits the
