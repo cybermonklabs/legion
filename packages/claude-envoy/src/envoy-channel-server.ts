@@ -547,7 +547,9 @@ type ChannelDeliveryOutcome = boolean | "withdrawn" | "refused" | "passed over"
  * notifier as a live frame: the mod's write into the conversation, or the Legion bridge's inbox.
  */
 export interface ChannelDeliveryPath extends ChannelDelivery {
-  markWaitingPersonMessages(): StopQueueMark
+  /** Marks the waiting Sends for the Stop of the turn `turn`, whose id the bridge's words for a
+   *  line that Stop withdrew carry. */
+  markWaitingPersonMessages(turn?: string): StopQueueMark
   /** Settles once every Stop that marked this queue and still waits for the bridge's answer has
    *  finished with it (`StopQueueMark.finish`) or passed its switch point, so a refused line that
    *  says a Stop withdrew a watched Send is read after the answer that may name it
@@ -1943,7 +1945,7 @@ export function createChannelDelivery(input: {
     async stopsSettled() {
       if (stopsInFlight.size > 0) await Promise.all(stopsInFlight)
     },
-    markWaitingPersonMessages() {
+    markWaitingPersonMessages(turn) {
       const captured: WaitingPersonDelivery[] = []
       const hold = Promise.withResolvers<void>()
       /** Settles once this Stop's answer and the names it gives are known, or once it passes its
@@ -2319,6 +2321,20 @@ export function createChannelDelivery(input: {
               }
               if (held.size === 0) {
                 if (covered.has(id)) continue
+                // A Send whose Stop mark already posted its cannot-tell reply is answered with the
+                // bridge's own words for a line a Stop withdrew, Dispatch keeping no late
+                // withdrawal.
+                if (
+                  candidates.size === 0 &&
+                  routing?.router.withdrawnLate?.(
+                    id,
+                    turn === undefined
+                      ? "withdrawn by a stop"
+                      : `withdrawn by a stop of turn ${turn}`,
+                  ) === true
+                ) {
+                  continue
+                }
                 if (unknownBy.size > 0) {
                   const reasons: string[] = []
                   if (unknownBy.has("tag")) {

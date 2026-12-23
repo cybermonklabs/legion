@@ -97,7 +97,7 @@ export function bridgeSupportsStop(host: ClaudeStopHost): boolean {
 
 interface ClaudeStopOptions extends ClaudeStopHost {
   readonly sessionId: () => string
-  readonly markWaiting: () => StopQueueMark
+  readonly markWaiting: (turn: string) => StopQueueMark
   readonly log: (line: string) => void
   readonly signal?: AbortSignal | undefined
 }
@@ -136,7 +136,7 @@ export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   const run = async (turn: string): Promise<ClaudeStopOutcome> => {
     const began = performance.now()
     const session = host.sessionId()
-    const marked = host.markWaiting()
+    const marked = host.markWaiting(turn)
     let result: BridgeStopOutcome
     try {
       result = await stopTurn(inboxSocket, turn, signal)
@@ -262,7 +262,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const start = performance.now()
     const session = host.sessionId()
     const revision = turnRevision
-    const marked = host.markWaiting()
+    const marked = host.markWaiting(turn)
     const token = randomUUID()
     const began = Date.now()
     const deadline = began + TMUX_STOP_MS

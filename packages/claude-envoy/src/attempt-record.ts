@@ -54,7 +54,8 @@ export type RowNaming = (typeof ROW_NAMINGS)[number]
  *  - `refused`: the latest write was refused having written nothing, and no write may have written
  *    unseen.
  *  - `unknown`: a write may have written unseen: it ended unanswered, or a restart cut it short.
- *  - `failed`: the mod answered a write with a failure after which it may have written.
+ *  - `failed`: a host answered a write with a failure after which it may have written, or refused
+ *    a later write after one that may have written.
  *  No later write or refusal takes back `unknown` or `failed`, since the write they name may still
  *  have run. */
 export const WRITE_HISTORIES = ["open", "refused", "unknown", "failed"] as const
@@ -76,8 +77,8 @@ export type WriteClass = "nothing" | "maybe"
  *  - `unguarded`: a Send handed over that no guard keeps from being written twice: in a pane whose
  *    bridge takes no receipts and writes no row under the attempt's own id, one handed over before
  *    a restart, or, live, a lone Send of its words whose row did not come by its bound; and a Send
- *    the mod answered with a failure after which it may have written (`wrote` `failed`). No row
- *    can ever move it to written, so the answer is final in practice.
+ *    with a write that may have written though its host answered (`wrote` `failed`). No row can
+ *    ever move it to written, so the answer is final in practice.
  *  - `same-words`: a Send of a group of Sends of the same words in flight whose rows did not all
  *    come by the group's end: no row can say whose it is, so the answer is final, and a row that
  *    comes after it gives no receipt. */
