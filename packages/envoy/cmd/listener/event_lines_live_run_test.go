@@ -128,8 +128,7 @@ type linesLedger struct {
 	ends            [][2]string
 	roleSends       []linesRoleSend
 	held            []linesHeld
-	// unconfirmed is the stream sequence of the frame the session recipient never confirmed.
-	unconfirmed uint64
+	unconfirmed     []uint64
 	// ownPublish is the stream sequence of the message the session recipient published on the
 	// topic it follows, which its own consumer delivers to it.
 	ownPublish uint64

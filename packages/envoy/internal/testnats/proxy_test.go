@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -88,6 +90,45 @@ func TestTheProxyRecordsEachAPIRequestAClientSendsARefusedOneAndEachGetsFields(t
 		return a.Subject == b.Subject && (a.Get == nil) == (b.Get == nil) && (a.Get == nil || *a.Get == *b.Get)
 	}) {
 		t.Fatalf("the proxy recorded %s, want %s", describeRequests(asked), describeRequests(want))
+	}
+}
+
+func TestTheProxyRecordsAPIRequestsBeforeTheirCompletionCrosses(t *testing.T) {
+	t.Parallel()
+	const subject, reply = "$JS.API.CONSUMER.INFO.TEST.reader", "_INBOX.proxy-time"
+	for _, operation := range []string{
+		"PUB " + subject + " " + reply + " 0\r\n\r\n",
+		"PUB " + subject + " " + reply + " 2\r\n{}\r\n",
+		"HPUB " + subject + " " + reply + " 12 14\r\nNATS/1.0\r\n\r\n{}\r\n",
+	} {
+		for split := 1; split < len(operation); split++ {
+			t.Run(fmt.Sprintf("%s/split-%d", strings.Fields(operation)[0], split), func(t *testing.T) {
+				at := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+				proxy := &Proxy{clock: clocktest.New(at), changed: make(chan struct{})}
+				var forwarded []byte
+				recorded := 0
+				parser := &clientOperations{requested: func(request APIRequest) {
+					if len(forwarded) >= len(operation) {
+						t.Fatal("the request completed at the server before its capture")
+					}
+					proxy.recordAPIRequest(request)
+					recorded++
+				}}
+				for _, piece := range []string{operation[:split], operation[split:]} {
+					forwarded = append(forwarded, parser.split([]byte(piece), nil, nil, time.Time{})...)
+				}
+				requests := proxy.Traffic().APIRequests
+				if recorded != 1 || len(requests) != 1 {
+					t.Fatalf("recorded %d requests, traffic %+v, want one", recorded, requests)
+				}
+				if got := requests[0]; got.Subject != subject || got.Reply != reply || !got.At.Equal(at) {
+					t.Fatalf("captured %+v, want subject %s, reply %s and pre-forward time %s", got, subject, reply, at)
+				}
+				if string(forwarded) != operation {
+					t.Fatalf("forwarded %q, want %q", forwarded, operation)
+				}
+			})
+		}
 	}
 }
 

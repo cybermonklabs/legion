@@ -124,11 +124,6 @@ func awaitConsumerFloor(t *testing.T, publisher *bus.Client, session string, seq
 	})
 }
 
-// sessionRecipient: session S follows the team topic. A message it confirms, one it naks once and
-// then confirms, one too large to relay, a message it publishes itself on the topic it follows,
-// which its own consumer delivers to it, and last one it never confirms, which its relay sends
-// again as its pause's probe. Its clean stop then expires the unconfirmed message (session_gone),
-// and a second stop ends nothing.
 func (r *linesRun) sessionOutcomes(t *testing.T) {
 	t.Helper()
 	const id = "ses_lines_session"
@@ -174,13 +169,23 @@ func (r *linesRun) sessionOutcomes(t *testing.T) {
 	r.ledger.mu.Unlock()
 	awaitConsumerFloor(t, r.publisher, id, seq)
 	silent := r.store(t, subject, "session silent", recipient)
+	nextOf(t, stand, "session silent")
+	nextOf(t, stand, "session silent")
+	// The paused relay probes only the unanswered frame, so the other two messages stay owed
+	// whether or not the relay frames them before the clean stop.
+	second := r.store(t, subject, "session silent 2", recipient)
+	third := r.store(t, subject, "session silent 3", recipient)
 	r.ledger.mu.Lock()
-	r.ledger.unconfirmed = silent
+	r.ledger.unconfirmed = []uint64{silent, second, third}
 	r.ledger.mu.Unlock()
-	nextOf(t, stand, "session silent")
-	nextOf(t, stand, "session silent")
+	testwait.Until(t, "the session's consumer to owe three messages before its clean stop", func() (string, bool) {
+		info := sessionConsumerInfo(t, r.publisher, id)
+		return fmt.Sprintf("pending %d, pending acks %d", info.NumPending, info.NumAckPending),
+			info.NumPending+uint64(info.NumAckPending) == 3
+	})
+	r.readConsumerList(t)
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", true)
-	r.many(linesMany{session: id, outcome: "expired", reason: "session_gone", messages: 1})
+	r.many(linesMany{session: id, outcome: "expired", reason: "session_gone", messages: 3})
 	awaitLinesConsumerGone(t, r.publisher, id)
 	r.deregister(t, sharedToken(), id, "", http.StatusOK, "deleted", "session", false)
 }

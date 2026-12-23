@@ -158,6 +158,9 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 		for _, line := range deliveries {
 			recipient := linesRecipient{line["recipient_kind"].(string), line["recipient"].(string)}
 			if _, ok := line["messages"]; ok {
+				if recipient.kind != "session" {
+					t.Errorf("the bulk outcome line %v names recipient kind %q, want session", line, recipient.kind)
+				}
 				requireKeys(t, line, append([]string{"messages", "recipient_kind", "recipient", "outcome"}, reasonKey(line)...)...)
 				reason, _ := line["reason"].(string)
 				many = append(many, linesMany{session: recipient.name, outcome: line["outcome"].(string), reason: reason, messages: number(line, "messages")})
@@ -193,7 +196,7 @@ func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 			t.Errorf("the lines of many messages are %+v, want %+v", many, wantMany)
 		}
 		for _, line := range deliveries {
-			if line["recipient"] == "ses_lines_session" && number(line, "stream_seq") == ledger.unconfirmed &&
+			if line["recipient"] == "ses_lines_session" && slices.Contains(ledger.unconfirmed, number(line, "stream_seq")) &&
 				(line["outcome"] == "received" || line["outcome"] == "done") {
 				t.Errorf("the frame the session never confirmed has the line %v", line)
 			}
@@ -430,7 +433,7 @@ func expectedDeliveryLines(ledger *linesLedger) map[linesKey][]map[string]any {
 		}
 	}
 	for seq, recipients := range ledger.recipients {
-		if slices.Contains(ledger.deleted, seq) || seq == ledger.keptExpired {
+		if slices.Contains(ledger.deleted, seq) || slices.Contains(ledger.unconfirmed, seq) || seq == ledger.keptExpired {
 			continue
 		}
 		for _, recipient := range recipients {

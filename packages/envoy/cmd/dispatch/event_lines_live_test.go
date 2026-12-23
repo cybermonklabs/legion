@@ -427,10 +427,7 @@ func (r *eventLinesRig) acknowledgements(t *testing.T) {
 	}
 }
 
-// notFoundLines checks the 10014 answers of the held durables' first lookups, of the CI durable's
-// first read and of the reads of ClickHouse's durable before the held durables were bound, on the
-// server the test started for Dispatch: one line for each, naming the request's family, the code
-// and its caller.
+// The ClickHouse read must be observed rather than inferred from the pass's minute schedule.
 func (r *eventLinesRig) notFoundLines(t *testing.T) {
 	callers := map[string]int{}
 	required := 0
@@ -440,7 +437,7 @@ func (r *eventLinesRig) notFoundLines(t *testing.T) {
 			required++
 		}
 	}
-	t.Logf("reads of ClickHouse's durable answered 10014: %d before the held durables were bound, %d after it and before the 10014 mark",
+	t.Logf("reads of ClickHouse's durable answered 10014: %d before the capture bound, %d afterward and before the 10014 mark",
 		required, callers[clickHouseReadCaller]-required)
 	if want := heldLookups * 3; callers[heldLookupCaller] != want {
 		t.Fatalf("%d of the held durables' first lookups got 10014 on a fresh server, want each of the three durables' %d: lookupDurable's and readDurable's",
@@ -661,7 +658,7 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 	return r.checkNotFoundLocked(lines, r.marks)
 }
 
-// checkNotFoundLocked: the lines written before the test saw the held durables bound, at marks,
+// The 10014 mark follows the first ClickHouse answer, so the captured lines must
 // hold one 10014 line of CONSUMER.INFO for each request the wire carried a 10014 answer to that the
 // check requires a line for (consumerInfoAnswers.answered), from heldDurable.consumerInfo for a
 // held durable's lookup, from refusalReads.AddConsumer for the read its create makes before it
@@ -671,7 +668,7 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]int) []string {
 	at, ok := marks["10014"]
 	if !ok {
-		return []string{"the 10014 check reads the moment the held durables were bound, which the run did not mark"}
+		return []string{"the 10014 check reads the capture bound, which the run did not mark"}
 	}
 	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller, clickHouseReadCaller}
 	var failures []string
@@ -785,20 +782,16 @@ func boolOrder(b bool) int {
 	return 0
 }
 
-// A 10014 line answers one request, within its window: a copy that writes no line at a held
-// durable's lookup and two at its read leaves the lookup with no line, though the caller's count of
-// lines is right, and so does a copy that moves the lookup's line past the read's request. A line
-// names no durable and no request, so where two durables' windows overlap, a line of one can stand
-// in for the other's, and only the windows tell them apart. A window has no start, so the read's
-// line answers it even when the test saw the lookup's request after that line was written.
+// Requests of one durable run sequentially, so their causal proxy timestamps divide that
+// durable's lines into disjoint windows even when the test's subscriber is slow.
 func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	t.Parallel()
 	at := func(seconds int) time.Time { return time.Date(2026, 12, 22, 12, 0, seconds, 0, time.UTC) }
 	line := func(seconds int) keptLine {
 		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
 	}
-	lookup := consumerInfoRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, before: at(10)}
-	read := consumerInfoRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, before: at(20)}
+	lookup := consumerInfoRequest{durable: "delivery-events", index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
+	read := consumerInfoRequest{durable: "delivery-events", index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
 	for _, row := range []struct {
 		name  string
 		lines []keptLine
@@ -808,6 +801,9 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 		{"no line at the lookup and two at the read", []keptLine{line(15), line(15)}, []int{-1, 0}},
 		{"the lookup's line past the read's request", []keptLine{line(12), line(15)}, []int{-1, 0}},
 		{"one line for both", []keptLine{line(5)}, []int{0, -1}},
+		{"no line at the read and two at the lookup", []keptLine{line(5), line(5)}, []int{0, -1}},
+		{"a line before its own request", []keptLine{line(-1), line(15)}, []int{-1, 1}},
+		{"a line at the request's pre-forward time", []keptLine{line(0), line(10)}, []int{0, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -819,10 +815,8 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 }
 
 // Dispatch's github_rate pass reads ClickHouse's durable on its own clock, and the rig's server
-// has none, so the 10014 answers of that read before the mark are none, one or more by when the
-// pass ran. Each one the test saw answered before the bound has one line of its caller, one
-// answered after it may have its line before the mark or not, and a line that no answer accounts
-// for fails, as does one of a caller the check does not read.
+// has none. The clause still handles no answers and no lines, rejects a missing required line,
+// and rejects extra lines or a caller for which it records no request.
 func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	t.Parallel()
 	line := func(caller string) keptLine {
@@ -836,8 +830,9 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 		}
 		return keptLine{raw: string(raw), fields: fields}
 	}
-	answered := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller, required: true}
-	late := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller}
+	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	answered := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller, after: start, before: start.Add(10 * time.Second), required: true}
+	late := consumerInfoRequest{durable: bus.ClickHouseDurable, caller: clickHouseReadCaller, after: start, before: start.Add(10 * time.Second)}
 	read, unknown := line(clickHouseReadCaller), line("Client.OtherRead")
 	for _, row := range []struct {
 		name  string

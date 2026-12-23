@@ -360,6 +360,10 @@ type KeptDelivery struct {
 // APIRequest is a JetStream API request a client sent through the proxy.
 type APIRequest struct {
 	Subject string
+	Reply   string
+	// At precedes forwarding the request's final bytes on the proxy's clock, so its answer
+	// and the client's line about that answer cannot precede it.
+	At time.Time
 	// Get is what a stored-message get, $JS.API.STREAM.MSG.GET.<stream>, asks for, as its body
 	// names it; nil for every other request.
 	Get *StoredMessageGet
@@ -398,7 +402,9 @@ func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
 	p.recorded()
 }
 
+// The server cannot answer before split forwards the final payload/CRLF bytes after this call.
 func (p *Proxy) recordAPIRequest(request APIRequest) {
+	request.At = p.clock.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.apiRequests = append(p.apiRequests, request)
@@ -783,7 +789,7 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
 		}
 		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(apiSubjects)) {
-			s.request = &APIRequest{Subject: string(name)}
+			s.request = &APIRequest{Subject: string(name), Reply: string(s.line[reply[0]:reply[1]])}
 			if bytes.HasPrefix(name, []byte(storedMessageGetSubjects)) {
 				s.get, s.hpub = make([]byte, 0, min(s.payload, proxyReadBuffer)), mayBeOperation(s.line, "HPUB")
 			}

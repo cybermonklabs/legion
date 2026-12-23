@@ -168,8 +168,9 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 		server: server, started: time.Now(), issues: map[string]string{},
 		run: &eventLinesRun{replica: replica, routes: map[string]routeFact{}, marks: map[string]int{}},
 	}
-	// Watched from before Dispatch starts, so its held durables' first lookups are on the wire.
-	watch := watchConsumerInfoAnswers(t, natsURL)
+	// Only Dispatch goes through the proxy, so the captures exclude the rig's consumer-info reads.
+	proxy := testnats.StartProxy(t, natsURL)
+	watch := watchConsumerInfoAnswers(t, natsURL, proxy)
 
 	rig.database = storetest.Open(t)
 	seedDeliverySettings(t, rig.database)
@@ -183,7 +184,7 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	env := githubAppEnv(t, github.URL)
 	env["ENVOY_URL"] = rig.listener.url
 	rig.process = startDispatchProcessWith(t, rig.database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL:       natsURL,
+		NATSURL:       proxy.URL(),
 		SkipProvision: true,
 		Binary:        cmdtest.BuildCommand(t, eventLinesCommand()),
 		Env:           env,
@@ -192,10 +193,19 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	// A ClickHouse read the test saw answered by the bound has its line stamped once Dispatch has
-	// that answer, which can be after the bound, so the mark waits for those lines. The requests
-	// are read once the mark is taken, so a read answered after the bound whose line falls before
-	// the mark is among them.
+	// The pass uses its real minute clock. Waiting for its first answered read makes the
+	// ClickHouse missing-line control exercise an actual answer rather than an empty window.
+	testwait.Until(t, "Dispatch's github_rate pass to read the missing ClickHouse durable and receive 10014", func() (int, bool) {
+		reads := 0
+		for _, request := range watch.answered(time.Now()) {
+			if request.caller == clickHouseReadCaller {
+				reads++
+			}
+		}
+		return reads, reads > 0
+	})
+	// The answer can arrive before Dispatch stamps its line. The mark waits for those lines;
+	// taking another request snapshot afterward includes a later answer whose line crossed it.
 	bound := time.Now()
 	answered := 0
 	for _, request := range watch.answered(bound) {
@@ -678,14 +688,12 @@ func (l *eventLinesListener) takes(session string) {
 	l.taken[session] = true
 }
 
-// consumerInfoAnswers is what a test's connection saw of the CONSUMER.INFO requests of the
-// durables it watches and their answers: the reply subject of each request, in the order the
-// requests of each durable came, when each request reached the connection, and when each answer
-// that carries 10014 did, by its subject.
+// A subscriber can see a request after the client has already received its answer. Request
+// timestamps therefore come from the proxy before it forwards the final bytes; the observer
+// connection correlates 10014 answers by reply subject.
 type consumerInfoAnswers struct {
 	mu         sync.Mutex
-	requests   map[string][]string
-	seen       map[string]time.Time
+	proxy      *testnats.Proxy
 	answeredAt map[string]time.Time
 }
 
@@ -710,26 +718,10 @@ const (
 // watchConsumerInfoAnswers watches, on the server at url, every CONSUMER.INFO request of the three
 // held durables of Dispatch's, of its CI durable and of ClickHouse's durable, and every answer that
 // carries the error code 10014.
-func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
+func watchConsumerInfoAnswers(t *testing.T, url string, proxy *testnats.Proxy) *consumerInfoAnswers {
 	t.Helper()
-	watch := &consumerInfoAnswers{requests: map[string][]string{}, seen: map[string]time.Time{}, answeredAt: map[string]time.Time{}}
+	watch := &consumerInfoAnswers{proxy: proxy, answeredAt: map[string]time.Time{}}
 	conn := testnats.Connect(t, url)
-	watched := map[string]bool{
-		bus.DispatchDeliveryDurable: true, bus.DispatchJobDurable: true, bus.DispatchLegionStateDurable: true,
-		bus.DispatchCIDurable: true, bus.ClickHouseDurable: true,
-	}
-	if _, err := conn.Subscribe("$JS.API.CONSUMER.INFO."+bus.Stream+".*", func(msg *natsgo.Msg) {
-		seen := time.Now()
-		durable := msg.Subject[strings.LastIndex(msg.Subject, ".")+1:]
-		if watched[durable] && msg.Reply != "" {
-			watch.mu.Lock()
-			watch.requests[durable] = append(watch.requests[durable], msg.Reply)
-			watch.seen[msg.Reply] = seen
-			watch.mu.Unlock()
-		}
-	}); err != nil {
-		t.Fatalf("watch the CONSUMER.INFO requests: %v", err)
-	}
 	if _, err := conn.Subscribe(">", func(msg *natsgo.Msg) {
 		if bytes.Contains(msg.Data, []byte(`"err_code":10014`)) {
 			seen := time.Now()
@@ -748,25 +740,22 @@ func watchConsumerInfoAnswers(t *testing.T, url string) *consumerInfoAnswers {
 	return watch
 }
 
-// consumerInfoRequest is a CONSUMER.INFO request that the wire carried a 10014 answer to, one of a
-// held durable's first heldLookups+1, the CI durable's or ClickHouse's durable's: its durable, its
-// place among that durable's requests, the caller whose line answers it, the end of the window its
-// line falls in, and whether the check requires that line. Dispatch writes the line once the answer
-// came and before it sends the durable's next request, so the line is stamped before that next
-// request reached the test's connection. The window has no start: the test's connection can see a
-// request, the durable's request before it among them, after Dispatch wrote the line of the one
-// that followed. A zero end is none.
+// Each sequential durable's window starts at its own proxy capture and ends at the next one.
+// The capture precedes forwarding the request's completion, so the server cannot answer before
+// it; Dispatch stamps the resulting line before issuing the next request. Subscriber scheduling
+// therefore cannot move either edge across a valid line.
 type consumerInfoRequest struct {
 	durable  string
 	index    int
 	caller   string
+	after    time.Time
 	before   time.Time
 	required bool
 }
 
 // holds reports whether a line stamped at stamp falls in the request's window.
 func (h consumerInfoRequest) holds(stamp time.Time) bool {
-	return h.before.IsZero() || stamp.Before(h.before)
+	return (h.after.IsZero() || !stamp.Before(h.after)) && (h.before.IsZero() || stamp.Before(h.before))
 }
 
 // answered is each held durable's first heldLookups+1 CONSUMER.INFO requests, the CI durable's and
@@ -776,21 +765,31 @@ func (h consumerInfoRequest) holds(stamp time.Time) bool {
 // that the test saw answered before bound: one answered after it may have its line before the
 // 10014 mark or after it.
 func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
+	requests := map[string][]testnats.APIRequest{}
+	for _, request := range w.proxy.Traffic().APIRequests {
+		durable, ok := strings.CutPrefix(request.Subject, "$JS.API.CONSUMER.INFO."+bus.Stream+".")
+		if ok && request.Reply != "" {
+			switch durable {
+			case bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchCIDurable, bus.ClickHouseDurable:
+				requests[durable] = append(requests[durable], request)
+			}
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var held []consumerInfoRequest
-	for _, durable := range slices.Sorted(maps.Keys(w.requests)) {
-		replies := w.requests[durable]
+	for _, durable := range slices.Sorted(maps.Keys(requests)) {
+		replies := requests[durable]
 		first := replies
 		if durable != bus.ClickHouseDurable {
 			first = replies[:min(heldLookups+1, len(replies))]
 		}
 		for i, reply := range first {
-			at, ok := w.answeredAt[reply]
+			at, ok := w.answeredAt[reply.Reply]
 			if !ok {
 				continue
 			}
-			request := consumerInfoRequest{durable: durable, index: i, caller: heldLookupCaller, required: true}
+			request := consumerInfoRequest{durable: durable, index: i, caller: heldLookupCaller, after: reply.At, required: true}
 			switch {
 			case durable == bus.DispatchCIDurable:
 				request.caller = ciReadCaller
@@ -800,7 +799,7 @@ func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 				request.caller = heldCreateCaller
 			}
 			if i+1 < len(replies) {
-				request.before = w.seen[replies[i+1]]
+				request.before = replies[i+1].At
 			}
 			held = append(held, request)
 		}

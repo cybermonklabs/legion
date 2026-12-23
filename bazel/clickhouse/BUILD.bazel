@@ -78,7 +78,6 @@ itest_service(
     itest_service(
         name = name,
         data = _SERVER_DATA,
-        deps = [":keeper"] if replica else [],
         env = {
             "CLICKHOUSE": "$(rlocationpath :clickhouse)",
             "CLICKHOUSE_CONFIG": "$(rlocationpath :config.xml)",
@@ -87,14 +86,29 @@ itest_service(
             "CLICKHOUSE_FIXTURE_REPLICA": "$(rlocationpath %sreplica.xml)" % _FIXTURE,
             "CLICKHOUSE_FIXTURE_USERS": "$(rlocationpath %susers.xml)" % _FIXTURE,
             "CLICKHOUSE_HOST": host,
-            "CLICKHOUSE_HTTP_PORT": named_port(":" + name, "http"),
-            "CLICKHOUSE_INTERSERVER_PORT": named_port(":" + name, "interserver"),
-            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(":" + name, "keeper"),
+            "CLICKHOUSE_HTTP_PORT": named_port(
+                ":" + name,
+                "http",
+            ),
+            "CLICKHOUSE_INTERSERVER_PORT": named_port(
+                ":" + name,
+                "interserver",
+            ),
+            "CLICKHOUSE_KEEPER_PORT": named_port(":keeper", "client") if replica else named_port(
+                ":" + name,
+                "keeper",
+            ),
             "CLICKHOUSE_MEMORY": memory,
-            "CLICKHOUSE_NATIVE_PORT": named_port(":keeper", "replicas_native") if replica else named_port(":" + name, "native"),
+            "CLICKHOUSE_NATIVE_PORT": named_port(":keeper", "replicas_native") if replica else named_port(
+                ":" + name,
+                "native",
+            ),
             # Replicated DDL serializes a peer as host:port, so give IPv6 a name.
             "CLICKHOUSE_PEER_HOST": "ip6-localhost" if host == "::1" else host,
-            "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(":" + name, "raft"),
+            "CLICKHOUSE_RAFT_PORT": "" if replica else named_port(
+                ":" + name,
+                "raft",
+            ),
             "LEGION_REPLICA": replica,
             # The container's small memory limit made ClickHouse disable dirty-page retention.
             # Apply that setting here, where it sees the whole worker's memory, and keep
@@ -103,13 +117,27 @@ itest_service(
         },
         exe = ":run_clickhouse",
         health_check_timeout = "90s",
-        http_health_check_address = "http://%s:%s/ping" % ("[::1]" if host == "::1" else host, named_port(":" + name, "http")),
+        http_health_check_address = "http://%s:%s/ping" % (
+            "[::1]" if host == "::1" else host,
+            named_port(
+                ":" + name,
+                "http",
+            ),
+        ),
         hygienic = False,
-        named_ports = ["http", "interserver"] + ([] if replica else ["keeper", "native", "raft"]),
+        named_ports = [
+            "http",
+            "interserver",
+        ] + ([] if replica else [
+            "keeper",
+            "native",
+            "raft",
+        ]),
         # A replica can still have a reader insert in flight when the test sends SIGTERM.
         shutdown_timeout = "90s" if replica else "30s",
         so_reuseport_aware = False,
         visibility = ["//visibility:public"],
+        deps = [":keeper"] if replica else [],
     )
     for name, host, memory, replica in [
         ("server", "127.0.0.1", "858993459", ""),
