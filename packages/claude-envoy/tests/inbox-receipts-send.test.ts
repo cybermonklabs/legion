@@ -138,6 +138,8 @@ async function bridge(
   let askingHandoffs = false
   let takenReport: object | undefined
   let refusalText = "Claude Code did not take this delivery"
+  /** The row id the bridge takes a person's Send's line under, where not the line's own. */
+  let takeRow: string | undefined
   let takes = 0
   const lines: Line[] = []
   const written: Line[] = []
@@ -211,7 +213,7 @@ async function bridge(
           ...(dropping === undefined ? {} : { drop: dropping }),
         }
         const answer = take
-          ? { ok: true }
+          ? { ok: true, ...(takeRow === undefined ? {} : { row_uuid: takeRow }) }
           : cardRefused
             ? { ok: false, code: cardCode }
             : line.message !== undefined && answering === "malformed"
@@ -295,6 +297,9 @@ async function bridge(
     },
     reportTake: (taken: object) => {
       takenReport = taken
+    },
+    takeUnder: (row: string) => {
+      takeRow = row
     },
     refuseWith: (text: string) => {
       refusalText = text
@@ -877,6 +882,59 @@ test("a person's Send a receipt-capable bridge answers taken gets one write rece
     await session.close()
   }
 })
+
+// A person's Send the bridge takes under a row id of its own, whose row this session cannot save:
+// Claude Code has the Send, so its take stands, a Stop withdraws nothing of it and posts no error
+// reply, and it shows taken with its row unsaved until the bridge's settled line saves the row,
+// whose written receipt then replaces that status. Control: today's failure, which records no take
+// and lets a Stop withdraw the Send (`row-unsaved-no-take`).
+for (const stopped of [false, true]) {
+  test(`a person's Send the bridge takes under a row this session cannot save keeps its take${stopped ? ", is withdrawn by no Stop," : ""} and shows taken with its row unsaved until the settled line saves the row`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+    inbox.takeUnder("row-rehanded")
+    const session = await pane(directory, undefined, { stops: true })
+    const state = session.state()
+    const saveRowUuid = state.saveRowUuid
+    let failing = true
+    state.saveRowUuid = (key, row) => {
+      if (!failing) return saveRowUuid(key, row)
+      failing = false
+      return Promise.reject(new Error("the disk is full"))
+    }
+    try {
+      session.nats.emitRelay(SESSION, { ...personSend(MESSAGE, 1), seq: 1, reply: "_INBOX.send" })
+      await until("the Send's frame settling", () =>
+        session.nats.repliesOn("_INBOX.send").includes("done"),
+      )
+      await until("the taken status", () =>
+        session.dispatchCalls.some(([call]) => call === "taken"),
+      )
+      expect(session.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+      expect(session.posts).toContainEqual(["taken", MESSAGE, 1, { reason: "row_unsaved" }])
+      if (stopped) {
+        expect(await session.turnStop().stopTurn("bridge-turn")).toEqual({
+          outcome: "stopped",
+          withdrawn: [],
+          withdrawn_attempts: [],
+        })
+        expect(session.state().withdrawal(KEY)).toBeUndefined()
+        expect(session.replies).toEqual([])
+      }
+      await inbox.settle(undefined, "row-rehanded")
+      await until("the write receipt", () =>
+        session.dispatchCalls.some(([call]) => call === "written"),
+      )
+      expect(session.dispatchCalls.filter(([call]) => call !== "handoff")).toEqual([
+        ["accept", MESSAGE, 1],
+        ["taken", MESSAGE, 1],
+        ["written", MESSAGE, 1],
+      ])
+    } finally {
+      await session.close()
+    }
+  })
+}
 
 test("a person's Send a receipt-capable bridge answers taken whose row's event comes gets one write receipt at that row, and none more at the bridge's settled line", async () => {
   const directory = scratch()

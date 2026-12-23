@@ -83,6 +83,7 @@ import {
 } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
@@ -2253,13 +2254,13 @@ async function commandDelivery(
     state: userTurnState(file, await readUserTurnState(file)),
     sessionId: () => SESSION_ID,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async () => ({
           message_id: MESSAGE,
           body: "/cost",
           delivery: "steer",
         }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async (_, result) => {
       posts.push(result)
       return undefined

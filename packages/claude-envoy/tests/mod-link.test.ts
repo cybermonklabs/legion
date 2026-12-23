@@ -37,6 +37,7 @@ import {
 import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { modSocketScratch, sessionModSocket } from "./mod-socket-scratch"
 
 const scratch: string[] = []
@@ -1094,9 +1095,9 @@ async function commandRouterOn(link: ModLink, dir: string, body: string, staleCo
     sessionId: () => liveSessionId,
     state: userTurnState(join(dir, "turns.json"), { handled: [], commands: [], rows: [] }),
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async () => ({ message_id: messageId, body, delivery: mode }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async (_delivery, result, sessionId) => {
       replies.push({ result, sessionId })
       return undefined

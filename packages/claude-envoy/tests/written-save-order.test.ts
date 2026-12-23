@@ -17,6 +17,7 @@ import type { ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
 import * as sessionState from "../src/session-state"
 import type { UserTurnState } from "../src/user-turn-state"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 
 const native = { ...sessionState }
 /** How many saves of a turn file fail before saves succeed again. */
@@ -200,14 +201,14 @@ async function terminalSession(file: string) {
       warn: () => undefined,
     }),
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => ({
           message_id: id,
           body: BODY,
           delivery: "steer",
           write_receipt: "pending",
         }),
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async () => undefined,
     refreshSettings: () => undefined,
     effortPicked: () => undefined,

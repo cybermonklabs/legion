@@ -31,6 +31,7 @@ import {
   settled,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -398,12 +399,12 @@ test("bridge mode answers done for a delivery this server's Stop withdrew, and r
           taken,
           sessionId: () => SESSION,
           dispatch: async () =>
-            ({
+            withHandoffRoutes({
               acceptMessageDelivery: async (id: string) => {
                 accepted.push(id)
                 return { message_id: id, body: "Dispatch's stored body", delivery: "steer" }
               },
-            }) as unknown as DispatchClient,
+            } as unknown as DispatchClient),
           session: modSession({
             link: {
               connected: () => false,

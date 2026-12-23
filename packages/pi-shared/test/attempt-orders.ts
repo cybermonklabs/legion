@@ -508,6 +508,19 @@ export class FakeDispatch {
             { code: "NOT_FOUND", error: "Unknown delivery route" },
             { status: 404 }
           );
+        // A session that keeps records asks for a handoff record before each hand-over and clears
+        // the record of a Send its host refused having written nothing; the orders read neither.
+        const handoff =
+          /^\/api\/v2\/messages\/([^/]+)\/deliveries\/[^/]+\/(handoffs|handoff-clears)$/.exec(
+            url.pathname
+          );
+        if (handoff !== null) {
+          return Response.json({
+            message_id: decodeURIComponent(handoff[1] ?? ""),
+            body: this.body,
+            delivery: "steer",
+          });
+        }
         const match =
           /^\/api\/(v1|v2)\/messages\/([^/]+)\/(?:deliveries\/([^/]+)\/(accept|recover|write-receipts)|(reply))$/.exec(
             url.pathname

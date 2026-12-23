@@ -20,6 +20,7 @@ import {
   recordingClient,
   sessionOptions,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -172,7 +173,7 @@ async function pane(directory: string) {
           },
           taken,
           sessionId: () => SESSION,
-          dispatch: async () => dispatch,
+          dispatch: async () => withHandoffRoutes(dispatch),
           session: modSession({
             link: {
               connected: () => false,
