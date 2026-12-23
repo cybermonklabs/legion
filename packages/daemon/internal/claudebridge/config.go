@@ -90,7 +90,8 @@ type Config struct {
 	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
 	// read a bound by moving the clock, not by how long a loaded machine took.
 	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
-	Clock Clock
+	Clock   Clock
+	TempDir string
 }
 
 // Clock hands out the bridge's stop timers: After answers a channel that receives once d has
