@@ -184,6 +184,7 @@ const sharedReturnReportsFenceMigration = 20261222161205
 
 const workerEventsFenceMigration = 20261223023410
 
+const flowRunsMigration = 20261223063823
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -198,7 +199,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 	}
 	if len(versions) > 0 {
 		versions = append(slices.Clone(versions), treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration,
-			workerEventsFenceMigration)
+			workerEventsFenceMigration, flowRunsMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)

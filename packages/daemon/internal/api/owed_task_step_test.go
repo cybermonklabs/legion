@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The issue stands at step, on a plan whose tasks a, `implementer checker`, and b, `implementer
-// critic`, each run at their step 2, a step of a role the issue's plan defines, whose agents are
-// named checker and critic, and whose task c, `implementer`, needs both and so merges. b's pull
-// request #45 holds the implementer's ask of the merge forward of its head, made at step and not
-// landed, and a has no pull request. The owed route reads each claim's position on the copy of the
-// issue for its own task (handoffPosition): the critic's claim owes nothing while the ask holds it
-// and owes its step once the ask lands, and the checker's claim owes its step, since no ask of its
-// task holds it.
-//
-// The fault it catches is a position read for another task: the critic's stored run names b,
-// so only b's pull request may hold that claim's completion.
 func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

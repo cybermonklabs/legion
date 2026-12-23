@@ -24,11 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// TestAPodTokenFileIsNamedByItsFlagNeverItsPath: a token pasted where --pod-token-file wants the
-// token's file, and a file that is there but blank, are refused by enroll --pod and by renew
-// naming --pod-token-file, and neither the pasted token nor the file's path is printed - nor, for
-// enroll, recorded in enrollment.error. A file that holds a token enrols, and the renewal command
-// the enrolment prints names that file.
 func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv); it signals the test process or changes its signal handling (main.cmdRenew's signal.NotifyContext).
 	const pasted = "hunter2pw-podtoken-7f3c91"
@@ -95,11 +90,6 @@ func TestAPodTokenFileIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath: a key.pem that enroll --pod cannot
-// read, or whose content is no session key, is refused naming key.pem in the directory --out
-// names, with the system's reason or fixed text and never the parser's words, and neither the
-// directory's path nor the key's bytes are printed or recorded in enrollment.error. A key.pem
-// that holds a key is still the key the enrolment keeps.
 func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:153).
 	const secret = "hunter2pw-outdir-3a9e42"
@@ -181,9 +171,6 @@ func TestKeyPemInTheOutDirectoryIsNamedByItsFlagNeverItsPath(t *testing.T) {
 	})
 }
 
-// TestPodTokenClaimsThatCannotBeReadSayFixedText: a token whose claims are not base64url, or not
-// JSON, is refused in fixed text naming --pod-token-file, never in the decoder's words about the
-// token, and the token is not printed. A token whose claims name a pod still enrols.
 func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:208).
 	enc := base64.RawURLEncoding
@@ -219,11 +206,6 @@ func TestPodTokenClaimsThatCannotBeReadSayFixedText(t *testing.T) {
 	})
 }
 
-// TestAPodBrokerAnswerItCannotReadPrintsThroughWords: a token login or an enrolment the broker
-// answers 2xx with a body the client cannot decode is refused with the decoder's error as
-// cipheraddr.Address.Words lets it print: whole beside a clean AGENT_SECRETS_URL, and
-// WordsNotPrinted beside one that carries a credential, where whoever answers can repeat that
-// credential in any text of its answer. The credential itself is never printed or recorded.
 func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:265).
 	const credential = "tokuser9f3:hunter2pw-broker-2c6d"
@@ -285,11 +267,6 @@ func TestAPodBrokerAnswerItCannotReadPrintsThroughWords(t *testing.T) {
 	}
 }
 
-// TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag: beside an earlier run's key.pem,
-// enroll --pod records each refusal in enrollment.error too, and when that record cannot be
-// written the line saying so names the directory by --out and the system's reason, never the
-// directory's path. A directory that takes the record holds the refusal, with no such line: the
-// control.
 func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:327).
 	const secret = "hunter2pw-recorddir-5c2a71"
@@ -330,11 +307,6 @@ func TestARefusalThatCannotBeRecordedNamesTheDirectoryByItsFlag(t *testing.T) {
 	}
 }
 
-// TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag: once enroll --pod has
-// written the enrollment id it removes an earlier run's enrollment.error, and when that removal
-// fails the line saying so names the directory by --out and the system's reason, never the
-// directory's path. An earlier refusal that can be removed is removed, with no such line: the
-// control.
 func TestAnEarlierRefusalThatCannotBeRemovedNamesTheDirectoryByItsFlag(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at pod_redact_test.go:380).
 	const secret = "hunter2pw-removedir-8e6b14"

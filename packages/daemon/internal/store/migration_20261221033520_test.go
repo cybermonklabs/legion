@@ -7,14 +7,8 @@ import (
 	"testing"
 )
 
-// closeCommentsVersion is the version of the migration this file tests.
 const closeCommentsVersion = 20261221033520
 
-// 20261221033520 adds close_comments, a row for each comment a close of task pull requests writes
-// (record's CloseComment): its key is a SHA-256 in hex, and it names an issue the store holds and
-// goes with that issue. Its way back, the last paragraph of the migration's header
-// (migrations.WayBack), drops the table and deletes the migration's version row, so the
-// roll-forward makes the table again, empty.
 func TestTheCloseCommentsTableComesAndItsWayBackLetsItComeAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// TestTheBootRefusesContainerKindsItCouldNotWriteOrServe: a broker that declares container kinds
-// starts only with a writer of its store and a profiles kind of each container kind's name whose
-// ways hold the way that kind's credential goes into a call by, behind which each container is
-// served; one that declares none starts on any store.
 func TestTheBootRefusesContainerKindsItCouldNotWriteOrServe(t *testing.T) {
 	t.Parallel()
 	kinds := []policy.ContainerKind{{Kind: "githubtoken", Tiers: []string{policy.TierAgent}}}
