@@ -9,11 +9,7 @@
  * form's own write, which `AskCard.stopped-writes.test.tsx` holds to the ask it was pressed on;
  * what these stores keep is the text, so a cell holds it in no other state.
  *
- * Hosts: the ask card (`AskCard`) and the two fields it holds, which the composer census follows
- * up to the card and not past it (`DRAFT_FIELDS` in `composer-census/trees.ts`): the answer
- * field under an open question (`Ask answer`), and the reply composer under a settled one, in the
- * card's inline thread (`AskThread`, `Ask reply`) or behind its collapsed thread's Write a reply
- * (`AskThreadDisclosure`, `Ask reply, collapsed`).
+ * Hosts: the ask card's answer field and its reply composers in the inline and collapsed threads.
  *
  * | Move                                               | answer | reply  | reply, collapsed |
  * | -------------------------------------------------- | ------ | ------ | ---------------- |
@@ -31,12 +27,7 @@
  * (off) marks a move that takes the field off the screen; the field drawn again holds the draft.
  * The reload rows end the whole page, as any reload does (`endAsAReload`): the stores forget what
  * they hold, as the next page's start without it, and the tab's `sessionStorage` is all the next
- * load finds, with the reader signed in as before (`signedInAsReader`). They are the fields'
- * lifetimes the census finds (`lifetime.ts`).
- *
- * The numbered reasons - the moves the composer census found that the rows above do not make -
- * are `REASONS` in `draft-matrix.ask.coverage.ts`, which holds each census item this file answers
- * for to a test above or to one of them.
+ * load finds, with the reader signed in as before (`signedInAsReader`).
  */
 import { beforeAll, expect, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";

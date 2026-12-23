@@ -12,6 +12,7 @@ load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/planted-fault-tests.bzl", "planted_fault_tests")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS", "e2e_population")
 load(":e2e-data-consumers.bzl", "check_e2e_data_consumers")
+load(":web-test-shards.bzl", "web_test_shards")
 load(":web_build.bzl", "dispatch_web_build")
 
 # The package's test script builds contracts and runs three test lanes. Bazel
@@ -59,7 +60,17 @@ _WEB_TEST_PATTERNS = [
     "web/**/*.test.tsx",
 ]
 
-_INBOX_TEST = "web/src/features/inbox/Inbox.test.tsx"
+_INBOX_TESTS = [
+    "web/src/features/inbox/Inbox.test.tsx",
+    "web/src/features/inbox/Inbox.dismissed-window.test.tsx",
+]
+
+_INBOX_SEND_TESTS = [
+    "web/src/features/inbox/Inbox.send-order.test.ts",
+    "web/src/features/inbox/Inbox.held-send-order.test.ts",
+    "web/src/features/inbox/Inbox.pressed-send-order.test.ts",
+    "web/src/features/inbox/Inbox.own-send-focus.test.tsx",
+]
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
@@ -74,38 +85,29 @@ _WEB_DATA = _LANE_DATA + [
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
 
-# Bun schedules whole test files on four workers. Give the Inbox file its own Bazel
-# target so it can run in a different CI leg from the rest of the web tests.
+# Run the Inbox list and Dismissed window apart from the send matrices.
 bun_test(
     name = "bun_test_web_inbox",
     size = "medium",
-    timeout = "long",
-    srcs = [_INBOX_TEST],
+    srcs = _INBOX_TESTS,
     before = _SAME_TEST_SCRIPT,
-    bun_args = ["web/src/features/inbox/Inbox.test.tsx"],
+    bun_args = ["web/src/features/inbox"],
     data = _LANE_DATA,
     overlay = API_GENERATED,
     script = "test:web",
     tags = [
-        "cpu:1",
+        "cpu:2",
         "resources:memory:2800",
     ],
 )
 
 bun_test(
-    name = "bun_test_web_main",
+    name = "bun_test_web_inbox_send",
     size = "medium",
-    timeout = "long",
-    srcs = glob(
-        _WEB_TEST_PATTERNS,
-        exclude = [
-            _INBOX_TEST,
-            _SIGN_OUT_TEST,
-        ],
-    ),
+    srcs = _INBOX_SEND_TESTS,
     before = _SAME_TEST_SCRIPT,
-    bun_args = ["web/src"],
-    data = _WEB_DATA,
+    bun_args = ["web/src/features/inbox"],
+    data = _LANE_DATA,
     overlay = API_GENERATED,
     script = "test:web",
     tags = [
@@ -114,10 +116,21 @@ bun_test(
     ],
 )
 
+web_test_shards(
+    name = "bun_test_web_main",
+    files = glob(
+        ["web/src/**/*.test.ts", "web/src/**/*.test.tsx"],
+        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _WEB_DATA,
+)
+
 test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_web_inbox",
+        ":bun_test_web_inbox_send",
         ":bun_test_web_main",
     ],
 )

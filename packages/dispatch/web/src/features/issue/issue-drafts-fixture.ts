@@ -1,4 +1,5 @@
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
+import { type ComponentType, createElement, Fragment, type PropsWithChildren } from "react";
 
 import type { Issue } from "../../api/types";
 import {
@@ -52,6 +53,33 @@ interface HookProps {
   updateIssue: IssueUpdateMutation;
 }
 
+type MountDraftHook = (props: HookProps) => RenderHookResult<IssueDrafts, HookProps>;
+
+function mountDraftHook(initialProps: HookProps, wrapper?: ComponentType<PropsWithChildren>) {
+  return renderHook(({ issue, updateIssue }: HookProps) => useIssueDrafts(issue, updateIssue), {
+    // The hook draws nothing. Keep its container outside happy-dom's document body.
+    container: document.createElement("div"),
+    initialProps,
+    wrapper,
+  });
+}
+
+/** Each session gets a fresh hook under a new key, but the sweep creates just one React root. */
+export function reuseDraftHookRoot(): MountDraftHook {
+  let key = 0;
+  const Wrapper = ({ children }: PropsWithChildren) => createElement(Fragment, { key }, children);
+  let root: RenderHookResult<IssueDrafts, HookProps> | undefined;
+  return (props) => {
+    if (root === undefined) {
+      root = mountDraftHook(props, Wrapper);
+    } else {
+      key += 1;
+      root.rerender(props);
+    }
+    return root;
+  };
+}
+
 /**
  * One mounted hook, the fake mutation it writes through, and the issue its prop holds. The fake
  * records each write in order and never answers by itself: when a write lands or is refused is the
@@ -76,14 +104,8 @@ export class Session {
   out: IssueUpdateInput | null = null;
   private readonly hook: RenderHookResult<IssueDrafts, HookProps>;
 
-  constructor() {
-    // The hook draws nothing, so it mounts in a container of its own outside the document. Each
-    // container put into the page's body and taken out again made happy-dom look the body up
-    // afresh and keep a record of that lookup, two a mount, which the sweep's mounts add up.
-    this.hook = renderHook((props: HookProps) => useIssueDrafts(props.issue, props.updateIssue), {
-      container: document.createElement("div"),
-      initialProps: { issue: this.issue, updateIssue: this.updateIssue },
-    });
+  constructor(mount: MountDraftHook = mountDraftHook) {
+    this.hook = mount({ issue: this.issue, updateIssue: this.updateIssue });
   }
 
   get drafts(): IssueDrafts {

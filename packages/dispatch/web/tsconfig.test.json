@@ -25,10 +25,6 @@
     "src/**/*.e2e.tsx",
     "src/**/*.e2e.*.ts",
     "src/**/*.e2e.*.tsx",
-    "src/**/*.coverage.ts",
-    "src/**/*.coverage.tsx",
-    "src/**/*.coverage.*.ts",
-    "src/**/*.coverage.*.tsx",
     "src/**/*fixture*.ts",
     "src/**/*fixture*.tsx",
     // Every file under a `__tests__` directory, whatever its name: the preloads and

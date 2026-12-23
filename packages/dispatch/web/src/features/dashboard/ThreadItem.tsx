@@ -337,8 +337,7 @@ function MessageThread({
 
 /** An ask's thread, from its own read: the ask by its body (`DashboardAskBody`), in the
  *  palette of the page it is drawn on, each reply the reader has not read, the reply control
- *  while the ask takes one, and the link to it. Named apart from the Inbox's `AskThread`, which
- *  the composer census tells mounts apart by. */
+ *  while the ask takes one, and the link to it. */
 function AskThreadItem({
   issueKey,
   palette,

@@ -82,8 +82,8 @@ expect.extend(reportableJestDomMatchers());
 // under `bun test --timeout 200`. So a row's own deadline takes the flag's place whether it is
 // larger or smaller, and the waits below, which read the flag, would then end by a deadline the
 // row does not have. That is why no row or hook under `web/src` sets one, nor calls
-// `setDefaultTimeout`, but the eight rows of `useIssueDrafts.exploration.test.ts`: they share one
-// exploration that takes minutes, and wait on nothing else (that file and the note say why). In
+// `setDefaultTimeout`, but the seven rows of `useIssueDrafts.exploration.test.ts`: they share one
+// exhaustive replay that uses no deadline-aware wait. In
 // `e2e/__tests__` a row's or a hook's own limit is a call of `rowLimit` of
 // `e2e/__tests__/bounded-subprocess.ts`, read from the bounds of the children and the polls it
 // waits for, or a number with its reason on the line directly above it. What lowering a flag

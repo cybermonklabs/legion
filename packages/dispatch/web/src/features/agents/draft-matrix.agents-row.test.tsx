@@ -45,8 +45,7 @@
  * address. A refused or stopped draft stays in its field there, with Send saying where it was
  * written, so only the typed draft needs the line. The reload row ends the whole app, as any
  * reload does (`endAsAReload`), and loads it again over the same tab: a new query client and write
- * store over the tab's `sessionStorage`, and the app signing the same reader in again. It is the
- * composer's lifetime the census finds (`lifetime.ts`).
+ * store over the tab's `sessionStorage`, and the app signing the same reader in again.
  *
  * The two rows about the message replied to are a host move of another kind: the composer stays
  * where it is, and a refetch of the session's conversation answers it without the message a kept
@@ -56,11 +55,6 @@
  * row's own address, where Cancel reply takes it, with Use it here too. A refused or stopped reply
  * stays in the field there, as in the elsewhere row, and Send says the message it answered is no
  * longer listed in place of naming that message's Reply, with Discard draft beside its note.
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found that the rows above do not make - are `REASONS` in
- * `draft-matrix.agents-row.coverage.ts`, which holds each census item this file answers for to a
- * test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";

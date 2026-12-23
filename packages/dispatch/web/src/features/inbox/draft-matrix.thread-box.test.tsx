@@ -46,13 +46,7 @@
  * refused or stopped draft stays in its field there, with Send saying it was written for an
  * earlier message, so no line is needed. The reload rows end the whole page, as any reload does
  * (`endAsAReload`), and load it again over the same tab: a new query client and write store over
- * the tab's `sessionStorage`, with the reader signed in as before. They are the boxes' lifetimes
- * the census finds (`lifetime.ts`).
- *
- * The numbered reasons - the moves this host cannot make, and the moves and forms the composer
- * census found that the rows above do not make - are `REASONS` in
- * `draft-matrix.thread-box.coverage.ts`, which holds each census item this file answers for to a
- * test above or to one of them.
+ * the tab's `sessionStorage`, with the reader signed in as before.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
