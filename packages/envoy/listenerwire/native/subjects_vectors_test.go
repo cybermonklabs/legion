@@ -111,6 +111,18 @@ func threeTexts(build func(first, second, third string) (string, error)) func([]
 	}
 }
 
+// fourTexts calls build with a vector's four string arguments: a pull request's owner, name and
+// number and the session its merge-state copy names.
+func fourTexts(build func(first, second, third, fourth string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
+		if err != nil {
+			return "", err
+		}
+		return threeTexts(func(second, third, fourth string) (string, error) { return build(first, second, third, fourth) })(args[1:])
+	}
+}
+
 var subjectBuilders = map[string]func(args []any) (string, error){
 	"sessionMailboxSubject":      twoTexts(native.SessionMailboxSubject),
 	"roleMailboxSubject":         twoTexts(native.RoleMailboxSubject),
@@ -144,6 +156,10 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"brokerWakeSubject":              oneText(native.BrokerWakeSubject),
+	"noticeSubject":                  twoTexts(native.NoticeSubject),
+	"mergeStateSubject":              fourTexts(native.MergeStateSubject),
+	"dispatchAgentSubject":           twoTexts(native.DispatchAgentSubject),
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound
@@ -151,11 +167,15 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 var sessionIDBuilders = []string{
 	"agentInputSubject",
 	"agentSubject",
+	"brokerWakeSubject",
 	"contextSubject",
 	"deadLetterSubject",
+	"dispatchAgentSubject",
 	"legacyPositionKeySubject",
+	"mergeStateSubject",
 	"nativePositionDirectGetSubject",
 	"nativePositionKeySubject",
+	"noticeSubject",
 	"predecessorProgressKeySubject",
 	"presenceKeySubject",
 	"roleCatchupSubject",
@@ -206,8 +226,9 @@ func (c boundCase) at(fill string, bytes int) (string, error) {
 
 // Every native subject is the one its vector names, each argument a vector refuses is refused,
 // every native family and the transfer key subject answer no project while a presence or position
-// key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
-// own, and a session id is one the vectors take on the native path and on the legacy path. The
+// key subject names no row of SubjectProject, a notice and a copy on Dispatch's form answer the
+// project they were built under, a role mailbox holds its project as a token of its own, and a
+// session id is one the vectors take on the native path and on the legacy path. The
 // session-id bounds and the inputs of the native one are the shared ones (the native libraries'
 // reply suffix of 66 bytes and nats-server's control line of 4,096 among them), and every builder
 // that takes a session id has a case of the session_id_bound section, which
@@ -229,10 +250,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 		Bound sessionIDBound `json:"session_id_bound"`
 	}
 	readVectors(t, "subjects", &vectors)
-	atLeast(t, "builders", len(vectors.Builders), 31)
-	atLeast(t, "refusals", len(vectors.Refused), 30)
+	atLeast(t, "builders", len(vectors.Builders), 49)
+	atLeast(t, "refusals", len(vectors.Refused), 61)
 	atLeast(t, "session ids", len(vectors.SessionIDs), 29)
-	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 14)
+	atLeast(t, "session-id bound cases", len(vectors.Bound.Native), 20)
 	if got := native.Families(); !slices.Equal(got, vectors.Families) {
 		t.Errorf("Families() = %q, want the shared %q", got, vectors.Families)
 	}
@@ -248,6 +269,10 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
+		case row.Fn == "noticeSubject", row.Fn == "dispatchAgentSubject":
+			if project != row.Args[0] || !ok {
+				t.Errorf("SubjectProject(%q) = %q, %t; want the project %v it was built under", row.Want, project, ok, row.Args[0])
+			}
 		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)
@@ -331,6 +356,62 @@ func TestNativeSubjectVectors(t *testing.T) {
 			t.Errorf("SubjectProject(%q) = %q, %t; want no project", subject, project, ok)
 		}
 	}
+}
+
+// Each per-session form's parser reads back the tokens its builder writes, the GitHub producers'
+// own owner and name among them and a merge-state copy for a session named ci, stream or pr, and
+// refuses every other subject of its family: one with a token short or over, one whose session,
+// project, repository or number is not of its form, and one of a sibling form, the merge-state
+// copy's superseded spelling among them. The rows are the shared parser vectors, whose merge-state
+// rows the TypeScript parseMergeStateSubject runs too.
+func TestEachDirectMailFormParsesItsBuildersSubjectsAndNoOther(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Parsers []struct {
+			Fn      string   `json:"fn"`
+			Subject string   `json:"subject"`
+			Want    []string `json:"want"`
+		} `json:"parsers"`
+	}
+	readVectors(t, "subjects", &vectors)
+	atLeast(t, "parser rows", len(vectors.Parsers), 48)
+	parsers := map[string]func(string) ([]string, bool){
+		"parseBrokerWakeSubject":    brokerWake,
+		"parseNoticeSubject":        notice,
+		"parseMergeStateSubject":    mergeState,
+		"parseDispatchAgentSubject": dispatchAgent,
+	}
+	for _, row := range vectors.Parsers {
+		parse, ok := parsers[row.Fn]
+		if !ok {
+			t.Errorf("the shared vectors name a parser, %s, with no Go twin", row.Fn)
+			continue
+		}
+		got, ok := parse(row.Subject)
+		if ok != (row.Want != nil) || (ok && !slices.Equal(got, row.Want)) {
+			t.Errorf("%s(%q) = %q, %t; want %q, %t", row.Fn, row.Subject, got, ok, row.Want, row.Want != nil)
+		}
+	}
+}
+
+func brokerWake(subject string) ([]string, bool) {
+	sid, ok := native.ParseBrokerWakeSubject(subject)
+	return []string{sid}, ok
+}
+
+func notice(subject string) ([]string, bool) {
+	project, sid, ok := native.ParseNoticeSubject(subject)
+	return []string{project, sid}, ok
+}
+
+func mergeState(subject string) ([]string, bool) {
+	owner, repo, pullRequest, sid, ok := native.ParseMergeStateSubject(subject)
+	return []string{owner, repo, pullRequest, sid}, ok
+}
+
+func dispatchAgent(subject string) ([]string, bool) {
+	project, sid, ok := native.ParseDispatchAgentSubject(subject)
+	return []string{project, sid}, ok
 }
 
 // buildersOf is the rows of vectors whose builder is fn.

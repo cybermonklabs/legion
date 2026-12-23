@@ -9,11 +9,13 @@ import {
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
+  perSessionForm,
   roleClaimKey,
   roleProject,
   subjectProject,
   subjectProjectFamilies,
   topicForms,
+  underPerSessionFormPrefix,
 } from "./subject-project";
 
 // One table, fixtures/subject-project.json, which the Go readers run too
@@ -26,6 +28,7 @@ const fixture = JSON.parse(
   issueProject: { key: string; project: string; ok: boolean }[];
   roleProject: { role: string; project: string }[];
   subjectProject: { subject: string; project: string; repo: string; ok: boolean }[];
+  perSessionForm: { subject: string; prefix: boolean; kind?: string; session?: string }[];
   canonicalTopic: { topic: string; canonical: string; legacy: boolean }[];
   legacyTwin: { canonical: string; twin: string | null }[];
   canonicalRole: { role: string; project: string; name: string; legacy: boolean }[];
@@ -38,10 +41,11 @@ const fixture = JSON.parse(
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 const least = {
-  families: 15,
+  families: 34,
   issueProject: 8,
   roleProject: 10,
-  subjectProject: 38,
+  subjectProject: 85,
+  perSessionForm: 43,
   canonicalTopic: 23,
   legacyTwin: 20,
   canonicalRole: 8,
@@ -75,6 +79,22 @@ test("each family's message name is read for its project", () => {
       project: row.project,
       repo: row.repo,
       ok: row.ok,
+    });
+  }
+});
+
+// A per-session form names its session only when it is well formed, and every subject under one
+// of the four prefixes, well formed or not, is under a form's prefix. The Go twin,
+// contracts.PerSessionFormOf, reads the same rows through the native parsers.
+test("a per-session form names its session only when it is well formed", () => {
+  for (const row of fixture.perSessionForm) {
+    expect({ subject: row.subject, prefix: underPerSessionFormPrefix(row.subject) }).toEqual({
+      subject: row.subject,
+      prefix: row.prefix,
+    });
+    expect<unknown>({ subject: row.subject, form: perSessionForm(row.subject) }).toEqual({
+      subject: row.subject,
+      form: row.kind === undefined ? undefined : { kind: row.kind, session: row.session },
     });
   }
 });

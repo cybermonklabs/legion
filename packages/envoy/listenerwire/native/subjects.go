@@ -317,5 +317,135 @@ func Families() []string {
 		AgentInputCutSubject,
 		CatchupVisibilitySubject,
 		RetirePrefix + ">",
+		BrokerWakePrefix + ">",
 	}
+}
+
+// BrokerWakeSubject is the secrets broker's wake of session sid, notifications.envoy.brokerwake.<sid>,
+// which only the broker-wake kind publishes.
+func BrokerWakeSubject(sid string) (string, error) {
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return BrokerWakePrefix + sid, nil
+}
+
+// ParseBrokerWakeSubject is the session BrokerWakeSubject named in subject, and false for any other
+// subject.
+func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
+	sid, ok = strings.CutPrefix(subject, BrokerWakePrefix)
+	if !ok || !ValidNativeSessionID(sid) {
+		return "", false
+	}
+	return sid, true
+}
+
+// NoticeSubject is the listener's notice to session sid under project, a project key or the
+// project-less token: notifications.envoy.notice.<project>.<sid>.
+func NoticeSubject(project, sid string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return NoticePrefix + project + "." + sid, nil
+}
+
+// ParseNoticeSubject is the project token, a key or the project-less token, and the session
+// NoticeSubject named in subject, and false for any other subject.
+func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, NoticePrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+// DispatchAgentSubject is Dispatch's copy for session sid under project, a project key or the
+// project-less token: notifications.dispatch.agent.<project>.<sid>.
+func DispatchAgentSubject(project, sid string) (string, error) {
+	if project != noProject && !projectKeyPattern.MatchString(project) {
+		return "", fmt.Errorf("native: %q is not a project key", project)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return DispatchAgentPrefix + project + "." + sid, nil
+}
+
+// ParseDispatchAgentSubject is the project token, a key or the project-less token, and the
+// session DispatchAgentSubject named in subject, and false for any other subject.
+func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, DispatchAgentPrefix)
+	if !ok {
+		return "", "", false
+	}
+	project, sid, ok = strings.Cut(rest, ".")
+	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+		return "", "", false
+	}
+	return project, sid, true
+}
+
+// validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
+// whole number from 1, with no leading zero.
+func validPullRequestNumber(n string) bool {
+	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
+}
+
+// githubSegment is part, a GitHub owner or name, as the GitHub producers write it into a subject
+// (each of subjectSegmentReplaced written as '_', as contracts.SanitizeSubjectSegment writes it),
+// refused unless it is then one subject token.
+func githubSegment(part string) (string, error) {
+	token := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, part)
+	if !ValidSubjectToken(token) {
+		return "", fmt.Errorf("native: repository part %q is not one subject token", part)
+	}
+	return token, nil
+}
+
+// MergeStateSubject is the merge-state copy of pull request pullRequest of owner/repo that names
+// session sid, notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>, the owner and name
+// written as the GitHub producers write them.
+func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
+	ownerToken, err := githubSegment(owner)
+	if err != nil {
+		return "", err
+	}
+	repoToken, err := githubSegment(repo)
+	if err != nil {
+		return "", err
+	}
+	if !validPullRequestNumber(pullRequest) {
+		return "", fmt.Errorf("native: %q is not a pull request number", pullRequest)
+	}
+	if err := checkNativeSessionID(sid); err != nil {
+		return "", err
+	}
+	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
+}
+
+// ParseMergeStateSubject is the owner and name tokens, the pull request's number and the session
+// MergeStateSubject named in subject, and false for any other subject, every other GitHub subject
+// among them.
+func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
+	if !ok {
+		return "", "", "", "", false
+	}
+	tokens := strings.Split(rest, ".")
+	if len(tokens) != 4 || !ValidNativeSessionID(tokens[0]) || !ValidSubjectToken(tokens[1]) || !ValidSubjectToken(tokens[2]) || !validPullRequestNumber(tokens[3]) {
+		return "", "", "", "", false
+	}
+	return tokens[1], tokens[2], tokens[3], tokens[0], true
 }

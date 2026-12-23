@@ -83,6 +83,16 @@ func roleLaneProject(rest []string) string {
 	return RoleProject(rest[0])
 }
 
+// githubRepository is a GitHub name's repository from its owner and name tokens, "owner/name" as
+// the name writes both: none where either is missing, and none for _ and _, which a merge-state
+// copy writes in their place.
+func githubRepository(tokens []string) string {
+	if len(tokens) < 2 || (tokens[0] == "_" && tokens[1] == "_") {
+		return ""
+	}
+	return tokens[0] + "/" + tokens[1]
+}
+
 // subjectProjectRow reads one family's names for their project: family is the pattern naming all
 // of it, and read is handed the tokens after the family's prefix.
 type subjectProjectRow struct {
@@ -115,6 +125,9 @@ func init() {
 		{family: "notifications.dispatch.document.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.project.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		{family: "notifications.dispatch.record.>", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
+		// A session's copy on Dispatch's form (native.DispatchAgentPrefix), named under its project
+		// first, NoProject for none.
+		{family: native.DispatchAgentPrefix + ">", read: func(rest []string) (string, string) { return projectOfToken(rest[0]), "" }},
 		// Dispatch's own start (startup.Subject), which is no project's.
 		{family: "notifications.dispatch.server.>", read: noProject},
 		// One session's messages: the new form names a project, the old form none.
@@ -133,13 +146,12 @@ func init() {
 			}
 			return NoProject, ""
 		}},
+		// A merge-state copy (native.GithubMergeStatePrefix) names no project, and its repository
+		// by the owner and name tokens after its session, the seventh and eighth of the name. It
+		// comes before GitHub's row, which would read the _ and _ before them.
+		{family: native.GithubMergeStatePrefix + ">", read: func(rest []string) (string, string) { return "", githubRepository(rest[1:]) }},
 		// A repository's events: the name holds no project, so the reader gets the repository alone.
-		{family: "notifications.github.>", read: func(rest []string) (string, string) {
-			if len(rest) >= 2 {
-				return "", rest[0] + "/" + rest[1]
-			}
-			return "", ""
-		}},
+		{family: "notifications.github.>", read: func(rest []string) (string, string) { return "", githubRepository(rest) }},
 		{family: "notifications.slack.>", read: noProject},
 		{family: "notifications.ghostwispr.>", read: noProject},
 		{family: "notifications.whatsapp.>", read: noProject},
@@ -159,6 +171,15 @@ func init() {
 			}
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
+			}
+			return NoProject, ""
+		}},
+		// The listener's notice to a session (native.NoticePrefix), named under its project as the
+		// token after the prefix, NoProject for none; a name without the session after it names
+		// none.
+		{family: native.NoticePrefix + ">", read: func(rest []string) (string, string) {
+			if len(rest) >= 2 {
+				return projectOfToken(rest[0]), ""
 			}
 			return NoProject, ""
 		}},
@@ -191,6 +212,7 @@ func init() {
 		{family: native.AgentInputCutSubject, read: noProject},
 		{family: native.CatchupVisibilitySubject, read: noProject},
 		{family: native.RetirePrefix + ">", read: noProject},
+		{family: native.BrokerWakePrefix + ">", read: noProject},
 		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
 	}
 }
@@ -223,15 +245,18 @@ func familyRest(family, subject string) (string, bool) {
 // SubjectProject reads the project a message name belongs to. It has one row for every family the
 // stream carries (bus.StreamCarriedSubjects) and for the role lanes, which the stream does not:
 // the issue, document, project and server families of notifications.dispatch (the document and
-// project families already carry the project as token 4, so neither is renamed); agent; role; the
-// legion notice and wake lanes; the exception, kept and resume lanes, each taking the project of
-// the name it wraps; and GitHub, whose project is "" with its sanitized "owner/name" in repo,
-// resolved against the private-projects bucket. The native families and the transfer keys
-// answer NoProject. Every other family the stream carries - slack, whatsapp, ghostwispr, team -
-// and any subject this build does not know answer NoProject, never "unknown": a reader that
-// cannot name a family must not be free to guess. A wildcard where a project would be answers
-// NoProject too. ok is false only for a subject that no row names and that is no notification
-// topic at all (it does not begin notifications.), which no delivery carries.
+// project families already carry the project as token 4, so neither is renamed), and a session's
+// copy on Dispatch's form, under its project token; agent; role; the legion notice and wake lanes;
+// the exception, kept and resume lanes, each taking the project of the name it wraps; the
+// listener's notice to a session, under its project token; and GitHub, whose project is "" with
+// its sanitized "owner/name" in repo, resolved against the private-projects bucket, a merge-state
+// copy's from the owner and name tokens after its session. The native families, the broker's wake
+// lane among them, and the transfer keys answer NoProject. Every other family the stream carries -
+// slack, whatsapp, ghostwispr, team - and any subject this build does not know answer NoProject,
+// never "unknown": a reader that cannot name a family must not be free to guess. A wildcard where
+// a project would be answers NoProject too. ok is false only for a subject that no row names and
+// that is no notification topic at all (it does not begin notifications.), which no delivery
+// carries.
 func SubjectProject(subject string) (project, repo string, ok bool) {
 	for _, row := range subjectProjectRows {
 		if rest, named := familyRest(row.family, subject); named {

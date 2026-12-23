@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"maps"
 	"slices"
 	"testing"
 
@@ -27,16 +28,20 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.agent.>": {"notifications.agent.>"},
 	// Dispatch's outbox (internal/dispatch/outbox envelope): an issue's, a document's and a
 	// project's events, and the Legion records of a run of an issue (contracts.DispatchRecordSubject);
-	// and Dispatch's start (internal/dispatch/startup Subject).
+	// Dispatch's start (internal/dispatch/startup Subject); and a session's copy on Dispatch's form
+	// (native.DispatchAgentSubject), which its readers take before any writer publishes it.
 	"notifications.dispatch.>": {
 		"notifications.dispatch.issue.>",
 		"notifications.dispatch.document.>",
 		"notifications.dispatch.project.>",
 		"notifications.dispatch.record.>",
+		"notifications.dispatch.agent.>",
 		"notifications.dispatch.server.>",
 	},
-	// A repository's webhook events and the CI settlements derived from them.
-	"notifications.github.>": {"notifications.github.>"},
+	// A repository's webhook events, the CI settlements derived from them, and a session's
+	// merge-state copy (native.MergeStateSubject), which its readers take before any writer
+	// publishes it.
+	"notifications.github.>": {"notifications.github._._.merge_state.>", "notifications.github.>"},
 	"notifications.slack.>":  {"notifications.slack.>"},
 	// The Legion daemon's controller and issue notices, and the listener's wake lane.
 	"notifications.legion.>":     {"notifications.legion.>"},
@@ -79,13 +84,22 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 		}
 	}
 	rows := contracts.SubjectProjectFamilies()
+	named := slices.Concat(slices.Collect(maps.Values(subjectProjectCensus))...)
 	for subject, families := range subjectProjectCensus {
 		for _, family := range families {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
 			}
-			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
+			covers := func(row string) bool { return SubjectContains(row, family) }
+			if !slices.ContainsFunc(rows, covers) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
+				continue
+			}
+			// A family inside another family the census names, as the merge-state copy is inside
+			// notifications.github.>, needs a row of its own: the first row that matches a name
+			// answers for it, so without one the outer family's row reads its names.
+			if !slices.ContainsFunc(rows, func(row string) bool { return covers(row) && (row == family || !slices.Contains(named, row)) }) {
+				t.Errorf("family %q has no contracts.SubjectProject row of its own, so the row of the census family that holds it reads its names", family)
 			}
 		}
 	}

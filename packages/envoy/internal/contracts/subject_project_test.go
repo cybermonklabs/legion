@@ -33,6 +33,12 @@ type subjectProjectFixture struct {
 		Repo    string `json:"repo"`
 		OK      bool   `json:"ok"`
 	} `json:"subjectProject"`
+	PerSessionForm []struct {
+		Subject string             `json:"subject"`
+		Prefix  bool               `json:"prefix"`
+		Kind    PerSessionFormKind `json:"kind"`
+		Session string             `json:"session"`
+	} `json:"perSessionForm"`
 	CanonicalTopic []struct {
 		Topic     string `json:"topic"`
 		Canonical string `json:"canonical"`
@@ -87,7 +93,8 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 		"builders":       {len(fixture.Builders), 7},
 		"issueProject":   {len(fixture.IssueProject), 8},
 		"roleProject":    {len(fixture.RoleProject), 10},
-		"subjectProject": {len(fixture.SubjectProject), 38},
+		"subjectProject": {len(fixture.SubjectProject), 85},
+		"perSessionForm": {len(fixture.PerSessionForm), 43},
 		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
 		"legacyTwin":     {len(fixture.LegacyTwin), 20},
 		"canonicalRole":  {len(fixture.CanonicalRole), 8},

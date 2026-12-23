@@ -12,11 +12,13 @@ import {
 import {
   AGENT_INPUT_CUT_SUBJECT,
   agentInputSubject,
+  brokerWakeSubject,
   contextSubject,
   copyFenceSubject,
   daemonReadSubject,
   daemonReplyPrefix,
   deadLetterSubject,
+  dispatchAgentSubject,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
@@ -32,7 +34,10 @@ import {
   isLegacySessionId,
   isNativeSessionId,
   mailboxFenceSubject,
+  mergeStateSubject,
+  noticeSubject,
   parseAgentInputSubject,
+  parseMergeStateSubject,
   projectWakeSubject,
   readNativeOrigin,
   repositoryAuthoritySubject,
@@ -82,6 +87,7 @@ const subjects = vectors<{
   families: string[];
   builders: { fn: string; args: Args; want: string }[];
   refused: { fn: string; args: Args }[];
+  parsers: { fn: string; subject: string; want: string[] | null }[];
   sessionIds: { sid: string; native: boolean; legacy: boolean }[];
   wakes: { project: string; private: boolean; want?: string; refused?: boolean }[];
   session_id_bound: {
@@ -146,15 +152,20 @@ const builders: Record<string, (args: Args) => string> = {
   predecessorProgressKeySubject: (a) =>
     predecessorProgressKeySubject(text(a, 0), text(a, 1), text(a, 2)),
   agentInputSubject: (a) => agentInputSubject(text(a, 0), text(a, 1), text(a, 2)),
+  brokerWakeSubject: (a) => brokerWakeSubject(text(a, 0)),
+  noticeSubject: (a) => noticeSubject(text(a, 0), text(a, 1)),
+  mergeStateSubject: (a) => mergeStateSubject(text(a, 0), text(a, 1), text(a, 2), text(a, 3)),
+  dispatchAgentSubject: (a) => dispatchAgentSubject(text(a, 0), text(a, 1)),
 };
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 test("the shared vectors hold every section", () => {
-  expect(subjects.builders.length).toBeGreaterThanOrEqual(31);
-  expect(subjects.refused.length).toBeGreaterThanOrEqual(30);
+  expect(subjects.builders.length).toBeGreaterThanOrEqual(49);
+  expect(subjects.refused.length).toBeGreaterThanOrEqual(61);
+  expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
-  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(14);
+  expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
   expect(agentInput.parse.length).toBeGreaterThanOrEqual(22);
@@ -174,8 +185,9 @@ test("each native builder writes its vector's subject and refuses each refused a
   }
 });
 
-// Every native family and the transfer key subject answer no project; a presence or position key
-// subject names no row, so a row added for those buckets fails here.
+// Every native family and the transfer key subject answer no project, and a notice and a copy on
+// Dispatch's form answer the project they were built under; a presence or position key subject
+// names no row, so a row added for those buckets fails here.
 test("each native family has a row of subjectProject, and each native subject names no project", () => {
   expect(envoyNativeFamilies()).toEqual(subjects.families);
   const rows = subjectProjectFamilies();
@@ -189,7 +201,13 @@ test("each native family has a row of subjectProject, and each native subject na
   }
   for (const { fn, args, want } of subjects.builders) {
     const read = subjectProject(want);
-    if (
+    if (fn === "noticeSubject" || fn === "dispatchAgentSubject") {
+      expect({ want, project: read.project, ok: read.ok }).toEqual({
+        want,
+        project: text(args, 0),
+        ok: true,
+      });
+    } else if (
       want.startsWith("notifications.envoy.") ||
       want.startsWith(`$KV.${ENVOY_TRANSFERS_BUCKET}.`)
     ) {
@@ -357,6 +375,10 @@ const SESSION_ID_BUILDERS = [
   "agentInputSubject",
   "agentSubject",
   "legacyPositionKeySubject",
+  "brokerWakeSubject",
+  "noticeSubject",
+  "mergeStateSubject",
+  "dispatchAgentSubject",
 ];
 
 const bound = subjects.session_id_bound;
@@ -588,6 +610,23 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
         got: row.want,
       });
     }
+  }
+});
+
+// The merge-state parser reads back the tokens mergeStateSubject writes, for a session named ci,
+// stream or pr too, and refuses every other GitHub subject: a token short or over, a number or
+// session not of its form, the superseded spelling, and a subject whose owner and name tokens are _
+// and that is no merge-state copy. Its rows are the shared parser vectors, which
+// native.ParseMergeStateSubject runs too.
+test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
+  const rows = subjects.parsers.filter((row) => row.fn === "parseMergeStateSubject");
+  expect(rows.length).toBeGreaterThanOrEqual(17);
+  for (const { subject, want } of rows) {
+    const [owner, repo, pullRequest, sid] = want ?? [];
+    expect({ subject, got: parseMergeStateSubject(subject) }).toEqual({
+      subject,
+      got: want === null ? undefined : { owner, repo, pullRequest, sid },
+    });
   }
 });
 

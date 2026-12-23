@@ -1,19 +1,27 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
+  DISPATCH_AGENT_PREFIX,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CONTEXT_PREFIX,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_NOTICE_PREFIX,
   ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_SESSION_ID_PATTERN,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  GITHUB_MERGE_STATE_PREFIX,
   legionTokenProject,
+  PULL_REQUEST_NUMBER_PATTERN,
+  SUBJECT_TOKEN_PATTERN,
 } from "./envoy-native-subjects";
 import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
@@ -27,9 +35,10 @@ import {
  * The readers of a message name's project, and of the two forms of the names the rename moves:
  * an issue's events, an agent's messages and a role's lane each gained the project as a token of
  * their own (`dispatchIssueSubject`, `agentSubject`, `roleSubject`). Every reader takes both
- * forms until the old one is refused. The Go readers are the hand-written twins of these
- * (packages/envoy/internal/contracts/subject_project.go), and fixtures/subject-project.json is one
- * table both run.
+ * forms until the old one is refused. Here too is the classifier of the four forms that carry a
+ * copy for one session (`perSessionForm`). The Go readers are the hand-written twins of these
+ * (packages/envoy/internal/contracts/subject_project.go and per_session_form.go), and
+ * fixtures/subject-project.json is one table both run.
  */
 
 const NOTIFICATIONS = "notifications.";
@@ -70,6 +79,15 @@ export function roleProject(role: string): string {
 
 function roleLaneProject(rest: readonly string[]): string {
   return rest.length >= 2 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? "");
+}
+
+/** A GitHub name's repository from its owner and name tokens, `owner/name` as the name writes
+ * both: none where either is missing, and none for `_` and `_`, which a merge-state copy writes in
+ * their place. */
+function githubRepository([owner, repo]: readonly string[]): string {
+  return owner === undefined || repo === undefined || (owner === "_" && repo === "_")
+    ? ""
+    : `${owner}/${repo}`;
 }
 
 export interface SubjectProject {
@@ -117,6 +135,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.dispatch.record.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
+  // A session's copy on Dispatch's form (`DISPATCH_AGENT_PREFIX`), named under its project first,
+  // `NO_PROJECT` for none.
+  {
+    family: `${DISPATCH_AGENT_PREFIX}>`,
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
   { family: "notifications.dispatch.server.>", read: none },
   // One session's messages: the new form names a project, the old form none.
   {
@@ -130,12 +154,16 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
     family: "notifications.legion.>",
     read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
   },
+  // A merge-state copy (`GITHUB_MERGE_STATE_PREFIX`) names no project, and its repository by the
+  // owner and name tokens after its session, the seventh and eighth of the name. It comes before
+  // GitHub's row, which would read the `_` and `_` before them.
+  {
+    family: `${GITHUB_MERGE_STATE_PREFIX}>`,
+    read: (rest) => ({ project: "", repo: githubRepository(rest.slice(1)) }),
+  },
   {
     family: "notifications.github.>",
-    read: (rest) => ({
-      project: "",
-      repo: rest.length >= 2 ? `${rest[0]}/${rest[1]}` : "",
-    }),
+    read: (rest) => ({ project: "", repo: githubRepository(rest) }),
   },
   { family: "notifications.slack.>", read: none },
   { family: "notifications.ghostwispr.>", read: none },
@@ -158,6 +186,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         ? { project: roleLaneProject(rest.slice(start + 1)) }
         : { project: NO_PROJECT };
     },
+  },
+  // The listener's notice to a session (`ENVOY_NOTICE_PREFIX`), named under its project as the
+  // token after the prefix, `NO_PROJECT` for none; a name without the session after it names none.
+  {
+    family: `${ENVOY_NOTICE_PREFIX}>`,
+    read: (rest) => ({ project: rest.length >= 2 ? projectOfToken(rest[0]) : NO_PROJECT }),
   },
   // Where a deleted session consumer stopped, which names a session and no project.
   { family: "notifications.envoy.resume.>", read: none },
@@ -187,6 +221,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: AGENT_INPUT_CUT_SUBJECT, read: none },
   { family: ENVOY_CATCHUP_VISIBILITY_SUBJECT, read: none },
   { family: `${ENVOY_RETIRE_PREFIX}>`, read: none },
+  { family: `${ENVOY_BROKER_WAKE_PREFIX}>`, read: none },
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 
@@ -223,6 +258,82 @@ export function subjectProject(subject: string): SubjectProject {
   }
   if (!subject.startsWith(NOTIFICATIONS)) return { project: "", repo: "", ok: false };
   return { project: NO_PROJECT, repo: "", ok: true };
+}
+
+/** The four forms that carry a copy for one session: Dispatch's (`DISPATCH_AGENT_PREFIX`), the
+ * merge-state copy (`GITHUB_MERGE_STATE_PREFIX`), the secrets broker's wake
+ * (`ENVOY_BROKER_WAKE_PREFIX`) and the listener's notice (`ENVOY_NOTICE_PREFIX`). */
+export type PerSessionFormKind = "dispatch" | "merge_state" | "broker_wake" | "notice";
+
+/**
+ * Each per-session form's prefix, and the session the tokens after it name where they are the
+ * form as its builder in envoy-native-subjects.ts writes it, a project token a project key or
+ * `NO_PROJECT`. The rules are written here from that module's constants, not by calling its
+ * parsers, so the barrel carries no native codec (packages/contracts/ARCHITECTURE.md, Import rules).
+ */
+const PER_SESSION_FORMS: readonly {
+  readonly kind: PerSessionFormKind;
+  readonly prefix: string;
+  readonly session: (tokens: readonly string[]) => string | undefined;
+}[] = [
+  {
+    kind: "dispatch",
+    prefix: DISPATCH_AGENT_PREFIX,
+    session: ([project = "", session, ...extra]) =>
+      extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
+        ? session
+        : undefined,
+  },
+  {
+    kind: "merge_state",
+    prefix: GITHUB_MERGE_STATE_PREFIX,
+    session: ([session, owner = "", repo = "", pullRequest = "", ...extra]) =>
+      extra.length === 0 &&
+      SUBJECT_TOKEN_PATTERN.test(owner) &&
+      SUBJECT_TOKEN_PATTERN.test(repo) &&
+      PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+        ? session
+        : undefined,
+  },
+  {
+    kind: "broker_wake",
+    prefix: ENVOY_BROKER_WAKE_PREFIX,
+    session: ([session, ...extra]) => (extra.length === 0 ? session : undefined),
+  },
+  {
+    kind: "notice",
+    prefix: ENVOY_NOTICE_PREFIX,
+    session: ([project = "", session, ...extra]) =>
+      extra.length === 0 && (project === NO_PROJECT || PROJECT_KEY_PATTERN.test(project))
+        ? session
+        : undefined,
+  },
+];
+
+/**
+ * The per-session form `subject` is and the session it names, only where it is well formed: the
+ * session a session id of the native path, and every other token as the form's builder writes it.
+ * Any other subject, one under a form's prefix (`underPerSessionFormPrefix`) among them, answers
+ * undefined. The Go twin, `contracts.PerSessionFormOf`, reads the forms through the native parsers;
+ * fixtures/subject-project.json holds both to one answer.
+ */
+export function perSessionForm(
+  subject: string
+): { kind: PerSessionFormKind; session: string } | undefined {
+  const form = PER_SESSION_FORMS.find((candidate) => subject.startsWith(candidate.prefix));
+  if (form === undefined) return undefined;
+  const session = form.session(subject.slice(form.prefix.length).split("."));
+  return session !== undefined &&
+    session.length <= ENVOY_NATIVE_SESSION_ID_MAX_BYTES &&
+    ENVOY_SESSION_ID_PATTERN.test(session)
+    ? { kind: form.kind, session }
+    : undefined;
+}
+
+/** Whether `subject` is under one of the four per-session forms' prefixes, well formed or not. One
+ *  that `perSessionForm` answers nothing for names no session, so no session owns it. */
+export function underPerSessionFormPrefix(subject: string): boolean {
+  return PER_SESSION_FORMS.some((form) => subject.startsWith(form.prefix));
 }
 
 /** The kept lane names with a canonical or legacy twin. No earlier listener read or wrote

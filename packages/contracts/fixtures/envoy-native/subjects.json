@@ -1,5 +1,5 @@
 {
-  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence and position key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (native: at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905 bytes) and of the legacy path (legacy: at most ENVOY_SESSION_ID_MAX_BYTES, 253 bytes), each of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence or position key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid). A catch-up verb is at most 15 bytes. session_id_bound: native_max_bytes is the native session-id bound and legacy_max_bytes the legacy one; control_line_max_bytes is nats-server's max_control_line (NATS_MAX_CONTROL_LINE_BYTES), reply_suffix_max_bytes the most a native library writes after a session context's reply prefix (ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES), and size_field_max_digits and subscription_id_max_digits the widest size field of a PUB or HPUB line and the widest subscription id of a SUB line (NATS_SIZE_FIELD_MAX_DIGITS, NATS_SUBSCRIPTION_ID_MAX_DIGITS): the inputs from which both languages derive native_max_bytes. Each case names a builder whose arguments hold {sid}, a session id of fill repeated; each native case builds for a session id of 254 bytes and one at native_max_bytes, to its want with {sid} put back where it names one and to at most 4,032 bytes, and refuses one a byte longer, but for refuses false, today's agentSubject, which checks no session id. native_max_bytes is the largest session id for which every native case and every reply subject (sessionReplyPrefix and reply_suffix_max_bytes) fits 4,032 bytes and every PUB, HPUB and SUB line a session's client sends with them, measured whole with its verb, spaces and CRLF, each size field at size_field_max_digits and the subscription id at subscription_id_max_digits, fits control_line_max_bytes: the HPUB line of a request on the presence key subject of the longest instance id, 64 bytes whose base64url is 86 characters, with the longest reply subject sets it, and the service subject of a 15-byte verb is as long as that presence key subject. The legacy case builds at legacy_max_bytes and refuses a byte more.",
+  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go; the presence and position key subjects in src/envoy-native-records.ts): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path (native: at most ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905 bytes) and of the legacy path (legacy: at most ENVOY_SESSION_ID_MAX_BYTES, 253 bytes), each of -, /, _, = and ASCII letters and digits, the characters a NATS KV key token holds, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A key subject is $KV.<bucket>. and its key builder's key, with that builder's refusals: subjectProject has a row for the transfer keys alone, so a presence or position key subject names no row. A project-less direct message's subject is agentSubject(NO_PROJECT, sid). A catch-up verb is at most 15 bytes. parsers: each parser of a per-session form (Go's native.Parse*Subject, and TypeScript's parseMergeStateSubject) with the tokens it reads back from its subject, in the order the Go parser returns them, or null for a subject it refuses. session_id_bound: native_max_bytes is the native session-id bound and legacy_max_bytes the legacy one; control_line_max_bytes is nats-server's max_control_line (NATS_MAX_CONTROL_LINE_BYTES), reply_suffix_max_bytes the most a native library writes after a session context's reply prefix (ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES), and size_field_max_digits and subscription_id_max_digits the widest size field of a PUB or HPUB line and the widest subscription id of a SUB line (NATS_SIZE_FIELD_MAX_DIGITS, NATS_SUBSCRIPTION_ID_MAX_DIGITS): the inputs from which both languages derive native_max_bytes. Each case names a builder whose arguments hold {sid}, a session id of fill repeated; each native case builds for a session id of 254 bytes and one at native_max_bytes, to its want with {sid} put back where it names one and to at most 4,032 bytes, and refuses one a byte longer, but for refuses false, today's agentSubject, which checks no session id. native_max_bytes is the largest session id for which every native case and every reply subject (sessionReplyPrefix and reply_suffix_max_bytes) fits 4,032 bytes and every PUB, HPUB and SUB line a session's client sends with them, measured whole with its verb, spaces and CRLF, each size field at size_field_max_digits and the subscription id at subscription_id_max_digits, fits control_line_max_bytes: the HPUB line of a request on the presence key subject of the longest instance id, 64 bytes whose base64url is 86 characters, with the longest reply subject sets it, and the service subject of a 15-byte verb is as long as that presence key subject. The legacy case builds at legacy_max_bytes and refuses a byte more.",
   "families": [
     "notifications.envoy.mailbox.session.>",
     "notifications.envoy.mailbox.role.>",
@@ -12,7 +12,8 @@
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
     "notifications.envoy.catchup.visibility",
-    "notifications.envoy.retire.>"
+    "notifications.envoy.retire.>",
+    "notifications.envoy.brokerwake.>"
   ],
   "builders": [
     {
@@ -224,6 +225,56 @@
         "ses_b"
       ],
       "want": "$KV.envoy_session_positions.p.ebf4e69fcaf331e2d8d2b41f6b21dce8c76d5aa954075c3a21b1bf6688009711"
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses_a"],
+      "want": "notifications.envoy.brokerwake.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses_a"],
+      "want": "notifications.envoy.notice.INFRA.ses_a"
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.envoy.notice._.ses_a"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["Acme", "site.io", "120", "ses_a"],
+      "want": "notifications.github._._.merge_state.ses_a.Acme.site_io.120"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ci"],
+      "want": "notifications.github._._.merge_state.ci.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "stream"],
+      "want": "notifications.github._._.merge_state.stream.acme.widget.7"
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "pr"],
+      "want": "notifications.github._._.merge_state.pr.acme.widget.7"
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses_a"],
+      "want": "notifications.dispatch.agent.PRIV.ses_a"
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["_", "ses_a"],
+      "want": "notifications.dispatch.agent._.ses_a"
     }
   ],
   "refused": [
@@ -389,6 +440,308 @@
     {
       "fn": "predecessorProgressKeySubject",
       "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE", "ses_b"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["ses.a"]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": [""]
+    },
+    {
+      "fn": "brokerWakeSubject",
+      "args": ["*"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["infra", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", "ses.a"]
+    },
+    {
+      "fn": "noticeSubject",
+      "args": ["INFRA", ""]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "0", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "07", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "1.5", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["", "widget", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "wid gets\u0001", "7", "ses_a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "ses.a"]
+    },
+    {
+      "fn": "mergeStateSubject",
+      "args": ["acme", "widget", "7", "*"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["priv", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["*", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["", "ses_a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "ses.a"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ""]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", "*"]
+    },
+    {
+      "fn": "dispatchAgentSubject",
+      "args": ["PRIV", ">"]
+    }
+  ],
+  "parsers": [
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses_a",
+      "want": ["ses_a"]
+    },
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses_a.x",
+      "want": null
+    },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.", "want": null },
+    {
+      "fn": "parseBrokerWakeSubject",
+      "subject": "notifications.envoy.brokerwake.ses*a",
+      "want": null
+    },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.*", "want": null },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.brokerwake.>", "want": null },
+    { "fn": "parseBrokerWakeSubject", "subject": "notifications.envoy.notice.ses_a", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses_a",
+      "want": ["INFRA", "ses_a"]
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice._.ses_a",
+      "want": ["_", "ses_a"]
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.infra.ses_a",
+      "want": null
+    },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.*.ses_a", "want": null },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.INFRA", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses_a.x",
+      "want": null
+    },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.notice.INFRA.ses*a",
+      "want": null
+    },
+    { "fn": "parseNoticeSubject", "subject": "notifications.envoy.notice.INFRA.>", "want": null },
+    {
+      "fn": "parseNoticeSubject",
+      "subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.Acme.site_io.120",
+      "want": ["Acme", "site_io", "120", "ses_a"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.7",
+      "want": ["acme", "widget", "7", "ses_a"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ci.acme.widget.7",
+      "want": ["acme", "widget", "7", "ci"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.stream.acme.widget.7",
+      "want": ["acme", "widget", "7", "stream"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.pr.acme.widget.7",
+      "want": ["acme", "widget", "7", "pr"]
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.07",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.0",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.x",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widget.7.x",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses*a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state.ses_a.*.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.merge_state..acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.merge_state.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github._._.review.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.pr.7.merge_state.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.github.acme.widget.push",
+      "want": null
+    },
+    { "fn": "parseMergeStateSubject", "subject": "notifications.github._._.push", "want": null },
+    {
+      "fn": "parseMergeStateSubject",
+      "subject": "notifications.ci._._.merge_state.ses_a.acme.widget.7",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a",
+      "want": ["PRIV", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent._.ses_a",
+      "want": ["_", "ses_a"]
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.priv.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.*.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses_a.x",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.ses*a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.*",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agent.PRIV.",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.agents.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.agent.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "want": null
+    },
+    {
+      "fn": "parseDispatchAgentSubject",
+      "subject": "notifications.dispatch.issue.PRIV.PRIV-1.comment.created",
+      "want": null
     }
   ],
   "sessionIds": [
@@ -672,6 +1025,26 @@
         "args": ["_", "{sid}"],
         "want": "notifications.agent._.{sid}",
         "refuses": false
+      },
+      {
+        "fn": "brokerWakeSubject",
+        "args": ["{sid}"],
+        "want": "notifications.envoy.brokerwake.{sid}"
+      },
+      {
+        "fn": "noticeSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.envoy.notice.INFRA.{sid}"
+      },
+      {
+        "fn": "mergeStateSubject",
+        "args": ["acme", "widget", "7", "{sid}"],
+        "want": "notifications.github._._.merge_state.{sid}.acme.widget.7"
+      },
+      {
+        "fn": "dispatchAgentSubject",
+        "args": ["INFRA", "{sid}"],
+        "want": "notifications.dispatch.agent.INFRA.{sid}"
       }
     ],
     "legacy": [
