@@ -751,7 +751,9 @@ go_test_part(
         ":github_session_gh_2106",
         ":github_session_gh_298",
     ],
-    deadline = 55,
+    # The wrapper and testwait reserve 35 seconds for diagnostics. The stock clients run before
+    # the renewal cases, which still need time to open their databases.
+    deadline = 120,
     env = dict(
         _CIPHER_TEST_ENV,
         GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
