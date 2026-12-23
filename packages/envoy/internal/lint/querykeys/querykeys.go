@@ -94,18 +94,12 @@ var Exceptions = map[string]string{
 // issueResultsQuery declares (results_as_of.go), and with `order`, which issueAsksQuery,
 // issueCommentsQuery and issueMessagesQuery declare (refuseThreadPageAtCut).
 var ReadsThroughAHelper = []string{
-	// multipartJSONField reads one named JSON field of an upload's form: `actor` and
-	// `precondition`, each a field of the multipart body the upload routes declare.
 	`artifacts.go: FormValue(field)`,
 	`delivery.go: Get(name)`,
 	`delivery.go: Has(name)`,
 	`server.go: query[field]`,
 	`server.go: query[field]`,
 	`issue_as_of.go: Has(parameter)`,
-	// asOfGate reads as_of on every row through the constant asOfParameter. The query struct of
-	// each GET route that answers as_of names it, but GET /api/v1/search's (searchRouteQuery), and
-	// no other GET route's struct does, as TestEveryAnswersRouteDeclaresAsOfInTheOpenAPIDocument
-	// holds.
 	`server.go: query[asOfParameter]`,
 }
 
@@ -137,11 +131,6 @@ func run(pass *analysis.Pass) (any, error) {
 		if !servesRoutes {
 			allowed = namedAnywhere
 		}
-		// A key read as a query parameter must be named by a parameters struct, whatever else the
-		// file does with that name. A key the file reads only with FormValue or PostFormValue may
-		// be named by the multipart body instead, since those are the reads the body reaches the
-		// handler by; a Get or Has of the same name is a query parameter and nothing else, so a
-		// body field does not excuse it.
 		for _, key := range slices.Sorted(maps.Keys(reads.query)) {
 			if _, excepted := Exceptions[key]; excepted || allowed.params[key] {
 				continue
@@ -188,10 +177,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// named is what a set of routes names: params are the keys their parameters structs declare,
-// which any read may use, and bodies are the fields a multipart route's body declares, which only
-// a FormValue or PostFormValue read may use, since those are the reads the body reaches the
-// handler by.
 type named struct{ params, bodies map[string]bool }
 
 func newNamed() named { return named{params: map[string]bool{}, bodies: map[string]bool{}} }
@@ -201,12 +186,6 @@ func (n named) add(other named) {
 	maps.Copy(n.bodies, other.bodies)
 }
 
-// namedByRoutes is what the routes each file's handlers serve name, by the base name of the file
-// that declares the handler, and what every route names together. Each declaration is mounted at
-// least once by a server with its test hooks in, and its mounts name the same keys, so each
-// declaration is read once. A multipart route reads its body's fields with r.FormValue, which also
-// accepts them in the URL's query, so the walk sees them as query keys; they are no drift, since
-// the document declares each on that route's own multipart body.
 func namedByRoutes(pass *analysis.Pass, declarations []routes.Declared) (map[string]named, named) {
 	byFile := map[string]named{}
 	anywhere := newNamed()
@@ -233,8 +212,6 @@ func namedByRoutes(pass *analysis.Pass, declarations []routes.Declared) (map[str
 	return byFile, anywhere
 }
 
-// tagsOf is the name each field of a struct type carries under one tag, without the options a
-// json tag may add after a comma. A type that is no struct names nothing.
 func tagsOf(held types.Type, tag string) []string {
 	if held == nil {
 		return nil
@@ -253,39 +230,27 @@ func tagsOf(held types.Type, tag string) []string {
 	return keys
 }
 
-// reads is what one file reads of the query.
 type reads struct {
-	// query is each key the file reads as a query parameter (Get, Has, an index of url.Values),
-	// at the first read the walk meets: a literal's own position, or the element of the slice a
-	// ranged name reads.
-	query map[string]token.Pos
-	// form is each key the file reads with FormValue or PostFormValue, at the first such read.
-	form map[string]formRead
-	// dynamic is each read whose key is a name the walk cannot resolve, as "<Get|Has|FormValue|
-	// PostFormValue>(<name>)" or "query[<name>]".
+	query   map[string]token.Pos
+	form    map[string]formRead
 	dynamic []dynamicRead
 }
 
-// formRead is a read of a key with FormValue or PostFormValue: the method and the literal's
-// position.
 type formRead struct {
 	method string
 	at     token.Pos
 }
 
-// dynamicRead is a read whose key the walk cannot resolve.
 type dynamicRead struct {
 	site string
 	at   token.Pos
 }
 
-// element is one string of a string slice of a file.
 type element struct {
 	text string
 	at   token.Pos
 }
 
-// readsOf walks file for the query keys it reads.
 func readsOf(file *ast.File) reads {
 	read := reads{query: map[string]token.Pos{}, form: map[string]formRead{}}
 	add := func(into map[string]token.Pos, key string, at token.Pos) {
@@ -295,8 +260,6 @@ func readsOf(file *ast.File) reads {
 	}
 	values := queryValueNames(file)
 	slicesByName, rangedOver := stringSlices(file)
-	// fromSlices adds every element of each slice variable ranged over as a query key, and
-	// answers whether it ranged over any.
 	fromSlices := func(variable string) bool {
 		names, ranged := rangedOver[variable]
 		for _, name := range names {
@@ -313,10 +276,6 @@ func readsOf(file *ast.File) reads {
 			if !ok || len(expression.Args) != 1 {
 				return true
 			}
-			// FormValue and PostFormValue take the request itself, not a url.Values, so they are
-			// read on whatever the request is named, as Get and Has are read on whatever holds the
-			// values. They are recorded apart, with the method, because a body field names only
-			// them and the two read a key from different parts of the request.
 			onQuery, onForm := false, false
 			switch selector.Sel.Name {
 			case "Get", "Has":
@@ -346,9 +305,6 @@ func readsOf(file *ast.File) reads {
 				}
 			}
 		case *ast.IndexExpr:
-			// The receiver is a name holding url.Values, or the r.URL.Query() call itself:
-			// r.URL.Query()["since"] is as live in this package as query["since"] is (asks.go,
-			// message_delivery.go, references.go).
 			if name, ok := expression.X.(*ast.Ident); !ok || !values[name.Name] {
 				if !isQueryCall(expression.X) {
 					return true
@@ -370,9 +326,6 @@ func readsOf(file *ast.File) reads {
 	return read
 }
 
-// isQueryCall reports whether an expression is the r.URL.Query() chain, whatever the request is
-// named: a call of no argument of a method named Query. Without it the walk would take
-// Header.Get("Authorization") for a query read.
 func isQueryCall(expression ast.Expr) bool {
 	call, ok := expression.(*ast.CallExpr)
 	if !ok || len(call.Args) != 0 {
@@ -382,10 +335,6 @@ func isQueryCall(expression ast.Expr) bool {
 	return ok && selector.Sel.Name == "Query"
 }
 
-// queryValueNames are the names of one file that hold url.Values: a parameter of a declared
-// function written url.Values, since a helper takes them as a parameter
-// (parseIssuePage(query url.Values)) as often as a handler assigns them, and a name assigned or
-// declared with the r.URL.Query() call.
 func queryValueNames(file *ast.File) map[string]bool {
 	names := map[string]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -425,13 +374,6 @@ func queryValueNames(file *ast.File) map[string]bool {
 	return names
 }
 
-// stringSlices are the string slices of one file by name, so a key read over one can be checked
-// element by element: delivery.go reads its nine facets as query[facet] over deliveryFacets, and a
-// tenth added there with no struct entry is exactly the drift this rule exists to catch. A slice
-// is a declared name's value, a composite literal of string literals alone. Inline literals ranged
-// over count too (block_links.go ranges over [2]string{"from", "to"}), under a name no source can
-// collide with. A loop variable may range over several slices in one file (facet ranges over both
-// deliveryFacets and deliveryColorFacets), so it collects every one of them.
 func stringSlices(file *ast.File) (byName map[string][]element, rangedOver map[string][]string) {
 	byName = map[string][]element{}
 	rangedOver = map[string][]string{}
@@ -485,7 +427,6 @@ func stringSlices(file *ast.File) (byName map[string][]element, rangedOver map[s
 	return byName, rangedOver
 }
 
-// unquoted is the text of literal where it is a string literal, and false for any other.
 func unquoted(literal *ast.BasicLit) (string, bool) {
 	if literal.Kind != token.STRING {
 		return "", false

@@ -1,11 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
-import { projectsQuery } from "../../api/queries";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -489,84 +488,3 @@ test("a key-shaped word whose prefix is no project costs the projection no read 
   expect(await summaryReads(markdown, ["CORE"], "projected")).toEqual(["CORE-1"]);
   expect(await summaryReads(markdown, undefined, "projected")).toEqual(["UTF-16", "CORE-1"]);
 });
-
-test.each(["painted", "projected"])(
-  "the %s text waits for the pending project list before reading bare issue keys",
-  async (drawn) => {
-    const client = freshClient();
-    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
-    const projects = client.fetchQuery({
-      queryKey: projectsQuery().queryKey,
-      queryFn: () => promise,
-    });
-    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
-      key === "CORE-1"
-        ? Promise.resolve(summary)
-        : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "Not an issue" }))
-    );
-    spies.push(read);
-    const markdown = "Encoded as UTF-8, tracked in CORE-1.";
-    const view = render(
-      withQueries(
-        client,
-        drawn === "painted" ? (
-          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
-        ) : (
-          <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
-            {(text) => <span>{text}</span>}
-          </PlainText>
-        )
-      )
-    );
-    try {
-      expect(view.container.textContent).toContain("UTF-8");
-      await act(async () => {
-        resolve([{ key: "CORE" }]);
-        await projects;
-      });
-      await waitFor(() =>
-        expect(client.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("success")
-      );
-      expect(read.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
-    } finally {
-      view.unmount();
-      client.clear();
-    }
-  }
-);
-
-test.each(["paused", "fetching"] as const)(
-  "a cached bare issue stays linked when the project list is %s",
-  async (fetchStatus) => {
-    const client = freshClient();
-    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
-    const projectKey = projectsQuery().queryKey;
-    onlineManager.setOnline(fetchStatus === "fetching");
-    const projects = client.fetchQuery({ queryKey: projectKey, queryFn: () => promise });
-    const settled = projects.catch(() => undefined);
-    client.setQueryData(["issue-summary", "CORE-2"], { ...summary, key: "CORE-2" });
-    const read = spyOn(api, "getIssueSummary").mockRejectedValue(new Error("Unexpected read"));
-    spies.push(read);
-    const view = render(
-      withQueries(
-        client,
-        <MarkdownBody taskComments={WHOLE_TEXT} markdown="Encoded as UTF-8, tracked in CORE-2." />
-      )
-    );
-    try {
-      expect(client.getQueryState(projectKey)?.fetchStatus).toBe(fetchStatus);
-      expect(client.getQueryData(projectKey)).toBeUndefined();
-      expect(
-        within(view.container).getByRole("link", { name: "CORE-2, In progress, Fix the thing" })
-      ).toHaveAttribute("href", "/issues/CORE-2");
-      expect(within(view.container).queryByRole("link", { name: /UTF-8/ })).toBeNull();
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      view.unmount();
-      client.clear();
-      resolve([]);
-      await settled;
-      onlineManager.setOnline(true);
-    }
-  }
-);

@@ -344,6 +344,7 @@ go_test(
         anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
@@ -392,6 +393,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
@@ -449,6 +451,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    data = ["@dispatch_migrations_base//:base"],
     env_inherit = [
         "DISPATCH_CARRIES_VERSION_SIZE_URL",
         "DISPATCH_SESSION_TITLES_SCALE_LOAD",

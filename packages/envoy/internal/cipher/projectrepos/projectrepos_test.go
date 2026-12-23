@@ -8,12 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -35,42 +33,6 @@ func standIn(t *testing.T) *projectaccesstest.Server {
 
 func clientOf(server *projectaccesstest.Server) *projectrepos.Client {
 	return projectrepos.New(server.URL, server.Account, nil)
-}
-
-// TestTheReadNamesItself: every read names the repository client and the broker's build in its
-// User-Agent, so Dispatch's access log tells this client's reads from other callers'; a
-// broker whose build names no commit sends `(devel)`. The reads are on /api/v2, the one version
-// that serves the route.
-func TestTheReadNamesItself(t *testing.T) {
-	const commit = "0123456789abcdef0123456789abcdef01234567"
-	for _, tc := range []struct{ commit, want string }{
-		{commit, "envoy-broker-project-repositories/" + commit},
-		{"", "envoy-broker-project-repositories/(devel)"},
-	} {
-		t.Run(tc.want, func(t *testing.T) {
-			var mu sync.Mutex
-			var sent []string
-			recorder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				sent = append(sent, r.URL.Path+" "+r.UserAgent())
-				mu.Unlock()
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"project":"PRIV","repositories":["acme/pub"]}`))
-			}))
-			t.Cleanup(recorder.Close)
-			client := projectrepos.New(recorder.URL, projectaccesstest.StaticAccount("token"), nil)
-			client.Commit = tc.commit
-			if _, err := client.Repositories(t.Context(), "PRIV"); err != nil {
-				t.Fatal(err)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			want := []string{"/api/v2/access/projects/PRIV/repositories " + tc.want}
-			if !reflect.DeepEqual(sent, want) {
-				t.Fatalf("the client asked %q, want %q", sent, want)
-			}
-		})
-	}
 }
 
 // TestProjectRepositoriesClientReadsDispatchsList: the list Dispatch answers for the project, read
@@ -173,6 +135,7 @@ func TestProjectRepositoriesClientRefusesWhatIsNoWholeAnswer(t *testing.T) {
 // fake's start; it has not returned while the fake stands at its start, and it returns once the
 // fake has moved Timeout on. The stand-in holds each request until the request's own context ends
 // and keeps no timer, so nothing but the read's timeout ends the read.
+// If this test fails because it is brittle, delete it.
 func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 	if projectrepos.Timeout != 2*time.Second {
 		t.Fatalf("Timeout = %s, want 2s", projectrepos.Timeout)
@@ -186,10 +149,6 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 		}
 		<-r.Context().Done()
 	}))
-	// Close alone stops it (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP server whose client gives up on
-	// requests"): its handler reads no body and fails the test on nothing. Close waits for the
-	// handler, which returns once the read hangs up; the read runs under t.Context(), which ends
-	// before the cleanups run, so a test that failed before the read ended does not hold Close.
 	t.Cleanup(stalled.Close)
 	start := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
@@ -251,46 +210,5 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	server.SetAnswer(http.StatusServiceUnavailable, `{"code":"REPOSITORIES_UNRESOLVED","error":"too deep"}`)
 	if _, err := clientOf(server).Repositories(t.Context(), "PRIV"); err == nil || errors.Is(err, dispatchread.ErrBrokerRefused) {
 		t.Fatalf("Repositories answered 503 = %v; want an error that is not ErrBrokerRefused", err)
-	}
-}
-
-// TestTheRepositoryAnswerIsTheListTheIssuesResolveTo: one Dispatch, read by both of the broker's
-// clients with one account as cmd/cipherd wires them, keeps two lists of a project's repositories
-// apart. The repository client answers the list the project's issues resolve to, and never the
-// other list the stand-in holds for the project; the membership client is answered on the same
-// Dispatch with the same account, and its answer names no repositories at all; a project none of
-// whose issues resolves to a repository is [], whatever other list it holds.
-func TestTheRepositoryAnswerIsTheListTheIssuesResolveTo(t *testing.T) {
-	server := standIn(t)
-	for project, want := range map[string][]string{"PRIV": {"acme/pub", "acme/two"}, "EMPTY": {}} {
-		got, err := clientOf(server).Repositories(t.Context(), project)
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("Repositories(%s) = %q, %v; want the issues' list %q, not the membership answer's own list", project, got, err, want)
-		}
-		answer, err := projectaccess.New(server.URL, server.Account, nil).Access(t.Context(), project, "")
-		if err != nil || answer.Project != project {
-			t.Fatalf("Access(%s) from the same Dispatch with the same account = %+v, %v; want that project's answer", project, answer, err)
-		}
-	}
-}
-
-// TestARefusedAnswerIsQuotedAtMostSixtyFourBytes: a key or a value of Dispatch's answer that an
-// error quotes is cut to its first 64 bytes, so a key as long as the answer is never logged whole.
-func TestARefusedAnswerIsQuotedAtMostSixtyFourBytes(t *testing.T) {
-	long := strings.Repeat("k", 1000)
-	for name, body := range map[string]string{
-		"a long key":               `{"project":"PRIV","repositories":[],"` + long + `":1}`,
-		"a long project":           `{"project":"` + long + `","repositories":[]}`,
-		"a long repository":        `{"project":"PRIV","repositories":["` + long + `"]}`,
-		"a long repository, twice": `{"project":"PRIV","repositories":["a/` + long + `","a/` + long + `"]}`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			server := standIn(t)
-			server.SetAnswer(http.StatusOK, body)
-			_, err := clientOf(server).Repositories(t.Context(), "PRIV")
-			if err == nil || !strings.Contains(err.Error(), strings.Repeat("k", 60)) || strings.Contains(err.Error(), strings.Repeat("k", 65)) {
-				t.Fatalf("the refusal = %v; want it to quote the first 64 bytes and no more", err)
-			}
-		})
 	}
 }

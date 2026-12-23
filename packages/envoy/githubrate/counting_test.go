@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -232,30 +233,31 @@ func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) 
 // githubapp's classifier does, still records the call's Duration to the answer's headers, as Call
 // says, and not through that read.
 func TestACountedCallIsTimedToItsAnswersHeadersOverAReceiptLayer(t *testing.T) {
-	counter := NewCounter()
-	calls := recording(counter)
-	const bodyRead = 300 * time.Millisecond
-	network := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+	synctest.Test(t, func(t *testing.T) {
+		counter := NewCounter()
+		calls := recording(counter)
+		const headers = 20 * time.Millisecond
+		network := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			time.Sleep(headers)
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+		})
+		receipts := counter.ReceiptTransport(network)
+		reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			response, err := receipts.RoundTrip(request)
+			time.Sleep(300 * time.Millisecond)
+			return response, err
+		})
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := counter.CountingTransport("", reading).RoundTrip(request); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls.calls) != 1 || calls.calls[0].Duration != headers {
+			t.Fatalf("recorded %+v, want one call timed to the %v header arrival", calls.calls, headers)
+		}
 	})
-	receipts := counter.ReceiptTransport(network)
-	reading := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		response, err := receipts.RoundTrip(request)
-		time.Sleep(bodyRead)
-		return response, err
-	})
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://example.invalid/repos/acme/widgets", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := counter.CountingTransport("", reading).RoundTrip(request); err != nil {
-		t.Fatal(err)
-	}
-	calls.mu.Lock()
-	defer calls.mu.Unlock()
-	if len(calls.calls) != 1 || calls.calls[0].Duration >= bodyRead {
-		t.Fatalf("recorded %+v, want one call timed to its headers, under the %v body read", calls.calls, bodyRead)
-	}
 }
 
 // A call a closed receipt stream refuses never reaches GitHub, so the counter counts nothing of it
