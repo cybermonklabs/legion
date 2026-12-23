@@ -292,6 +292,57 @@ theorem bootedCascadeFork (merge : OpaqueMerge.State) :
   exact ⟨submitted merge, _, _, reachesStop merge, originalAnswer merge, parentOnlyAnswer merge,
     rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+private noncomputable def stoppedChildFrame (merge : OpaqueMerge.State) : RuleRunner.State :=
+  buffer (answered false merge) (.stopFeed childStop)
+
+private noncomputable def retiredChild (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := stoppedChildFrame merge
+  { s with fleet := NativeTiming.applyStop s.fleet childStop, native := { s.native with pendingInput := none } }
+
+private def ticked (s : RuleRunner.State) : RuleRunner.State :=
+  captured s .tick { s.fleet with now := s.fleet.now + 1 }
+
+private theorem tickWithLateStop {s : RuleRunner.State}
+    (configured : s.native.limits = some {}) (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (waiting : s.native.pendingInput = some (.stopFeed childStop)) :
+    RuleRunner.Step lateFeed s .daemon (.fleet .tick) (ticked s) := by
+  have native : lateFeed.permitsNativeFleet s .tick (ticked s).fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, waiting, lateFeed]
+  have drain : lateFeed.permitsDrainFleet s .tick (ticked s).fleet := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet _ (.native (.tick _)) (by intro i h; rw [unattached] at h; cases h) gap
+    trivial (Or.inl rfl) native drain
+
+/-- Both sides ingest the exact child stop produced by the parent commit.
+The original handles that receipt at the current sample. The delay fault
+takes two real clock steps while the still-live child has that same feed buffered. -/
+theorem cascadeFeedCanMissRetirementBound (merge : OpaqueMerge.State) :
+    ∃ before stopped arrived ended late later : RuleRunner.State, ∃ probe : CascadeProbe,
+      RuleRunner.Path Original (grantLaunchState merge 0) before ∧
+      RuleRunner.Step Original before .dispatch (.fleet answerLabel) stopped ∧
+      (world before).dispatch.parents probe.child = some probe.stop.stopped.issue ∧
+      (world before).dispatch.issues probe.child = some probe.row ∧
+      (world before).daemon.attempts probe.attempt = some ⟨probe.row.key probe.child, .architect, .running⟩ ∧
+      ((world stopped).dispatch.issues probe.child).map Issue.stopped = some (some probe.childStop) ∧
+      RuleRunner.Step Original stopped .daemon (.ingress (.stopFeed probe.childStop)) arrived ∧
+      RuleRunner.Step lateFeed stopped .daemon (.ingress (.stopFeed probe.childStop)) arrived ∧
+      RuleRunner.Step Original arrived .daemon (.applyStop probe.childStop) ended ∧
+      RuleRunner.Step lateFeed arrived .daemon (.fleet .tick) late ∧
+      RuleRunner.Step lateFeed late .daemon (.fleet .tick) later ∧
+      (world ended).daemon.attempts probe.attempt = some ⟨probe.row.key probe.child, .architect, .ended⟩ ∧
+      (world late).daemon.attempts probe.attempt = some ⟨probe.row.key probe.child, .architect, .running⟩ ∧
+      later.fleet.now = stopped.fleet.now + 2 := by
+  refine ⟨submitted merge, answered false merge, stoppedChildFrame merge, retiredChild merge,
+    ticked (stoppedChildFrame merge), ticked (ticked (stoppedChildFrame merge)), ⟨parentStop, 0, related, 3⟩,
+    reachesStop merge, originalAnswer merge, rfl, rfl, rfl, rfl, .ingress _ _ rfl, .ingress _ _ rfl,
+    .applyStop _ _ rfl, tickWithLateStop rfl rfl rfl rfl, tickWithLateStop rfl rfl rfl rfl, rfl, rfl, rfl⟩
+
+#print axioms cascadeFeedCanMissRetirementBound
+
 #print axioms bootedCascadeFork
 
 end Engine.V7.Proofs.R12b2.Cascade

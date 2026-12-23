@@ -38,7 +38,8 @@ private theorem createStep (variant : Variant) (merge : OpaqueMerge.State) :
   exact .fleet s (.native step) (by intro i h; have same := Option.some.inj h; subst i; exact ⟨_, rfl, rfl, rfl⟩)
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
-private def attach (s : RuleRunner.State) (event : Event) (mode : State) : RuleRunner.State :=
+private def attach (s : RuleRunner.State) (event : OpaqueModeDrain.Event) (mode : OpaqueModeDrain.State) :
+    RuleRunner.State :=
   { s with
     fleet := RuleRunner.reflectMode s.fleet 0 mode
     mode
@@ -67,7 +68,7 @@ private def reboot (s : RuleRunner.State) : RuleRunner.State :=
 private def commit (s : RuleRunner.State) : RuleRunner.State :=
   attach s (.commit oldStart) (s.mode.recordCommit oldStart)
 
-private theorem available {s : State} (h : s.process ≠ .crashed) : s.available := h
+private theorem available {s : OpaqueModeDrain.State} (h : s.process ≠ .crashed) : s.available := h
 
 private theorem queueStep (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Step { mode := v } (created merge) .daemon (.mode (.queue oldStart)) (queued merge) :=
@@ -84,7 +85,7 @@ private theorem cancelStep (v : Variant) (merge : OpaqueMerge.State) :
   .mode _ (.dispose _ .a2 .a1 oldStart .cancelled (available (by decide : Process.running ≠ .crashed)) rfl rfl rfl rfl)
     rfl ⟨_, rfl, rfl, rfl⟩ ⟨trivial, fun h => by cases h⟩
 
-private theorem covered {s : State} (effects : s.effects = put (fun _ => none) 8 (some oldStart))
+private theorem covered {s : OpaqueModeDrain.State} (effects : s.effects = put (fun _ => none) 8 (some oldStart))
     (done : s.dispositions 8 = some .cancelled) : s.covered := by
   intro id effect found
   by_cases same : id = 8
@@ -136,8 +137,8 @@ private theorem commitEpoch {s t : RuleRunner.State} {p effect}
     (edge : RuleRunner.Step Original s p (.mode (.commit effect)) t) : effect.epoch = s.mode.epoch := by
   cases edge
   cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-  exact (by assumption : effect.epoch = s.mode.epoch ∨ OpaqueModeDrain.Variant.original = .uncheckedEpoch).resolve_right
-    (by intro h; cases h)
+  expose_names
+  exact current.resolve_right (by intro h; cases h)
 
 private theorem commonFence (v : Variant) (merge : OpaqueMerge.State) :
     RuleRunner.Path { mode := v } (bootState merge) (fenced merge) :=
