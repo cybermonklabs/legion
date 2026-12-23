@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// checkDownFiles compares the schema before each up file and after its down file. Keep the
-// rolled-back copy on success so the next migration also checks the data the down file left.
-// applyStatements sends each statement as pgmigrate.Statements gives it, with its comments blanked,
-// the comments in the body of a function the down file restores included, so the two dumps are
-// compared with their comments blanked the same way (pgmigrate.WithoutComments): a comment in a
-// body is no part of the schema, and a down file that restores a landed function restores its
-// words.
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
@@ -59,7 +52,6 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		// Like psql, run the statements outside a transaction.
 		applied := applyStatements(ctx, conn, pgmigrate.Statements(migration.Down))
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
@@ -82,13 +74,6 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	return ran, failures
 }
 
-// Each down file of the store's set, applied right after its up file on real Postgres, leaves the
-// schema that stood before the up file: an operator who takes a migration back by hand gets the
-// schema the release before it ran on, not one that keeps a column, an index or a trigger that
-// release never knew. The walk records the down files it ran, and the test holds that list to the
-// names of the *.down.sql files of the migrations directory, read from the directory itself and not
-// through pgmigrate.Load or any other loader: a new down file is tested with no change here, and a
-// walk that passed one over, or a loader that did not give one with its migration, fails naming it.
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
@@ -122,11 +107,6 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	}
 }
 
-// The down-file walk finds a down file that leaves what its up file added: 0002 adds the column b
-// and its down file drops nothing, so the schema after both still holds b, and the one failure
-// names the down file, its up file and b's own line of the dump after them. The control is the same
-// up file with a down file that drops b, which restores the schema and fails nothing, so the walk
-// does not fail every down file.
 func TestTheDownFileTestFindsAColumnItsDownFileLeaves(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

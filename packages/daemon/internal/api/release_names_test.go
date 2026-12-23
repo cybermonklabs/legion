@@ -14,20 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The operator's release route (`POST /legion/v1/operator/claims/{token}/release-names`, which
-// `legion claims release-names` posts) answers the machine's release (supervise.Machine.
-// ReleaseNames): while the secrets broker still carries the claim's old session, it is refused 409
-// naming that session, its enrollment and when its carry ends, and frees nothing, so another claim
-// registering the old session is still refused; once the carry ends it frees the old session's
-// names, says the broker answered and which abandoned session it freed, and another claim then
-// registers that session. A broker that does not answer is a 503, which a run again can change, and
-// one that refuses the question for good (a 4xx) a 502 that says a run again answers the same,
-// unless the broker is rolling (review of #4355); each is logged as an operator request that
-// failed (side review of #4355). An answer too long to read is a 409 too, a carry the release
-// cannot list. None frees anything. An unknown claim is a 404.
-//
-// The controls (the pull request records each run): the 502 and the 503 writing no log line fail
-// the log rows.
 func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T) {
 	t.Parallel()
 	h, broker := sessionHoldHarness(t)
@@ -35,7 +21,6 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
 	boot = h.freshSession(owner, "ses_first", 2)
 	h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
-	// Another role, so the broker recorder tells the two claims' enrollments apart (enrolledAs).
 	other, otherBoot := h.podRole("LEGION-902", claim.RoleTester, 1)
 	route := "/legion/v1/operator/claims/" + string(owner) + "/release-names"
 
@@ -96,15 +81,11 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	}
 }
 
-// refusedQuestion is the broker's refusal of a question a retry cannot change, as the daemon's
-// broker client answers a 4xx (supervise.PermanentError).
 type refusedQuestion struct{}
 
 func (refusedQuestion) Error() string   { return "broker answered 403 SERVICE_LOGIN_REQUIRED" }
 func (refusedQuestion) Permanent() bool { return true }
 
-// unlistedCarry is the broker client's answer that was too long to read whole, as the machine
-// sees it (supervise.UnlistedCarryError).
 type unlistedCarry struct{}
 
 func (unlistedCarry) Error() string {
@@ -112,9 +93,6 @@ func (unlistedCarry) Error() string {
 }
 func (unlistedCarry) UnlistedCarry() bool { return true }
 
-// releaseOnlyStore is a store that holds no claim by boot token hash and whose one claim write is
-// an operator's release (supervise.Store.ReleaseHolds), which answers err, or takes the write when
-// err is nil.
 type releaseOnlyStore struct {
 	supervise.Store
 	err error
@@ -128,14 +106,6 @@ func (s releaseOnlyStore) ReleaseHolds(context.Context, supervise.Claim, []super
 	return nil, s.err
 }
 
-// An operator's release writes the claim (supervise.Store.ReleaseHolds) and so is one of the
-// claim writes BootTokens.Recording remembers a launch by: a release the store took records the
-// boot token hash the claim carries, as a PutClaim of it would, and one the store refused records
-// nothing, since the claim was not written (review of #4355).
-//
-// The control (the pull request records the run): recordingStore without its ReleaseHolds, so the
-// embedded store's is promoted and nothing is recorded: the token is unknown after a release the
-// store took.
 func TestAReleaseRecordsTheBootTokenItsClaimCarries(t *testing.T) {
 	t.Parallel()
 	const boot = "a-release-boot-token"

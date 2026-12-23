@@ -1,9 +1,3 @@
-// enrolled_key_test.go is the enrolled-key way a trade writes under a session name another
-// principal holds and leaves it theirs: a machine's own trade whose token names no person, with a
-// DPoP proof signed with the key the holder's own live session enrollment of that name holds
-// (oauthstore.ExchangeClaim.Key). A person's launcher enrols a box's key under the box's session
-// name, which binds the name to the person, and the box then trades its machine's Google identity
-// under that name. Every process that cannot read the key is refused.
 package oauth_test
 
 import (

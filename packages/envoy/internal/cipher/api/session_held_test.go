@@ -1,9 +1,3 @@
-// session_held_test.go pins what POST /v1/enrollments answers a launcher reaching for a session
-// name another principal already holds (dispatch://INFRA-1167): 403 SESSION_HELD, the session
-// named so the operator reading it knows which name is taken, and nothing of whoever holds it.
-// It also pins the one principal that takes such a name rather than being refused it, an account
-// BROKER_SESSION_ACCOUNT_PAIRS pairs with the holder (dispatch://INFRA-3891), and what that
-// enrollment then holds.
 package api_test
 
 import (

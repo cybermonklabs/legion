@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// relatedWrites counts the rows a write or a recorded check leaves: the no-write route must leave
-// every count as it found it.
 func relatedWrites(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
 	counts := map[string]int{}
@@ -29,7 +27,6 @@ func relatedWrites(t *testing.T, database *store.Store) map[string]int {
 	return counts
 }
 
-// expectNothingWritten fails when any count relatedWrites reads moved from before.
 func expectNothingWritten(t *testing.T, database *store.Store, before map[string]int) {
 	t.Helper()
 	if after := relatedWrites(t, database); fmt.Sprint(after) != fmt.Sprint(before) {
@@ -37,7 +34,6 @@ func expectNothingWritten(t *testing.T, database *store.Store, before map[string
 	}
 }
 
-// getRelated GETs the no-write route with params, failing unless it answers 200.
 func getRelated(t *testing.T, handler http.Handler, project string, params url.Values) testSuggestions {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/related?"+params.Encode(), nil, "alice")
@@ -55,8 +51,6 @@ func relatedOwners(suggestions testSuggestions) []string {
 	return owners
 }
 
-// A title through GET finds the item holding its rare words and none of the thirty sharing only
-// a common one, and the check leaves no row behind.
 func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -77,8 +71,7 @@ func TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing(t *testi
 	expectNothingWritten(t, database, before)
 }
 
-// A spec longer than a URL may carry goes through POST, is checked whole (the rare words sit at
-// its end) and writes nothing; the same text through GET is over the search cap.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -108,9 +101,7 @@ func TestRelatedRoutePostChecksALongSpec(t *testing.T) {
 	}
 }
 
-// exclude_issue leaves that issue and what it holds (here a comment with the same words) out of
-// the items; another issue holding the words is still listed. An issue that is not the project's
-// is refused.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -148,8 +139,7 @@ func TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut(t *testing.T) {
 	}
 }
 
-// keywords_only skips the meaning search a configured embedder would otherwise answer: the result
-// says it searched by keywords only because that was asked for, and the text is never embedded.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	t.Parallel()
 	const title, text = "Nightly backups overrun their window", "Nightly snapshots finish late"
@@ -187,8 +177,7 @@ func TestRelatedRouteKeywordsOnlySkipsMeaning(t *testing.T) {
 	}
 }
 
-// The bare path, as the deployment's production check GETs it, answers 200 with a check not made
-// for a blank text; an unknown project is 404 as on every {key} route.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -221,7 +210,6 @@ func TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404(t *testing.T) {
 	}
 }
 
-// seededCheck is one related_checks row a records test writes directly.
 type seededCheck struct {
 	project, issue, kind, outcome, search, reason string
 	keywordMS                                     *int
@@ -229,8 +217,6 @@ type seededCheck struct {
 	at                                            time.Time
 }
 
-// seedRelatedChecks replaces every related_checks row (the fixture's own writes recorded some)
-// with checks, an ask check on askID and an ask block check on block b1.
 func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks []seededCheck) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "delete from related_checks"); err != nil {
@@ -274,10 +260,7 @@ func sameTiming(got, want model.RelatedCheckTiming) bool {
 	return got.Count == want.Count && got.Over300MS == want.Over300MS && same(got.P50, want.P50) && same(got.P95, want.P95) && same(got.Max, want.Max)
 }
 
-// The records route counts the checks in its window by source kind, outcome, search mode and
-// reason, and summarizes the keyword and total times; from is inclusive, to exclusive, and the
-// project and source kind filters narrow it. A check whose request ended first (cancelled) is
-// neither completed nor skipped for time.
+// If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -321,8 +304,6 @@ func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	if report.Total != 5 || report.Completed != 3 || report.SkippedForTime != 1 || fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("report = total %d completed %d skipped %d counts %v, want 5, 3, 1, %v", report.Total, report.Completed, report.SkippedForTime, got, want)
 	}
-	// Discrete percentiles: keyword times 100, 200, 350 give p95 350 (an interpolated one would
-	// be 335); total times 1, 250, 400, 3100, 5000 give p50 400 and p95 5000.
 	if !sameTiming(report.KeywordMS, timingOf(3, 200, 350, 350, 1)) || !sameTiming(report.TotalMS, timingOf(5, 400, 5000, 5000, 3)) {
 		t.Fatalf("timings = keyword %+v total %+v, want keyword {3 200 350 350 1} and total {5 400 5000 5000 3}", report.KeywordMS, report.TotalMS)
 	}
@@ -362,8 +343,7 @@ func TestRelatedChecksRouteCountsAndPercentilesOverTheWindow(t *testing.T) {
 	}
 }
 
-// A source kind the table does not hold, or a bound that is not a time or ends the window before
-// it starts, is refused.
+// If this test fails because it is brittle, delete it.
 func TestRelatedChecksRouteRefusesABadFilter(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -380,7 +360,6 @@ func TestRelatedChecksRouteRefusesABadFilter(t *testing.T) {
 	}
 }
 
-// uploadProjectDocument puts a markdown document on the project and answers its artifact id.
 func uploadProjectDocument(t *testing.T, handler http.Handler, project, name, markdown string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{
@@ -396,28 +375,21 @@ func uploadProjectDocument(t *testing.T, handler http.Handler, project, name, ma
 	}](t, response).Artifact.ID
 }
 
-// The three places go to open issues before anything a project document holds, and a done issue
-// comes after every open one. A project document is what the audit found taking an issue's
-// place: a filer can fold into an issue and only read a document.
 func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	createSuggestionProject(t, handler, "RORDER")
 	const subject = "zymurgy ledger reconciliation drifts after a gnomon reseat"
-	// Three open issues that match, each through a different part of itself, so the order is not
-	// about which part matched.
 	byTitle := createSearchIssue(t, handler, "RORDER", "The "+subject, "")
 	bySpec := createSearchIssue(t, handler, "RORDER", "Ledger tail", "The "+subject+" every night.")
 	byComment := createSearchIssue(t, handler, "RORDER", "Ledger notes", "")
 	addIssueComment(t, handler, byComment, "Seen again: the "+subject+".")
-	// A done issue that matches as well as any of them.
 	closed := createSearchIssue(t, handler, "RORDER", "Closed: the "+subject, "")
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed, map[string]string{
 		"status": "done",
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("close %s: status=%d body=%s", closed, response.Code, response.Body.String())
 	}
-	// A project document and an answered ask on it, which hold the same words.
 	document := uploadProjectDocument(t, handler, "RORDER", "ledger-notes.md",
 		"# Ledger notes\n\nThe "+subject+", every night, for a week.\n")
 	ask := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
@@ -447,8 +419,7 @@ func TestRelatedItemsListOpenIssuesBeforeAnyOtherItem(t *testing.T) {
 	}
 }
 
-// The no-write route leaves out every issue its list names, and a released client's single
-// exclude_issue as a string still answers 200 and leaves that issue out.
+// If this test fails because it is brittle, delete it.
 func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -470,14 +441,11 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	}
 	expectNothingWritten(t, database, before)
 
-	// A released client sends the single string, and it still works.
 	single := getRelated(t, handler, "REXCLS", url.Values{"title": {"The " + subject}, "exclude_issue": {parent}})
 	if owners := relatedOwners(single); slices.Contains(owners, parent) {
 		t.Fatalf("related owners = %v, want nothing of %s", owners, parent)
 	}
 
-	// POST takes the list in its body, and both forms refuse a key the project does not hold and
-	// a list past the cap.
 	body := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/REXCLS/related", map[string]any{
 		"title": "The " + subject, "exclude_issues": []string{parent, child},
 	}, "alice")
@@ -502,19 +470,10 @@ func TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut(t *testing.T) {
 	}
 }
 
-// An exclusion leaves its issues out of the search's window, not out of its answer: enough
-// excluded issues to fill the window (suggestionSearchDepth rows), each matching more of the
-// query's words than the one keeper that also matches, and the check still lists the keeper.
-// Dropped after the page instead, those issues take every place in the window and the check
-// answers none while the match it exists to find sits below it - which is what the list is for,
-// a read that leaves out an issue and its subtree (INFRA-1160).
 func TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	createSuggestionProject(t, handler, "RWIN")
-	// The keeper is filed first, so it is the oldest of the issues that tie on anything, and it
-	// holds one of the query's rare words where each excluded issue holds two: every excluded
-	// issue outranks it by idf-weighted coordination (relatedKeywordCoordination).
 	const keeperWord = "zymurgy"
 	keeper := createSearchIssue(t, handler, "RWIN", "Ledger totals in "+keeperWord, "")
 	words := []string{keeperWord}

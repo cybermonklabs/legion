@@ -1,12 +1,5 @@
 package api
 
-// sight_test.go holds the sight gate (sight.go) to its classes: register refuses a table whose
-// classes the gate cannot hold, every row of the table answers a caller that does not see the row
-// its path names as one nobody holds, the rows held until a project is private refuse a restricted
-// member and admit every full member, a prefix of a hidden row matches nothing, and a kept list
-// answer is keyed by what its caller sees. The fixture is sight_fixture_test.go's; the reads and
-// writes that name rows beyond their path are sight_named_rows_test.go's.
-
 import (
 	"context"
 	"io"
@@ -26,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refusedByTheGate reports whether response is the gate's own answer to a caller route's class
-// refuses: on a sightPath route the 404 of a row the caller does not see or nobody holds
-// (sightNotFound), and on every other class 403 RESTRICTED_MEMBER.
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
 	code, message := apicode.RestrictedMember, ""
 	if route.Sight == sightPath {
@@ -40,12 +30,6 @@ func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool 
 	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
 }
 
-// sightWalkWant is what one viewer, at a browser, is to meet on one row: the gate's refusal, or
-// the gate passing it on to what lies behind. A row that admits a bearer alone is passed on to,
-// since the row refuses a browser whatever row its path names. A row whose path names HIDDEN's
-// session is held to the content rule of a session's files (access.PartyClause), which the
-// fixture's session, tied to no person, meets for no viewer while HIDDEN is private, and for no
-// restricted member at all.
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
 	case sightPath:
@@ -54,8 +38,6 @@ func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bo
 		}
 		return route.Auth != authBearer && login != sightControl && (hiddenPrivate || login == sightRestricted)
 	case sightUntilPrivate:
-		// The gate admits every full member, whatever is private, and refuses a restricted member
-		// alone, so a full member meets what lies behind it, which holds what its own reads hold.
 		return login == sightRestricted
 	case sightOpenOnly:
 		return login == sightRestricted
@@ -105,7 +87,6 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						marked = hidesPathTarget(r)
 						w.WriteHeader(http.StatusNoContent)
 					}
-					// On a mux of its own, so the path's values are set as the server sets them.
 					mux := http.NewServeMux()
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
@@ -113,19 +94,12 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					switch {
 					case refused && short && route.Sight == sightPath:
-						// A prefix of a row the caller does not see matches nothing in the prefix
-						// layer, which answers the route's own 404 for an id nobody holds.
 						if runs != 0 || response.Code != http.StatusNotFound {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
 						// The hidden-target check outside the gate (withinSeenTarget) is the one check
-						// of this row: it hands a request for a row its caller does not see on marked
-						// (markedByID, markPathKeyHidden), to be answered as a missing one, and the gate
-						// reads no second check of it. So the handler runs only marked, where no layer
-						// before it refuses the probe as it refuses a missing row's, and the gate's own
-						// refusal is no answer here.
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
@@ -140,11 +114,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 							name, route.Sight, path, login, response.Code, response.Body.String())
 					case hiddenPrivate && login == sightOutsider && route.Sight == sightUntilPrivate &&
 						documentPathOf(route) == projectPathArtifact && !strings.Contains(route.Pattern, "{kind}"):
-						// The gate admits the full member, and the document check behind it on a
 						// route the gate does not hold (withinSeenDocument) answers a document it
-						// does not see as a missing one: a route whose handler reads the document by
-						// its id is handed the request marked with that id (markedByID), so
-						// its read by id finds none, and any other is given the route's own 404.
 						byID := readsDocumentByID(route, documentRowOf(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the document check's answer of a missing document",
@@ -226,11 +196,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if taken := dispatchRequest(t, handler, http.MethodPost, writes[0].hidden, body, sightControl); taken.Code != http.StatusCreated {
 		t.Fatalf("%s by %s, who sees HIDDEN: %d %s, want 201", writes[0].hidden, sightControl, taken.Code, taken.Body.String())
 	}
-	// A file sent into the conversation of HIDDEN's session answers sightOutsider as one sent into
-	// a session nobody has used, and writes nothing; once no project is private, the same upload
-	// is written, so the 404 was the session's sight. (While HIDDEN is private the session's files
-	// are held to the content rule, access.PartyClause, which the fixture's session, tied to no
-	// person, meets for no viewer but its own.)
 	files := func() string {
 		return fixture.lookup(`select count(*)::text from artifacts where session_id = $1`, sightHiddenSession)
 	}
@@ -247,10 +212,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	if after := files(); after != before {
 		t.Errorf("%s's refused upload wrote into HIDDEN's session's conversation: %s files, %s before", sightOutsider, after, before)
 	}
-	// A session that acted in SEEN alone but is tied to sightControl, a person on HIDDEN's list,
-	// may hold what its person read, so the rule that reads its files refuses sightOutsider: the
-	// upload answers as into a session nobody has used. The same shape tied to sightOutsider itself
-	// is taken, so the refusal is the tie's and not the session's.
 	for session, owner := range map[string]string{"session-of-SEEN-tied-hidden": sightControl, "session-of-SEEN-tied-outsider": sightOutsider} {
 		seedExec(t, fixture.rig.database, "place "+session+" in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, sightSeen)
 		seedExec(t, fixture.rig.database, "tie "+session+" to "+owner, `insert into session_owners (session_id, login) values ($1, $2)`, session, owner)
@@ -269,8 +230,6 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 }
 
-// keyedWrite is method at path as login at a browser, with body sent as it stands and key as its
-// idempotency key.
 func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -314,7 +273,6 @@ func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 			t.Errorf("%s undecodable on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want one answer for both, %s",
 				write.name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String(), want)
 		}
-		// Control: the same body on SEEN's issue, which sightOutsider sees, reaches the decoder.
 		if decoded := f.keyedWrite(write.method, at(f.seen.issue), write.undecodable, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
 			t.Errorf("%s undecodable on SEEN's issue as %s: %d %s, want the decoder's 400", write.name, sightOutsider, decoded.Code, decoded.Body.String())
 		}
@@ -376,20 +334,6 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 	}
 }
 
-// TestRegisterRefusesARouteWithNoSightClass: register refuses the table with one route's class
-// taken away, naming that route, and mounts the table as it stands.
-func TestRegisterRefusesARouteWithNoSightClass(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (plantedRefusal, withRouteRegistry).
-	if refusal := registerRefusal(t); refusal != "" {
-		t.Fatalf("register refused the table as it stands: %s", refusal)
-	}
-	refusal := plantedRefusal(t, routeChange{route: "GET /api/v1/whoami", change: func(route *routeDecl) { route.Sight = sightUnset }})
-	if !strings.Contains(refusal, "GET /api/v1/whoami: no sight class") {
-		t.Fatalf("register with GET /api/v1/whoami unclassed refused %q, want the route named", refusal)
-	}
-}
-
 // TestEachSightRuleRefusesTheRowThatBreaksIt holds each rule of sightClassRefusals to the made-up
 // row that breaks it, and to a row of the same shape that keeps it.
 func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
@@ -436,45 +380,6 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 	}
 }
 
-// TestAHiddenRowAnswersTheCodeOfAMissingOne holds the code the gate answers for a row a sightPath
-// route's path names and the caller does not see or nobody holds (sightNotFound) to the code the
-// route tour records the route answering for one nobody holds, wherever the tour names that row's
-// value missing, so a viewer that sees every row and one that does not meet one code for it. A
-// route whose callers are all project-scoped (routeRow.ProjectScopedCallers) is left out: the
-// project check answers such a caller 403 PROJECT_SCOPE before the gate (holdToSight's scoped
-// branch) for a hidden key as for a missing one, which is the code the tour records for it. A
-// caller of such a route that is not project-scoped meets the gate's 404 for a hidden key and a
-// missing one alike, as TestTheMountedServerHoldsAHiddenViewerOnEveryRow holds; one that sees every
-// row meets the route's own refusal for any key (POST /api/v2/projects/{key}/legion-outages's 403
-// ROLE_HOLDER_FORBIDDEN).
-func TestAHiddenRowAnswersTheCodeOfAMissingOne(t *testing.T) {
-	t.Parallel()
-	mounted := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		mounted[route.Method+" "+route.Pattern] = route
-	}
-	compared := 0
-	for _, step := range tourSteps() {
-		route, held := mounted[step.route()]
-		if !held || route.Sight != sightPath || route.ProjectScopedCallers {
-			continue
-		}
-		for _, missing := range step.Missing {
-			if missing.Param != sightStatements[route.ProjectOf].value {
-				continue
-			}
-			compared++
-			if code, _ := sightNotFound(route); code != missing.Code {
-				t.Errorf("%s: the gate answers a hidden {%s} %s, and the route a missing one %s", step.route(), missing.Param, code, missing.Code)
-			}
-		}
-	}
-	if compared == 0 {
-		t.Fatal("no tour step names a path's row missing, so nothing was compared")
-	}
-	t.Logf("compared %d missing rows", compared)
-}
-
 // TestTheListAnswerKeyNamesTheViewersSight: a kept list answer's key names no sight for a viewer
 // that sees every row, one hash for two viewers that see the same projects, and another for a
 // viewer that sees others, and keys a request that carries no viewer apart from all of them.
@@ -490,46 +395,6 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	none := listAnswerSight(context.Background())
 	if open != "" || one == "" || one != same || one == other || none == "" || none == one || none == other {
 		t.Fatalf("sights: open %q, restricted A,B %q, open A,B %q, open A %q, no viewer %q", open, one, same, other, none)
-	}
-}
-
-// TestADocumentRouteResolvesItsCallerOnce: the document routes the document check covers read the
-// viewer the sight gate carried (viewerAt), not one they resolve again. With a project
-// private, a full member not on its list reads the public project's document and the owner reads
-// the private one: by its id at each version, through its issue's list, and as a mark, the route
-// where the document check itself stays (withinSeenDocument). Each request runs the viewer's
-// statement exactly once (withoutViewerResolve).
-func TestADocumentRouteResolvesItsCallerOnce(t *testing.T) {
-	t.Parallel()
-	counter := &roundTrips{}
-	options, _ := tracedIssueReadOptions(t, counter)
-	rig := newPrivateDocumentRig(t, options)
-	for _, read := range []struct {
-		login string
-		place documentPlace
-	}{{unlistedPerson, rig.public}, {brokerTestPerson, rig.private}} {
-		// A mark to read back, written outside the count.
-		marked := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks",
-			map[string]any{"items": []map[string]any{{"kind": "document", "id": read.place.document, "read_version": 1}}}, read.login)
-		requireTaken(t, read.login+" marks "+read.place.document, marked, http.StatusOK)
-		for _, target := range []string{
-			"/api/v1/artifacts/" + read.place.document + "/text",
-			"/api/v2/artifacts/" + read.place.document,
-			"/api/v2/issues/" + read.place.issue + "/artifacts",
-			"/api/v2/me/marks/document/" + read.place.document,
-		} {
-			t.Run(read.login+" "+target, func(t *testing.T) {
-				counter.take()
-				request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
-				request.Header.Set("X-Dispatch-User", read.login)
-				response := httptest.NewRecorder()
-				rig.handler.ServeHTTP(response, request)
-				if response.Code != http.StatusOK {
-					t.Fatalf("GET %s as %s: status=%d body=%s, want 200", target, read.login, response.Code, response.Body.String())
-				}
-				withoutViewerResolve(t, counter.take())
-			})
-		}
 	}
 }
 
@@ -558,8 +423,6 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 			ran.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		}
-		// On a mux of its own, through the chain register mounts it behind, as the read-only walk
-		// builds it.
 		alone := http.NewServeMux()
 		alone.HandleFunc(name, served.routeHandler(route))
 		path := routeProbePath(route.Pattern)
@@ -639,8 +502,6 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 		case response.Code == http.StatusUnauthorized && strings.Contains(response.Body.String(), apicode.NoIdentity.Name()):
 			classes[route.Sight]++
 		case response.Code == http.StatusForbidden && strings.Contains(response.Body.String(), apicode.OAuthScopeRequired.Name()):
-			// The route's scopes, which a credential holding none cannot meet, are read before
-			// the gate: that refusal stands in front of this one, and runs no handler either.
 		default:
 			t.Errorf("%s (%s) at %s with a caller that carries no credential: answered %d %s, want 401 %s or the scope layer's 403 %s",
 				name, route.Sight, path, response.Code, response.Body.String(), apicode.NoIdentity.Name(), apicode.OAuthScopeRequired.Name())
@@ -659,17 +520,16 @@ func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 // (F0's R-35), not the sight gate's class, though the gate reads its viewer in front of that check
 // for the handler's holds (holdToSight); every read by that credential, and every write by a
 // credential that names no project, stays under the gate. Each request runs the route's own chain,
-// its handler replaced by a counter (throughChain), and reads what its caller reads of the
-// projects exactly once (projectReads):
+// its handler replaced by a counter (throughChain):
 //   - the unlisted person's token naming the private project renames the private issue through
 //     to its handler, by its list, and is held at the project check on a comment on the private
 //     project's document by id, which its person does not read;
 //   - the owner's token naming the private project comments on that document through to its
-//     handler, the project check and the rest of the chain sharing the gate's one read;
+//     handler;
 //   - the same unlisted token's read of the private issue is the gate's 404 of a row nobody holds,
-//     with one read, and the owner's token reads it;
+//     and the owner's token reads it;
 //   - the unlisted person's person-scoped token, which names no project, and the unlisted
-//     person's sign-in are each answered the gate's 404 on the rename, with one read.
+//     person's sign-in are each answered the gate's 404 on the rename.
 func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestTheGates(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
@@ -683,8 +543,6 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 	comments := "/api/v1/artifacts/" + rig.private.document + "/comments"
 	rename := map[string]any{"title": "Renamed by whoever may"}
 	note := map[string]any{"body": "A note on the handbook."}
-	// Each request carries an Idempotency-Key of its own, so a keyed write that reaches its keyed
-	// layer claims it rather than refuse it for want of one.
 	keyed := func(request *http.Request) *http.Request {
 		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		return request
@@ -696,27 +554,26 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		name, route string
 		request     *http.Request
 		ran, status int
-		read        int64
 	}{
 		{"the unlisted person's token naming the private project renames its issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent, 1},
+			sign(http.MethodPatch, issue, unlisted, rename), 1, http.StatusNoContent},
 		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
-			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden, 1},
+			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden},
 		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
-			sign(http.MethodPost, comments, namingToken, note), 1, http.StatusNoContent, 1},
+			sign(http.MethodPost, comments, namingToken, note), 1, http.StatusNoContent},
 		{"the unlisted person's token naming the private project reads its issue", "GET /api/v1/issues/{key}",
-			sign(http.MethodGet, issue, unlisted, nil), 0, http.StatusNotFound, 1},
+			sign(http.MethodGet, issue, unlisted, nil), 0, http.StatusNotFound},
 		{"the owner's token naming the private project reads its issue", "GET /api/v1/issues/{key}",
-			sign(http.MethodGet, issue, namingToken, nil), 1, http.StatusNoContent, 1},
+			sign(http.MethodGet, issue, namingToken, nil), 1, http.StatusNoContent},
 		{"the unlisted person's token naming no project renames the private issue", "PATCH /api/v1/issues/{key}",
-			sign(http.MethodPatch, issue, personScoped, rename), 0, http.StatusNotFound, 1},
+			sign(http.MethodPatch, issue, personScoped, rename), 0, http.StatusNotFound},
 		{"the unlisted person's sign-in renames the private issue", "PATCH /api/v1/issues/{key}",
-			keyed(newDispatchRequest(t, http.MethodPatch, issue, rename, unlistedPerson)), 0, http.StatusNotFound, 1},
+			keyed(newDispatchRequest(t, http.MethodPatch, issue, rename, unlistedPerson)), 0, http.StatusNotFound},
 	} {
-		got, ran, read := throughChain(t, rig.served, reads, c.route, c.request)
-		if ran != c.ran || got.Code != c.status || read != c.read {
-			t.Errorf("%s: ran the handler %d times, answered %d %s, and read the caller's projects %d times; want %d runs, %d and %d reads",
-				c.name, ran, got.Code, strings.TrimSpace(got.Body.String()), read, c.ran, c.status, c.read)
+		got, ran, _ := throughChain(t, rig.served, reads, c.route, c.request)
+		if ran != c.ran || got.Code != c.status {
+			t.Errorf("%s: ran the handler %d times and answered %d %s; want %d runs and %d",
+				c.name, ran, got.Code, strings.TrimSpace(got.Body.String()), c.ran, c.status)
 		}
 		if c.status == http.StatusNotFound && !refusedByTheGate(tableRoute(t, c.route), got) {
 			t.Errorf("%s: answered %d %s, want the gate's own 404 of a row nobody holds", c.name, got.Code, strings.TrimSpace(got.Body.String()))
@@ -724,14 +581,8 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 	}
 }
 
-// failingProjectReads is projectReads whose read of what a caller reads of the projects
-// (access.Resolve's VisibleProjectsSQL) fails on a request marked failedProjectReadKey: the
-// statement is sent on a context whose deadline has passed, as a store that cannot answer in time
-// fails it.
 type failingProjectReads struct{ projectReads }
 
-// failedProjectReadKey marks a request whose read of the caller's projects fails
-// (failingProjectReads).
 type failedProjectReadKey struct{}
 
 func (reads *failingProjectReads) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

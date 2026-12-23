@@ -23,22 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The confirmation routes of an issue pod that no path can read (the workspace-release-confirmation
-// entry): the controller's under a controller grant, and the operator's under the operator's
-// bearer, each over the harness's store, whose runtime names the pod of each issue a test scripts
-// (fake.Runtime.ScriptIssuePod).
-
-// podReleaseConfirmationRoute and operatorPodReleaseConfirmationRoute are the two confirmation
-// routes, and podReleaseRecordsRoute the read of an issue's records.
 const (
 	podReleaseConfirmationRoute         = "/legion/v1/issues/pod-release-confirmation"
 	operatorPodReleaseConfirmationRoute = "/legion/v1/operator/issues/pod-release-confirmation"
 	podReleaseRecordsRoute              = "/legion/v1/issues/pod-release-records"
 )
 
-// newPodReleaseHarness is a daemon of the harness's project that records confirmations in the
-// harness's store (Options.PodReleases) and holds them to the pods the harness's fake runtime names
-// (Options.IssuePods), logging to the harness's serverLog.
 func newPodReleaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -51,9 +41,6 @@ func newPodReleaseHarness(t *testing.T) *harness {
 	return h
 }
 
-// declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
-// daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the two notices the daemon writes for it, of kind workspace-no-reader.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -80,7 +67,6 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 	}
 }
 
-// confirmed requires a 200 of recorder and answers the records it carries.
 func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseRecordsView {
 	t.Helper()
 	if recorder.Code != http.StatusOK {
@@ -91,10 +77,6 @@ func confirmed(t *testing.T, recorder *httptest.ResponseRecorder) PodReleaseReco
 	return view
 }
 
-// readPreWarningPodReleaseRecords keeps the pre-warning CLI's success reader independent of the
-// live API structs. Its fields are the old PodReleaseRecordsView and nested views, and its decoder
-// is cmd/legion's decodeAnswer: DisallowUnknownFields remains enabled. It reads actual handler
-// bytes while ignoring the new response header, as a deployed client does.
 func readPreWarningPodReleaseRecords(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
 	type actor struct {
@@ -222,18 +204,13 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceUnread, at.Add(2*time.Minute))
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
-	// The read that finds no reader keeps the work the read before the failed one found, so a
-	// person's word cannot delete it.
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(3*time.Minute))
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 
-	// A read finds the work gone, and the next one finds no reader.
 	if err := h.store.ForgetIdleDecline(context.Background(), testProject, issue); err != nil {
 		t.Fatalf("forget the decline of %s: %v", issue, err)
 	}
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at.Add(4*time.Minute))
-	// The architect is in the turn of its task, which can write to the disk after the person's
-	// word: the confirmation is refused until that turn ends.
 	if text := refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podInTurn); !strings.Contains(text, "in a turn") {
 		t.Errorf("the refusal while the architect is in a turn says %q, want it to say a role is in a turn", text)
 	}
@@ -269,8 +246,6 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 			t.Fatalf("%s answered %+v, want the first record unchanged: %+v", name, view.Confirmations, firstRecord)
 		}
 	}
-	// A repeat records nothing, so its line says it answered the record on file, and the line of a
-	// recorded confirmation stays the first one's alone.
 	if lines := h.serverLog.lines("recorded a person's confirmation"); len(lines) != 1 {
 		t.Errorf("the log lines of a recorded confirmation after two repeats = %q, want the first one's alone", lines)
 	}
@@ -298,9 +273,6 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 }
 
-// stopRoleInPod records a pause of the harness's Dispatch project that stopped issue's
-// implementer in pod at at, as the stop transaction writes the row (store.RecordPauseStoppedTx),
-// and ends the pause a minute later, as a resume that found a role of the pod live leaves it.
 func stopRoleInPod(t *testing.T, h *harness, issue, pod string, at time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -371,8 +343,6 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 						t.Fatalf("warning headers = %q, want exactly one nonempty warning", warnings)
 					}
 					warning := warnings[0]
-					// Go writes header bytes verbatim, but fetch decodes them as Latin-1.
-					// Printable ASCII keeps one line with the same text in both clients.
 					for i := range len(warning) {
 						if warning[i] < ' ' || warning[i] > '~' {
 							t.Fatalf("warning header byte %d = %#x, want printable ASCII on one line: %q", i, warning[i], warning)

@@ -23,9 +23,7 @@ var _ = declareRoute(routeDecl{
 	),
 	Handler:   (*server).getRelated,
 	Successor: deletedFor(http.MethodPost, "/projects/{key}/related-searches"),
-	// The reads whose handler makes the server write on its own context, or whose class a first
-	// reading of the handler would get wrong.
-	Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing: the related-item check counts the frequencies of its words live, over search_items, and starts no refresh of the term statistics."},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: "Writes nothing: the related-item check counts the frequencies of its words live, over search_items, and starts no refresh of the term statistics."},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Params: relatedQuery{},
 	},

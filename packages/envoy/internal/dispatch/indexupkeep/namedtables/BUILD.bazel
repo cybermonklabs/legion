@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "namedtables_test",
+    size = "small",
     srcs = ["match_test.go"],
     embed = [":namedtables"],
 )

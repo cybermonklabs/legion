@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/secret_gcp_order_test.go
-//
-// A store command signed in by the metadata server through Google's own token and email reads
-// (gcptest.StartPartialMetadataServer), with no other source present: the line the command prints
-// and its exit code. Which source of R1's order signs a call, and the words of each source's
-// refusal, are the GCP writer's, and its own package tests them
-// (internal/cipher/secretstore/gcp/signin_sources_test.go).
 package main
 
 import (

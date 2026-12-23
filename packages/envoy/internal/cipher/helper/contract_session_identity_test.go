@@ -1,9 +1,5 @@
 //go:build linux
 
-// A named session's grant surviving a reboot, against a REAL broker (ciphertest.Rig), not the
-// package's hand-rolled fake: the whole point of dispatch://INFRA-1167 is a property of the
-// broker's own enrollment conflict path (enroll.recoverConflict) and of what endEnrollment
-// cancels, and only an end-to-end run proves the helper's half lines up with it.
 package helper
 
 import (

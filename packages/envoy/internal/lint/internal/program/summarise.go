@@ -23,27 +23,17 @@ import (
 )
 
 const (
-	docsPackage       = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant  = "projectCopiesLock"
-	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
-	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
-	// decision block, each named as a Func's Name names a function: its package's name, then its
-	// own. The summaries keep both functions, so a rule can tell one gone.
+	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
+	copyLockConstant     = "projectCopiesLock"
+	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
 	pgxPackage           = "github.com/jackc/pgx/v5"
 	searchItemsTable     = "search_items"
 )
 
-// Each pattern writes the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+
-// matches the one space it holds.
 var (
-	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	// EventInsertStatement is an insert into the table events (EventInsert). A name that events.
-	// qualifies, such as events.legion_schema_versions, is a table of a schema or a database named
-	// events (the ClickHouse event store's, internal/dispatch/telemetry), not the event log, so the
-	// match stops at the dot.
+	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
 	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
 	// SearchItemsWriteStatement is a write of the table search_items (SearchItemsWrite): an insert
 	// into, a delete from, a merge into, a copy into, a truncate or an update of it, wherever in the
@@ -53,9 +43,6 @@ var (
 		sqltext.TablePattern(searchItemsTable) + `|\bupdate\s+(?:only\s+)?` + sqltext.TablePattern(searchItemsTable) + `(?:\s+(?:as\s+)?\w+)?\s+set\b`)
 )
 
-// CopiesIntoSearchItems reports whether node is a composite literal of pgx.Identifier whose last
-// part, as fold reads it, is search_items: the table a CopyFrom copies into, which no statement
-// of its own names (SearchItemsWrite).
 func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node) bool {
 	literal, ok := node.(*ast.CompositeLit)
 	if !ok || len(literal.Elts) == 0 {
@@ -69,8 +56,6 @@ func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node
 	return ok && table == searchItemsTable
 }
 
-// AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
-// the summaries keep the text of those statements alone.
 const AdvisoryLockWord = "pg_advisory"
 
 var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}

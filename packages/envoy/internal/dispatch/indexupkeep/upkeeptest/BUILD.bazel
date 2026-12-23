@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "upkeeptest_test",
+    size = "small",
     srcs = [
         "harness_test.go",
         "judge_test.go",

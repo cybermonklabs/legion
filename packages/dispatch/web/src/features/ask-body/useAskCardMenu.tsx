@@ -1,5 +1,6 @@
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 
+import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
@@ -61,7 +62,6 @@ export function useAskCardMenu({
     otherSelected,
     pickHeld,
     questionBackOut,
-    refusedWhileOut,
     refusing,
     selected,
     sendClarification,
@@ -85,16 +85,24 @@ export function useAskCardMenu({
     !otherSelected &&
     !answerOut &&
     !pickHeld;
-  const askBackNow = () => {
+  const [keyPress, setKeyPress] = useState<WritePress>(null);
+  useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
+  const askBackNow = (keyTarget: Element | null = null) => {
     if (refusing || uploading) return;
     if (clarificationRefusal !== null) {
       askBackRefused?.();
       return;
     }
+    if (keyTarget !== null && root?.contains(keyTarget) === true) {
+      armHeldControl(keyTarget);
+      setKeyPress(pressOfWrite());
+    } else {
+      setKeyPress(null);
+    }
     sendClarification();
   };
   const [heldAskingBack, setHeldAskingBack] = useState<boolean | null>(null);
-  const pressAskedBack = refusedWhileOut ? (heldAskingBack ?? asksBack) : null;
+  const pressAskedBack = refusing ? (heldAskingBack ?? asksBack) : null;
   if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
   const sendsQuestionBack = pressAskedBack ?? asksBack;
   const wordsInCard = () => {
@@ -141,7 +149,7 @@ export function useAskCardMenu({
     root === null || (!isOpen && !changing)
       ? null
       : {
-          askBack: isOpen ? askBackNow : undefined,
+          askBack: isOpen ? () => askBackNow(document.activeElement) : undefined,
           canDefine,
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
@@ -181,7 +189,7 @@ export function useAskCardMenu({
                     : uploading
                       ? ASK_MENU_WORDS.ask_back_uploading
                       : (clarificationRefusal ?? undefined),
-                  run: askBackNow,
+                  run: () => askBackNow(),
                 },
               ]),
           {

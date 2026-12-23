@@ -49,8 +49,6 @@ describe("EnvelopeSchema", () => {
     expectInvalidFields({ format: 0 }, ["format"]);
   });
 
-  // A higher format names the reader its body waits for, as decodeEnvelope and Go's EnvelopeFormat
-  // read it, so a whole format past Number.MAX_SAFE_INTEGER is one too; other integers stay safe.
   test("takes a whole format past the safe integers, where issued_at stays a safe integer", () => {
     for (const format of [2 ** 53, 1e30]) {
       expect(EnvelopeSchema.safeParse(buildEnvelope({ format })).success).toBe(true);
@@ -154,10 +152,6 @@ describe("githubResourceSubject", () => {
   });
 });
 
-// A GitHub repository's name may hold a dot, and a NATS subject splits on dots, so every GitHub
-// subject writes the owner and the name each as one segment, a dot as `_` (sanitizeSubjectSegment):
-// `sjawhar/.github` is otherwise an empty token no stream stores, and `acme/a.b` lands inside
-// `acme/a`'s `notifications.github.acme.a.>`. A name without a dot is written as it is.
 test("GitHub subjects write a dotted owner or name as one segment", () => {
   expect(githubSubject("sjawhar", ".github", "mention")).toBe(
     "notifications.github.sjawhar._github.mention"
@@ -220,8 +214,6 @@ describe("slackThreadSubject", () => {
 
 describe("githubPushSubject", () => {
   test("types a 600-character literal ref as its own subject", () => {
-    // The segment's type recurses once per character, which the compiler bounds unless the
-    // recursion is in tail position; a long literal must still type, and as the sanitized segment.
     const subject: "notifications.github.acme.widgets.push.branch.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb_c_deeeeee" =
       githubPushSubject(
         "acme",
@@ -240,9 +232,6 @@ describe("githubPushSubject", () => {
     );
   });
 
-  // Git bounds no ref's length, and the bus refuses a subject past SUBJECT_MAX_BYTES. The expected
-  // subjects are the ones the Go side's GithubPushSubject builds
-  // (packages/envoy/internal/contracts/push_subject_test.go).
   describe("a ref past the subject bound", () => {
     const prefix = "notifications.github.acme.widgets.push.branch.";
     const room = SUBJECT_MAX_BYTES - prefix.length;
@@ -259,7 +248,6 @@ describe("githubPushSubject", () => {
       expect(bytes(subject)).toBe(SUBJECT_MAX_BYTES);
     });
 
-    // The subject's type names the uncut ref, so these read it as a string.
     test("gives two 5,000-byte refs sharing the kept text two subjects", () => {
       const kept = `${prefix}${"a".repeat(room - 17)}`;
       expect<string>(githubPushSubject("acme", "widgets", "branch", "a".repeat(5000))).toBe(
@@ -297,14 +285,8 @@ describe("githubWorkflowSubject", () => {
   });
 });
 
-// A run of a workflow on its repository's default branch, of the repository's own head, is also
-// published under a subject that names its trigger event. Each segment is one, sanitized as the
-// workflow subject's file is; the Go side's GithubDefaultBranchWorkflowSubject builds the same
-// subject from the dotted row below (TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment in
-// packages/envoy/internal/contracts).
 describe("githubDefaultBranchWorkflowSubject", () => {
   test("names the run's file, action and event after default_branch.workflow", () => {
-    // The type names the subject too, so a caller that builds one holds its literal.
     const subject: "notifications.github.acme.widgets.default_branch.workflow.nightly_yaml.completed.schedule" =
       githubDefaultBranchWorkflowSubject(
         "acme",
@@ -403,9 +385,6 @@ describe("githubJobSubject", () => {
   });
 });
 
-// `TestDedupeKeyNamesTheUpstreamEvent` in packages/envoy/internal/contracts reads the same rows:
-// the stream's MsgId and every host's dedupe answer one question, so a key either side misjudges is
-// a repeat one of them drops and the other does not, or a distinct event both lose.
 describe("dedupeKeyNamesItsEvent", () => {
   test.each(dedupeKeys.keys.map((row) => [row.name, row.envelope, row.names] as const))(
     "%s",

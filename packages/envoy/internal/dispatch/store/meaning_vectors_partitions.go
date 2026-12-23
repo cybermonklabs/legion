@@ -11,16 +11,12 @@ import (
 
 const meaningVectorsPartitionAttachLockKey int64 = 0x4d56454350415254
 
-// meaningVectorProjectHasPartition is true when the project p has its partition of
-// meaning_vectors, named by meaning_vectors_partition_name.
 const meaningVectorProjectHasPartition = `exists (
 		  select 1 from pg_inherits h join pg_class c on c.oid=h.inhrelid
 		   join pg_namespace n on n.oid=c.relnamespace
 		  where h.inhparent='public.meaning_vectors'::regclass and n.nspname='public'
 		    and c.relname=public.meaning_vectors_partition_name(p.key))`
 
-// EnsureMeaningVectorPartitions creates missing project partitions outside request transactions.
-// The default partition keeps a project's rows until the attach transaction moves them.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
 	rows, err := s.Pool.Query(ctx, `select p.key, public.meaning_vectors_partition_name(p.key)
 		from public.projects p
@@ -72,7 +68,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
 		return err
 	}
-	// Serialize attach attempts without taking any lock in a project creation request.
 	var locked bool
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, meaningVectorsPartitionAttachLockKey).Scan(&locked); err != nil {
 		return err
@@ -104,11 +99,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 		return err
 	}
-	// A sync planned before attach commits can still target the default partition
-	// after these rows move. Repair each moved owner after older writers drain.
-	// embedding_prefix and the bits columns are generated, so the move names every column it
-	// writes, text_repeat among them: the child has no trigger yet, and a mark left out would put a
-	// repeat back in its bit graph.
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
 		returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat),
 		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)

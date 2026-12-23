@@ -27,7 +27,6 @@ func standingGraphs(t *testing.T, ctx context.Context, db *Store, partition stri
 	return standing
 }
 
-// Building a graph before the fill finishes would make the fill maintain it row by row.
 func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

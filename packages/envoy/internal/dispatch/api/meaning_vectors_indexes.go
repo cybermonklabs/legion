@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunMeaningVectorIndexBuild keeps discovering partitions, including projects created after the
-// fill, and builds their graphs within budget (store.GraphBuildBudget).
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store, budget store.GraphBuildBudget) {
 	c := clock.Real()
 	for ctx.Err() == nil {

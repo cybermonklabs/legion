@@ -8,12 +8,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// labelDelete is the part of each statement-level trigger's delete that also takes a copy from the
-// partition the source row's project_key names.
 const labelDelete = " or d.project_key = v_project"
 
-// dropLabelDelete removes labelDelete from both statement-level triggers, the control's form: they
-// then delete only from each owner's current partition.
 func dropLabelDelete(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -31,15 +27,6 @@ func dropLabelDelete(t *testing.T, db *Store) {
 	}
 }
 
-// A source whose owner is hidden or has moved by the time its windows go keeps its copies in the
-// partition its project_key names. The statement-level triggers delete from that partition too, so
-// the copies go when the statement that removes the windows commits: a post soft-deleted and then
-// stripped of its windows in one transaction (api/post_history.go's order), and a document moved
-// to another project in the transaction that deletes its windows. A soft delete queues no repair
-// (its own trigger deletes its copies, migration 20261222230004); a move queues one. The control
-// removes the delete by project_key, and for a post also its hiding trigger: the copies then stay
-// at the commit, a moved document's until the owner repair its move queued, and a post's for good,
-// since nothing queued a repair for it.
 func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *testing.T) {
 	t.Parallel()
 	const comment = "22222222-2222-4222-8222-222222222222"
@@ -98,7 +85,6 @@ func TestMeaningVectorRemovalOfAHiddenOrMovedOwnersWindowsTakesTheirCopies(t *te
 				exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 					values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
 				exec(`insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-				// The windows carry the project_key the enqueue functions write.
 				exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, project_key)
 					select $1, $2 || '#b' || g, 'text', 'hash', 'hash', `+vector+`, 'test', now(), embeddings_owner_project_key($1, $2 || '#b' || g)
 					  from generate_series(1, $3::int) g

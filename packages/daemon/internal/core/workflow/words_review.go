@@ -24,7 +24,7 @@ func stuckMergeStateWords(pr PullRequest, outcome mergeOutcome) string {
 	case mergeWaitsToldReviewRequested:
 		held = fmt.Sprintf(" GitHub holds %d review request(s) open on the pull request: a review it asked a person, a team or a code owner for and that is not given yet.", pr.ReviewRequests)
 	}
-	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s. The issue waits in reviewing until GitHub reports that head clean, unstable or has_hooks, or blocked with the head MERGEABLE, no check or status of it running, every check run it reported there concluded and no review request open",
+	return fmt.Sprintf("the reviewer approved head %s on pull request %s, and GitHub reports that head %s rather than one it would merge.%s %s",
 		pr.Head, prName(pr.Repo, pr.Number), pr.MergeState, held, pr.Checks)
 }
 
@@ -65,12 +65,8 @@ func undecidedWords(d ReviewDecision, pr PullRequest) string {
 }
 
 func setAsideWords(approved string, pr PullRequest) string {
-	ends := fmt.Sprintf("only an APPROVE of %s or a REQUEST_CHANGES ends the round", pr.Head)
-	if pr.CommentReviews {
-		ends = verdictEnds(pr.Head)
-	}
-	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s: a push since may have changed code, so %s",
-		approved, prName(pr.Repo, pr.Number), pr.Head, ends)
+	return fmt.Sprintf("the reviewer approved %s on pull request %s, which does not approve head %s",
+		approved, prName(pr.Repo, pr.Number), pr.Head)
 }
 
 func stuckRoleMessageWords(reason string) string {

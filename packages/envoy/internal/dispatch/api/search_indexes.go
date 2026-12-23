@@ -36,8 +36,6 @@ func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.
 	runSearchIndexBuildOn(ctx, clock.Real(), slog.Default(), database, retry)
 }
 
-// runSearchIndexBuildOn is RunSearchIndexBuild with its wait between tries on c, so a test moves a
-// fake to the next try, and its lines written to log.
 func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger, database *store.Store, retry time.Duration) {
 	started := time.Now()
 	for {
@@ -58,8 +56,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger,
 		if c.Sleep(ctx, retry) != nil {
 			return
 		}
-		// Another process may have built them while this one waited: one read of the catalog then
-		// ends the task, with no key taken and no build tried.
 		ready, err := database.SearchIndexesReady(ctx)
 		switch {
 		case ctx.Err() != nil:
@@ -73,9 +69,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger,
 	}
 }
 
-// The lines RunSearchIndexBuild writes: the indexes built, a try another session held off, a try
-// that stopped while meaning graph builds run, a try that failed, a read of the catalog that failed,
-// and the indexes found built by another process.
 const (
 	searchIndexesBuiltLine             = "dispatch: built the search indexes in the background; a search of the present now reads them"
 	searchIndexBuildHeldLine           = "dispatch: another session holds the search index build's advisory lock (another process building, or the backend of one killed in mid-build); trying again later"

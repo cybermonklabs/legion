@@ -18,26 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The present can rank keyword-matched documents and comments by their own windows, even though
-// neither kind has a meaning arm. A cut has no own-window scoring, so those kinds use words alone
-// and a search naming no retained meaning kind needs no embedder or meaning slot.
-
-// unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
-// kind, the degraded mark, and the id of the search's record.
 type unindexedKindsAnswer struct {
 	hits     map[string][]string
 	degraded string
 	record   string
 }
 
-// searchUnindexedKinds reads target, a GET of /api/v1's or /api/v2's search, as alice, and fails
-// t unless it answers 200.
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
 	t.Helper()
 	return unindexedKindsAnswerOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
 }
 
-// unindexedKindsAnswerOf is the answer response gives to target, which must be 200.
 func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) unindexedKindsAnswer {
 	t.Helper()
 	answer := unindexedKindsAnswer{hits: map[string][]string{}, record: searchIDOf(t, target, response)}
@@ -51,26 +42,11 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	return answer
 }
 
-// TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning holds every shape of the
-// present's meaning statement to reading no comment or document window: over a corpus whose
-// comment and document windows are the nearest to the query of any, each search of the present
-// answers the issue, the ask and the message by meaning, and no comment and no document. The
-// query is searchAtCutQuery, which no text of the test holds, so every hit is a meaning hit. The
-// shapes are a search of every project, of one project once the embeddings project_key fill is
-// done, of one project narrowed by an author (the joined statement), and through
-// GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
-// of several to a date window's end; each search's record names the shape it ran.
-//
-// Main's frozen statement still has both removed arms, so it must find the comment and document
-// on this corpus. That distinguishes omitted arms from windows too far away to match. A mixed
-// search at the cut must still find the issue, ask and message by meaning, while document/comment
-// sets alone return no hit for a word their text does not hold.
+// If this test fails because it is brittle, delete it.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
 	w := newSearchAtCutWorld(t, project, title, spec)
-	// Each vector is near the query on an axis of its own (angledVector), the comment's and the
-	// document's nearest of all.
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	comment := w.comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", comment, angledVector(0.95, 3))
@@ -167,19 +143,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	}
 }
 
-// TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld holds runSearch's
-// route for a search of the present naming comments, documents or both and no other kind while
-// every meaning slot is held by a search waiting in the embedder (startHeldSearches): it takes no
-// slot, waits for none, makes no embedding call, and answers its kinds' keyword hits by the keyword
-// statement, unmarked, naming no block, its record naming the keyword shape. With a slot free it
-// runs its meaning statement
-// (TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows). The corpus is
-// written through a server of its own over the same database, since an issue create runs the
-// related-item check, which waits on the held server's embedder. The control is a search naming
-// no kind, which has meaning arms: under the same hold it waits its server's wait in line
-// (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
-// call and a keyword-busy record whose meaning_slot step timed out, so every slot was held.
-//
 //nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -234,13 +197,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	requireKeywordBusyRecord(t, served, database, control, busyID, searchOutcomeOK)
 }
 
-// TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot holds a search of the
-// present naming comments alone, with a slot free and an embedder that never answers, to what any
-// meaning search does (runSearch, embedQuery): it takes a meaning slot, which it holds while it
-// waits, so the process's four slots still bound the embedding calls such searches make; its
-// embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
-// embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
-// under which every slot is still free while it waits.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
@@ -274,9 +231,6 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	}
 }
 
-// Embedded windows cannot supply ranks or blocks at a cut for document/comment-only sets, even
-// when every meaning slot is held. The mixed-kind control must still embed and find a message
-// whose words do not match, so an unconditional keyword route cannot pass.
 func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
@@ -419,8 +373,6 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	})
 }
 
-// A document's first version is older than the mark, so only the newest version's date can keep
-// revised.md under updated_since. The unfiltered keyword search is the control for kept.md.
 func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")

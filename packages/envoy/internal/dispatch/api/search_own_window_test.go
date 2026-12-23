@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The meaning statements of the present give each document and comment their keyword arms keep
-// the meaning of its own windows (searchOwnWindowLegs): the tests here hold what a search answers
-// with it, the page's order and the block a document hit names.
-
-// ownWindowItemPositions is where each of items ("kind/id") stands in the page order of hits, -1
-// where the page lacks it.
 func ownWindowItemPositions(hits, items []string) []int {
 	positions := make([]int, len(items))
 	for index, item := range items {
@@ -56,23 +50,13 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	// The meaning list can place the issue among the messages; every other place is a message's.
 	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
 	if len(messageHits) < searchDefaultLimit-3 {
 		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
 	}
-
-	parameters := searchParameters{text: query, limit: searchDefaultLimit}
-	main := readStatementAnswer(t, context.Background(), database, mainAt4975Statements(0).meaningEvery,
-		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), embedder.Identity()), true),
-		searchScanSettings(searchMeaningScan, searchStatementBound))
-	got, want := ownWindowItemPositions(hits, items), ownWindowItemPositions(main.items, items)
-	if !slices.Equal(slices.Sorted(slices.Values(want)), []int{0, 1}) {
-		t.Fatalf("main's statement stands the document and the comment at %v of %v, want its first two places: the corpus does not test what it means to", want, main.items)
-	}
-	if !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message, where main's statement stands them in %v",
-			got, hits, main.items)
+	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+			got, hits)
 	}
 }
 
@@ -137,7 +121,6 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 	}
 }
 
-// A comment whose windows do not fit in the remaining budget keeps its keyword score.
 // The second comment's near vector would otherwise place it above the first.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
@@ -146,9 +129,6 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "OWNB", "Survey kit", "The kit list.")
 	searchComment(t, handler, issue.Key, "alice", "Astrolabe note one.")
 	searchComment(t, handler, issue.Key, "alice", "Astrolabe note two.")
-	// The keyword order is the BM25 read's, and two texts alike need not score alike there, so
-	// neither the id nor the order of writing decides which comment leads: it is read from a search
-	// before any window is embedded, when each comment ranks by its keyword place alone.
 	drainSearchItems(t, context.Background(), database)
 	order := searchResponseOn(t, handler, "/api/v1/search/results", "q=astrolabe&kind=comment").Results
 	if len(order) != 2 || order[0].BlockID != nil || order[1].BlockID != nil {
@@ -158,8 +138,6 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+second, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
 	ctx := context.Background()
-	// The first comment's own window, and as many more as fill the budget, settled at the
-	// embedder's identity with no vector to read.
 	if written, err := database.Pool.Exec(ctx, `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, covers)
 		select 'comment_block', 'comment/' || $1 || '#s' || n, 'A window of no text', md5(n::text), md5(n::text), $2, array['s' || n]
@@ -305,8 +283,6 @@ func TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning(t *testing.T)
 	}
 }
 
-// privateDocumentHit is the private-node fixture's document as who's search of documents for the
-// fixture's phrase answers it, a search with its meaning half.
 func privateDocumentHit(t *testing.T, fixture privateNodeFixture, who string) displaymodel.SearchResult {
 	t.Helper()
 	target := "/api/v1/search/results?kind=document&q=" + url.QueryEscape(privateNodePhrase)

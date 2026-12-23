@@ -1906,17 +1906,6 @@ read in `dispatch`), plus `jq`, `curl` and `base64`; at a second reading, `gh` (
 cybermonklabs/legion), read of the hub StatefulSet and of the ConfigMaps its pods mount in `envoy`,
 with `--broker` read of that Deployment in its namespace, and what `daemon-release-gate.sh` needs.
 
-`legacy-subjects-gate.test.sh` proves every verdict behind a fake `kubectl`, a fake `curl`, a fake
-`gh` and a fake `daemon-release-gate.sh`, with each Job's log written in its own format, runs the
-Job's own script under `sh` behind a fake `nats`, and holds the old-form rule row by row. Each run
-of the test runs one group of its cases, `readings`, `facts`, `publishers` or `rules`, with the same
-command shape as `daemon-release-gate.test.sh` (`<group>`, `--groups`, exit 2 for none or an unknown
-one, and for any run while a `group_<name>` function of the file is one the list does not name),
-and the loop that runs every group, each alone, is
-`failed=0; for g in $(bash scripts/legacy-subjects-gate.test.sh --groups); do bash scripts/legacy-subjects-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]`.
-CI runs it as `//packages/envoy/scripts:legacy_subjects_gate_test` in a `test-x86_64` leg of
-`.github/workflows/ci.yaml`, with one shard for each group.
-
 ## Measuring search on a copy of the corpus
 
 Measure search against a copy of the production corpus in a `builds` Job as the evaluation account.
@@ -2132,7 +2121,7 @@ Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 `--repo <git-dir>` needs `--web-only`: it reads `--commit` from that repository instead of this
 checkout, and makes neither check that reads this checkout's history (an ancestor of `HEAD`, the
 floor release), for a caller that pins the commit and fetches it alone into a scratch repository
-first (`packages/dispatch/web_build.bzl`). A full build from `--repo` would skip the floor-release
+first (`packages/dispatch/scripts/build-legacy-web-dist.sh`). A full build from `--repo` would skip the floor-release
 check, so the script refuses it as a usage error. `--archive <tar>` reads the commit's tree from
 that tar (`git archive`'s output) instead of a repository, for a build with no git at all:
 `--commit` then gives the sha `COMMIT` records, and the history checks are skipped as with `--repo`.
@@ -2178,7 +2167,6 @@ another and none shares a directory with another. The prepared builds come from
 ```bash
 packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
-packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
@@ -2498,8 +2486,8 @@ rm -rf -- "$released" "$captures"
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
-issue of the project they compete with, from a Dispatch server into a JSONL file, for
-`TestRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
+issue of the project they compete with, from a Dispatch server into a JSONL file for the
+`related-recall` measurement command. A pair is a done issue whose close
 reason names one other issue that covers it: `Duplicate of`, `Duplicate:`, `Folded into`,
 `Covered by` or `Superseded by`, in any case, followed by a Dispatch issue reference
 (a Dispatch link to `<KEY>`, a bare `<KEY>` of one of the server's projects, or an `/issues/<KEY>` link).
@@ -2525,13 +2513,13 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
   packages/envoy/scripts/related-recall.sh <project> "$TMPDIR/recall.jsonl"
 ```
 
-The file is production data: it is written with mode 600 and never committed. The test loads it
+The file is production data: it is written with mode 600 and never committed. The command loads it
 into a fresh test database under each issue's own key, with its latest title and spec, and closes
 each issue that is done on the server (`DISPATCH_RECALL_LOAD_OPEN=1` loads every issue open).
 It then analyzes the database: a test database keeps no statistics of `search_items` on its own.
 For each pair it sets the target's title and spec to their text at the query's filing, takes the
 query out of the search, ranks the query's text three ways (the check's old 40-word OR query, its
-keyword search, and that search with `main`'s ranking of its matches, a statement the test keeps
+keyword search, and that search with `main`'s ranking of its matches, a statement the measurement keeps
 for itself), then puts both issues back. It prints each pair's wording, direction, the target's
 rank in each search and whether each lists it among its three related items, then the counts per
 wording over the pairs whose target is open, over every pair, and one result line with the load's
@@ -2545,15 +2533,39 @@ A load of a production export takes hours. `DISPATCH_RECALL_TEMPLATE`, a databas
 load on the test server under that name the first time and copies it each time after: each copy's
 row counts and digests, and the export's SHA-256, must equal what the load recorded, and the copy is
 then migrated to the tree under test, so a run at a later head ranks the same rows.
-`TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
-p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
-10,000-word spec, and the refresh's duration.
+The `related-recall` mode selects the retained `TestRelatedRecallOnDuplicates` entrypoint only;
+it does not run the separate latency measurement.
 
 ```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  DISPATCH_RECALL_TEMPLATE=recall_load go test ./internal/dispatch/api \
-  -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 8h
+DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
+  DISPATCH_RECALL_TEMPLATE=recall_load DISPATCH_RECALL_MAIN_RATIO=133/138 DISPATCH_RECALL_MAIN_COUNT=138 \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py related-recall \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-evidence-directory>
 ```
+
+The command and its non-discovered `.go.txt` sources live only on a versioned measurement branch.
+Its commit has the exact application commit as its sole parent.
+The command checks both full commit SHAs and its own committed bytes, copies the application's committed source into a temporary directory, and adds the measurement sources there beside that head's ordinary same-package helpers.
+It builds one isolated Go harness, runs exactly the selected measurement, and keeps its manifest, exact commands, compilation log, execution events and default logger output under `--out`.
+Before database use, a separate invocation of the same harness checks required inputs with the retained corpus and numeric parsers.
+An assertion failure, failed subprocess, missing or malformed required input, skip, or absent own RUN/PASS event returns nonzero; a package summary alone is not a passing measurement.
+`--compile-only` builds that harness without executing it and reports no measurement result.
+The retained sources are not in ordinary Go discovery or a Bazel test target.
+These commands do not authorize another measurement run or change where a corpus may be held: the private related-recall export stays in the issue pod; the near-copy replay runs only on its approved external route.
+
+The `near-copy` mode replays the frozen export from `near-copy-replay.sh`, retaining the named-pair assertions, the 5% false-refusal ceiling and the 15% nudge ceiling.
+It drains the search-items worker's queue after each corpus write and never refreshes `search_term_stats`.
+
+```bash
+DISPATCH_TEST_DATABASE_URL=<isolated test server database> DISPATCH_NEARCOPY_CORPUS=<frozen corpus.jsonl> \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py near-copy \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-evidence-directory>
+```
+
+`DISPATCH_NEARCOPY_DUPLICATES` optionally adds comma-separated duplicate issue keys to the replay's retained markings.
+The near-copy command has a four-hour budget; related recall keeps its eight-hour budget.
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
 `lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
@@ -2608,22 +2620,25 @@ cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENC
   go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
 ```
 
-`TestRelatedTermsPickTimingOnTheSeededDatabase`, in `internal/dispatch/api`, times what a create waits on for its two keyword steps: the near-copy gate's term pick and whole read, and the related-item check's term pick and keyword statement.
+The measurement branch's `pick-timing` command retains `TestRelatedTermsPickTimingOnTheSeededDatabase` and times what a create waits on for its near-copy gate and related-item check, including their keyword and meaning work.
 It reads the titles and specs of 200 issues of the largest project, each as one create, once with nothing warmed and then in two warm rounds, and prints p50, p95 and p99 of each step and of each create's gate and check together.
 It holds that sum, over the warm rounds, to 250 ms at p95 and 1 s at p99, and prints the plan of the count statement of the slowest warm pick.
 It drains `search_items_queue` first and fails where the search items fill is not done, and it needs `DISPATCH_BENCH_TIMING` set as well.
 The database at production's counts is `cmd/dispatch-seed --profile expert-press --scale 1` (`docs/site/src/content/docs/dispatch/server/large-test-database.md`, "Expert press corpus").
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run '^TestRelatedTermsPickTimingOnTheSeededDatabase$' -v -count=1 -timeout 3h ./internal/dispatch/api
+DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
+  DISPATCH_BENCH_QUERY_DELAYS=<production-query-delays-us.txt> \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py pick-timing \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-evidence-directory>
 ```
 
-Two more measurements of `internal/dispatch/api` read the term picker's kept word counts on a seed restored from a `pg_dump` taken before the counts' migration, and need `DISPATCH_BENCH_TIMING` set as well.
+Two more measurement-branch modes read the term picker's kept word counts on a seed restored from a `pg_dump` taken before the counts' migration, and need `DISPATCH_BENCH_TIMING=1` as well.
 Both send writes of the five searchable kinds through the server's own routes, at ten times the busiest hour of production's write mix of one day (`keptCountsRoutes` says which routes and why).
-`TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase` migrates the database to the checkout's schema, which lists every project for the counts' walk, runs the walk to its end with the search items worker running, and prints the walk's total time, each batch's hold of the search items lock, the lag from each write's commit to the worker's commit of its row, and the projects a statement relisted.
+`word-counts-walk` retains `TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase`: it migrates the database to the application's schema, which lists every project for the counts' walk, runs the walk to its end with the search items worker running, and prints the walk's total time, each batch's hold of the search items lock, the lag from each write's commit to the worker's commit of its row, and the projects a statement relisted.
 It reads both ends of a write's lag from commit timestamps, so the server runs with `track_commit_timestamp=on`; the backlog test below needs it too.
-`TestRelatedTermsPickBacklogOnTheSeededDatabase` stops the worker, lets the queue grow under the same writes, and at each backlog it reads, times each step of ten creates in the largest project and of ten in the smallest project the load writes in.
+`pick-backlog` retains `TestRelatedTermsPickBacklogOnTheSeededDatabase`: it stops the worker, lets the queue grow under the same writes, and at each backlog it reads, times each step of ten creates in the largest project and of ten in the smallest project the load writes in.
 It judges the gate's whole read in the largest project at two bars, each with a message of its own: it fails where the read reaches its 2 s bound at its median at a backlog at or below 45,000 queue rows (or ten times the rows `DISPATCH_BENCH_LARGEST_QUEUE` names, where that is more), where it does so at or below 90,000 rows, and where it read no backlog as large as a bar; it fails too where the read never reaches the bound.
 The backlogs double up to 12,800 queue rows, then are at most 5,000 rows apart, with one at 25,600 and 45,000 rows and at each bar, until the read reaches its bound or three and a half hours pass.
 At each backlog it prints the queued items by project and kind, each project's times, the statements each project's creates sent, the pick's among them, the plan of each statement of 500 ms or more on the server's pool and the measured creates' pool, which `auto_explain` reports, and the CPU pressure and throttled time of each phase from the cgroup's `cpu.pressure` and `cpu.stat`.
@@ -2632,11 +2647,36 @@ It loads `auto_explain` on each of its connections, so it runs as a role that ma
 At each backlog, and once more at 1.5 times the one where the read reached its bound, it sends ten exact copies of an issue the worker has not taken to the largest project, and fails unless those at no more than half that backlog are refused 409 and those past it go in with a gate step its bound ended, the median of their commits within 250 ms of that step.
 Last, with the worker running, it puts the largest and the smallest project back on the counts' list and sends ten exact copies to each: the largest's go in past the gate's bound, since a listed project's live count reads the whole of `search_items`, and each of the smallest's either goes in past the bound or is refused 409, as its gate's step says.
 It prints each copy's row of `near_copy_checks`, the load's creates broken down by project, and how many runs of each measured statement Postgres planned for its values and under its generic plan.
-Run the walk first, then `TestRelatedTermsPickTimingOnTheSeededDatabase`, then the backlog: each of the two later ones fails while the measured project is still listed, and the backlog test leaves two projects listed.
+Run `word-counts-walk` first, then `pick-timing`, then `pick-backlog`: each of the two later modes fails while the measured project is still listed, and the backlog measurement leaves two projects listed.
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<restored database> DISPATCH_BENCH_TIMING=1 \
-  go test -run '^TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase$' -v -count=1 -timeout 4h ./internal/dispatch/api
+DISPATCH_BENCH_DATABASE_URL=<restored database> DISPATCH_BENCH_TIMING=1 \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py word-counts-walk \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-walk-evidence-directory>
+
+DISPATCH_BENCH_DATABASE_URL=<filled database> DISPATCH_BENCH_TIMING=1 \
+  DISPATCH_BENCH_QUERY_DELAYS=<production-query-delays-us.txt> \
+  DISPATCH_BENCH_LARGEST_QUEUE=<largest-sampled-queue-rows> \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py pick-backlog \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-backlog-evidence-directory>
+```
+
+`pick-timing` keeps its three-hour budget; `word-counts-walk` and `pick-backlog` keep their four-hour budgets.
+`DISPATCH_BENCH_QUERY_DELAYS` is required for timing and backlog: one whole number of microseconds from 0 through one hour per nonblank line.
+`DISPATCH_BENCH_LARGEST_QUEUE` is optional for backlog and, when set, must be a positive whole number.
+Leaving it unset keeps the retained fixed bars; it supplies no evidence for a separately required sampled-queue comparison.
+
+The `unfilled-exact` mode retains `TestUnfilledExactReadsCostOnTheSeed`, including its migration, fill-record change, per-arm exact reads and plans.
+It reports no latency bound and keeps a four-hour process budget.
+`DISPATCH_UNFILLED_READ_COST_RUNS` optionally sets a positive run count instead of 50; setting `DISPATCH_UNFILLED_READ_COST_TOTALS` also explains the meaning search's totals probe.
+
+```bash
+DISPATCH_UNFILLED_READ_COST_URL=<seeded database copy> \
+  python3 <measurement-checkout>/packages/envoy/scripts/corpus-measure/measure.py unfilled-exact \
+  --repo <application-repository> --head <application-commit> \
+  --measurement-revision <measurement-commit> --out <new-evidence-directory>
 ```
 
 ### The write routes

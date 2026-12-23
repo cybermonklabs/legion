@@ -175,16 +175,23 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 		printCommandOutput(stderr, "migrate wait: %v\n", err)
 		return 1
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+	if !boot.MigrateWaitOnce {
+		waitCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		ctx = waitCtx
+	}
 	var database *store.Store
 	defer func() {
 		if database != nil {
 			database.Pool.Close()
 		}
 	}()
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
+	var retry <-chan time.Time
+	if !boot.MigrateWaitOnce {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		retry = ticker.C
+	}
 	databaseMissing := []string{"database"}
 	missing := databaseMissing
 	for ctx.Err() == nil {
@@ -204,9 +211,12 @@ func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, 
 			// A read cancelled by the wait's deadline is not a new readiness report.
 			missing = databaseMissing
 		}
+		if retry == nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-		case <-ticker.C:
+		case <-retry:
 		}
 	}
 	for _, name := range missing {

@@ -2,6 +2,7 @@ import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ApiError, type WriteMethod } from "../../api/client";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { retriesUnderItsKey, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { waitingToSend } from "../writes/shown-writes";
@@ -55,6 +56,15 @@ function picksOf(writes: Writes, of: Pick<IssueFieldPick, "field" | "issueKey">)
     const pick = ofKind(row, issueFieldWrite);
     return pick !== undefined && sameField(pick.detail, of) ? [pick] : [];
   });
+}
+
+const pickPresses = new WeakMap<IssueFieldPick, WritePress>();
+
+export function pickPressesOf(
+  writes: Writes,
+  of: Pick<IssueFieldPick, "field" | "issueKey">
+): WritePress[] {
+  return picksOf(writes, of).map((pick) => pickPresses.get(pick.detail) ?? null);
 }
 
 function stoppedPickNote(refused: Refused<unknown>, stopped: SendStoppedError): string {
@@ -151,6 +161,7 @@ export function useIssueFieldWrite<F extends IssueField>(
     );
   };
   const make = (pick: IssueFieldPick, value: Value): void => {
+    pickPresses.set(pick, pressOfWrite());
     const again = reported.current;
     const key =
       again !== undefined &&

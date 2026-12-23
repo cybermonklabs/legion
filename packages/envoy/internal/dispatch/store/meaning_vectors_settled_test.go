@@ -7,10 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A server makes each project's partition and, once the fill is done and unpaused, builds each
-// partition's graphs on its own (api.RunMeaningVectorIndexBuild). MeaningVectorWorkSettled reads
-// that work as owed until every graph of every partition is built, and reads a paused fill, which
-// only an operator ends, as owing nothing more.
 func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)

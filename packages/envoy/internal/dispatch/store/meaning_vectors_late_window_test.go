@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A window created after repair locks its source set belongs to its own writer,
-// not to a later owner-wide rescan by the repair. Since migration 20261222230001 the
-// repair also skips a window whose current copy already holds its vector, which on its
-// own keeps a rescan off the new window while the window's copy holds its committed
-// vector, so the first control takes out both. In the last two cases the new window's
-// copy is not yet made when the repair rescans (here deleted after the insert copied it),
-// so the copied-window filter does not skip it and only the locked source set keeps the
-// repair off it: their control takes out the locked source set alone.
 func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []struct {

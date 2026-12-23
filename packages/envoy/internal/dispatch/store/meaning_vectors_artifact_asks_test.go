@@ -9,20 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// indexedAsksPredicate is meaning_vectors_owner_changed's lookup of the asks an artifact owns,
-// written so asks_artifact_id and asks_block_artifact_id can answer it (migration 20261215213326).
 const indexedAsksPredicate = `(k.artifact_id = v_artifact or (k.artifact_id is null and k.block_artifact_id = v_artifact))`
 
-// A move of an artifact to another project reads, of asks, only the rows of the asks that name it.
-// A removal reads none since migration 20261222230008: meaning_vectors_owner_changed returns at once
-// on a delete, whose own trigger deletes the owner's copies (meaning_vectors_owner_hidden). 200 asks
-// name another owner; the moved document is named by none. With sequential scans priced out, as
-// they are on a table the size of production's, and merge joins too, whose ordered read of asks
-// would fetch rows the predicate then drops, the move fetches no row of asks under either plan of
-// the trigger's lookup (explaintest.PlanCacheModes), each run in a savepoint of one transaction.
-// The control puts back the predicate of migration 20261212052520,
-// `coalesce(k.artifact_id, k.block_artifact_id) = v_artifact`, which no index holds: the move then
-// reads every ask under both plans.
 func TestArtifactMoveReadsOnlyTheAsksThatNameIt(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
