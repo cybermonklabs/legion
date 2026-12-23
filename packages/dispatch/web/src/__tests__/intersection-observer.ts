@@ -1,18 +1,6 @@
-/**
- * An IntersectionObserver a test drives: every element any observer watches is recorded, and
- * `show` / `hide` report an element entering or leaving the viewport to every observer watching
- * it, as the browser would once it crossed one of the observer's thresholds. `cross` reports only
- * to the observers whose thresholds the new placement crosses, as Chromium decides. happy-dom
- * implements no intersection, so a component's on-screen rule only runs where a test says what is
- * on screen. Given `firstReport`, each observer also reports a newly observed element once, in a
- * later task as the browser does, on screen where `firstReport` says so when that task runs.
- */
-
 import { act } from "@testing-library/react";
 import { jump } from "./fake-clock";
 
-/** How an element sits on a screen, in pixels; by default a 100 px element wholly on an 800 px
- *  screen. `touching` puts it on the screen's edge: intersecting, with no area in view. */
 export interface Placement {
   readonly height?: number;
   readonly screen?: number;
@@ -21,7 +9,6 @@ export interface Placement {
 }
 
 export interface IntersectionControl {
-  /** Every element an observer currently watches. */
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
   readonly cross: (element: Element, placement?: Placement) => void;
@@ -39,7 +26,6 @@ export function installIntersectionObserver(
     readonly targets = new Set<Element>();
     readonly callback: IntersectionObserverCallback;
     readonly thresholds: readonly number[];
-    /** How many of the thresholds each target's last report reached. */
     readonly levels = new Map<Element, number>();
 
     constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
@@ -91,8 +77,6 @@ export function installIntersectionObserver(
     }
   };
 
-  // Most rules read the heights alone, so the stub fills the vertical geometry and draws the
-  // element as wide as its visible part is tall.
   const entryOf = (element: Element, placement: Placement | undefined) => {
     const height = placement?.height ?? 100;
     const screen = placement?.screen ?? 800;
@@ -124,8 +108,6 @@ export function installIntersectionObserver(
   };
 }
 
-/** `element` stays on screen as `placement` says for a second, and every write that dwell starts
- *  lands. The test installs the fake clock this moves. */
 export async function dwellOn(
   control: IntersectionControl,
   element: Element,

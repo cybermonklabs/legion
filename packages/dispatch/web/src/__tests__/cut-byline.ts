@@ -10,7 +10,6 @@ import {
 } from "../features/refs/byline-classes";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../lib/inbox-open-end";
 
-/** The text of `element`'s child nodes after `child`, as a run of words. */
 function textAfter(element: Element, child: Element): string {
   const nodes = [...element.childNodes];
   return nodes
@@ -19,15 +18,6 @@ function textAfter(element: Element, child: Element): string {
     .join("");
 }
 
-/**
- * Holds that `link`, a session's inline link in a host that cuts its line inside an Inbox result,
- * stands in the cut row (`CUT_LINE_HOST`) with every part `baseLink`, the same byline drawn
- * outside an Inbox result, has: the host's classes and title with the row's and the host's `ink`,
- * its own `words` before the name in a part that keeps their width, the session's root and state
- * mark as they are, the link as it is with its hover group, the name's box holding the whole name
- * in the link's colour with its underline, and what follows the name - its attribution and the
- * host's words after it - each in a part the row gives up first. Gives the name's box.
- */
 export function expectCutByline({
   baseLink,
   ink,

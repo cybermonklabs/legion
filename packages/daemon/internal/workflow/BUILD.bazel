@@ -723,12 +723,3 @@ go_srcs(
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":workflow_test"],
 )
-
-# The data file the wake task embeds, which src/workspace-recreated.test.ts of //packages/pi-shared
-# holds the notice's words to.
-# keep
-filegroup(
-    name = "reads_pi_shared",
-    srcs = ["workspace-after-release.txt"],
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
