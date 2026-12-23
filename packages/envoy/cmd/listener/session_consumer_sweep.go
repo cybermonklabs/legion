@@ -157,9 +157,9 @@ func newSessionConsumerSweep(edge *edgeGrant, delivery *sessionDelivery, session
 // sweepPhase) on clk, under the context the listener's other KV loops run under, the retry by
 // name of every consumer name kept for it (sessionDelivery.retryFailedDeletes), and then a pass of
 // sweep where the listener runs one (newSessionConsumerSweep). Such a listener hooks on ends, until
-// ctx ends, the lapse cause (lapsed) and the keep of the consumer name of each record
-// delete its session copy observed and it did not make (sessionDelivery.keepObserved), which the
-// next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
+// ctx ends, the lapse's arm of the next list (lapsed) and the keep of the consumer name of each
+// record delete its session copy observed and it did not make (sessionDelivery.keepObserved), which
+// the next interval's retry tries once; an edge listener hooks neither. The retry runs first, so a
 // consumer it deletes is one the pass's list no longer holds. Main runs it on the real clock.
 func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *sessionDelivery, deps *listenerDeps, sweep *sessionConsumerSweep, ends sessionRecordEnds, interval, phase time.Duration) <-chan struct{} {
 	if sweep == nil {
@@ -174,17 +174,13 @@ func startSessionConsumerSweep(ctx context.Context, clk clock.Clock, delivery *s
 }
 
 // lapsed is the session cache's lapse hook (session.SessionRegistry.OnLapse): a record that
-// lapsed with no delete took no consumer with it, so the next pass lists, and the delete of its
-// consumer that lands writes the lapse's end line. The cause goes to the one record of it every
-// delete reads (sessionDelivery.lapses), with the copy's newest revision of the session's record,
-// which keys it to the registration that lapsed, and the arm, under s.mu, so a pass that settles
-// drops only the causes heard by its start.
-func (s *sessionConsumerSweep) lapsed(sessionID string) {
-	_, revision, _ := s.deps.sessions.GetRevision(sessionID)
+// lapsed with no delete took no consumer with it, so the next pass lists. The lapse's end line is
+// no business of the hook: the delete that takes the consumer decides it from the bucket
+// (sessionDelivery.tryDelete), on every listener, whichever heard the lapse.
+func (s *sessionConsumerSweep) lapsed(string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armLocked()
-	s.delivery.lapses.hear(sessionID, revision, s.arms)
 }
 
 // armLocked arms the next pass's list. Callers hold s.mu.
@@ -311,15 +307,12 @@ func (s *sessionConsumerSweep) bindingListed(listed map[string]*jetstream.Consum
 // or before a closed connection's replacement, would be skipped.
 func (s *sessionConsumerSweep) pass(ctx context.Context) {
 	trusted := s.trusted()
-	if refused := trusted && s.delivery.grantRefused(); !trusted || refused {
+	if !trusted || s.delivery.grantRefused() {
 		s.mu.Lock()
 		if !trusted || s.bound != nil {
 			s.armLocked()
 		}
 		s.bound = nil
-		if refused || !s.holdsBinding() {
-			s.delivery.lapses.dropHeardBy(s.arms)
-		}
 		s.mu.Unlock()
 		return
 	}
@@ -396,7 +389,6 @@ func (s *sessionConsumerSweep) pass(ctx context.Context) {
 		s.armLocked()
 	} else {
 		s.settleLocked(armedAt)
-		s.delivery.lapses.dropHeardBy(armedAt)
 	}
 	s.mu.Unlock()
 	if len(listed) == 0 {
@@ -480,17 +472,14 @@ func (s *sessionConsumerSweep) endReplay(ctx context.Context, sets map[string][]
 // until the read that restores it. A pass that is not trusted lists and deletes nothing, arms
 // its next trusted pass and says nothing: /healthz and the watcher's own lines report those states.
 func (s *sessionConsumerSweep) trusted() bool {
-	if !s.holdsBinding() {
+	if s.delivery == nil || s.delivery.consumers == nil {
+		return false
+	}
+	if s.relays == nil || !s.relays.owned.Load() {
 		return false
 	}
 	if !s.sessions.CacheReady() || s.sessions.NeedsRead() {
 		return false
 	}
 	return s.sessions.Servable() == nil
-}
-
-// holdsBinding reports whether this task can sweep at all: it has a session-consumer connection
-// and holds its machine's durable binding (sessionRelays.owned).
-func (s *sessionConsumerSweep) holdsBinding() bool {
-	return s.delivery != nil && s.delivery.consumers != nil && s.relays != nil && s.relays.owned.Load()
 }

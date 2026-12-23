@@ -2126,15 +2126,32 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 // Every other caller asks Refresh, which costs the server less: a direct get is answered by any
 // copy that is near enough to current, where this read is one more thing for the leader to do.
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
+	entry, _, err := r.RefreshNewestFromLeader(ctx, sessionID)
+	return entry, err
+}
+
+// RefreshNewestFromLeader is RefreshFromLeader that also reports absent: the key's newest message
+// on the bucket's stream, which its one read takes from the stream's leader
+// (bus.KeyValue.NewestFromLeader), is none at all, neither a record nor a delete or purge marker
+// nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
+// delete or a purge leaves its marker there until that age; that state of the bucket is the one
+// thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
+// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
+func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
 	if !answered {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
-	return r.applyRead(sessionID, epoch, got, err)
+	absent = errors.Is(err, nats.ErrKeyNotFound)
+	if err == nil && got.Operation() != nats.KeyValuePut {
+		got, err = nil, nats.ErrKeyNotFound
+	}
+	entry, err = r.applyRead(sessionID, epoch, got, err)
+	return entry, absent, err
 }
 
 // StoredByWriter reads sessionID's newest message on the session bucket's stream from the stream's

@@ -1,14 +1,13 @@
 // The delete of a session's consumer: the one body every delete this listener makes goes
 // through (deleteConsumer, tryDelete), the rewrite of the session's entry after its repair created
 // the consumer again (rewriteAfterDelete), the goroutine a deregistration hands its own delete to
-// (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), the names of
-// the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes), and the
-// lapse causes the delete that takes a consumer spends (lapseCauses). Two kinds of name are kept:
-// one whose delete failed, on every listener (tryDelete), and, on a listener that runs the sweep's
-// passes and has held the session consumers' grant, one whose session's record another listener
-// deleted, as this listener's session copy observed (keepObserved). The fields that wait counts
-// and holds off (deleteMu, deletes, deletesOff), the names (failed) and the causes (lapses) stay
-// where the type they belong to is declared (sessionDelivery, session_delivery.go).
+// (deleteAfterAnswer), the shutdown's wait for those goroutines (awaitDeletes), and the names of
+// the consumers the next interval deletes by name (failedDeletes, retryFailedDeletes). Two kinds
+// of name are kept: one whose delete failed, on every listener (tryDelete), and, on a listener
+// that runs the sweep's passes and has held the session consumers' grant, one whose session's
+// record another listener deleted, as this listener's session copy observed (keepObserved). The
+// fields that wait counts and holds off (deleteMu, deletes, deletesOff) and the names (failed)
+// stay where the type they belong to is declared (sessionDelivery, session_delivery.go).
 //
 // Four callers reach the delete, and each gives it the consumer's info when it holds one:
 //   - the deregistration, through deleteAfterAnswer, off the goroutine that answered the client
@@ -22,7 +21,9 @@
 // Each delete confirms under the session's lock that the session bucket holds no record of the
 // session, records the consumer's resume floor and removes the consumer in one bus call
 // (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
-// registered meanwhile (repairRegistered, session_delivery.go).
+// registered meanwhile (repairRegistered, session_delivery.go). One whose delete the server
+// accepted writes the session's end line, how lapsed, where that confirming read found no message
+// at all for the session's key (tryDelete).
 
 package main
 
@@ -30,7 +31,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -123,95 +123,6 @@ func (f *failedDeletes) take(n int) []string {
 		delete(f.ids, sessionID)
 	}
 	return taken
-}
-
-// lapseCauses is each session whose record lapsed with no delete (session.SessionRegistry.OnLapse,
-// which the sweep hears, sessionConsumerSweep.lapsed) and whose end line, how lapsed, no delete of
-// its consumer on this listener has written yet: the one record of that cause every delete reads.
-// Every delete of a session's consumer goes through tryDelete, the clean stop's, the reaper's, the
-// sweep pass's and the retry's, and the one that takes the consumer spends the cause and writes
-// the line. A delete that finds the consumer gone drops the cause, since another listener's delete
-// took it, and that listener heard the lapse too, or the server's inactive threshold removed it,
-// which leaves no end line. A delete that finds a record of the session standing drops it, and so
-// does one the server refuses for want of a grant. A delete that fails keeps it for the retry by
-// name, beside the name it keeps (failedDeletes).
-//
-// A cause is the lapsed registration's alone. It holds the revision of the newest record of the
-// session the session copy had taken when the lapse was heard (session.SessionRegistry.GetRevision),
-// and a record the copy takes at a higher revision is a later registration's: its write, through
-// this listener or another, or the delete that ended it, which writes that registration's own end
-// line. So a new registration of the session drops the cause: the delete that takes the consumer
-// after the copy took that record drops it unspent, and writes no lapsed line beside the later
-// registration's end.
-//
-// The sweep bounds how long a cause stands that no delete here reaches
-// (sessionConsumerSweep.pass): a pass that settles drops each heard by its start, since the list
-// it read then held every consumer left to delete; a pass over a copy not to be trusted keeps each
-// for the next trusted pass; and a listener that cannot sweep drops each, leaving the line to the
-// listeners that can, each of which heard the lapse too. None drops one a failed delete kept for
-// the retry, whose own delete spends or drops it.
-type lapseCauses struct {
-	mu     sync.Mutex
-	causes map[string]lapseCause
-}
-
-// lapseCause is one session's cause in lapseCauses.
-type lapseCause struct {
-	// revision is the session copy's newest revision of the session's record when the lapse was
-	// heard.
-	revision uint64
-	// arm is the sweep's arm the lapse came at (sessionConsumerSweep.arms).
-	arm uint64
-	// retried is set once a delete of the session's consumer failed and kept its name for the retry
-	// by name.
-	retried bool
-}
-
-// hear records sessionID's lapse, heard while the session copy's newest revision of its record was
-// revision, at the sweep's arm. A lapse heard again replaces the one held, kept for the retry where
-// that one was.
-func (l *lapseCauses) hear(sessionID string, revision, arm uint64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.causes == nil {
-		l.causes = map[string]lapseCause{}
-	}
-	l.causes[sessionID] = lapseCause{revision: revision, arm: arm, retried: l.causes[sessionID].retried}
-}
-
-// spend drops sessionID's cause and reports whether it was held for the registration whose
-// consumer the caller took: revision, the session copy's newest revision of the session's record
-// now, is no higher than the one the lapse was heard at.
-func (l *lapseCauses) spend(sessionID string, revision uint64) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cause, held := l.causes[sessionID]
-	delete(l.causes, sessionID)
-	return held && revision <= cause.revision
-}
-
-// drop drops sessionID's cause.
-func (l *lapseCauses) drop(sessionID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.causes, sessionID)
-}
-
-// keepForRetry keeps sessionID's cause, where one is held, for the retry by name.
-func (l *lapseCauses) keepForRetry(sessionID string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if cause, held := l.causes[sessionID]; held {
-		cause.retried = true
-		l.causes[sessionID] = cause
-	}
-}
-
-// dropHeardBy drops each cause heard at or before the sweep's arm at, but those kept for the retry.
-func (l *lapseCauses) dropHeardBy(at uint64) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	maps.DeleteFunc(l.causes, func(_ string, cause lapseCause) bool { return !cause.retried && cause.arm <= at })
 }
 
 // retryFailedDeletes deletes, by name, the consumer of each session whose name was kept since the
@@ -343,7 +254,7 @@ func (m *sessionDelivery) deleteAfterAnswer(ctx context.Context, d *listenerDeps
 // listener's, and neither half carries it alone. The lock: the subscribe path holds it from its
 // consumer call through the write of its entry (register, api.go), so a registration in flight
 // is either not started here, or finished by the time this reads. The read: it is the leader
-// of the session bucket's stream that answers it (session.SessionRegistry.RefreshFromLeader),
+// of the session bucket's stream that answers it (session.SessionRegistry.RefreshNewestFromLeader),
 // not the direct get every other read of that bucket makes, because on a replicated bucket a
 // direct get is answered by whichever copy is near enough to current, and a copy that has not
 // applied the registration's own write answers not found for a session that is live. Without
@@ -415,10 +326,9 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // pass, which arms its next list on a consumer it left standing, and for the retry by name, which
 // keeps the names it could not try. It keeps the name of a consumer whose delete failed and drops
 // the name of one it deleted, of one whose session's record stands, and of one the server refused
-// to delete for want of a grant. Whichever caller's delete it is, one that takes the consumer of a
-// session whose record lapsed spends the lapse cause and writes the session's end line, how
-// lapsed, once (lapseCauses); one that fails keeps the cause for the retry, and every other end of
-// it drops the cause. A session the delete route or the reaper ended has its end line already.
+// to delete for want of a grant. Whichever caller's delete it is, on whichever listener, one the
+// server accepted writes the session's end line, how lapsed, where its read of the session's key
+// found no message at all.
 func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
@@ -446,7 +356,8 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	// which takes the lock after this delete, finds the session gone and does nothing (land).
 	m.awaitCreate(ctx, sessionID)
 	for {
-		switch _, err := d.sessions.RefreshFromLeader(locked, sessionID); {
+		_, absent, err := d.sessions.RefreshNewestFromLeader(locked, sessionID)
+		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			// The session is gone, so no registration of it is left to make the create a start
 			// is kept for (keptCreate).
@@ -457,13 +368,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 			m.logger.Warn("session consumer kept: the session's record could not be read",
 				slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
-			m.lapses.keepForRetry(sessionID)
 			return consumerUnread
 		default:
 			m.logger.LogEvent(slog.LevelDebug, "session consumer kept: the session bucket holds a registration for it",
 				slog.String("session_id", sessionID))
 			m.failed.forget(sessionID)
-			m.lapses.drop(sessionID)
 			return consumerHeld
 		}
 		if m.beforeConsumerDelete != nil {
@@ -478,7 +387,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// hand-over.
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
-			if _, revision, _ := d.sessions.GetRevision(sessionID); m.lapses.spend(sessionID, revision) {
+			// The bucket's maximum age leaves a lapsed record's key with no message, where a stop's
+			// or the reaper's delete leaves a marker until that age and wrote the session's end line
+			// itself (internal/session). The server accepts one delete of a consumer, so the line is
+			// written once, wherever that delete was sent from.
+			if absent {
 				eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
 			}
 		}
@@ -488,18 +401,13 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if err != nil {
 			if m.grantRefusal("delete a session consumer", sessionID, err) {
 				m.failed.forget(sessionID)
-				m.lapses.drop(sessionID)
 				return consumerRefused
 			}
 			m.logger.Warn("session consumer delete failed", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 			m.failed.keep(sessionID)
-			m.lapses.keepForRetry(sessionID)
 			return consumerFailed
 		}
 		m.failed.forget(sessionID)
-		// A consumer this delete found gone was taken by another listener's delete or by the
-		// server's inactive threshold (lapseCauses).
-		m.lapses.drop(sessionID)
 		if answered {
 			m.granted()
 		}
