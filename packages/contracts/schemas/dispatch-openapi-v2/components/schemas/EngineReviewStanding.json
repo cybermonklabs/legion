@@ -1,0 +1,58 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "evidence_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "independent": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "receipt_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "reviewed": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePullRequestHead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "round_id": {
+      "type": "string"
+    },
+    "round_state": {
+      "type": "string"
+    },
+    "standing": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "round_id",
+    "evidence_id",
+    "round_state",
+    "verdict",
+    "reviewed",
+    "standing",
+    "receipt_revision",
+    "independent"
+  ],
+  "type": "object"
+}

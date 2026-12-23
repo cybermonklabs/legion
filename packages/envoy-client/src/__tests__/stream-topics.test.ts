@@ -79,6 +79,20 @@ test("a topic reaching a private stream subject is the listener's rule, case for
   }
 });
 
+test("registration keeps an issue follow but does not follow either engine subject", () => {
+  const own = "notifications.agent.ses_engine_watch";
+  const issue = "notifications.dispatch.issue.INFRA.INFRA-12.>";
+  const dispatch = "notifications.dispatch.>";
+  const topics = [
+    issue,
+    dispatch,
+    "notifications.dispatch.engine.INFRA.project.>",
+    "notifications.dispatch.engine.INFRA.INFRA-12.>",
+  ];
+  expect(registrationTopics(own, topics)).toEqual([own, issue, dispatch]);
+  expect(replayFollowedSubjects(own, topics)).toEqual([own, issue, dispatch]);
+});
+
 describe("the subjects a restore follows again", () => {
   const ISSUE = "notifications.dispatch.issue.DSP-1.>";
 

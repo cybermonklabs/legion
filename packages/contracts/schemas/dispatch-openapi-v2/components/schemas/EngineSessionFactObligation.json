@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "addressed": {
+      "type": "string"
+    },
+    "deadline": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "owed_since": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

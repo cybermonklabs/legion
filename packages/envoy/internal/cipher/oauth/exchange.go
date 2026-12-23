@@ -1405,6 +1405,14 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 		return oauth2.ErrServerError.WithDebugf("the exchange decided project scope %d (%s) with a run (%t), and a run goes beside the results scope alone", int(claims.Scope), claims.Scope, claims.CI != nil)
 	}
 	delete(session.Extra, oauthwire.ClaimCI)
+	if claims.LegionRuntime && (claims.Consented != nil || claims.Scope != exchange.ProjectScopeNamed ||
+		len(claims.Projects) != 1 || claims.Session != oauthwire.LegionRuntimeSessionPrefix+claims.Projects[0] ||
+		claims.Person != "" || claims.Service == "" || claims.LegionStatus || claims.IssueCreate) {
+		return oauth2.ErrServerError.WithDebug("invalid project runtime identity")
+	}
+	if claims.LegionRuntime && read {
+		return oauth2.ErrInvalidScope.WithHint("A runtime credential already permits only runtime reads.")
+	}
 	if claims.IssueCreate && (claims.Consented != nil || claims.Scope != exchange.ProjectScopeNamed || len(claims.Projects) != 1 || claims.Person == "" || claims.LegionStatus) {
 		return oauth2.ErrServerError.WithDebugf("the exchange decided %s beside project scope %d (%s), %d projects, person %t, consented %t, %s %t for %s, and this broker grants %s to a named single-project person-backed token without %s alone",
 			oauthwire.ScopeIssueCreate, int(claims.Scope), claims.Scope, len(claims.Projects), claims.Person != "", claims.Consented != nil, oauthwire.ScopeLegionStatus, claims.LegionStatus, claims.Principal, oauthwire.ScopeIssueCreate, oauthwire.ScopeLegionStatus)
@@ -1462,6 +1470,9 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 	}
 	if claims.LegionStatus && !read {
 		request.GrantScope(oauthwire.ScopeLegionStatus)
+	}
+	if claims.LegionRuntime {
+		request.GrantScope(oauthwire.ScopeLegionRuntime)
 	}
 	session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
 	// A named token naming one project also stores it under the claim a broker before the list

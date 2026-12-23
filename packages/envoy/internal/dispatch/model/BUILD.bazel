@@ -40,6 +40,7 @@ go_test(
         "command_line_test.go",
         "credential_person_test.go",
         "event_body_test.go",
+        "issue_epoch_test.go",
         "issue_relations_test.go",
         "reference_changes_test.go",
         "units16_cases_test.go",

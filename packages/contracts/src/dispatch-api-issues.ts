@@ -94,6 +94,10 @@ export const issueFields = {
   number: z.number().int(),
   title: z.string(),
   status: z.string(),
+  run_epoch: z.number().int().positive().optional(),
+  mode: z.enum(["a1", "a2"]).optional(),
+  mode_epoch: z.number().int().positive().optional(),
+  mode_state: z.string().optional(),
   priority: IssuePrioritySchema.nullable(),
   /** The priority the issue works at: its own `priority`, else that of the nearest issue above it
    *  on its parent chain that has one, in any project and within 32 links, else null. Dispatch
@@ -220,6 +224,7 @@ export const issueEventChangesFields = {
    *  also appends one `issue.updated` on each of those issues whose `changed` names only those of
    *  the two that moved; such an event is quiet, and wakes no session. */
   changed: z.array(z.string()).optional(),
+  previous_run_epoch: issueFields.run_epoch,
   /** The issue's parent chain after the write, parent first up to the root; `[]` for a root. */
   ancestors: z.array(z.string()).optional(),
   /** Present only when the status or the assignee moved: for a close or a reopen every login
@@ -284,6 +289,11 @@ export const IssueEventPayloadSchema = z.object({
   title: issueFields.title.optional(),
   labels: issueFields.labels.optional(),
   status: issueFields.status.optional(),
+  run_epoch: issueFields.run_epoch,
+  previous_run_epoch: issueEventChangesFields.previous_run_epoch,
+  mode: issueFields.mode,
+  mode_epoch: issueFields.mode_epoch,
+  mode_state: issueFields.mode_state,
   priority: issueFields.priority.optional(),
   resolved_priority: issueFields.resolved_priority,
   priority_from: issueFields.priority_from,

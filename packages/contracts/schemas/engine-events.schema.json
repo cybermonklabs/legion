@@ -671,10 +671,11 @@
         "payload": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["holds", "basis_revision"],
+          "required": ["holds", "basis_revision", "verification_version"],
           "properties": {
             "holds": { "type": "boolean" },
-            "basis_revision": { "type": "integer", "minimum": 0 }
+            "basis_revision": { "type": "integer", "minimum": 0 },
+            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
           }
         }
       }
@@ -721,7 +722,7 @@
             "basis_revision": { "type": "integer", "minimum": 0 },
             "unmet": { "type": "array", "items": { "$ref": "#/$defs/EngineCloseCondition" } },
             "work_record_revision": { "type": "integer", "minimum": 0 },
-            "verification_version": { "type": "integer", "minimum": 1 }
+            "verification_version": { "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "null" }] }
           }
         }
       }

@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {},
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "decision_id": {
+      "type": "string"
+    },
+    "defer": {
+      "items": {
+        "$ref": "#/components/schemas/EngineObligationDeferral"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "obligation_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "record_revision": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "decision_id",
+    "record_revision",
+    "obligation_ids",
+    "defer",
+    "actions"
+  ],
+  "type": "object"
+}

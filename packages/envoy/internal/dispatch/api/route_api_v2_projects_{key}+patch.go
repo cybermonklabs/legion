@@ -36,8 +36,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the project's issues turns it on and it needs no scope, a token scoped to another project included; a " +
 			"token scoped to one project gets 403 PROJECT_SCOPE for a project that does not exist and for a private " +
 			"project that it does not name. Turning it off weakens " +
-			"the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its " +
-			"event names the person. A list, a default repository or a setting the project already holds changes " +
+			"the check, so proven_sessions false needs the person scope (403 OAUTH_SCOPE_REQUIRED otherwise), and its event names the person. " +
+			"Set default_mode to a1 or a2 for new issues; existing issues keep their mode. " +
+			"It needs the person scope. A proven session must be the project's operator, not an issue's role holder. " +
+			"A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
 			"default_repository clears it), a blank default_assignee, a step that is none of the three or is named " +
@@ -51,6 +53,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{
 			{Where: authorityWhere{In: partBody, Name: "default_assignee"}, Scopes: v2PersonScope},
 			{Where: authorityWhere{In: partBody, Name: "proven_sessions"}, Value: "false", Scopes: v2PersonScope},
+			{Where: authorityWhere{In: partBody, Name: "default_mode"}, Scopes: v2PersonScope},
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
 		Refusals: []apicode.Refusal{

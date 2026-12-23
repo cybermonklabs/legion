@@ -1276,6 +1276,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
+	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, before, after, changedFields, call.writeID)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	appended = append(appended, engineEvents...)
 	if previousClaim != nil {
 		released, err := s.queueEvent(ledger, claimEvent("issue.released", key, actor, after, previousClaim, "closed", payload.Ancestors))
 		if err != nil {
