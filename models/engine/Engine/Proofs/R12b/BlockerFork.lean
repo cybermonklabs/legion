@@ -811,6 +811,14 @@ private theorem settledMailReceived (faulty : Bool) (req : RuleRunner.RequestRef
     | terminal id => exact (durable rfl).elim
     | parent id => exact (durable rfl).elim
 
+private theorem settledLedger (faulty : Bool) (i : IssueId) :
+    (∃ mode, ((sample faulty 11).native.drain.ledger (sample faulty 11).fleet i).phase = .active mode) ∧
+      ((sample faulty 11).native.drain.ledger (sample faulty 11).fleet i).process = .running := by
+  have free : (sample faulty 11).native.drain.control i = none := by cases faulty <;> rfl
+  unfold NativeDrain.State.ledger
+  rw [free]
+  cases (NativeDrain.world (sample faulty 11).fleet).dispatch.issues i <;> exact ⟨⟨_, rfl⟩, rfl⟩
+
 theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11) (sender faulty 11) := by
   refine {
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_,
@@ -819,7 +827,8 @@ theorem settledAfterBlocker (faulty : Bool) : Settled.CutQuiet (sample faulty 11
     noWait := ?_, noAsk := ?_, noReport := ?_, noDecision := ?_, noWork := ?_,
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
     noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noOutcome := ?_, noRecorded := ?_,
-    ledgerActive := ?_, ledgerRunning := ?_, grantAnswered := settledGrantAnswered faulty,
+    ledgerActive := fun i => (settledLedger faulty i).1, ledgerRunning := fun i => (settledLedger faulty i).2,
+    grantAnswered := settledGrantAnswered faulty,
     terminalAnswered := ?_, mailReceived := settledMailReceived faulty, notOffered := ?_, notExpired := ?_ }
   all_goals cases faulty <;> first
     | rfl

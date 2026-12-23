@@ -180,18 +180,18 @@ theorem originalGrantRepliesPersist (r : Runner Original) {n m id : Nat} {reply 
     · exact (congrFun frame.2.2.2 id).trans prior
     · exact keepsReply step prior
 
-private theorem commitHasSource {s t : Admission.State} {p e target grant}
+private theorem replyHasSource {s t : Admission.State} {p e target reply}
     (step : Admission.Step s p e t) (prior : s.replies target = none)
-    (received : t.replies target = some (.committed grant)) :
+    (received : t.replies target = some reply) :
     p = .dispatch ∧ ∃ res, s.requests target = some res ∧ res.route = .needsGrant ∧
-      (s.answer res).1 = .committed grant := by
+      (s.answer res).1 = reply := by
   cases step <;> try (rw [prior] at received; cases received)
   case answer =>
     expose_names
     by_cases same : target = id
     · subst target
       exact ⟨rfl, r, sent, route, Option.some.inj (by simpa [put] using received)⟩
-    · have after : s.replies target = some (.committed grant) := by simpa [put, same] using received
+    · have after : s.replies target = some reply := by simpa [put, same] using received
       rw [prior] at after
       cases after
 
@@ -209,7 +209,7 @@ theorem originalGrantCommitHasBasis (r : Runner Original) (boot : Boots r) {n id
     change (fleet (r.state n)).grantReplies id = _ at before
     rw [unanswered] at before
     cases before
-  · obtain ⟨owner, res, sent, route, check⟩ := commitHasSource step unanswered received
+  · obtain ⟨owner, res, sent, route, check⟩ := replyHasSource step unanswered received
     obtain ⟨row, found, todo, current, managed, eligible⟩ := nativeGrantChecksCurrentBasis check
     exact ⟨owner, res, row, sent, (accountedAt r boot n).2.2.2 id res sent, route,
       found, todo, current.symm, managed, eligible⟩
@@ -290,6 +290,34 @@ theorem originalRequestBornHeld (r : Runner Original) (boot : Boots r) (n id : N
         exact ⟨m, Nat.le_trans earlier (Nat.le_succ n), held, found⟩
 
 #print axioms originalRequestBornHeld
+
+theorem originalGrantReplyWasRequested (r : Runner Original) (boot : Boots r) (n id : Nat) {reply : Admission.Reply}
+    (recorded : (fleet (r.state n)).grantReplies id = some reply) :
+    ∃ res, (fleet (r.state n)).grants id = some res ∧ res.route = .needsGrant := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.grantReplies id = some reply at recorded
+    rw [empty] at recorded
+    cases recorded
+  | succ n prior =>
+    rcases ledgerAt r n with frame | ⟨_, edge⟩
+    · obtain ⟨res, sent, route⟩ := prior ((congrFun frame.2.2.2 id).symm.trans recorded)
+      exact ⟨res, (congrFun frame.2.2.1 id).trans sent, route⟩
+    · have accounted := accountedAt r boot n
+      have keeps := (nativeAdmissionKeepsHistory edge accounted.1 accounted.2.1).2.2
+      cases previous : (fleet (r.state n)).grantReplies id with
+      | none =>
+        obtain ⟨_, res, sent, route, _⟩ := replyHasSource edge previous recorded
+        exact ⟨res, keeps id res sent, route⟩
+      | some old =>
+        have stable := keepsReply edge previous
+        have same := Option.some.inj (stable.symm.trans recorded)
+        subst old
+        obtain ⟨res, sent, route⟩ := prior previous
+        exact ⟨res, keeps id res sent, route⟩
+
+#print axioms originalGrantReplyWasRequested
 
 #print axioms originalGrantCommitHasBasis
 #print axioms originalReleaseHasNativeReason

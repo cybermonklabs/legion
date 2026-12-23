@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.Admission
+import Engine.Proofs.R12b.IssueRows
 
 namespace Engine.V7.Proofs.R12b
 
@@ -214,9 +215,7 @@ private theorem projectedHistoryFirst (r : Runner Original) (input : InputTrace)
   cases arrived : input.at 0 with
   | none => simp [replayVerdict, arrived]
   | some value =>
-    cases value <;> try simp [replayVerdict, arrived]
-    case eligibility q =>
-      by_cases same : q.issue = i <;> simp [replayVerdict, arrived, same]
+    cases value <;> simp [replayVerdict, arrived]
 
 private theorem projectedHistoryNext (r : Runner Original) (input : InputTrace) (i n : Nat) :
     (project r input).blockers (n + 1) i =
@@ -256,6 +255,92 @@ theorem originalBlockerCacheBefore (r : Runner Original) (boot : Boots r) (input
   | some value =>
     cases value <;> try simp [replayVerdict, arrived]
     case eligibility q => exact (ordinary q ((fittedEligibility r input fits n q).mp arrived)).elim
+
+private theorem lastPublishedOrigin (input : InputTrace) (i n : Nat) (entry : Admission.Eligibility)
+    (found : lastPublished input i n = some entry) :
+    ∃ m < n, ∃ q, input.at m = some (.eligibility q) ∧ q.issue = i ∧ q.eligibility = entry := by
+  induction n with
+  | zero => cases found
+  | succ n previous =>
+    cases read : replayVerdict input i n with
+    | none =>
+      rw [lastPublished, read] at found
+      obtain ⟨m, early, q, actual, issue, exactEntry⟩ := previous found
+      exact ⟨m, Nat.lt_succ_of_lt early, q, actual, issue, exactEntry⟩
+    | some recent =>
+      rw [lastPublished, read] at found
+      have equal : recent = entry := Option.some.inj found
+      subst recent
+      cases observed : input.at n with
+      | none => simp [replayVerdict, observed] at read
+      | some value =>
+        cases value <;> try simp [replayVerdict, observed] at read
+        case eligibility q =>
+          by_cases exactIssue : q.issue = i
+          · exact ⟨n, Nat.lt_succ_self _, q, observed, exactIssue,
+              Option.some.inj (by simpa [replayVerdict, observed, exactIssue] using read)⟩
+          · simp [replayVerdict, observed, exactIssue] at read
+
+private theorem authorizingVerdictRow (r : Runner Original) (n : Nat) (q : RuleRunner.EligibilityVerdict)
+    (taken : r.event n = .eligibility q) :
+    ∃ row, (world (r.state n)).dispatch.issues q.issue = some row ∧ row.row.basis = q.eligibility.basis := by
+  have edge := r.nativeStepAt n _ taken (by intro _ impossible; cases impossible)
+  cases edge
+  obtain ⟨_, _, row, found, basis, _⟩ := ‹q.authorized _›
+  exact ⟨row, found, basis⟩
+
+/-- The boundary retains the revision and eligibility bit. If that
+revision is current, provenance and monotone issue rows recover the matching
+run epoch too, so no candidate is conjured from a different run. -/
+theorem originalNativeCandidateIff (r : Runner Original) (boot : Boots r) (input : InputTrace)
+    (fits : FitsInputs r input) (n i : Nat) (row : Issue) (route : Admission.Route)
+    (known : (world (r.state n)).dispatch.issues i = some row)
+    (ordinary : ∀ q, r.event n ≠ .eligibility q) :
+    (fleet (r.state n)).admission.candidate i row route ↔ Candidate (r.state n) (project r input) n i row route := by
+  apply nativeCandidateProjects
+  have projected := originalBlockerCacheBefore r boot input fits n i ordinary
+  constructor
+  · intro published
+    change (fleet (r.state n)).eligibility i = some ⟨row.row.basis, true⟩ at published
+    rw [projected, published]
+    rfl
+  · intro authoritative
+    cases stored : (fleet (r.state n)).eligibility i with
+    | none => rw [stored, authoritative] at projected; cases projected
+    | some cached =>
+      have fields : blockerBit cached = (row.row.basis.revision, true) := by
+        rw [stored, authoritative] at projected
+        exact (Option.some.inj projected).symm
+      have revision := congrArg Prod.fst fields
+      have bit := congrArg Prod.snd fields
+      have last : lastPublished input i n = some cached := (originalEligibilityFromScript r boot input fits n i).symm.trans stored
+      obtain ⟨origin, early, q, arrived, issue, published⟩ := lastPublishedOrigin input i n cached last
+      obtain ⟨old, seen, basis⟩ := authorizingVerdictRow r origin q ((fittedEligibility r input fits origin q).mp arrived)
+      rw [issue] at seen
+      obtain ⟨current, exactCurrent, advances⟩ :=
+        IssueRows.originalIssueRowAdvances r (Nat.le_of_lt early) seen
+      have sameRow := Option.some.inj (exactCurrent.symm.trans known)
+      subst current
+      have closed : old.row.basis = cached.basis := basis.trans (congrArg Admission.Eligibility.basis published)
+      change cached.basis.revision = row.row.basis.revision at revision
+      have epoch := advances.sameRevision ((congrArg V3.Basis.revision closed).trans revision)
+      have sameBasis : cached.basis = row.row.basis := by
+        have sameEpoch := (congrArg V3.Basis.epoch closed).symm.trans epoch
+        cases oldBasis : cached.basis
+        cases rowBasis : row.row.basis
+        rw [oldBasis, rowBasis] at revision sameEpoch
+        cases revision
+        cases sameEpoch
+        rfl
+      change cached.blockersHold = true at bit
+      change (fleet (r.state n)).eligibility i = some ⟨row.row.basis, true⟩
+      rw [stored]
+      cases cached
+      cases sameBasis
+      cases bit
+      rfl
+
+#print axioms originalNativeCandidateIff
 
 #print axioms originalBlockerCacheBefore
 

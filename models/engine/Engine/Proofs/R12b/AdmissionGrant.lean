@@ -71,6 +71,46 @@ theorem originalGrantSafe (r : Runner Original) (boot : Boots r) (input : InputT
   rw [cached] at blockers
   exact ⟨res, row, sent, held, sameId, route, todo, basis, key, ⟨current, managed, blockers⟩, cached⟩
 
+/-- A ticket created under a valid slot cannot lose that slot while its
+exact run remains current. An already-working allocation cannot be refused,
+and a committed grant cannot be changed to refusal. -/
+theorem originalAdmittedSlotPersists (r : Runner Original) (boot : Boots r) {first last : Nat}
+    {key : EscalationKey} (later : first ≤ last) (admitted : (fleet (r.state first)).hasAdmittedSlot key)
+    (current : (timed (r.state last)).current key) : (fleet (r.state last)).hasAdmittedSlot key := by
+  obtain ⟨res, held, resKey, licensed⟩ := admitted
+  have initial := (originalAdmissionLedger r boot first).2.1 res held
+  have durable := (R9.canonicalRequestsPersist r first).1 res.id res initial
+  have stillHeld : res ∈ (fleet (r.state last)).occupied := by
+    apply Classical.byContradiction
+    intro absent
+    obtain ⟨m, after, before, old, removed⟩ :=
+      disappearance (fun i => res ∈ (fleet (r.state i)).occupied) later held absent
+    rcases originalReleaseObsoletesEpoch r boot m res old removed with ⟨why, refused⟩ | ⟨row, found, obsolete⟩
+    · rcases licensed with working | ⟨grant, committed⟩
+      · obtain ⟨issued, remembered, needsGrant⟩ := originalGrantReplyWasRequested r boot m res.id refused
+        have same := Option.some.inj ((durable m after).symm.trans remembered)
+        subst issued
+        rw [working] at needsGrant
+        cases needsGrant
+      · have persistent := originalGrantRepliesPersist r after committed
+        rw [refused] at persistent
+        cases persistent
+    · obtain ⟨currentRow, visible, progress⟩ := IssueRows.originalIssueRowAdvances r (Nat.le_of_lt before) found
+      obtain ⟨actual, known, matched, _⟩ := current
+      rw [resKey] at visible
+      have same := Option.some.inj (visible.symm.trans known)
+      subst currentRow
+      have oldEpoch := congrArg EscalationKey.epoch resKey
+      have nowEpoch : key.epoch = actual.row.basis.epoch := congrArg EscalationKey.epoch matched
+      have onward := progress.epoch
+      omega
+  refine ⟨res, stillHeld, resKey, ?_⟩
+  rcases licensed with older | ⟨grant, committed⟩
+  · exact Or.inl older
+  · exact Or.inr ⟨grant, originalGrantRepliesPersist r later committed⟩
+
+#print axioms originalAdmittedSlotPersists
+
 #print axioms originalGrantSafe
 
 end Engine.V7.Proofs.R12b
