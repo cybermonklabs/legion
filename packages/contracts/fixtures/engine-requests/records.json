@@ -321,12 +321,10 @@
       ],
       "answers": [
         {
-          "request_id": "f59cdb4e-343e-11e7-93ae-92361f002671",
-          "request_kind": "admission_grant",
-          "answer": "refused",
-          "reason": "not_eligible",
-          "current_revision": 9,
-          "result": null
+          "ask_id": "f59cdb4e-343e-11e7-93ae-92361f002671",
+          "asker_session": "session-architect",
+          "obligation_id": "16ab8caf-0ead-4dc7-9d2d-dbd1f16340d4",
+          "answered_at": "2000-01-01T00:00:00Z"
         }
       ],
       "checks": [

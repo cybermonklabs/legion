@@ -160,6 +160,65 @@ test("Dispatch assigns the obligation of a report, not the worker", async () => 
   expect(validate(report), ajv.errorsText(validate.errors)).toBe(true);
 });
 
+test("a stalled attempt is an ended session fact on every wire surface", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const events = await Bun.file(
+    new URL("../fixtures/engine-events/events.json", import.meta.url)
+  ).json();
+  const fact = fixtures.EngineSessionFactRequest.find(
+    (row: { cause: string }) => row.cause === "stalled"
+  );
+  const event = events["session.fact_recorded.architect"][0];
+  const validateFact = validator("engine-requests", "EngineSessionFactRequest");
+  const validateRecord = validator("engine-records", "EngineWorkSessionFact");
+  const validateEvent = ajv.getSchema(
+    "engine-events.schema.json#/$defs/session.fact_recorded.architect"
+  );
+  if (!validateEvent) throw new Error("missing session fact event");
+  const record = {
+    fact_id: id,
+    session_attempt: fact.session_attempt,
+    request_id: fact.request_id_of_session,
+    role: fact.role,
+    cause: "stalled",
+    session_id: fact.session_id,
+    recorded_at: event.committed_at,
+  };
+  expect(validateFact({ ...fact, state: "ended" }), ajv.errorsText(validateFact.errors)).toBe(true);
+  expect(validateFact({ ...fact, state: "stalled" })).toBe(false);
+  expect(validateFact({ ...fact, state: "running" })).toBe(false);
+  expect(validateRecord({ ...record, state: "ended" }), ajv.errorsText(validateRecord.errors)).toBe(
+    true
+  );
+  expect(validateRecord({ ...record, state: "stalled" })).toBe(false);
+  expect(validateRecord({ ...record, state: "running" })).toBe(false);
+  const payload = { ...event.payload, state: "ended", cause: "stalled" };
+  expect(validateEvent({ ...event, payload }), ajv.errorsText(validateEvent.errors)).toBe(true);
+  expect(validateEvent({ ...event, payload: { ...payload, state: "stalled" } })).toBe(false);
+  expect(validateEvent({ ...event, payload: { ...payload, state: "running" } })).toBe(false);
+});
+
+test("the work record keeps ask answers, not engine request answers", async () => {
+  const records = await Bun.file(
+    new URL("../fixtures/engine-requests/records.json", import.meta.url)
+  ).json();
+  const answers = await Bun.file(
+    new URL("../fixtures/engine-requests/answers.json", import.meta.url)
+  ).json();
+  const [record] = records.EngineWorkRecord;
+  const answer = {
+    ask_id: id,
+    asker_session: "session-architect",
+    obligation_id: id,
+    answered_at: record.tasks[0].last_movement_at,
+  };
+  const validate = validator("engine-records", "EngineWorkRecord");
+  expect(validate({ ...record, answers: [answer] }), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...record, answers: answers.EngineHTTPAnswer })).toBe(false);
+});
+
 for (const [file, source] of [
   ["requests", "engine-requests"],
   ["answers", "engine-requests"],

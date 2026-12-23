@@ -102,6 +102,9 @@
       ]
     },
     "EngineMode": { "enum": ["a1", "a2"] },
+    "EngineSessionState": {
+      "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted"]
+    },
     "EngineEventEnvelope": {
       "type": "object",
       "additionalProperties": false,
@@ -2975,9 +2978,7 @@
             "session_attempt": { "$ref": "#/$defs/UUID" },
             "request_id": { "anyOf": [{ "$ref": "#/$defs/UUID" }, { "type": "null" }] },
             "role": { "$ref": "#/$defs/RoleKey" },
-            "state": {
-              "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted", "stalled"]
-            },
+            "state": { "$ref": "#/$defs/EngineSessionState" },
             "cause": {
               "enum": [
                 "starting",
@@ -2997,7 +2998,9 @@
                 "keyed_session_lost"
               ]
             }
-          }
+          },
+          "if": { "properties": { "cause": { "const": "stalled" } } },
+          "then": { "properties": { "state": { "const": "ended" } } }
         }
       }
     },

@@ -77,9 +77,6 @@
       }
     },
     "EngineRequestState": { "enum": ["open", "done", "cancelled", "stale"] },
-    "EngineSessionState": {
-      "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted", "stalled"]
-    },
     "EngineSnapshotSessionRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -347,7 +344,10 @@
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
         },
         "last_session_state": {
-          "anyOf": [{ "$ref": "#/$defs/EngineSessionState" }, { "type": "null" }]
+          "anyOf": [
+            { "$ref": "engine-events.schema.json#/$defs/EngineSessionState" },
+            { "type": "null" }
+          ]
         },
         "last_report": { "anyOf": [{ "$ref": "#/$defs/EngineWorkLastReport" }, { "type": "null" }] }
       }
@@ -649,7 +649,7 @@
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
         },
         "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
-        "state": { "$ref": "#/$defs/EngineSessionState" },
+        "state": { "$ref": "engine-events.schema.json#/$defs/EngineSessionState" },
         "cause": {
           "enum": [
             "starting",
@@ -673,7 +673,9 @@
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
         },
         "recorded_at": { "type": "string", "format": "date-time" }
-      }
+      },
+      "if": { "properties": { "cause": { "const": "stalled" } } },
+      "then": { "properties": { "state": { "const": "ended" } } }
     },
     "EngineEvidenceStanding": { "enum": ["holds", "stale", "unread"] },
     "EngineAcceptanceStanding": {
@@ -755,6 +757,21 @@
         "receipt_revision": { "type": "integer", "minimum": 0 }
       }
     },
+    "EngineWorkAskAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ask_id", "asker_session", "obligation_id", "answered_at"],
+      "properties": {
+        "ask_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
+        "asker_session": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
+        },
+        "obligation_id": {
+          "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
+        },
+        "answered_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "EngineWorkRecord": {
       "type": "object",
       "additionalProperties": false,
@@ -800,10 +817,7 @@
           "items": { "$ref": "#/$defs/EngineWorkSessionRequest" }
         },
         "reports": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkReport" } },
-        "answers": {
-          "type": "array",
-          "items": { "$ref": "engine-requests.schema.json#/$defs/EngineHTTPAnswer" }
-        },
+        "answers": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkAskAnswer" } },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkCheck" } },
         "obligations": { "type": "array", "items": { "$ref": "#/$defs/EngineWorkObligation" } },
         "delivery_set": {

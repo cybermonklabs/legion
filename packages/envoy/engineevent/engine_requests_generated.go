@@ -59,7 +59,7 @@ type EngineSessionFactRequest struct {
 	SessionAttempt     UUID                         `json:"session_attempt"`
 	RequestIDOfSession *UUID                        `json:"request_id_of_session"`
 	Role               RoleKey                      `json:"role"`
-	State              string                       `json:"state"`
+	State              EngineSessionState           `json:"state"`
 	Cause              string                       `json:"cause"`
 	SessionID          *SessionKey                  `json:"session_id"`
 	AgentKey           *AgentKey                    `json:"agent_key"`

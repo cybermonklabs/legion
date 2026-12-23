@@ -155,9 +155,7 @@
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/UUID" }, { "type": "null" }]
         },
         "role": { "$ref": "engine-events.schema.json#/$defs/RoleKey" },
-        "state": {
-          "enum": ["starting", "running", "waiting", "failed", "ended", "exhausted", "stalled"]
-        },
+        "state": { "$ref": "engine-events.schema.json#/$defs/EngineSessionState" },
         "cause": { "type": "string" },
         "session_id": {
           "anyOf": [{ "$ref": "engine-events.schema.json#/$defs/SessionKey" }, { "type": "null" }]
@@ -205,8 +203,7 @@
         },
         {
           "properties": { "state": { "const": "exhausted" }, "cause": { "const": "budget_spent" } }
-        },
-        { "properties": { "state": { "const": "stalled" }, "cause": { "const": "stalled" } } }
+        }
       ]
     },
     "EngineCloseRequest": {

@@ -168,7 +168,7 @@
       "session_attempt": "20000000-0000-4000-8000-000000000005",
       "request_id_of_session": "30000000-0000-4000-8000-000000000002",
       "role": "reviewer",
-      "state": "stalled",
+      "state": "ended",
       "cause": "stalled",
       "session_id": "session-5",
       "agent_key": "review-wire",

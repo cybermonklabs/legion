@@ -36,8 +36,6 @@ type EngineSnapshotObligation struct {
 
 type EngineRequestState = string
 
-type EngineSessionState = string
-
 type EngineSnapshotSessionRequest struct {
 	RequestID     UUID               `json:"request_id"`
 	IssueKey      IssueKey           `json:"issue_key"`
@@ -300,6 +298,13 @@ type EngineWorkCheck struct {
 	ReceiptRevision int64                  `json:"receipt_revision"`
 }
 
+type EngineWorkAskAnswer struct {
+	AskID        UUID        `json:"ask_id"`
+	AskerSession *SessionKey `json:"asker_session"`
+	ObligationID *UUID       `json:"obligation_id"`
+	AnsweredAt   string      `json:"answered_at"`
+}
+
 type EngineWorkRecord struct {
 	IssueKey        IssueKey                   `json:"issue_key"`
 	RecordRevision  int64                      `json:"record_revision"`
@@ -314,7 +319,7 @@ type EngineWorkRecord struct {
 	Decisions       []EngineWorkDecision       `json:"decisions"`
 	SessionRequests []EngineWorkSessionRequest `json:"session_requests"`
 	Reports         []EngineWorkReport         `json:"reports"`
-	Answers         []EngineHTTPAnswer         `json:"answers"`
+	Answers         []EngineWorkAskAnswer      `json:"answers"`
 	Checks          []EngineWorkCheck          `json:"checks"`
 	Obligations     []EngineWorkObligation     `json:"obligations"`
 	DeliverySet     *EngineWorkDeliverySet     `json:"delivery_set"`

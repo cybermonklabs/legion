@@ -38,6 +38,8 @@ type EngineIssueStatus = string
 
 type EngineMode = string
 
+type EngineSessionState = string
+
 type EngineEventEnvelope struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -1072,11 +1074,11 @@ type SessionFactRecordedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		SessionAttempt UUID    `json:"session_attempt"`
-		RequestID      *UUID   `json:"request_id"`
-		Role           RoleKey `json:"role"`
-		State          string  `json:"state"`
-		Cause          string  `json:"cause"`
+		SessionAttempt UUID               `json:"session_attempt"`
+		RequestID      *UUID              `json:"request_id"`
+		Role           RoleKey            `json:"role"`
+		State          EngineSessionState `json:"state"`
+		Cause          string             `json:"cause"`
 	} `json:"payload"`
 }
 
