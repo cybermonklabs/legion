@@ -30,6 +30,12 @@ on:
         description: Main commit admitted by the production release gate
         type: string
         required: true
+    # required: GitHub refuses a call that does not pass it, at startup.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY:
+        description: The release Environment's deploy key, which publish's tag push uses
+        required: true
 
 permissions: {}
 

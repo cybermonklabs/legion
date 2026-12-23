@@ -11,6 +11,7 @@ _STORM = ["TestACalloutStormAfterAServerRestartAdmitsEveryConnection"]
 # keep
 GO_LIST = [
     "TestOnlyTheDispatchServiceGetsTheRoomSubjects",
+    "TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket",
     "TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream",
     "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
     "TestTheServiceAdmitsNoClientThatMaySubscribeTheCILane",

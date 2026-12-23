@@ -321,6 +321,9 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
   infra:
     needs: tree_tested
     if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != ''
@@ -332,6 +335,8 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
 name: Release tree check
@@ -1042,6 +1047,36 @@ mutate "$root/$RELEASE" 'release_sha: ${{ needs.tree_tested.outputs.release_sha 
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "requires the intake pin" "$(contains "$out" "job 'listener' must pass the verified release_sha")"
+
+listener_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}\n'
+infra_secrets=$'    secrets:\n      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n'
+secrets_message="must pass its publisher exactly the release Environment secrets its jobs read, each by its own name"
+
+echo "case: call both publishers with no secrets, though their names and publish jobs read the release Environment's"
+root=$(fixture publishers-no-secrets)
+mutate "$root/$RELEASE" "$listener_secrets" ''
+mutate "$root/$RELEASE" "$infra_secrets" ''
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the listener call and both secrets it must pass" \
+  "$(contains "$out" "job 'listener' $secrets_message (DEPLOY_KEY: [\$]{{ secrets.DEPLOY_KEY }}, PRIVATE_NAME_TERMS: [\$]{{ secrets.PRIVATE_NAME_TERMS }})")"
+check "names the infra call and the deploy key" \
+  "$(contains "$out" "job 'infra' $secrets_message (DEPLOY_KEY: [\$]{{ secrets.DEPLOY_KEY }})")"
+
+echo "case: pass every secret to the infrastructure publisher"
+root=$(fixture infra-inherit)
+mutate "$root/$RELEASE" "$infra_secrets" $'    secrets: inherit\n' 2
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses inherit" "$(contains "$out" "job 'infra' $secrets_message")"
+check "and not the listener call, which names its secrets" "$(is "$(contains "$out" "job 'listener' $secrets_message")" false)"
+
+echo "case: pass the listener publisher a secret its jobs do not read"
+root=$(fixture listener-extra-secret)
+mutate "$root/$RELEASE" "$listener_secrets" "$listener_secrets"$'      EXTRA_KEY: ${{ secrets.EXTRA_KEY }}\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the extra secret" "$(contains "$out" "job 'listener' $secrets_message")"
 
 echo "case: give the production intake an Environment"
 root=$(fixture intake-environment)
