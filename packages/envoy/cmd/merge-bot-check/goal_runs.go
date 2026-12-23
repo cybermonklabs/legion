@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// GitHub caps each filtered Actions query at 1000 results. Keep each query to
-// one UTC day and refuse saturated slices rather than judging a partial set.
 func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Time) ([]workflowRun, error) {
 	var runs []workflowRun
 	seen := map[int64]bool{}
@@ -42,8 +40,6 @@ func (c *apiClient) goalRuns(ctx context.Context, repo string, from, end time.Ti
 	return runs, nil
 }
 
-// goalRunSlice lists the ci.yaml runs of event created from start to end, end excluded, and refuses
-// a slice at GitHub's 1000-result limit.
 func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start, end time.Time) ([]workflowRun, error) {
 	query := url.Values{"created": {start.UTC().Format(time.RFC3339) + ".." + end.Add(-time.Second).UTC().Format(time.RFC3339)}, "event": {event}, "per_page": {"100"}}
 	var runs []workflowRun
@@ -88,10 +84,6 @@ func (c *apiClient) goalRunSlice(ctx context.Context, repo, event string, start,
 	}
 }
 
-// mergedPullRequests numbers GitHub's pull requests merged from from to end, end excluded, whatever
-// their base: main's first-parent history, not the base, says which merged into main. Each search
-// covers at most one day: searchPRs refuses a search past GitHub's 1000-result cap, so a day at the
-// cap is a refusal, never a partial population.
 func (c *apiClient) mergedPullRequests(ctx context.Context, repo string, from, end time.Time) ([]int, error) {
 	const searchTime = "2006-01-02T15:04:05-07:00"
 	var numbers []int

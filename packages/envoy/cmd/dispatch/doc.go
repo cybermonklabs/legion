@@ -284,10 +284,9 @@
 // Such a hold waits for a session and is no publish failure; a fallback copy whose role forward is
 // held counts as a publish failure with reason holder instead.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
@@ -395,6 +394,11 @@
 // github_quota_inspection_gap records response identity and time when the body cannot be
 // classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to

@@ -17,21 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gitblob"
 )
 
-// filesAt is the set of spec files in dir at commit, read through git from the commit's tree and
-// never from the working tree, so a step before the last one that changes the spec files and
-// commits nothing changes no check (R12: "the check nodes of the files at its commit"). It reads
-// the tree as Dispatch's results route reads the files of a run's commit from GitHub's listing
-// (githubapp.Client.Dir and DirFiles): an entry is a spec file when specgraph.IsFile keeps it, a
-// regular file directly in the directory whose name ends in specgraph.FileSuffix, read with
-// notes.GitKind from its type and mode, and each other entry is in Rejected; the set is
-// checked with notes.CheckSet (notes.MaxFiles files, notes.MaxSetSize bytes in sum) and every
-// spec file with notes.CheckSize, in notes.ReadSet's order, from the listed sizes before any file
-// is read. Its answers are notes.ReadSet's:
-// notes.ErrNoDirectory for a path that the commit does not hold, a *notes.SizeRefusal for a set or
-// a file over a bound, and an
-// error for any other case, in the reporter's words for a path outside the checkout and for one
-// that the commit holds as a file, a symbolic link or a submodule (treeAt). dir is absolute, and
-// it is read from the working directory, the checkout.
 func filesAt(dir, commit string) (notes.Set, error) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -41,8 +26,6 @@ func filesAt(dir, commit string) (notes.Set, error) {
 	if err != nil {
 		return notes.Set{}, fmt.Errorf("cannot be read: %w", err)
 	}
-	// The path from the checkout's root: the working directory's own path (git's prefix), then
-	// dir from the working directory. A path that leaves the root is not a path of the commit.
 	prefix, err := runGit(nil, "rev-parse", "--show-prefix")
 	if err != nil {
 		return notes.Set{}, fmt.Errorf("cannot be read: %w", err)
@@ -55,8 +38,6 @@ func filesAt(dir, commit string) (notes.Set, error) {
 	if err != nil {
 		return notes.Set{}, err
 	}
-	// --full-tree: ls-tree otherwise lists only the entries under the working directory's own
-	// path, which a tree of a directory below the checkout's root does not hold.
 	listing, err := runGit(nil, "ls-tree", "--full-tree", "-z", "-l", tree)
 	if err != nil {
 		return notes.Set{}, fmt.Errorf("cannot be read: %w", err)
@@ -70,8 +51,6 @@ func filesAt(dir, commit string) (notes.Set, error) {
 		if entry == "" {
 			continue
 		}
-		// <mode> SP <type> SP <object> SP <size, padded> TAB <name>, the size "-" for an entry
-		// that is not a blob.
 		meta, name, ok := strings.Cut(entry, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 4 {
@@ -91,9 +70,6 @@ func filesAt(dir, commit string) (notes.Set, error) {
 		}
 		names, paths, blobs, listed = append(names, name), append(paths, path), append(blobs, fields[2]), listed+size
 	}
-	// The set's bounds first, then each file's, as notes.ReadSet orders them, and both from the
-	// listing, so a set over a bound is refused before any file is read. `git ls-tree -l` lists
-	// each blob's own byte count, so the files read hold the sizes checked here.
 	if err := notes.CheckSet(dir, len(names), listed); err != nil {
 		return set, &notes.SizeRefusal{Held: len(names), Problems: []error{err}}
 	}
@@ -112,11 +88,6 @@ func filesAt(dir, commit string) (notes.Set, error) {
 	return set, nil
 }
 
-// treeAt is the tree object of the directory at, a path from the checkout's root, at commit. It
-// reads the path's own entry of the commit's tree (`git ls-tree`, its pathspec read literally), so
-// a path that the commit holds as a file, a symbolic link or a submodule is refused with the
-// entry's kind, as notes.GitKind names it, and never read; a path that the commit does not hold
-// is notes.ErrNoDirectory.
 func treeAt(commit, at string) (string, error) {
 	if at == "." {
 		tree, err := runGit(nil, "rev-parse", "--verify", commit+"^{tree}")
@@ -132,7 +103,6 @@ func treeAt(commit, at string) (string, error) {
 	if len(entry) == 0 {
 		return "", notes.ErrNoDirectory
 	}
-	// <mode> SP <type> SP <object> TAB <name> NUL, one entry: the path's own.
 	meta, name, ok := strings.Cut(strings.TrimSuffix(string(entry), "\x00"), "\t")
 	fields := strings.Fields(meta)
 	if !ok || len(fields) != 3 || name != at {
@@ -144,9 +114,6 @@ func treeAt(commit, at string) (string, error) {
 	return fields[2], nil
 }
 
-// runGit runs git with args in the working directory, with stdin on its standard input when it is
-// not nil, and answers what it wrote on standard output, or an error that names the command and
-// holds what git wrote on standard error.
 func runGit(stdin io.Reader, args ...string) ([]byte, error) {
 	var stderr bytes.Buffer
 	cmd := exec.Command("git", args...)

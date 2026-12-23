@@ -11,11 +11,16 @@
 # reaches_notifications says whether a NATS subject pattern of a publish allow list can match some
 # notification subject, notifications.<token>...: `>`, and every pattern of two tokens or more
 # whose first token is notifications or `*` (notifications.>, notifications.<x>.>, *.>,
-# notifications.agent.x). A pattern of one token matches a subject of one token alone.
+# notifications.agent.x). A pattern of one token matches a subject of one token alone. A pattern
+# under the github_rate lane, notifications.envoy.github_rate.<…> (a Legion daemon's grant publishes
+# notifications.envoy.github_rate.> alone), reaches none this gate counts: that lane has one form,
+# which the rename never moved, so a grant that publishes only its subjects can publish no old-form
+# name.
 def reaches_notifications:
   gsub("^\\s+|\\s+$"; "") as $p
   | ($p | split(".")) as $t
-  | $p == ">" or (($t | length) >= 2 and ($t[0] == "notifications" or $t[0] == "*"));
+  | ($p | startswith("notifications.envoy.github_rate.") | not)
+    and ($p == ">" or (($t | length) >= 2 and ($t[0] == "notifications" or $t[0] == "*")));
 
 def covers_notifications: gsub("^\\s+|\\s+$"; "") | . == ">" or . == "*.>" or . == "notifications.>";
 

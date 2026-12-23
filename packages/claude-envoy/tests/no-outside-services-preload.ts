@@ -1,10 +1,3 @@
-/**
- * A Legion pod sets broker, Dispatch, Envoy and NATS variables for its own session. An
- * in-process test session would use those credentials at the pod's real services, so this
- * package's bunfig.toml preloads their removal. Tests set the values they need themselves.
- * Names containing `_TEST_` or `_E2E_` stay as fixture inputs, such as
- * DISPATCH_TEST_DATABASE_URL.
- */
 import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 
 const named: readonly string[] = BROKER_VARIABLES.filter(
