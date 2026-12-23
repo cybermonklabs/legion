@@ -433,7 +433,8 @@ theorem parentNewFamilyStop (merge : OpaqueMerge.State) (bad : Bool) :
       cases reaches <;> simp_all
     have original : w.dispatch.issues 1 = some changedChild := by cases bad <;> rfl
     have independent : w.stopDescendant root.issue 1 = false := by
-      simp [World.stopDescendant, childLink, root, noAncestor]
+      change w.stopDescendant 0 1 = false
+      simp [World.stopDescendant, childLink, noAncestor]
     change (w.stopFamily root rootRow (.person 0)).dispatch.issues 1 = _
     simp only [World.stopFamily, put, show (1 : IssueId) ≠ root.issue by decide, independent, Bool.false_eq_true,
       ite_false, original]
@@ -544,11 +545,17 @@ private def ParentServiceEdge (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
 
 private theorem parentServiceEarly (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 19) :
     ParentServiceEdge merge bad n := by
-  have start : n ≤ 19 := by omega
-  have finish : n + 1 ≤ 19 := by omega
-  simpa only [ParentServiceEdge, parentServiceState, parentServiceOwner, parentServiceEvent, parentServiceTag,
-    early, start, finish, show n < 25 by omega, show n - 25 = 0 by omega, show n + 1 - 25 = 0 by omega,
-    ite_true, grantAndStop] using parentControlStep merge bad n early
+  have start : parentServiceState merge bad n = parentControlState merge bad n := ite_eq_left (by omega)
+  have finish : parentServiceState merge bad (n + 1) = parentControlState merge bad (n + 1) :=
+    ite_eq_left (by omega)
+  have own : parentServiceOwner n = parentControlOwner n := ite_eq_left early
+  have label : parentServiceEvent bad n = parentControlEvent bad n := ite_eq_left early
+  have tag : parentServiceTag n = none := ite_eq_left (by omega)
+  have senderStart : n - 25 = 0 := by omega
+  have senderFinish : n + 1 - 25 = 0 := by omega
+  unfold ParentServiceEdge
+  rw [start, finish, own, label, tag, senderStart, senderFinish]
+  exact parentControlStep merge bad n early
 
 private theorem parentServiceCleanup (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
     (lower : 19 ≤ n) (upper : n < 25) : ParentServiceEdge merge bad n := by
@@ -596,6 +603,28 @@ private def parentAllSender (n : Nat) : RuleRunner.SenderState :=
   | 32 => replyOffered parentPairDone (.parent duty)
   | 33 => replyArrived parentPairDone (.parent duty)
   | _ => replySettled parentPairDone (.parent duty) parentPayload
+
+def parentSettledSender : RuleRunner.SenderState := parentAllSender 34
+
+theorem parentSenderCleared (req : RuleRunner.RequestRef) :
+    parentSettledSender.offered req = none ∧ parentSettledSender.arrived req = none ∧
+      parentSettledSender.expired req = none := by
+  obtain ⟨offered, arrived, expired⟩ := grantAndStopClear parentGrantReply req
+  by_cases same : req = .parent duty
+  · subst req
+    exact ⟨rfl, rfl, rfl⟩
+  · change (replySettled parentPairDone (.parent duty) parentPayload).offered req = none ∧
+      (replySettled parentPairDone (.parent duty) parentPayload).arrived req = none ∧
+      (replySettled parentPairDone (.parent duty) parentPayload).expired req = none
+    simpa [replySettled, replyArrived, replyOffered, put, same, parentPairDone] using (And.intro offered ⟨arrived, expired⟩)
+
+theorem parentSenderReplies :
+    parentSettledSender.reply (.grant 3) ≠ none ∧ parentSettledSender.reply (.terminal 2) ≠ none ∧
+      parentSettledSender.reply (.parent duty) ≠ none := by
+  refine ⟨?_, ?_, ?_⟩ <;> intro missing <;> cases missing
+
+#print axioms parentSenderCleared
+#print axioms parentSenderReplies
 
 private def parentAllTag (n : Nat) : Option RuleRunner.SenderAction :=
   if n < 31 then parentServiceTag n else
@@ -664,7 +693,7 @@ theorem parentReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : Se
   change ((world (parentStopCommitted merge bad)).daemon.attempts id).map (fun a =>
     if NativeTiming.retires parentStopReceipt a then { a with phase := .ended } else a) = _
   rw [registered]
-  by_cases atId : id = 3 <;> simp [atId, NativeTiming.retires, parentStopReceipt, root]
+  by_cases atId : id = 3 <;> simp [atId, NativeTiming.retires, parentStopReceipt, parentForkRoot]
 
 noncomputable def parentTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (profile bad) where
   state n := StopContinuation.clockSample (parentReleased merge bad) (1 + n)
@@ -705,14 +734,15 @@ local macro "check_parent_fields" : tactic =>
     FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand, parentServiceScript,
     parentControlInput])
 
+local macro "solve_parent_wire" : tactic =>
+  `(tactic| (normalize_parent_wire; constructor <;> check_parent_fields))
+
 set_option linter.unusedSimpArgs false in
 set_option maxHeartbeats 450000 in
 private theorem parentWireLaunch (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
   all_goals try omega
-  all_goals
-    normalize_parent_wire
-    constructor <;> check_parent_fields
+  all_goals solve_parent_wire
   all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
 
 set_option linter.unusedSimpArgs false in
@@ -720,9 +750,7 @@ set_option maxHeartbeats 450000 in
 private theorem parentWireDecision (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 8) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
   all_goals try omega
-  all_goals
-    normalize_parent_wire
-    constructor <;> check_parent_fields
+  all_goals solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
 set_option linter.unusedSimpArgs false in
@@ -730,7 +758,7 @@ set_option maxHeartbeats 450000 in
 private theorem parentWireStop (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 16) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
   all_goals try omega
-  all_goals cases bad <;> normalize_parent_wire <;> constructor <;> check_parent_fields
+  all_goals cases bad <;> solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
 set_option linter.unusedSimpArgs false in
@@ -738,9 +766,7 @@ set_option maxHeartbeats 450000 in
 private theorem parentWireSettle (bad : Bool) (n : Nat) (early : n < 7) : ParentPoint bad (n + 24) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | n
   all_goals try omega
-  all_goals
-    normalize_parent_wire
-    constructor <;> check_parent_fields
+  all_goals solve_parent_wire
   all_goals rintro entry typed rfl; exact typed
 
 private theorem parentWirePrefix (bad : Bool) (n : Nat) (early : n < 31) : ParentPoint bad n := by
@@ -911,7 +937,7 @@ private theorem noOtherParentRow (merge : OpaqueMerge.State) (bad : Bool) (i : I
       change put (put (put (put (put (fun _ => none) 0 _) 0 _) 1 _) 2 _) 1 _ i = none
       simp [put, offRoot, offChild, offParent]
   have first : (w.stopFamily root rootRow (.person 0)).dispatch.issues i = none := by
-    simp [World.stopFamily, put, root, offRoot, empty]
+    simp [World.stopFamily, put, parentForkRoot, offRoot, empty]
   let v := w.stopFamily root rootRow (.person 0)
   change (v.stopFamily secondParentKey secondParentRow (.person 0)).dispatch.issues i = _
   have emptyV : v.dispatch.issues i = none := first
@@ -1034,5 +1060,22 @@ theorem parentCarry (merge : OpaqueMerge.State) (bad : Bool) : (parentSettledPre
   cases active
 
 #print axioms parentCarry
+
+theorem noParentChoiceAfterStop (merge : OpaqueMerge.State) (bad : Bool) (key : EscalationKey) (since : Nat) :
+    ¬ (parentReleased merge bad).native.choice.candidate key since := by
+  intro candidate
+  have idle : NativeChoice.idleScope (parentReleased merge bad).fleet key := by
+    cases bad
+    all_goals
+      change (NativeChoice.State.capture (bothParentFamiliesStopped merge _).native.choice
+        (bothParentFamiliesStopped merge _).fleet (parentReleased merge _).fleet).candidate key since at candidate
+      rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+      · exact idle
+      · exact ready.1
+  obtain ⟨_, member, _⟩ := idle.2.1
+  rw [(parentStopSlotRelease merge bad).2] at member
+  exact List.not_mem_nil member
+
+#print axioms noParentChoiceAfterStop
 
 end Engine.V7.Contracts.Proofs.R12a

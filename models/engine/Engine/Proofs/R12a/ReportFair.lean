@@ -117,7 +117,7 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     cases ‹Admission.Step _ _ _ _› <;> try exact required
     case reserve => exact noCandidate (by assumption)
     case release =>
-      have held : _ ∈ (fleet (reportStopped m bad)).occupied := by assumption
+      obtain ⟨r, held⟩ : ∃ r, r ∈ (fleet (reportStopped m bad)).occupied := ⟨_, by assumption⟩
       rw [(reportStopRelease m bad).2] at held
       exact List.not_mem_nil held
     case answer => exact grantAnswered (by assumption) (by assumption)
@@ -150,6 +150,7 @@ private theorem noAudit {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
   cases bad <;> cases move <;> first
   | exact noTimed (by assumption) required
   | contradiction
+  | skip
   all_goals
     cases ‹TimedFleet.Step _ .dispatch (.base (.work (.answer _))) _›
     cases ‹Fleet.Step _ _ _ _›
@@ -318,8 +319,9 @@ private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {duty atte
     (step : NativeDuties.Step (quiet m bad n).native.duties (quiet m bad n).fleet
       (quiet m bad n).native.finalization .daemon (.delivery duty attempt) next f train) : False := by
   obtain ⟨_, _, k, _, _, live, _, _, rfl, _⟩ := step.deliveryExactly
-  have found : (world (quiet m bad n)).daemon.attempts attempt = some ⟨k, .architect, .running⟩ := live.2
-  have ended := attemptsEnded (m := m) (bad := bad) (n := n) found
+  have found := live.2
+  rw [NativeDuties.deliver_current] at found
+  have ended := attemptsEnded (m := m) (bad := bad) (n := n) (a := ⟨k, .architect, .running⟩) found
   cases ended
 
 theorem reportTailTemporal (merge : OpaqueMerge.State) (bad : Bool) : Temporal (reportTail merge bad) := by
