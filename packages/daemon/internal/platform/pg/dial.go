@@ -76,6 +76,11 @@ func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	return c.conn.Exec(ctx, sql, storableArgs(args)...)
 }
 
+// WaitForNotification waits for a notification on this connection's LISTEN session.
+func (c *Conn) WaitForNotification(ctx context.Context) (*pgconn.Notification, error) {
+	return c.conn.WaitForNotification(ctx)
+}
+
 // PID is the server backend process ID.
 func (c *Conn) PID() uint32 { return c.conn.PgConn().PID() }
 

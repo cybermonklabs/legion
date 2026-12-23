@@ -28,7 +28,7 @@ const (
 	// ClassHold is a connection of its own, outside the pool, that holds a session-level key: the
 	// project hold's, and the claim index build's.
 	ClassHold Class = "hold"
-	// ClassSessions is the session store's connection, to another database, outside the pool.
+	// ClassSessions counts dedicated connections to the session store outside the pool.
 	ClassSessions Class = "sessions"
 	// ClassUnmarked holds a connection taken on a context that names no class.
 	ClassUnmarked Class = "unmarked"
