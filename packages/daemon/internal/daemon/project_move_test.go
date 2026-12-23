@@ -205,7 +205,9 @@ func (m *projectMove) checkNoCharge(t *testing.T, before map[claim.Token]moveCla
 func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *moveRelease) (wakesHeld int) {
 	t.Helper()
 	r := m.rig
+	stopBegan := time.Now()
 	r.stopDaemon()
+	t.Logf("stopped daemon after %s", time.Since(stopBegan))
 	// Each start the stopped daemon wrote is recorded by now, and nothing writes another before
 	// the boot, so the newest of them parts the starts written before the restart from the boot's.
 	held, err := rd.starts.seen()
@@ -220,6 +222,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 	r.aimAt(cluster)
 	rd.restarted = time.Now()
 	r.restart()
+	t.Logf("restarted daemon health after %s", time.Since(rd.restarted))
 	moveEventually(t, "each claim the "+rd.name+" release stopped running again in the cluster "+cluster.prefix, func() bool {
 		if waiting := len(r.api.state().WakesWaiting); waiting > wakesHeld {
 			wakesHeld = waiting
@@ -233,6 +236,7 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 		}
 		return true
 	})
+	t.Logf("moved claims registered and ready after %s", time.Since(rd.restarted))
 	return wakesHeld
 }
 

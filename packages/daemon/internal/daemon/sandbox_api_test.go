@@ -86,8 +86,9 @@ type issueSandboxAPI struct {
 	onPodReady func(pod, uid string, roles map[string]string)
 	onPodGone  func(pod string)
 	// Project a slot's Secret before starting launchers and whenever its version changes.
-	onSecret  func(pod, slot string, data map[string][]byte)
-	projected map[string]string // pod UID and Secret name to the last projected version
+	onSecret              func(pod, slot string, data map[string][]byte)
+	projected             map[string]string // pod UID and Secret name to the last projected version
+	projectSecretsOnWrite bool
 	// starting is each pod made whose launchers wait for the launch that made it to bind them to
 	// it (startingPod), by pod name.
 	starting map[string]startingPod
@@ -357,7 +358,7 @@ func (a *issueSandboxAPI) reconcile() {
 		}
 	}
 	project := a.onSecret
-	if project != nil {
+	if project != nil && !a.projectSecretsOnWrite {
 		projected := map[string]string{}
 		for pod, object := range a.objects["pods"] {
 			meta, _ := object["metadata"].(map[string]any)
@@ -631,6 +632,17 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 	_, existed := a.objects[resource][name]
 	meta["resourceVersion"] = fmt.Sprint(a.rv)
 	a.objects[resource][name] = stored
+	if resource == "secrets" && a.projectSecretsOnWrite && a.onSecret != nil {
+		refs, _ := meta["ownerReferences"].([]any)
+		for _, ref := range refs {
+			owner, _ := ref.(map[string]any)
+			pod, _ := owner["name"].(string)
+			if slot, ok := slotOfSecret(pod, name); owner["kind"] == "Sandbox" && ok {
+				a.onSecret(pod, slot, secretData(stored))
+				break
+			}
+		}
+	}
 	kind := "ADDED"
 	if existed {
 		kind = "MODIFIED"
