@@ -9,7 +9,7 @@ const dispatchSql = await Bun.file(
 const pullsSql = await Bun.file(new URL("../sql/status-since/pulls.sql", import.meta.url)).text();
 
 export interface StatusRecord {
-  kind: "checkpoint" | "ask" | "state" | "comment";
+  kind: "checkpoint" | "ask" | "state" | "comment" | "filed";
   issue_key: string;
   id: string;
   at: number;
@@ -21,6 +21,14 @@ export interface StatusChange {
   issue: string;
   from: string;
   to: string;
+  time: number;
+  link: string;
+}
+
+export interface FiledIssue {
+  issue: string;
+  title: string;
+  status: string;
   time: number;
   link: string;
 }
@@ -42,11 +50,14 @@ export interface StatusSinceResponse {
   readAt: number;
   since: number | null;
   checkpoint: StatusRecord | null;
+  checkpointReason: "requested_since_overrides_checkpoint" | "no_recorded_checkpoint" | null;
   changes: StatusChange[];
+  filed: FiledIssue[];
   asks: StatusRecord[];
   comments: StatusRecord[];
   merged: PullRecord[];
   open: PullRecord[];
+  opened: PullRecord[];
   unknown: PullRecord[];
 }
 
@@ -106,10 +117,25 @@ export const statusSinceRoute: Route = {
     const checkpoint = records.find(({ kind }) => kind === "checkpoint") ?? null;
     const since = chosen ?? checkpoint?.at ?? null;
     const dispatch = process.env.ACTIVITY_DISPATCH_URL;
+    const utcIssueLink = (issue: string) =>
+      dispatch ? new URL(`issues/${issue}`, dispatch).href : `dispatch://${issue}`;
+    const opened = pulls.filter(
+      (p) =>
+        since !== null &&
+        p.opened_at_ms !== null &&
+        p.opened_at_ms > since &&
+        keySet.has(p.current_issue)
+    );
+    const openedKeys = new Set(opened.map((p) => `${p.repo}/${p.number}`));
     return wireJson("/api/status-since", {
       readAt: Date.now(),
       since,
       checkpoint,
+      checkpointReason: !checkpoint
+        ? "no_recorded_checkpoint"
+        : chosen !== null && chosen !== checkpoint.at
+          ? "requested_since_overrides_checkpoint"
+          : null,
       changes: records
         .filter(({ kind }) => kind === "state")
         .map((row) => ({
@@ -117,9 +143,16 @@ export const statusSinceRoute: Route = {
           from: row.previous,
           to: row.label,
           time: row.at,
-          link: dispatch
-            ? new URL(`issues/${row.issue_key}`, dispatch).href
-            : `dispatch://${row.issue_key}`,
+          link: utcIssueLink(row.issue_key),
+        })),
+      filed: records
+        .filter(({ kind }) => kind === "filed")
+        .map((row) => ({
+          issue: row.issue_key,
+          title: row.label,
+          status: row.previous,
+          time: row.at,
+          link: utcIssueLink(row.issue_key),
         })),
       asks: records.filter(({ kind }) => kind === "ask"),
       comments: records.filter(({ kind }) => kind === "comment"),
@@ -130,7 +163,13 @@ export const statusSinceRoute: Route = {
           p.merged_at_ms > since &&
           keySet.has(p.merged_issue)
       ),
-      open: pulls.filter((p) => keySet.has(p.current_issue) && p.state === "open"),
+      opened,
+      open: pulls.filter(
+        (p) =>
+          keySet.has(p.current_issue) &&
+          p.state === "open" &&
+          !openedKeys.has(`${p.repo}/${p.number}`)
+      ),
       unknown: pulls.filter((p) => keySet.has(p.current_issue) && !p.state),
     } satisfies StatusSinceResponse);
   },

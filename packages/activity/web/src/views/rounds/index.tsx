@@ -197,7 +197,8 @@ function RoundsDetail(props: ViewProps) {
   );
   function selectPull(pull: string, all: boolean) {
     const url = new URL(globalThis.location.href);
-    url.searchParams.set("pull", pull);
+    if (pull) url.searchParams.set("pull", pull);
+    else url.searchParams.delete("pull");
     if (all) url.searchParams.set("allTime", "1");
     else url.searchParams.delete("allTime");
     globalThis.history.replaceState(null, "", url);
@@ -223,6 +224,18 @@ function RoundsDetail(props: ViewProps) {
   const sources = new Map(
     selected?.rounds.filter((row) => row.kind === "check").map(({ id, source }) => [id, source])
   );
+  const scopeEmpty = Boolean(
+    data?.pulls.length && !data.scopeHasRounds && !choice && !query.isPlaceholderData
+  );
+  const chartStart = data?.allTime ? (rounds[0]?.at ?? data.from) : (data?.from ?? 0);
+  const chartEnd = data?.allTime
+    ? Math.max(chartStart + 60_000, rounds.at(-1)?.at ?? chartStart)
+    : (data?.to ?? 0);
+  const receipts =
+    data?.coverage &&
+    [data.coverage.reviewReceipts ? "review" : null, data.coverage.checkReceipts ? "check" : null]
+      .filter(Boolean)
+      .join(" and ");
   return (
     <section
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
@@ -236,15 +249,33 @@ function RoundsDetail(props: ViewProps) {
           <Figures
             items={[
               { value: data.pulls.length, label: "Pull requests" },
-              { value: query.isPlaceholderData ? "—" : reviews, label: "Reviews here" },
-              {
-                value: query.isPlaceholderData ? "—" : rounds.length - reviews,
-                label: "Checks here",
-              },
+              ...(!selected || scopeEmpty
+                ? []
+                : [
+                    {
+                      value: query.isPlaceholderData ? ("—" as const) : reviews,
+                      label: "Reviews here",
+                    },
+                    {
+                      value: query.isPlaceholderData ? ("—" as const) : rounds.length - reviews,
+                      label: "Checks here",
+                    },
+                  ]),
             ]}
           />
           <SourcesRead at={data.readAt} />
-          {selected ? (
+          {scopeEmpty ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-text-muted">
+                {data.allTime
+                  ? "No rounds recorded for any pull request in this tree."
+                  : "No rounds recorded for any pull request in this tree during the selected window."}
+              </p>
+              <Button variant="secondary" onClick={() => selectPull("", !data.allTime)}>
+                {data.allTime ? "Back to selected window" : "Show all time"}
+              </Button>
+            </div>
+          ) : selected ? (
             <>
               <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
                 <select
@@ -283,7 +314,7 @@ function RoundsDetail(props: ViewProps) {
                 <ViewState error={null} />
               ) : selected.rounds.length > 0 ? (
                 <>
-                  <RoundChart rows={selected.rounds} from={data.from} to={data.to} />
+                  <RoundChart rows={selected.rounds} from={chartStart} to={chartEnd} />
                   <p className="text-xs text-text-muted">
                     Gaps connect repeated attempts of the same check only when both times are
                     recorded.
@@ -314,6 +345,13 @@ function RoundsDetail(props: ViewProps) {
                       ? "No recorded rounds for this pull request"
                       : "No recorded rounds in this window"}
                   </p>
+                  {data.coverage && (
+                    <p className="mt-1 text-xs text-text-muted">
+                      {receipts
+                        ? `GitHub ${receipts} receipts exist for this repository, but none in this window link to the selected pull request.`
+                        : "No review or check receipts were recorded for this repository in this window."}
+                    </p>
+                  )}
                   {!data.allTime && (
                     <div className="mt-2">
                       <Button

@@ -13,6 +13,7 @@ import {
   estimate,
   minimumSamples,
   type OpenIssueDuration,
+  type TreeRangeUnavailable,
 } from "./when-done-model";
 
 const durationsSql = await Bun.file(
@@ -49,8 +50,9 @@ export interface WhenDoneResponse {
   readAt: number;
   minimumSamples: number;
   treeRangeMs: [number, number] | null;
+  treeRangeUnavailable: TreeRangeUnavailable | null;
   issues: OpenIssueDuration[];
-  throughput: ThroughputForecast & { matchesScope: boolean };
+  throughput: ThroughputForecast & { matchesScope: boolean; ignoredBlockedIssues: number };
   dependencies: OpenDependencies;
 }
 
@@ -108,6 +110,7 @@ export const whenDoneRoute: Route = {
       throughput: {
         ...throughput,
         matchesScope,
+        ignoredBlockedIssues: dependencies.blockedCount,
         rangeMs: matchesScope ? throughput.rangeMs : null,
       },
     } satisfies WhenDoneResponse);

@@ -17,6 +17,7 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import { type FormEvent, useState } from "react";
 import type {
+  FiledIssue,
   PullRecord,
   StatusChange,
   StatusRecord,
@@ -72,6 +73,30 @@ const changes: ColumnDef<ChangeRow>[] = [
     header: "UTC",
     enableGlobalFilter: false,
     cell: ({ row }) => <RecordTime at={row.original.time} compact={row.original.sameDay} />,
+  },
+];
+
+const filedColumns: ColumnDef<FiledIssue>[] = [
+  {
+    id: "issue",
+    header: "Issue",
+    accessorFn: (row) => `${row.issue} ${row.title}`,
+    cell: ({ row: { original: r } }) => (
+      <a
+        href={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
+        className={sourceLink}
+      >
+        <span className="block font-medium">{r.title || r.issue}</span>
+        {r.title && <small className="text-xs text-text-muted">{r.issue}</small>}
+      </a>
+    ),
+  },
+  { id: "status", header: "First state", accessorFn: (row) => titleCase(row.status) },
+  {
+    accessorKey: "time",
+    header: "UTC",
+    enableGlobalFilter: false,
+    cell: ({ row }) => <RecordTime at={row.original.time} />,
   },
 ];
 
@@ -185,6 +210,16 @@ function pullColumns(merged: boolean): ColumnDef<PullRecord>[] {
 }
 
 const openColumns = pullColumns(false);
+const openedColumns: ColumnDef<PullRecord>[] = [
+  ...openColumns,
+  {
+    accessorKey: "opened_at_ms",
+    header: "Opened",
+    enableGlobalFilter: false,
+    cell: ({ row }) =>
+      row.original.opened_at_ms !== null && <RecordTime at={row.original.opened_at_ms} />,
+  },
+];
 const mergedColumns = pullColumns(true);
 
 function SincePicker({
@@ -277,7 +312,11 @@ export function StatusSinceView(props: ViewProps) {
               { value: data.since === null ? "—" : data.merged.length, label: "Merged" },
               { value: data.since === null ? "—" : changedIssues.size, label: "Issues changed" },
               { value: data.asks.length, label: "Open asks" },
-              { value: data.open.length, label: "Open pull requests" },
+              {
+                value:
+                  data.open.length + data.opened.filter((pull) => pull.state === "open").length,
+                label: "Open pull requests",
+              },
             ]}
           />
           {data.since === null && (
@@ -292,18 +331,21 @@ export function StatusSinceView(props: ViewProps) {
           )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <SourcesRead at={data.readAt} />
-            {!since && data.checkpoint && (
+            {data.checkpoint && (
               <a
                 className={`${sourceLink} text-xs`}
                 href={dispatchHref(data.checkpoint.issue_key, "comment", data.checkpoint.id)}
               >
-                Check-in comment
+                {data.checkpointReason === "requested_since_overrides_checkpoint"
+                  ? "Suggested checkpoint (not used)"
+                  : "Check-in comment"}
               </a>
             )}
           </div>
           <Tabs defaultValue="changes" className="flex min-h-0 min-w-0 flex-1 flex-col">
             <TabList aria-label="Status details" className="shrink-0 !gap-x-0 !gap-y-0 sm:!gap-x-2">
               <Tab value="changes">State changes</Tab>
+              <Tab value="filed">Filed ({data.filed.length})</Tab>
               <Tab value="pulls">Pull requests</Tab>
               <Tab value="asks">Asks</Tab>
               <Tab value="notes">Status quotes</Tab>
@@ -320,14 +362,42 @@ export function StatusSinceView(props: ViewProps) {
                 matches="issue or state"
                 empty="No state changes in this window."
                 initialSorting={[{ id: "time", desc: true }]}
-                pageSize={4}
+              />
+            </TabPanel>
+            <TabPanel value="filed" className="flex min-h-0 flex-1 flex-col pt-2">
+              <ActivityTable
+                rows={data.filed}
+                columns={filedColumns}
+                description="Issues filed in this window"
+                matches="issue or state"
+                empty="No issue filings recorded in this window."
+                initialSorting={[{ id: "time", desc: true }]}
               />
             </TabPanel>
             <TabPanel value="pulls" className="min-h-0 flex-1 space-y-3 overflow-auto pt-2">
-              <section aria-label="Open pull requests">
-                <h2 className="mb-2 font-medium">Open now</h2>
+              <section aria-label="Pull requests opened in this window">
+                <h2 className="mb-2 font-medium">Opened since check-in</h2>
                 <ActivityTable
-                  rows={[...data.open, ...data.unknown]}
+                  rows={data.opened}
+                  columns={openedColumns}
+                  description="Pull requests opened in this window"
+                  matches="title, credit or state"
+                  empty="No openings recorded in this window."
+                  initialSorting={[{ id: "opened_at_ms", desc: true }]}
+                />
+              </section>
+              <section aria-label="Open pull requests">
+                <h2 className="mb-2 font-medium">Already open</h2>
+                <ActivityTable
+                  rows={[
+                    ...data.open,
+                    ...data.unknown.filter(
+                      (p) =>
+                        !data.opened.some(
+                          (opened) => opened.repo === p.repo && opened.number === p.number
+                        )
+                    ),
+                  ]}
                   columns={openColumns}
                   description="Open pull requests and unrecorded states"
                   matches="title, credit or state"

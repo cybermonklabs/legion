@@ -138,7 +138,7 @@ export function ActivityTable<T>({
   empty,
   initialSorting,
   numeric,
-  pageSize = 5,
+  pageSize = 20,
 }: {
   rows: T[];
   columns: ColumnDef<T>[];
@@ -179,7 +179,7 @@ export function ActivityTable<T>({
           </Field>
         </div>
         <span role="status" className="pb-1 text-xs tabular-nums text-text-muted">
-          {count} of {rows.length} records
+          {count} of {rows.length}
         </span>
       </div>
       <div className="min-h-0 overflow-auto rounded-lg border border-border bg-surface">
@@ -193,9 +193,7 @@ export function ActivityTable<T>({
                     <th
                       key={header.id}
                       scope="col"
-                      aria-sort={
-                        sorted ? (sorted === "asc" ? "ascending" : "descending") : undefined
-                      }
+                      aria-sort={sorted ? (sorted === "asc" ? "ascending" : "descending") : "none"}
                       className={`border-b border-border px-2 font-medium first:pl-3.5 last:pr-3.5 sm:px-4 ${numeric?.includes(header.column.id) ? "text-right" : "text-left"}`}
                     >
                       <button
@@ -204,7 +202,9 @@ export function ActivityTable<T>({
                         onClick={header.column.getToggleSortingHandler()}
                       >
                         {String(header.column.columnDef.header ?? header.id)}
-                        {sorted && <span aria-hidden="true">{sorted === "asc" ? " ↑" : " ↓"}</span>}
+                        <span aria-hidden="true">
+                          {sorted === "asc" ? " ↑" : sorted === "desc" ? " ↓" : " ↕"}
+                        </span>
                       </button>
                     </th>
                   );
