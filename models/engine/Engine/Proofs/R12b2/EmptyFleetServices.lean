@@ -213,7 +213,10 @@ private theorem bareFleetProjection {v s t p e}
 theorem noLaunchWithNoSlot {v s t e} (empty : s.fleet.fleet.occupied = [])
     (move : RuleRunner.Step { mode := v } s .daemon (.fleet e) t) (launch : FleetLaunch e) : False := by
   rcases bareFleetProjection move with actual | rfl | ⟨_, rfl⟩
-  · cases e <;> try exact (show False from launch)
+  · have someAfter : ∃ f, TimedFleet.Step s.fleet .daemon e f := ⟨_, actual⟩
+    clear actual
+    obtain ⟨after, actual⟩ := someAfter
+    cases e <;> try exact (show False from launch)
     all_goals
       cases actual
       cases ‹Fleet.Step _ _ _ _›

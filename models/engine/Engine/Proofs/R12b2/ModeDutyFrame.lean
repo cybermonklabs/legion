@@ -86,9 +86,12 @@ theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native
   unfold RuleRunner.NativeState.captureFleet RuleRunner.NativeState.afterFleet
   rw [configured, drain, RuleRunner.NativeState.captureReleasePendingTick,
     RuleRunner.NativeState.captureReleaseDebtTick, RuleRunner.NativeState.captureWorkerEndTick]
-  simp only [pending, Option.none_bind, Option.isSome_some, if_true, NativeDuties.State.captureFleet,
-    NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, if_false, meter]
-  rw [← pending, ← configured]
+  simp only [Option.isSome_some, ite_true, NativeDuties.State.captureFleet,
+    NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, meter]
+  rw [← configured]
+  apply congrArg (fun release => { s.native with pendingRelease := release })
+  rw [pending]
+  rfl
 
 #print axioms clockNativeFrame
 #print axioms emptyDutyFence
