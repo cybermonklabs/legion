@@ -23,25 +23,14 @@ import (
 )
 
 const (
-	// brokerAuroraEngineVersion is the Aurora PostgreSQL the broker's store runs, and
-	// brokerPostgresImage the client of the same major the bootstrap and the dump run, by digest,
-	// so a tag pushed again changes nothing a task runs and nothing that reads the whole store moves
-	// under it. databaseClientImage replaces it for the bootstrap, never for the dump.
 	brokerAuroraEngineVersion = "17.11"
 	brokerPostgresImage       = "postgres:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b"
-	// rdsCABundleFile is where the bootstrap and the dump write the region's RDS CA bundle.
-	rdsCABundleFile = "/tmp/rds-ca-bundle.pem"
+	rdsCABundleFile           = "/tmp/rds-ca-bundle.pem"
 )
 
-// rdsGlobalBundle is Amazon's RDS CA bundle for every region (the worker image's
-// packages/envoy/docker/rds-global-bundle.pem); regionCABundle picks a region's out of it.
-//
 //go:embed rds-global-bundle.pem
 var rdsGlobalBundle []byte
 
-// regionCABundle is region's RDS root CAs in the global bundle's order, as PEM joined by newlines
-// with no trailing newline, so the tasks verify the server with region's roots alone. component is
-// the calling component's type, which a refusal names.
 func regionCABundle(component, region string) (string, error) {
 	var certs []string
 	for rest := rdsGlobalBundle; ; {
@@ -64,10 +53,6 @@ func regionCABundle(component, region string) (string, error) {
 	return strings.Join(certs, "\n"), nil
 }
 
-// newKeys registers the agent secrets' key and its alias (<name>-kms-key, alias/<namePrefix><name>)
-// and the dumps' key and its alias (<name>-backup-kms-key, alias/<namePrefix><name>-pg-backups),
-// each protected under deletionProtection; the agent secrets' key is also kept on removal unless
-// disposable, since a key pending deletion can decrypt nothing, not even to re-key a secret away.
 func (b *brokerBuild) newKeys() error {
 	s := b.s
 	protect := pulumi.Protect(s.protect)
@@ -104,15 +89,10 @@ func (b *brokerBuild) newKeys() error {
 	return err
 }
 
-// backupBucketName is the dump bucket's name, <namePrefix><name>-pg-backups, with the account and
-// region after it when namePrefix is unset (uniqueBucketName).
 func (b *brokerBuild) backupBucketName() pulumi.StringOutput {
 	return uniqueBucketName(b.s.physical("pg-backups"), b.args.NamePrefix != "", b.account, b.region)
 }
 
-// newBackupBucket registers <name>-backup-bucket (backupBucketName): private, versioned, encrypted
-// under the dumps' key, current dumps kept 365 days and noncurrent ones 90, written only by the
-// dump task and changed only by the administrators, protected under deletionProtection.
 func (b *brokerBuild) newBackupBucket() error {
 	s := b.s
 	p := s.logical("backup")
@@ -144,8 +124,6 @@ func (b *brokerBuild) newBackupBucket() error {
 	return err
 }
 
-// brokerDatabase is the store: its endpoint, master secret and name, security group and resource
-// id, and what the bootstrap waits for besides its task.
 type brokerDatabase struct {
 	endpoint, masterSecretArn, securityGroup, resourceID pulumi.StringOutput
 	masterUsername                                       string
@@ -153,7 +131,6 @@ type brokerDatabase struct {
 	writer                                               pulumi.Resource
 }
 
-// resolveDatabase returns the server existingDatabase names, or makes one (newAurora).
 func (b *brokerBuild) resolveDatabase() error {
 	if e := b.args.ExistingDatabase; e != nil {
 		b.db = brokerDatabase{
@@ -166,13 +143,6 @@ func (b *brokerBuild) resolveDatabase() error {
 	return b.newAurora()
 }
 
-// newAurora registers the store the broker runs on when the operator names none: <name>-aurora,
-// Aurora PostgreSQL Serverless v2 behind its own group <name>-db-sg, which admits the broker's task
-// alone, on the task's subnets (<name>-db-subnets); storage encrypted, IAM sign-in on, the master's
-// password in a secret RDS manages under the agent secrets' key that only the bootstrap reads
-// (<name>-database-master-secret-policy), seven days of backups and a final snapshot,
-// deletion-protected and protected under deletionProtection; its writer with enhanced monitoring
-// (<name>-aurora-writer, <name>-aurora-monitoring-role), and the alarm on its capacity.
 func (b *brokerBuild) newAurora() error {
 	s := b.s
 	tags := b.tags("-db")
@@ -274,7 +244,6 @@ func (b *brokerBuild) newAurora() error {
 	return nil
 }
 
-// brokerBootstrapScript writes region's CA bundle and runs sql as the master, verifying the server.
 func brokerBootstrapScript(bundle, master, sql string) string {
 	return strings.Join([]string{
 		"set -eu",
@@ -288,9 +257,6 @@ func brokerBootstrapScript(bundle, master, sql string) string {
 	}, "\n")
 }
 
-// newBootstrap registers the one-shot bootstrap: its execution role, which alone reads the master
-// secret, the task that runs bootstrapSql as the master over verified TLS, and
-// <name>-db-bootstrap, which runs it whenever its task, the store or the SQL changes.
 func (b *brokerBuild) newBootstrap() error {
 	s := b.s
 	role, err := b.newBrokerRole("db-bootstrap-execution-role", brokerBootstrapRole, s.iamPath, "ecs-tasks.amazonaws.com", "-db", b.args.PermissionsBoundaryArn, true)
