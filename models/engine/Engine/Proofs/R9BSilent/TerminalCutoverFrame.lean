@@ -121,7 +121,7 @@ private theorem terminalQueueFrozenThrough (r : Runner Original) (limits : Limit
         funext addr
         cases found : NativeDrain.captureQueue (r.state j).native.drain (r.state j).fleet
             (r.state (j+1)).fleet label issue addr with
-        | none => simp [NativeDrain.State.afterFleet, found]
+        | none => simp [NativeDrain.State.afterFleet, found] <;> rfl
         | some effect =>
           obtain ⟨_, _, row, _, eligible⟩ := guards.2.1 issue addr effect found
           change ((r.state j).native.drain.ledger (r.state j).fleet issue).activeAt row effect at eligible

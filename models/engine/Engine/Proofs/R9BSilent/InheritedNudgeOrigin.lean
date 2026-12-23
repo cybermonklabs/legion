@@ -134,15 +134,15 @@ theorem inheritedWorkerNudgeSeedOrigin (r : Runner Original) (boot : Boots r) (l
         have selected := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
         have pinned : r.policy n = Original := by simp [Runner.policy]
         rw [pinned] at selected
-        have seed {s t : RuleRunner.State} {p}
-            (move : RuleRunner.Step Original s p (.drain (.cancelWorkerReservation issue attempt record.source (some owed))) t)
+        have seed {s t : RuleRunner.State} {p query}
+            (move : RuleRunner.Step Original s p (.drain (.cancelWorkerReservation query attempt record.source (some owed))) t)
             (config : s.native.limits = some limits)
-            (exactEpoch : record.fence = (s.native.drain.ledger s.fleet issue).epoch) :
-            t.native.dutyDrain.workerNudges (issue, owed) = some ⟨attempt, record.source, record.fence, none⟩ := by
+            (exactEpoch : record.fence = (s.native.drain.ledger s.fleet query).epoch) :
+            t.native.dutyDrain.workerNudges (query, owed) = some ⟨attempt, record.source, record.fence, none⟩ := by
           cases move
           expose_names
-          have scope : record.source.clock.key.issue = issue := Option.some.inj identified
-          rw [← scope]
+          have scope : query = issue := Option.some.inj identified
+          subst issue
           simp [RuleRunner.Rules.afterNativeDutyDrain, Original, config, NativeDutyDrain.State.seedWorkerNudge,
             NativeDutyDrain.State.inherit, nudged, exactEpoch, put]
         exact seed selected (configured n) epoch

@@ -130,11 +130,9 @@ theorem replacementForOtherDutyKeepsOpenSilenceDebt (merge : OpaqueMerge.State) 
   let s := qualified merge
   let row := ((world s).dispatch.issues 0).getD fallback
   have start := bootedPrefix merge 10 (by decide)
-  have two := RuleRunner.Path.next start (addDuty merge)
-  have read := RuleRunner.Path.next two (readFirstEdge merge)
-  have elapsed := RuleRunner.Path.next read (tickEdge _ rfl rfl rfl rfl)
-  have nudge := RuleRunner.Path.next elapsed (nudgeFirstEdge merge)
-  have before := RuleRunner.Path.next nudge (tickEdge _ rfl rfl rfl rfl)
+  have before : RuleRunner.Path Original (R9.dutyDepartureState merge 0) s :=
+    .next (.next (.next (.next (.next start (addDuty merge)) (readFirstEdge merge))
+      (tickEdge _ rfl rfl rfl rfl)) (nudgeFirstEdge merge)) (tickEdge _ rfl rfl rfl rfl)
   refine ⟨s, removed s, before, ⟨⟨rfl, rfl⟩, ⟨row, rfl, rfl, rfl, rfl, rfl⟩, rfl⟩,
     rfl, rfl, (show 1 ≤ 2 by decide), replaceFirstEdge merge, ?_, ⟨duty, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
   change put (world s).daemon.attempts 3 (some (⟨key, .architect, .ended⟩ : Attempt)) 3 = _
