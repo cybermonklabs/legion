@@ -176,6 +176,33 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, rigBuildsLimit);
 
+const RIG_SHELL_BOUND_S = 900;
+
+// Under Bazel a rig shell ends this long before LEGION_DEADLINE_END (bazel/sh/deadline.sh), itself
+// 5 s before the TERM of deadline.sh and of Bazel's own timer: what is left holds the shell's
+// cleanup after its TERM (RIG_SHELL_GRACE_S), the row's checks after the shell, dropRunDatabases,
+// Bun's exit and the stop of the target's servers.
+const RIG_SHELL_MARGIN_S = 6;
+
+// rig.sh's trap (stop_run, stop_batch) cleans its process group's work after the TERM; a shell
+// still running this long after it is sent KILL.
+const RIG_SHELL_GRACE_S = 3;
+
+function rigShellBound(): { readonly seconds: number; readonly of: string } {
+  const end = process.env.LEGION_DEADLINE_END;
+  if (end === undefined || end === "") {
+    return { seconds: RIG_SHELL_BOUND_S, of: `its bound of ${RIG_SHELL_BOUND_S} s` };
+  }
+  if (!/^[1-9][0-9]*$/.test(end))
+    throw new Error(`LEGION_DEADLINE_END '${end}' is no whole number of epoch seconds`);
+  const until = Number(end) - RIG_SHELL_MARGIN_S;
+  const seconds = Math.max(1, Math.min(RIG_SHELL_BOUND_S, Math.floor(until - Date.now() / 1000)));
+  return {
+    seconds,
+    of: `${seconds} s of the target's budget, by ${new Date(until * 1000).toISOString()} (LEGION_DEADLINE_END less ${RIG_SHELL_MARGIN_S} s)`,
+  };
+}
+
 function runShell(
   work: string,
   args: string[],
@@ -211,32 +238,51 @@ exit "$status"
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(["bash", ...args], {
-    cwd: root,
-    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
-    env: {
-      ...process.env,
-      ...prebuilt,
-      SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
-      SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
-      PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-      CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
-      CONTROLLER_P0_DOCKER_ERRORS: errors,
-      SKILL_SCENARIOS_WORK: work,
-      ...services,
-      SKILL_SCENARIOS_OMP: omp,
-      SKILL_SCENARIOS_FAMILY: "claude",
-      SKILL_SCENARIOS_MODEL: "standin",
-      SKILL_SCENARIOS_TIMEOUT: "120",
-      SKILL_SCENARIOS_LAUNCHES: "1",
-      RT_STORE: undefined,
-      ...env,
-    },
-    timeout: 900_000,
-  });
+  const bound = rigShellBound();
+  const started = Date.now();
+  const result = Bun.spawnSync(
+    [
+      "timeout",
+      "--signal=TERM",
+      `--kill-after=${RIG_SHELL_GRACE_S}s`,
+      `${bound.seconds}s`,
+      "bash",
+      ...args,
+    ],
+    {
+      cwd: root,
+      stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+      env: {
+        ...process.env,
+        ...prebuilt,
+        SKILL_SCENARIOS_PREBUILT_KEY: prebuiltTree,
+        SKILL_SCENARIOS_REQUIRE_PREBUILT: process.env.TEST_SRCDIR ? "1" : undefined,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        CONTROLLER_P0_DOCKER_PATH: process.env.PATH ?? "",
+        CONTROLLER_P0_DOCKER_ERRORS: errors,
+        SKILL_SCENARIOS_WORK: work,
+        ...services,
+        SKILL_SCENARIOS_OMP: omp,
+        SKILL_SCENARIOS_FAMILY: "claude",
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_TIMEOUT: "120",
+        SKILL_SCENARIOS_LAUNCHES: "1",
+        RT_STORE: undefined,
+        ...env,
+      },
+    }
+  );
   const output = `${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
+  if (
+    (result.exitCode === 124 || result.exitCode === 137) &&
+    Date.now() - started >= bound.seconds * 1000
+  ) {
+    throw new Error(
+      `${[path.basename(args[0] ?? ""), ...args.slice(1)].join(" ")} did not end within ${bound.of}: it was sent TERM, and KILL ${RIG_SHELL_GRACE_S} s later if it still ran (exit ${result.exitCode})\n${withNamedLogs(output)}`
+    );
+  }
   expect({
     code: result.exitCode,
     output: result.exitCode === 0 ? "" : withNamedLogs(output),
