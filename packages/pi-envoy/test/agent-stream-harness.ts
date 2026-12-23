@@ -4,7 +4,6 @@ import { z } from "zod";
 import { rowProbe } from "./extension-harness";
 import { natsState } from "./listener-stand-in";
 
-/** The replay answer for a viewer that attaches to `session`. */
 export const replayAnswer = async (session: string, inbox: string) => {
   const control = natsState.controls.get(`agentstream.${session}.control`);
   expect(control?.active()).toBe(true);
