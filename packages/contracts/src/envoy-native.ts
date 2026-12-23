@@ -17,3 +17,4 @@ export * from "./envoy-native-records";
 export * from "./envoy-native-roles";
 export * from "./envoy-native-subjects";
 export * from "./envoy-native-token";
+export * from "./publisher-source";
