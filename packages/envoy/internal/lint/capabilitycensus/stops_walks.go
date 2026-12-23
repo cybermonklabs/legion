@@ -413,18 +413,6 @@ var depsCalls = map[SiteKey]Call{
 		Reason: "main wires the identity requestIdentityFor builds (cmd/dispatch/signin.go), one of identity's CookieIdentity, HeaderIdentity, " +
 			"IAPIdentity and NoBrowserIdentity, each a value whose Login the walk judges",
 	},
-	{Function: "api.server.personalTokenActor", Form: "Token", Ordinal: 1}: {
-		Followed: []string{"identity.Cache.Token"}, Reason: identityCacheMethod,
-	},
-	{Function: "api.server.personalTokenActor", Form: "JoinToken", Ordinal: 1}: {
-		Followed: []string{"identity.Cache.JoinToken"}, Reason: identityCacheMethod,
-	},
-	{Function: "api.server.personalTokenActor", Form: "Reached", Ordinal: 1}: {
-		Followed: []string{"identity.Cache.Reached"}, Reason: identityCacheMethod,
-	},
-	{Function: "api.server.lookUpPersonalToken", Form: "KeepToken", Ordinal: 1}: {
-		Followed: []string{"identity.Cache.KeepToken"}, Reason: identityCacheMethod,
-	},
 	{Function: "api.server.brokerTokenActor", Form: "Verify", Ordinal: 1}: {
 		Followed: []string{"ciphertoken.Verifier.Verify"},
 		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its Verify",
