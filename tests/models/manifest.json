@@ -499,12 +499,20 @@
             {
               "name": "fault-log",
               "part": "faults",
-              "members": ["ack-before-commit", "checkpoint-splits-pair", "mark-may-have-run-after-result"]
+              "members": [
+                "ack-before-commit",
+                "checkpoint-splits-pair",
+                "mark-may-have-run-after-result"
+              ]
             },
             {
               "name": "fault-cancel",
               "part": "faults",
-              "members": ["start-after-cancel", "kill-running-as-not-started", "mark-may-have-run-with-record"]
+              "members": [
+                "start-after-cancel",
+                "kill-running-as-not-started",
+                "mark-may-have-run-with-record"
+              ]
             },
             {
               "name": "fault-starting",
