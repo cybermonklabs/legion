@@ -4436,7 +4436,7 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 // test holds, and a count cannot tell them apart. It reads pg_stat_activity through the pool, a
 // fresh view on each read.
 func waitForPassBehind(
-	t *testing.T, database *store.Store, holder pgx.Tx, fragments []string, within time.Duration,
+	t *testing.T, database *store.Store, holder pgx.Tx, within time.Duration, fragments ...string,
 ) bool {
 	t.Helper()
 	ctx := context.Background()
@@ -4480,9 +4480,10 @@ func waitForPassBehind(
 // rederiveScanStatement), named by the end of its column list and its table, and its read of the
 // documents owed an index (docs' owedDocuments), named by the head of its branch of the documents
 // never indexed. Each stands on one line of its query, and no statement of another pass carries it.
-var (
-	referenceExcerptPassStatements = []string{"cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"}
-	blockIndexPassStatements       = []string{"d.windows_owed_at from document_block_versions d", "select n.artifact_id from document_block_versions n"}
+const (
+	referenceExcerptPassStatement = "cross join lateral (select 1 from refs r where r.from_kind = 'artifact' and r.from_id = a.id::text limit 1) mention"
+	blockIndexWalkStatement       = "d.windows_owed_at from document_block_versions d"
+	blockIndexOwedStatement       = "select n.artifact_id from document_block_versions n"
 )
 
 // Every leased maintenance loop takes a named lease for the length of its pass, so the second
@@ -4569,7 +4570,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatements, 60*time.Second) {
+	if !waitForPassBehind(t, pair.database, excerptGate, 60*time.Second, referenceExcerptPassStatement) {
 		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}
@@ -4582,7 +4583,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		t.Errorf("a term-statistics pass reported running %d times while the one holding the lease is still inside the search_term_totals lock", ran)
 	}
 
-	if !waitForPassBehind(t, pair.database, blockGate, blockIndexPassStatements, 60*time.Second) {
+	if !waitForPassBehind(t, pair.database, blockGate, 60*time.Second, blockIndexWalkStatement, blockIndexOwedStatement) {
 		t.Fatalf("no block-index pass reached the document_block_versions lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
 			pair.a.Output.String(), pair.b.Output.String())
 	}

@@ -1155,9 +1155,10 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // of each, not on the order a scan returns them, so a write of one row changes it; and it needs no
 // sort of the table's rows. A test whose earlier requests left writes running waits them out before
 // its first fingerprint (awaitBackgroundWrites): one that commits between two fingerprints reads as
-// the write of the request between them. A personal token's last_used_at is left out: whichever
-// request looks the token up stamps its use, at most once a minute and a refused request included
-// (lookUpPersonalToken), so the stamp is the authentication's write, not the route's.
+// the write of the request between them. A personal token's last_used_at is left out
+// (personalTokenTables): whichever request looks the token up stamps its use, at most once a minute
+// and a refused request included (lookUpPersonalToken), so the stamp is the authentication's
+// write, not the route's.
 //
 // duty_holds is left out: the outbox beside a test server that sets testServerOptions.relay, as
 // beside every deployment's API, renews its publisher hold there on a timer of its own while the
@@ -1206,8 +1207,10 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		case "delivery_intents":
 			rows = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
 				'next_attempt_at'] as written from delivery_intents i) t`
-		case "agent_tokens", "agent_read_tokens":
-			rows = `(select to_jsonb(p) - 'last_used_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` p) t`
+		default:
+			if slices.Contains(personalTokenTables, table) {
+				rows = `(select to_jsonb(p) - 'last_used_at' as written from ` + pgx.Identifier{table}.Sanitize() + ` p) t`
+			}
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
@@ -1221,6 +1224,9 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	return fingerprint
 }
+
+// personalTokenTables are the two tables of personal tokens, each with its use stamp last_used_at.
+var personalTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 
 // assertUnchanged fails for each table whose rows differ between two fingerprints of one database.
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
