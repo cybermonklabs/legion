@@ -1,9 +1,11 @@
 import Engine.Contracts
+import Engine.NativeDrainControls
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
 open Engine.V6
 open TimedFleet
+open RuleRunner
 
 private def Bounded (s : TimedFleet.State) : Prop := s.fleet.occupied.length ≤ s.fleet.engine.capacity
 
@@ -131,5 +133,298 @@ theorem committedGrantChecksCurrentBasis {s : Admission.State} {res : Admission.
 
 #print axioms committedGrantChecksCurrentBasis
 #print axioms originalCapacity
+
+private def contender : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+private def firstHold : Admission.Reservation := ⟨3, ⟨0, 0⟩, contender.row.basis, .needsGrant⟩
+private def secondHold : Admission.Reservation := ⟨4, ⟨1, 0⟩, contender.row.basis, .needsGrant⟩
+private def twoSlots : Rules := { fleet := .oversubscribes }
+private def createSecond : TimedFleet.Event := .base (.engine (.engine (.create 1)))
+private def verdictSecond : EligibilityVerdict :=
+  { issue := 1, eligibility := ⟨contender.row.basis, true⟩, source := .other, ordinal := 1 }
+
+private def addSecond (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := grantLaunchState merge 2
+  let w := world s
+  let t := { s.fleet with fleet := { s.fleet.fleet with
+    engine := { s.fleet.fleet.engine with world := { w with dispatch := w.dispatch.createIssue 1 none contender.row } } } }
+  { s with fleet := t, native := s.native.captureFleet s.fleet createSecond t }
+
+private def twoEligible (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := addSecond merge
+  let t := { s.fleet with fleet := { s.fleet.fleet with
+    eligibility := put s.fleet.fleet.eligibility 1 (some verdictSecond.eligibility) } }
+  { s with fleet := t, native := { s.native.captureFleet s.fleet verdictSecond.event t with
+    blockers := fun i => if i = 1 then verdictSecond.nextBlockers s else s.native.blockers i
+    lastVerdict := put s.native.lastVerdict 1 (some verdictSecond.ordinal) } }
+
+private theorem createSecondEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (grantLaunchState merge 2) .dispatch (.fleet createSecond) (addSecond merge) := by
+  let s := grantLaunchState merge 2
+  let t := (addSecond merge).fleet
+  have move : TimedFleet.Step s.fleet .dispatch createSecond t :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 none contender.row rfl rfl) rfl)
+      trivial trivial) trivial trivial
+  refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
+  · intro i x found
+    by_cases same : i = 1
+    · subst i; cases found
+    · refine ⟨x, ?_, rfl, rfl⟩
+      change put (world s).dispatch.issues 1 (some contender) i = some x
+      rw [put, ite_eq_right same]
+      exact found
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+private theorem secondVerdictEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (addSecond merge) .dispatch (.eligibility verdictSecond) (twoEligible merge) := by
+  let s := addSecond merge
+  let t := (twoEligible merge).fleet
+  have authorized : verdictSecond.authorized s := by
+    refine ⟨rfl, ?_, contender, rfl, rfl, trivial⟩
+    change true = true ↔ ∀ b ∈ ([] : List IssueId), _
+    simp
+  have move : TimedFleet.Step s.fleet .dispatch verdictSecond.event t :=
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 contender true rfl) trivial trivial) trivial trivial
+  refine .eligibility _ _ authorized (.native move) rfl (.inl ⟨id, rfl⟩)
+    (by intro _ impossible; cases impossible) ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+private def reserveComponent (s : TimedFleet.State) (r : Admission.Reservation) : TimedFleet.State :=
+  let w := s.fleet.engine.world
+  { s with fleet := { s.fleet with
+    engine := { s.fleet.engine with world := { w with daemon := {
+      w.daemon with slots := r.key.issue :: w.daemon.slots } } }
+    occupied := r :: s.fleet.occupied
+    grants := put s.fleet.grants r.id (some r) } }
+
+private def reserveSample (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
+  let t := reserveComponent s.fleet r
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.base (.admission (.reserve r.id))) t }
+
+private theorem authoredReservation {s : RuleRunner.State} {r : Admission.Reservation}
+    (fresh : s.fleet.fleet.grants r.id = none)
+    (row : (world s).dispatch.issues r.key.issue = some contender)
+    (blank : (s.native.drain.rows r.key.issue).effects (.admissionGrant, r.id) = none)
+    (allowed : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant, .a2, 0⟩) :
+    s.native.drain.permitsFleet s.fleet (.base (.admission (.reserve r.id)))
+      (reserveComponent s.fleet r) .original := by
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, j⟩ e captured
+    cases kind <;> try cases captured
+    change (if decide (r.id = j ∧ s.fleet.fleet.grants j = none) &&
+        ((reserveComponent s.fleet r).fleet.grants j).any (fun res => decide (res.key.issue = i)) then
+      ((world s).dispatch.issues i).map (fun x => ⟨j, .admissionGrant, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some e at captured
+    by_cases atId : j = r.id
+    · subst j
+      have request : (reserveComponent s.fleet r).fleet.grants r.id = some r := by simp [reserveComponent, put]
+      rw [request] at captured
+      by_cases address : i = r.key.issue
+      · subst i
+        have same : (⟨r.id, .admissionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = e := by
+          simpa [fresh, row, NativeDrain.issueMode, contender] using captured
+        subst e
+        exact ⟨rfl, blank, contender, row, allowed⟩
+      · simp [Ne.symm address] at captured
+    · simp [Ne.symm atId] at captured
+  · rintro _ ⟨kind, _⟩ captured
+    cases kind <;> cases captured
+
+private theorem noOtherContender (merge : OpaqueMerge.State) (i : IssueId) (x : Issue)
+    (found : (world (twoEligible merge)).dispatch.issues i = some x) :
+    (i = 0 ∨ i = 1) ∧ x = contender := by
+  by_cases first : i = 0
+  · subst i; exact ⟨.inl rfl, (Option.some.inj found).symm⟩
+  by_cases second : i = 1
+  · subst i; exact ⟨.inr rfl, (Option.some.inj found).symm⟩
+  change put (put (fun _ : IssueId => none) 0 (some contender)) 1 (some contender) i = some x at found
+  simp [put, first, second] at found
+
+private theorem reserveFirstSlot (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (twoEligible merge) .daemon (.fleet (.base (.admission (.reserve 3))))
+      (reserveSample (twoEligible merge) firstHold) := by
+  let s := twoEligible merge
+  have candidate : (fleet s).admission.candidate 0 contender .needsGrant :=
+    ⟨⟨rfl, rfl, rfl⟩, rfl, by intro r absent; cases absent⟩
+  have order (j : IssueId) (x : Issue) (route : Admission.Route)
+      (other : (fleet s).admission.candidate j x route) :
+      (fleet s).admission.precedesOrTies 0 .needsGrant j route := by
+    obtain ⟨rfl | rfl, _⟩ := noOtherContender merge j x other.1.1
+    · exact Nat.le_refl _
+    · exact Nat.zero_le _
+  have move : TimedFleet.Step s.fleet .daemon (.base (.admission (.reserve 3))) (reserveComponent s.fleet firstHold) :=
+    .base _ _ _ _ (.admission _ _ _ _ (.reserve _ 0 3 contender .needsGrant candidate (Nat.zero_lt_succ 0) rfl order)
+      trivial ⟨0, rfl⟩) trivial trivial
+  exact .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial⟩ (authoredReservation rfl rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩)
+
+private theorem reserveSecondSlot (merge : OpaqueMerge.State) :
+    let first := reserveSample (twoEligible merge) firstHold
+    RuleRunner.Step twoSlots first .daemon (.fleet (.base (.admission (.reserve 4)))) (reserveSample first secondHold) := by
+  let s := reserveSample (twoEligible merge) firstHold
+  have candidate : (fleet s).admission.candidate 1 contender .needsGrant := by
+    refine ⟨⟨rfl, rfl, rfl⟩, rfl, ?_⟩
+    intro r held
+    change r ∈ [firstHold] at held
+    obtain rfl := List.mem_singleton.mp held
+    decide
+  have order (j : IssueId) (x : Issue) (route : Admission.Route)
+      (other : (fleet s).admission.candidate j x route) :
+      (fleet s).admission.precedesOrTies 1 .needsGrant j route := by
+    obtain ⟨rfl | rfl, _⟩ := noOtherContender merge j x other.1.1
+    · exact (other.2.2 firstHold (List.mem_cons_self ..) rfl).elim
+    · exact Nat.le_refl _
+  exact .fleet s (.oversubscribes _ 1 4 contender rfl candidate rfl order ⟨0, rfl⟩)
+    (by intro _ impossible; cases impossible) rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+    (authoredReservation rfl rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩)
+
+/-- Both eligible issues come from actual configured boot and Dispatch
+observations. It is the second real reservation that exceeds capacity. -/
+theorem configuredContendersSpendLastSlotTwice (merge : OpaqueMerge.State) :
+    let cut := twoEligible merge
+    let good := reserveSample cut firstHold
+    let bad := reserveSample good secondHold
+    RuleRunner.Path Original (grantLaunchState merge 0) cut ∧
+    RuleRunner.Step Original cut .daemon (.fleet (.base (.admission (.reserve 3)))) good ∧
+    RuleRunner.Step twoSlots good .daemon (.fleet (.base (.admission (.reserve 4)))) bad ∧
+    (fleet cut).occupied = [] ∧ (fleet good).occupied = [firstHold] ∧
+    (fleet bad).occupied = [secondHold, firstHold] ∧ (fleet bad).engine.capacity = 1 := by
+  exact ⟨.next (.next (.next (.next .initial (grantLaunchStep merge 0 (by decide)))
+    (grantLaunchStep merge 1 (by decide))) (createSecondEdge merge)) (secondVerdictEdge merge),
+    reserveFirstSlot merge, reserveSecondSlot merge, rfl, rfl, rfl, rfl⟩
+
+#print axioms configuredContendersSpendLastSlotTwice
+
+private def grantAnswerEvent (r : Admission.Reservation) : TimedFleet.Event := .base (.admission (.reply r.id))
+private def answerComponent (s : TimedFleet.State) (r : Admission.Reservation) : TimedFleet.State :=
+  let next := (s.fleet.admission.answer r)
+  s.afterBase (.admission (.reply r.id)) (s.fleet.applyAdmission {
+    s.fleet.admission with world := next.2, replies := put s.fleet.grantReplies r.id (some next.1) })
+
+private def answerSample (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
+  let t := answerComponent s.fleet r
+  { s with fleet := t, native := s.native.captureFleet s.fleet (grantAnswerEvent r) t }
+
+private structure ToldGrant (s : RuleRunner.State) (r : Admission.Reservation) : Prop where
+  configured : s.native.limits = some {}
+  attached : s.modeIssue = none
+  gap : s.gap = none
+  quiet : s.native.pendingInput = none
+  request : (fleet s).grants r.id = some r
+  pending : (fleet s).grantReplies r.id = none
+  route : r.route = .needsGrant
+  basis : r.basis = contender.row.basis
+  issue : (world s).dispatch.issues r.key.issue = some contender
+  eligible : (fleet s).eligibility r.key.issue = some ⟨contender.row.basis, true⟩
+  authored : (s.native.drain.rows r.key.issue).effects (.admissionGrant, r.id) = some ⟨r.id, .admissionGrant, .a2, 0⟩
+  live : (s.native.drain.ledger s.fleet r.key.issue).activeAt contender ⟨r.id, .admissionGrant, .a2, 0⟩
+  unreceived : (s.native.drain.rows r.key.issue).receipts (.admissionGrant, r.id) = none
+  undisposed : (s.native.drain.rows r.key.issue).dispositions (.admissionGrant, r.id) = none
+
+private theorem grantRecorded {s : RuleRunner.State} {r : Admission.Reservation} (h : ToldGrant s r) :
+    ((fleet s).admission.answer r).1 = .committed ⟨0, 2⟩ ∧
+    ((fleet s).admission.answer r).2.dispatch.issues =
+      put (world s).dispatch.issues r.key.issue (some { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }) := by
+  have current : (fleet s).admission.world.dispatch.issues r.key.issue = some contender := h.issue
+  have basis : (fleet s).admission.eligibility r.key.issue = some ⟨contender.row.basis, true⟩ := h.eligible
+  simp only [Admission.State.answer, current, basis, ite_true, h.basis] <;> exact ⟨rfl, rfl⟩
+
+private theorem configuredGrantAnswer {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation}
+    (h : ToldGrant s r) (mode : rules.mode = .original) (parent : rules.parent = .original) :
+    RuleRunner.Step rules s .dispatch (.fleet (grantAnswerEvent r)) (answerSample s r) ∧
+    (fleet (answerSample s r)).grantReplies r.id = some (.committed ⟨0, 2⟩) ∧
+    (fleet (answerSample s r)).occupied = (fleet s).occupied := by
+  let t := answerComponent s.fleet r
+  have replies : t.fleet.grantReplies r.id = some (.committed ⟨0, 2⟩) := by
+    have stored := (grantRecorded h).1
+    change put s.fleet.fleet.grantReplies r.id (some ((fleet s).admission.answer r).1) r.id = _
+    rw [stored]
+    simp [put]
+  have move : TimedFleet.Step s.fleet .dispatch (grantAnswerEvent r) t :=
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ r.id r h.request h.route h.pending) trivial trivial) trivial trivial
+  refine ⟨.fleet _ (.native move) (by intro i missing; rw [h.attached] at missing; cases missing)
+    h.gap trivial (.inl parent) ?_ ?_, replies, rfl⟩
+  · rw [Rules.permitsNativeFleet, h.configured]
+    exact ⟨by simp [Rules.allowsNormal, h.quiet], trivial⟩
+  · rw [Rules.permitsDrainFleet, h.configured, mode]
+    refine ⟨?_, ?_, ?_⟩
+    · intro i x seen
+      have frame : (NativeDrain.world t).dispatch.issues =
+          put (world s).dispatch.issues r.key.issue (some { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }) :=
+        (grantRecorded h).2
+      by_cases same : i = r.key.issue
+      · subst i
+        have known := Option.some.inj (h.issue.symm.trans seen)
+        subst x
+        let activated : Issue := { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+        refine ⟨activated, ?_, rfl, rfl⟩
+        rw [frame]
+        simp [put, activated]
+      · exact ⟨x, (by rw [frame, put, ite_eq_right same]; exact seen), rfl, rfl⟩
+    · rintro _ ⟨kind, _⟩ _ captured
+      cases kind <;> cases captured
+    · rintro i ⟨kind, j⟩ recorded
+      cases kind <;> try cases recorded
+      change (decide (r.id = j ∧ s.fleet.fleet.grantReplies j = none) &&
+        (match t.fleet.grantReplies j with | some (.committed _) => true | _ => false) &&
+        (s.fleet.fleet.grants j).any (fun row => decide (row.key.issue = i))) = true at recorded
+      have same : j = r.id := by
+        by_cases exactId : j = r.id
+        · exact exactId
+        · simp [Ne.symm exactId] at recorded
+      subst j
+      have rootKey : r.key.issue = i := by
+        have old : s.fleet.fleet.grants r.id = some r := h.request
+        have pending : s.fleet.fleet.grantReplies r.id = none := h.pending
+        simpa [old, pending, replies] using recorded
+      have root : i = r.key.issue := rootKey.symm
+      subst i
+      refine ⟨?_, ?_⟩
+      · intro e found
+        have same := Option.some.inj (h.authored.symm.trans found)
+        subst e
+        exact ⟨contender, h.issue, .inl h.live, h.unreceived, h.undisposed, trivial⟩
+      · intro absent
+        rw [h.authored] at absent
+        cases absent
+
+private def firstOnly (merge : OpaqueMerge.State) : RuleRunner.State := reserveSample (twoEligible merge) firstHold
+private def bothHeld (merge : OpaqueMerge.State) : RuleRunner.State := reserveSample (firstOnly merge) secondHold
+private def goodGrant (merge : OpaqueMerge.State) : RuleRunner.State := answerSample (firstOnly merge) firstHold
+private def badGrantOne (merge : OpaqueMerge.State) : RuleRunner.State := answerSample (bothHeld merge) firstHold
+private def badGrantBoth (merge : OpaqueMerge.State) : RuleRunner.State := answerSample (badGrantOne merge) secondHold
+
+private theorem firstGrantContext (merge : OpaqueMerge.State) (bad : Bool) :
+    ToldGrant (if bad then bothHeld merge else firstOnly merge) firstHold := by
+  cases bad <;>
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+
+private theorem secondGrantContext (merge : OpaqueMerge.State) :
+    ToldGrant (badGrantOne merge) secondHold :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+
+theorem configuredLastSlotGrantFork (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (firstOnly merge) .dispatch (.fleet (grantAnswerEvent firstHold)) (goodGrant merge) ∧
+    RuleRunner.Step twoSlots (bothHeld merge) .dispatch (.fleet (grantAnswerEvent firstHold)) (badGrantOne merge) ∧
+    RuleRunner.Step twoSlots (badGrantOne merge) .dispatch (.fleet (grantAnswerEvent secondHold)) (badGrantBoth merge) ∧
+    (fleet (goodGrant merge)).occupied = [firstHold] ∧
+    (fleet (goodGrant merge)).grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
+    (fleet (badGrantBoth merge)).occupied = [secondHold, firstHold] ∧
+    (fleet (badGrantBoth merge)).grantReplies 3 = some (.committed ⟨0, 2⟩) ∧
+    (fleet (badGrantBoth merge)).grantReplies 4 = some (.committed ⟨0, 2⟩) := by
+  have good := configuredGrantAnswer (rules := Original) (firstGrantContext merge false) rfl rfl
+  have first := configuredGrantAnswer (rules := twoSlots) (firstGrantContext merge true) rfl rfl
+  have second := configuredGrantAnswer (rules := twoSlots) (secondGrantContext merge) rfl rfl
+  exact ⟨good.1, first.1, second.1, good.2.2, good.2.1, second.2.2, rfl, second.2.1⟩
+
+#print axioms configuredLastSlotGrantFork
 
 end Engine.V7.Contracts.Proofs.R12a2
