@@ -1604,21 +1604,25 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 // step's. A failed page of the merged-pull-request search is W's "page after "<cursor>" (after 3
 // attempts): " (delivery/github_prs.go:577,580 and pageAttemptsNote, delivery/github_pages.go:139-140
 // at W), and B's "page after "<cursor>": " (delivery/github_prs.go:654,657 at B ccd91893,
-// f4e9cc8cca, #11195), the note dropped; its page is the quoted cursor. Each pattern names its page
+// f4e9cc8cca, #11195), the note dropped; its page is the quoted cursor. B's words there are also
+// every build's for a search page whose answer names a GraphQL error (delivery/github_prs.go:664 at
+// B ccd91893, :587 at W), so W's text may hold them too (shared). Each pattern names its page
 // "page".
 var wtobWB36Words = []wtobWB36Wording{
-	{regexp.MustCompile(`page (?P<page>\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (?P<page>\d+)\): `), "page ${page} (after 3 attempts): "},
-	{regexp.MustCompile(`page (?P<page>\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (?P<page>\d+)\): `), "page ${page}: mint installation token: "},
-	{regexp.MustCompile(`decode page (?P<page>\d+): `), regexp.MustCompile(`decode workflow runs \(page (?P<page>\d+)\): `), "decode page ${page}: "},
+	{regexp.MustCompile(`page (?P<page>\d+) \(after 3 attempts\): `), regexp.MustCompile(`list workflow runs \(page (?P<page>\d+)\): `), "page ${page} (after 3 attempts): ", false},
+	{regexp.MustCompile(`page (?P<page>\d+): mint installation token: `), regexp.MustCompile(`mint installation token for workflow runs \(page (?P<page>\d+)\): `), "page ${page}: mint installation token: ", false},
+	{regexp.MustCompile(`decode page (?P<page>\d+): `), regexp.MustCompile(`decode workflow runs \(page (?P<page>\d+)\): `), "decode page ${page}: ", false},
 	{regexp.MustCompile(`list jobs of [^:]+? \(page (?P<page>\d+)\): workflow run not found or gone: `),
-		regexp.MustCompile(`workflow run not found or gone: (?P<step>list jobs of [^:]+? \(page (?P<page>\d+)\): )`), "${step}workflow run not found or gone: "},
-	{regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*") \(after 3 attempts\): `), regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*"): `), "page after ${page} (after 3 attempts): "},
+		regexp.MustCompile(`workflow run not found or gone: (?P<step>list jobs of [^:]+? \(page (?P<page>\d+)\): )`), "${step}workflow run not found or gone: ", false},
+	{regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*") \(after 3 attempts\): `), regexp.MustCompile(`page after (?P<page>"(?:[^"\\]|\\.)*"): `), "page after ${page} (after 3 attempts): ", true},
 }
 
-// wtobWB36Wording is one wording of a failed page: W's words, B's, and W's words for B's page.
+// wtobWB36Wording is one wording of a failed page: W's words, B's, W's words for B's page, and
+// whether B's words are also W's for another failure (shared).
 type wtobWB36Wording struct {
-	w, b *regexp.Regexp
-	asW  string
+	w, b   *regexp.Regexp
+	asW    string
+	shared bool
 }
 
 // wtobWB36Names reports whether text names a failed page in one wording's words of side, W (0) or
@@ -1631,7 +1635,9 @@ func wtobWB36Names(text string, side int) bool {
 
 // wtobFxPageError puts W's words for each failed page in B's text, where B's text names the same
 // pages, in order, in its own words as W's names in W's, wording by wording, so the bindings that
-// follow judge the rest of the text as before. A B text that names none passes on.
+// follow judge the rest of the text as before. Where a wording's B words are shared, W's pages are
+// those in either words, and only a B page whose W page is in W's own words takes W's words; one in
+// the shared words is left to the comparison. A B text that names none passes on.
 func wtobFxPageError(left, right any) (any, any, bool, error) {
 	l, lok := left.(string)
 	r, rok := right.(string)
@@ -1639,23 +1645,66 @@ func wtobFxPageError(left, right any) (any, any, bool, error) {
 		return left, right, false, nil
 	}
 	for _, words := range wtobWB36Words {
-		bPages := words.b.FindAllStringSubmatch(r, -1)
+		bPages := words.b.FindAllStringSubmatchIndex(r, -1)
 		if len(bPages) == 0 {
 			continue
 		}
-		wPages := words.w.FindAllStringSubmatch(l, -1)
+		wPages := wtobWB36PagesOf(words, l)
 		if len(wPages) != len(bPages) {
 			return nil, nil, false, fmt.Errorf("B's text names %d failed pages in B's words %q, W's %d in its own", len(bPages), words.b, len(wPages))
 		}
-		for i := range bPages {
-			bPage, wPage := bPages[i][words.b.SubexpIndex("page")], wPages[i][words.w.SubexpIndex("page")]
-			if bPage != wPage {
-				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPage, wPage)
+		var out strings.Builder
+		end := 0
+		for i, at := range bPages {
+			page := words.b.SubexpIndex("page")
+			if bPage := r[at[2*page]:at[2*page+1]]; bPage != wPages[i].page {
+				return nil, nil, false, fmt.Errorf("B's failed page %s is not W's page %s", bPage, wPages[i].page)
 			}
+			out.WriteString(r[end:at[0]])
+			if wPages[i].own {
+				out.Write(words.b.ExpandString(nil, words.asW, r, at))
+			} else {
+				out.WriteString(r[at[0]:at[1]])
+			}
+			end = at[1]
 		}
-		r = words.b.ReplaceAllString(r, words.asW)
+		out.WriteString(r[end:])
+		r = out.String()
 	}
 	return l, r, false, nil
+}
+
+// wtobWB36Page is a failed page W's text names: its page, and whether W's own words name it, not
+// the words a shared wording's B words are.
+type wtobWB36Page struct {
+	page string
+	own  bool
+}
+
+// wtobWB36PagesOf is each failed page text names in W's words of a wording, and where its B words
+// are shared, in those words too, in the order text names them.
+func wtobWB36PagesOf(words wtobWB36Wording, text string) []wtobWB36Page {
+	type match struct {
+		at   int
+		page wtobWB36Page
+	}
+	var found []match
+	collect := func(re *regexp.Regexp, own bool) {
+		page := re.SubexpIndex("page")
+		for _, at := range re.FindAllStringSubmatchIndex(text, -1) {
+			found = append(found, match{at[0], wtobWB36Page{text[at[2*page]:at[2*page+1]], own}})
+		}
+	}
+	collect(words.w, true)
+	if words.shared {
+		collect(words.b, false)
+	}
+	slices.SortFunc(found, func(a, b match) int { return a.at - b.at })
+	out := make([]wtobWB36Page, len(found))
+	for i, m := range found {
+		out[i] = m.page
+	}
+	return out
 }
 
 // wtobFxMemberAt is the value at path, "$" and dotted member names, of a decoded JSON value.
