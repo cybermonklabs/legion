@@ -199,30 +199,49 @@ private theorem afterEndAttempts (merge : OpaqueMerge.State) (faulty : Bool) :
   by_cases architect : id = 3
   · subst id; cases faulty <;> rfl
   · cases faulty <;>
-      change (put _ 3 (some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt)) id).map _ = (_ id : Option Attempt).map _
+      change (put (world (afterReboot merge)).daemon.attempts
+        3 (some (⟨RootShutdown.key, .architect, .ended⟩ : Attempt)) id).map _ =
+          ((world (afterReboot merge)).daemon.attempts id).map _
     all_goals rw [put, ite_eq_right architect]
 
 set_option maxHeartbeats 1600000 in
 private theorem afterEndCutQuiet (merge : OpaqueMerge.State) (faulty : Bool) :
     Settled.CutQuiet (afterEndFinal merge faulty) ((configuredReportAfterEndShutdown merge faulty).sender 40) := by
   have q := cutQuiet merge faulty
-  refine {
-    unattached := ?_, ungapped := ?_, unbuffered := ?_, unqueued := ?_, ready := ?_, noReleaseActor := ?_,
+  exact {
+    unattached := by cases faulty <;> exact q.unattached
+    ungapped := by cases faulty <;> exact q.ungapped
+    unbuffered := by cases faulty <;> exact q.unbuffered
+    unqueued := by cases faulty <;> exact q.unqueued
+    ready := by cases faulty <;> exact q.ready
+    noReleaseActor := by cases faulty <;> exact q.noReleaseActor
     ended := fun id a found => q.ended id a ((congrFun (afterEndAttempts merge faulty) id).symm.trans found)
-    noCandidate := ?_, noAdmitted := ?_, noAge := ?_, noRetry := ?_, noWake := ?_,
-    askCommitted := ?_, reportClosed := ?_, decisionClosed := ?_, workAnswered := ?_,
-    noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_,
-    noFailure := ?_, noWorkerDue := ?_, noSavedReady := ?_, noWorkerCancellation := ?_,
-    outcomeRecorded := ?_, recordPublished := ?_, ledgerActive := ?_, ledgerRunning := ?_,
-    grantAnswered := ?_, terminalAnswered := ?_, mailReceived := ?_, notOffered := ?_, notExpired := ?_ }
-  all_goals cases faulty <;>
-    first | exact q.unattached | exact q.ungapped | exact q.unbuffered | exact q.unqueued | exact q.ready |
-      exact q.noReleaseActor | exact q.noCandidate | exact q.noAdmitted | exact q.noAge | exact q.noRetry |
-      exact q.noWake | exact q.askCommitted | exact q.reportClosed | exact q.decisionClosed | exact q.workAnswered |
-      exact q.noParentPending | exact q.noParentOwed | exact q.noParentChoice | exact q.noParentDecision |
-      exact q.noFailure | exact q.noWorkerDue | exact q.noSavedReady | exact q.noWorkerCancellation |
-      exact q.outcomeRecorded | exact q.recordPublished | exact q.ledgerActive | exact q.ledgerRunning |
-      exact q.grantAnswered | exact q.terminalAnswered | exact q.mailReceived | exact q.notOffered | exact q.notExpired
+    noCandidate := by cases faulty <;> exact q.noCandidate
+    noAdmitted := by cases faulty <;> exact q.noAdmitted
+    noAge := by cases faulty <;> exact q.noAge
+    noRetry := by cases faulty <;> exact q.noRetry
+    noWake := by cases faulty <;> exact q.noWake
+    askCommitted := by cases faulty <;> exact q.askCommitted
+    reportClosed := by cases faulty <;> exact q.reportClosed
+    decisionClosed := by cases faulty <;> exact q.decisionClosed
+    workAnswered := by cases faulty <;> exact q.workAnswered
+    noParentPending := by cases faulty <;> exact q.noParentPending
+    noParentOwed := by cases faulty <;> exact q.noParentOwed
+    noParentChoice := by cases faulty <;> exact q.noParentChoice
+    noParentDecision := by cases faulty <;> exact q.noParentDecision
+    noFailure := by cases faulty <;> exact q.noFailure
+    noWorkerDue := by cases faulty <;> exact q.noWorkerDue
+    noSavedReady := by cases faulty <;> exact q.noSavedReady
+    noWorkerCancellation := by cases faulty <;> exact q.noWorkerCancellation
+    outcomeRecorded := by cases faulty <;> exact q.outcomeRecorded
+    recordPublished := by cases faulty <;> exact q.recordPublished
+    ledgerActive := by cases faulty <;> exact q.ledgerActive
+    ledgerRunning := by cases faulty <;> exact q.ledgerRunning
+    grantAnswered := by cases faulty <;> exact q.grantAnswered
+    terminalAnswered := by cases faulty <;> exact q.terminalAnswered
+    mailReceived := by cases faulty <;> exact q.mailReceived
+    notOffered := by cases faulty <;> exact q.notOffered
+    notExpired := by cases faulty <;> exact q.notExpired }
 
 noncomputable def reportAfterEndPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Policy (rules faulty) Nat Unit := by
   cases faulty

@@ -349,6 +349,34 @@ theorem sourceObligationOfDurableLife (original : CertifiedOriginal Temporal Dur
 #print axioms runtimeFits
 #print axioms actorFits
 
+/-- A configured original witness for decision-intent reachability: the
+architect actually authored obligation 4's decision and Dispatch accepted
+its exact worker request before the report scenario's continuing tail. -/
+theorem reportTraceWitnessesCommittedWorker :
+    ∃ r : Runner Original, Boots r ∧ Temporal r ∧ CausalInputs r reportInput ∧
+      (world (r.state 15)).dispatch.decided 4 ≠ none ∧
+      (project r reportInput).actionOf 0 4 (.worker ⟨0, 1⟩) := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  let p := configuredReportShutdown merge false
+  let s := RootShutdown.released (recordedReport merge false)
+  obtain ⟨a, _, nodes, _, zero, follows, _, fair, _⟩ :=
+    Policy.pairedFairRun (reportPolicy merge false) (reportPolicy merge false) rfl 0
+  have starts : a.state 0 = p.state 39 :=
+    ((follows.2 0).1.trans (atOwnClock s (offset := nodes 0) zero)).trans
+      (configuredReportShutdownEnds merge false).symm
+  have mail : a.sender 0 = p.sender 39 := (follows.2 0).2.1
+  have ticks (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none :=
+    ⟨(follows.2 n).2.2.1, (follows.2 n).2.2.2.1, (follows.2 n).2.2.2.2.1⟩
+  have before := p.joinBefore a follows.1 starts mail
+  refine ⟨p.join a follows.1 starts mail, startsAtBoot a follows.1 starts mail,
+    p.temporalJoin a follows.1 starts mail (noCarry merge false) fair,
+    inputFits a follows.1 starts mail ticks, ?_, ?_⟩
+  · rw [(before.1 15 (by decide)).1]; intro absent; cases absent
+  · refine ⟨15, ⟨0, 3, root, 0, ⟨0, 1⟩, ⟨1, 9⟩⟩, ?_, rfl, rfl⟩
+    rw [(before.1 15 (by decide)).1]; rfl
+
+#print axioms reportTraceWitnessesCommittedWorker
+
 private def insertEnd {α : Type} (original : Nat → α) (internal : α) (n : Nat) : α :=
   if n < 27 then original n else if n = 27 then internal else original (n - 1)
 
