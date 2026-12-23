@@ -1,3 +1,4 @@
+import { PressButton } from "@legion/design/ui/button";
 import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 
@@ -95,19 +96,27 @@ export function PhoneInboxBar({
           </button>
         </>
       )}
-      <button
-        {...options}
-        aria-label="Inbox options"
-        aria-description={
-          narrowingCount === 0
-            ? undefined
-            : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
-        }
-        className={main == null ? `-mr-2.5 ${phoneControl}` : phoneControl}
-        type="button"
+      {/* Keep the 44px slot but let the shared button own the square face and touch target
+          instead of inheriting the legacy ControlRow height, minimum width, and ::after. */}
+      <span
+        className={`flex size-11 shrink-0 items-center justify-center [&>button]:aspect-square [&>button]:border-0 [&>button]:h-auto! [&>button]:min-w-0! [&>button]:after:content-none!${main == null ? " -mr-2.5" : ""}`}
       >
-        {badged(<PhoneShape shape="options" />, narrowingCount)}
-      </button>
+        <PressButton
+          {...options}
+          aria-label="Inbox options"
+          aria-description={
+            narrowingCount === 0
+              ? undefined
+              : `${narrowingCount} active ${narrowingCount === 1 ? "filter" : "filters"}`
+          }
+          square
+          variant="ghost"
+        >
+          <span className="flex text-xl">
+            {badged(<PhoneShape shape="options" />, narrowingCount)}
+          </span>
+        </PressButton>
+      </span>
       {main == null ? null : <span className="-mr-2.5 flex shrink-0">{main}</span>}
     </header>
   );

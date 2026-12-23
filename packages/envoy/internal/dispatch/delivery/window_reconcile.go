@@ -229,11 +229,12 @@ type windowPassCost struct {
 	// They count attribution lookups that returned without error, not all HTTP requests or retries.
 	headsWritten, headsRepaired, linkedHeadsRead int
 	// filesRead is the pull requests whose changed files a file read recorded whole
-	// (readHeadsFiles), filesCapped those it recorded unread because GitHub lists its most files or
-	// a page passes the bound, so their code owners stay unread, filesFailed those whose read failed
-	// on its own, its bound among the reasons, and filesLeft those chosen and not read once a rate
-	// limit or the end of the reads stopped them, the one they cut and those of a repository they
-	// never reached among them. None of them is the `unread` of a pull request's facts.
+	// (readHeadsFiles), filesCapped those it recorded unread because GitHub counts more files than
+	// the 3,000 it lists or a page passes the bound, so their code owners stay unread, filesFailed
+	// those whose read failed on its own, its bound among the reasons, and filesLeft those chosen and
+	// not read once a rate limit or the end of the reads stopped them, the one they cut and those of
+	// a repository they never reached among them. None of them is the `unread` of a pull request's
+	// facts.
 	filesRead, filesCapped, filesFailed, filesLeft int
 	// filesChoosing is the time a complete pass took to choose the pull requests whose files it
 	// reads (readPassFiles), on the reconcile's clock. filesLongest is the longest a file read that
@@ -470,6 +471,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var errs []error
 	var cost windowPassCost
 	var stopped []string
+	var catchUp []windowFileBatch
 	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}
@@ -509,7 +511,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 				break
 			}
 		}
-		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &cost)...)
+		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &catchUp, &cost)...)
 		if ctx.Err() != nil {
 			stopped = r.repos[i+1:]
 			break
@@ -520,6 +522,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
+	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, &cost)...)
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
@@ -537,7 +540,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 // (answerApprovalCheckAsks), then the queue, then the linked pull requests. A rate limit, or the
 // end of ctx, at a read ends the repository's reads where they stand; any other failure leaves the
 // other reads to run.
-func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, cost *windowPassCost) []error {
+func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, catchUp *[]windowFileBatch, cost *windowPassCost) []error {
 	var errs []error
 	// failed keeps err, naming what failed to read, and answers whether it ends the reads.
 	failed := func(what string, err error) bool {
@@ -545,6 +548,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		_, limited := githubapp.AsRateLimit(err)
 		return limited || ctx.Err() != nil
 	}
+	var deferred []PullRequestHead
 	if direct := asks.with(approvals); len(direct) > 0 {
 		err := r.readDirect(ctx, repo, direct, cost)
 		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, cost); answerErr != nil {
@@ -553,17 +557,23 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct, cost); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
+			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
 	if queueDue {
 		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
-	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil {
-		failed("linked pull requests", err)
+	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil && failed("linked pull requests", err) {
+		cost.filesLeft += len(deferred)
+		return errs
+	}
+	if len(deferred) != 0 {
+		*catchUp = append(*catchUp, windowFileBatch{repo, deferred})
 	}
 	return errs
 }
@@ -869,8 +879,8 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	_, err = r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read)
-		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true)
+			required_reviewers, reviews_read, private)
+		values ($1, $2, $3, $4, $5, $7::jsonb, $8, $9, $10, $11, $12, $13, true, $14)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 then excluded.base_sha else merge_window_repositories.base_sha end,
 			required_checks = excluded.required_checks, read_at = excluded.read_at,
@@ -879,9 +889,9 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 			require_code_owner_review = excluded.require_code_owner_review,
 			require_last_push_approval = excluded.require_last_push_approval,
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
-			required_reviewers = excluded.required_reviewers, reviews_read = true`,
+			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
-		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers)
+		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, queue.private)
 	return err
 }
 

@@ -118,6 +118,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
 	// comment_deliveries or message_deliveries, neither of them projected.
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
+	// A delivery intent's claim mirrored onto its attempt row - the relay's re-take of it
+	// (intentClaimMirrorSQL) and the outbox's adoption of an older build's attempt
+	// (Outbox.adoptAttempt): comment_deliveries or message_deliveries, neither of them projected.
+	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
+	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
 	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
@@ -136,12 +141,19 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;
 	// its test helper package, which every runner's tests share, writes rows of that table to
 	// drive the refusals. Neither reaches a projected table.
+	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "insert into", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
+	// The baseline cut's writes of a replay-varying cell (internal/dispatch/store/cmd/baseline),
+	// over a table a migration seeds such a cell into, which it names from the catalog: its
+	// freeze of the cell to its kind's literal in a scratch database of its own, and the text of
+	// the baseline's statement that computes it again. No such table is projected.
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.freezeVarying"}, Verb: "update", Table: "table.sql"},
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.recomputeVarying"}, Verb: "update", Table: "table.sql"},
 	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
 	// store of Dispatch's and the daemons' families): intake_consumers
 	// (consumernames.IntakeConsumersTable), which is not projected.

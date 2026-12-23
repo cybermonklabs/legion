@@ -291,11 +291,10 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-// The ten-member place object, written once on this side of the wire. The same literal is the
-// one GET /api/v1/agents must answer key for key in
-// packages/envoy/internal/dispatch/api/agents_test.go (tmuxPlaceWire, asserted there as an exact
-// key set), so the two sides can only agree on these names: a member renamed here alone fails
-// this file's typecheck, and one renamed in Go alone fails that test. Keep the two identical.
+// The ten-member place object, written once on this side of the wire. The Go side's names are the
+// bytes of packages/envoy/internal/dispatch/api/testdata/agents_list.json, which
+// TestTheAgentsListAnswersTheSameBytes holds: a member renamed here alone fails this file's
+// typecheck, and one renamed in Go alone changes those bytes. Keep the two identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
@@ -983,7 +982,7 @@ test("models the pull request close, its reason and its GitHub comment", () => {
   }
 });
 
-test("models a handoff record and its event, which never carries the body", () => {
+test("models a handoff record and its event, which carries its waits and never the body", () => {
   const summary = {
     author: { id: "implementer-session", kind: "session" },
     created_at: "2026-10-26T12:00:00Z",
@@ -997,6 +996,8 @@ test("models a handoff record and its event, which never carries the body", () =
 
   const payload = { handoff_id: summary.id, phase: "implement", version: 2 };
   expect(HandoffRecordedPayloadSchema.parse(payload)).toEqual(payload);
+  const waiting = { ...payload, waits_for: ["b/requests/DSP-2.md", "a/requests/DSP-1.md"] };
+  expect(HandoffRecordedPayloadSchema.parse(waiting)).toEqual(waiting);
   const event: DispatchEvent = {
     actor: summary.author,
     created_at: summary.created_at,
@@ -1008,9 +1009,15 @@ test("models a handoff record and its event, which never carries the body", () =
     type: "handoff.recorded",
   };
   expect(event.type).toBe("handoff.recorded");
-  // Strict: a body (or any field the Go writer does not emit) is refused, as is a version below 1.
+  // Strict: a body (or any field the Go writer does not emit) is refused, as are a version below 1
+  // and a waits_for the writer leaves out (an empty list) or never writes (a text, a list of numbers).
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
+  for (const waits of [[], "DSP-2", [2], null]) {
+    expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, waits_for: waits }).success).toBe(
+      false
+    );
+  }
   expect(
     HandoffRecordedPayloadSchema.safeParse({ ...payload, handoff_id: undefined }).success
   ).toBe(false);
@@ -1067,7 +1074,7 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
   expect(DispatchServerStartedPayloadSchema.parse(JSON.parse(envelope.payload))).toEqual({
     commit: "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
     emits: ["step.recorded", "plan.recorded"],
-    emits_fields: [],
+    emits_fields: ["handoff.recorded:waits_for"],
     started_at: "2026-10-27T12:00:00Z",
   });
 });
