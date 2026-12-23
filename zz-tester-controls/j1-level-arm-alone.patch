@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -515,7 +515,7 @@
+ const priorityCutAskedV2 = `case
+ 			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
+ 			when t.key is null then r.priority = any($7::smallint[])
+-			else $8::boolean
++			else false
+ 		  end`
+ 
+ // issueAdvancesFilterTermsV2 are the plain /api/v2 texts' advances terms: issueAdvancesFilterTerms
+@@ -1072,7 +1072,7 @@
+ 		where ((cardinality($7::smallint[]) = 0 and not $8::boolean)
+ 		       or i.priority = any($7::smallint[])
+ 		       or i.key in (select key from filter_priority where priority = any($7::smallint[]))
+-		       or ($8::boolean and i.priority is null and i.key not in (select key from filter_priority)))
++		       or ($8::boolean and i.priority is null and i.key not in (select c.start from filter_chain c where c.priority_open and c.priority is not null and c.depth > 0)))
+ 		  and ((cardinality($11::text[]) = 0 and not $12::boolean and not $13::boolean)
+ 		       or (not $15::boolean and (
+ 		           i.key in (select key from filter_advances where own_ids && $11::text[] or inherited_ids && $11::text[])

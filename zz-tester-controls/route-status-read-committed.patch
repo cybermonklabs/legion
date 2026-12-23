@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -2012,7 +2012,7 @@
+ 
+ // readOneSnapshot are the options of a /api/v2 issue list's transaction, `repeatable read, read
+ // only`, so every statement of the read sees one snapshot.
+-var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
++var readOneSnapshot = pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}
+ 
+ // inReadSnapshot runs read in one transaction of readOneSnapshot: the transaction of a filtered or
+ // changed_after route_status read (readRouteStatusPage).

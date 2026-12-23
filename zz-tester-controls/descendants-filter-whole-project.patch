@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_list_v2.go
++++ b/packages/envoy/internal/dispatch/api/issue_list_v2.go
+@@ -998,7 +998,7 @@
+ 		order by key
+ 	), candidates as materialized (
+ 		select %[5]s%[7]s
+-		from ancestor_all w%[6]s
++		from (select i2.* from issues i2 where i2.project_key = any(array(select project_key from ancestor_all)) and i2.key in (select key from ancestor_all)) w%[6]s
+ 	)`, anchorParam, parentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
+ 			issueFilteredCandidateColumns, candidateWhere, lastEvent("w"), seen("i"), seen("c")), overAncestorNodes
+ 	case f.Key:

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/prioritystore/read.go
++++ b/packages/envoy/internal/dispatch/prioritystore/read.go
+@@ -100,7 +100,7 @@
+ // (refs.IssueChainTermByKey, refs.IssueChainTermOver), that its seen_open holds: an issue takes no
+ // entry from an issue its reader may not read, or from one above such an issue.
+ func AdvancesChainSeenOf(chain string) string {
+-	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
++	return advancesChainWhere(chain, "\n\t\twhere c.depth = 0 or exists (select 1 from "+chain+" b where b.start = c.start and b.depth = c.depth - 1 and b.seen_open)")
+ }
+ 
+ // advancesChainWhere is AdvancesChainOf's text with where, a clause over chain's rows c, after its
