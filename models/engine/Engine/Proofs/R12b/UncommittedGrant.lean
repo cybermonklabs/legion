@@ -500,23 +500,33 @@ private def shutdownPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix 
   senderEvent := signal
   valid n within := by
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
-    all_goals first
-      | exact (firstTurnPrefix merge faulty).valid _ (by decide)
-      | exact (grantMailbox merge faulty).1 | exact (grantMailbox merge faulty).2.1 | exact (grantMailbox merge faulty).2.2
-      | exact (stopMailbox merge faulty).1 | exact (stopMailbox merge faulty).2.1 | exact (stopMailbox merge faulty).2.2
-      | exact CloseMail.normalLocalStep (RootShutdown.submitStop (shutdownContext merge faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact CloseMail.normalLocalStep (RootShutdown.commitStop (shutdownContext merge faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact CloseMail.normalLocalStep (RootShutdown.takeStop (shutdownContext merge faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact ⟨RootShutdown.applyStop (shutdownContext merge faulty), rfl,
-          by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
-      | exact CloseMail.normalLocalStep (releaseSlot merge faulty) (by cases faulty <;> exact (show True from trivial))
-      | (cases faulty
-         · exact CloseMail.normalLocalStep (tickOriginal merge) (show True from trivial)
-         · exact CloseMail.normalLocalStep (settlesGrantAfterReady merge) (show True from trivial))
-      | omega
+    · exact (firstTurnPrefix merge faulty).valid 0 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 1 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 2 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 3 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 4 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 5 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 6 (by decide)
+    · exact (firstTurnPrefix merge faulty).valid 7 (by decide)
+    · cases faulty
+      · exact CloseMail.normalLocalStep (tickOriginal merge) trivial
+      · exact CloseMail.normalLocalStep (settlesGrantAfterReady merge) trivial
+    · exact CloseMail.normalLocalStep (RootShutdown.submitStop (shutdownContext merge faulty))
+        (by cases faulty <;> trivial)
+    · exact CloseMail.normalLocalStep (RootShutdown.commitStop (shutdownContext merge faulty))
+        (by cases faulty <;> trivial)
+    · exact CloseMail.normalLocalStep (RootShutdown.takeStop (shutdownContext merge faulty))
+        (by cases faulty <;> trivial)
+    · exact ⟨RootShutdown.applyStop (shutdownContext merge faulty), rfl,
+        by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
+    · exact CloseMail.normalLocalStep (releaseSlot merge faulty) (by cases faulty <;> trivial)
+    · exact (grantMailbox merge faulty).1
+    · exact (grantMailbox merge faulty).2.1
+    · exact (grantMailbox merge faulty).2.2
+    · exact (stopMailbox merge faulty).1
+    · exact (stopMailbox merge faulty).2.1
+    · exact (stopMailbox merge faulty).2.2
+    · omega
 
 private theorem emptySlots (merge : OpaqueMerge.State) (faulty : Bool) :
     (fleet (settled merge faulty)).occupied = [] := by cases faulty <;> rfl

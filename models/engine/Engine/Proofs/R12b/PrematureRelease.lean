@@ -119,22 +119,37 @@ private def stoppedPrefix (faulty : Bool) : Prefix (releaseRule faulty) 24 where
   senderEvent := signal
   valid n within := by
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
-    all_goals first
-      | exact (registeredReleasePrefix merge faulty).valid _ (by decide)
-      | exact (grantMailbox faulty).1 | exact (grantMailbox faulty).2.1 | exact (grantMailbox faulty).2.2
-      | exact (stopMailbox faulty).1 | exact (stopMailbox faulty).2.1 | exact (stopMailbox faulty).2.2
-      | exact CloseMail.normalLocalStep (RootShutdown.submitStop (stopContext faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact CloseMail.normalLocalStep (RootShutdown.commitStop (stopContext faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact CloseMail.normalLocalStep (RootShutdown.takeStop (stopContext faulty))
-          (by cases faulty <;> exact (show True from trivial))
-      | exact ⟨RootShutdown.applyStop (stopContext faulty), rfl,
-          by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
-      | (cases faulty
-         · exact CloseMail.normalLocalStep originalCleanup (show True from trivial)
-         · exact CloseMail.normalLocalStep mutantClock (show True from trivial))
-      | omega
+    · exact (registeredReleasePrefix merge faulty).valid 0 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 1 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 2 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 3 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 4 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 5 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 6 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 7 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 8 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 9 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 10 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 11 (by decide)
+    · exact (registeredReleasePrefix merge faulty).valid 12 (by decide)
+    · exact CloseMail.normalLocalStep (RootShutdown.submitStop (stopContext faulty))
+        (by cases faulty <;> trivial)
+    · exact CloseMail.normalLocalStep (RootShutdown.commitStop (stopContext faulty))
+        (by cases faulty <;> trivial)
+    · exact CloseMail.normalLocalStep (RootShutdown.takeStop (stopContext faulty))
+        (by cases faulty <;> trivial)
+    · exact ⟨RootShutdown.applyStop (stopContext faulty), rfl,
+        by cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)⟩
+    · cases faulty
+      · exact CloseMail.normalLocalStep originalCleanup trivial
+      · exact CloseMail.normalLocalStep mutantClock trivial
+    · exact (grantMailbox faulty).1
+    · exact (grantMailbox faulty).2.1
+    · exact (grantMailbox faulty).2.2
+    · exact (stopMailbox faulty).1
+    · exact (stopMailbox faulty).2.1
+    · exact (stopMailbox faulty).2.2
+    · omega
 
 private theorem emptySlots (faulty : Bool) : (fleet (settled faulty)).occupied = [] := by
   cases faulty <;> rfl
@@ -144,8 +159,8 @@ private theorem noCandidate (faulty : Bool) (i : IssueId) (row : Issue) (route :
   intro candidate
   by_cases exactIssue : i = 0
   · subst i
-    have found : (world (settled faulty)).dispatch.issues 0 = some RootShutdown.parked :=
-      RootShutdown.stoppedRow (afterWaitFork merge faulty)
+    have found : (world (settled faulty)).dispatch.issues 0 = some RootShutdown.parked := by
+      cases faulty <;> exact RootShutdown.stoppedRow (afterWaitFork merge _)
     have same := Option.some.inj (candidate.1.1.symm.trans found)
     subst row
     have eligible := candidate.1.2.2
