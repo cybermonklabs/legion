@@ -196,14 +196,14 @@ func (s *Server) RevertActor(ctx context.Context, r *ateapi.RevertActorRequest) 
 		if node.err != nil && !canDetachWithoutWorker(ctx, st, node.err) {
 			return nil, node.err
 		}
-		keepMemory := !node.gone && a.proc != nil && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))
+		keepMemory := a.proc != nil && st.WorkerAssignment == nil && st.Crash == nil && isDurable(latestLocal(st))
 		switch {
-		case node.gone:
-			if a.proc != nil {
-				s.orphans[a.proc] = struct{}{}
-				a.proc = nil
-			}
-		case !keepMemory:
+		case keepMemory:
+			// The frozen process represents the completed memory snapshot.
+		case node.gone && a.proc != nil && (st.WorkerAssignment != nil || st.Crash != nil):
+			s.orphans[a.proc] = struct{}{}
+			a.proc = nil
+		default:
 			if err := a.stop(); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}

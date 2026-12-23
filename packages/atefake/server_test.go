@@ -464,12 +464,40 @@ func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
 	}
 }
 
+func TestMissingNodeRestoresDurableMemory(t *testing.T) {
+	s, c, ref, uid, paths := runningWriter(t)
+	old := waitWriters(t, paths.Volume, 1, nil)[0]
+	counter := filepath.Join(paths.Volume, old)
+	pid, _ := waitCounter(t, counter, 3)
+	_, err := suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	_, frozen := waitCounter(t, counter, 3)
+	must(t, s.SetNodeGone("a"))
+	_, err = c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	next, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	if node := next.GetActor().GetStatus().GetAssignedNode(); node != "b" {
+		t.Fatalf("replacement node = %q, want b", node)
+	}
+	resumedPID, _ := waitCounter(t, counter, frozen+1)
+	if resumedPID != pid {
+		t.Fatalf("process ID changed across durable restore: %d -> %d", pid, resumedPID)
+	}
+	s.mu.Lock()
+	orphans := len(s.orphans)
+	s.mu.Unlock()
+	if orphans != 0 {
+		t.Fatalf("durable restore left %d orphan processes", orphans)
+	}
+}
+
 func runningWriter(t *testing.T) (*Server, ateapi.ControlClient, *ateapi.ObjectRef, string, Paths) {
 	t.Helper()
 	s, c := fixture(t, Config{
 		Workers: map[string]map[string]string{"a": nil, "b": nil},
 		Templates: map[string]Template{"test": {Command: []string{
-			"sh", "-c", `while :; do echo tick >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+			"sh", "-c", `n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
 		}}},
 	})
 	ref, uid := actor(t, c, nil)

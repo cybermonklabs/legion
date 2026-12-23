@@ -10,8 +10,9 @@ It imports no daemon or Envoy code, and no production binary imports the fixture
 A worker record names a local slot; node state separately models whether its control process answers or its Node object exists.
 Deleting a worker record releases its assignment without proving that the old execution ended.
 If a node still answers, the fake can stop its process.
-If the Node object is missing and a revert goes ahead, the fake keeps the old process under its own cleanup until exit or server shutdown.
+If the Node object is missing when a running or crashed actor reverts, the fake keeps any old execution under its own cleanup until exit or server shutdown.
 This lets recovery tests detect a second execution when an owner mistakes a missing Kubernetes record for a stopped machine.
+A suspended actor's frozen process represents its memory snapshot, so a revert keeps it only when its durable upload completed.
 
 The fixture runs commands as local processes, not as virtual machines.
 It can freeze live memory, but it cannot restore the memory of a dead process.
