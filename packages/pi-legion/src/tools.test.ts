@@ -310,6 +310,20 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
         expect(init?.method).toBe("POST");
         writes.push(String(init?.body));
         if (writes.length === 1) throw new TypeError("fetch failed");
+        const submitted = JSON.parse(writes.at(-1) ?? "{}");
+        if (submitted.summary === "Refused report") {
+          return Response.json(
+            {
+              answer: "refused",
+              reason: "writer_not_permitted",
+              request_id: submitted.request_id,
+              request_kind: "report",
+              current_revision: 0,
+              result: null,
+            },
+            { status: 403 }
+          );
+        }
         return Response.json({
           answer: "committed",
           result: { report_id: "example-report", late: false, obligation_id: null },
@@ -359,6 +373,17 @@ test("an A2 report retries the same request under the pane's own Dispatch identi
     run_epoch: 3,
     mode_epoch: 2,
     evidence: { start_commit: null, end_commit: args.evidence.end_commit, pull_requests: [] },
+  });
+  const refused = await tool.execute(
+    "",
+    { ...args, summary: "Refused report" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0]).toMatchObject({
+    text: "Dispatch refused the report: writer_not_permitted",
   });
 });
 

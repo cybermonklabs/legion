@@ -41,9 +41,11 @@ unset _dispatch_broker_name
 
 dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
+  local pane_project=${1:-}
   : >"$log"
   # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
-  FAKE_BROKER_PORT='' start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
+  FAKE_BROKER_PORT='' FAKE_BROKER_PANE_PROJECT="$pane_project" \
+    start_process dispatch_broker bun "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
   port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:') || fail "the fake secrets broker reported no port in $log"

@@ -605,19 +605,25 @@ export function createWorkReporter() {
     const response = await dispatch.sendRoute(
       "POST",
       `/api/v2/issues/${encodeURIComponent(issue)}/work-record/reports`,
-      await body
+      await body,
+      { engineAnswer: true }
     );
     if (!("payload" in response)) throw new Error("Dispatch did not return a report receipt");
     const receipt = z
-      .object({
-        answer: z.literal("committed"),
-        result: z.object({
-          report_id: z.string(),
-          late: z.boolean(),
-          obligation_id: z.string().nullable(),
+      .discriminatedUnion("answer", [
+        z.object({
+          answer: z.literal("committed"),
+          result: z.object({
+            report_id: z.string(),
+            late: z.boolean(),
+            obligation_id: z.string().nullable(),
+          }),
         }),
-      })
+        z.object({ answer: z.literal("refused"), reason: z.string() }),
+      ])
       .parse(response.payload);
+    if (receipt.answer === "refused")
+      throw new Error(`Dispatch refused the report: ${receipt.reason}`);
     return { recorded: true, ...receipt.result };
   };
 }

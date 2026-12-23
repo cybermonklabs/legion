@@ -794,7 +794,10 @@ start_docker_postgres
 (umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
 note "Postgres on 127.0.0.1:$port_pg (container $rig_postgres_id)"
 dispatch_identity_start
-dispatch_broker_start
+case "$scenario" in
+  architect-a2) dispatch_broker_start "$project" ;;
+  *) dispatch_broker_start ;;
+esac
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
 listener_host=$nats_host
 start_envoy
