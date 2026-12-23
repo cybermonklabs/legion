@@ -486,27 +486,27 @@ func TestAReplicaServesAgainAfterItsPinnedConnectionIsDialledToAPassingServer(t 
 	r := newRig(t, rigConfig{})
 	h := r.launchHub(t, heldRule(), all(announced(listedBuild)), replicaConfig{})
 	h.requireServes(t, r)
+	r.cover(h.replica)
 	before := len(h.hubChecks(t))
 	h.pinned.Cut()
-	cut := time.Now()
+	cut := h.slotRun.Now()
 	testwait.Until(t, "the replica to drop its ended pinned connection", func() (bool, bool) {
 		client, err := catchup.PinnedForTest(h.service)
 		return client == nil && err != nil, client == nil && err != nil
 	})
 	registered := false
 	c := r.on(t).contextOf(0, rigSession, 1)
-	for held := cut.Add(7 * time.Second); time.Now().Before(held); {
+	for held := cut + 7*time.Second; h.slotRun.Now() < held; h.slotRun.Step(t, slotStep) {
 		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
 			t.Fatalf("while its pinned connection is dialled again, the replica holds no endpoint subscription on member %s:\n%s", r.cluster.Name(0), h.logs.String())
 		}
 		requireHealthAnswers(t, h.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusOK)
-		if !registered && time.Since(cut) > 5*time.Second {
+		if !registered && h.slotRun.Now()-cut > catchup.SlotRenewal {
 			if answer := c.register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
 				t.Errorf("the registration while the pinned connection is dialled again was answered %+v, want an answer", answer)
 			}
 			registered = true
 		}
-		time.Sleep(200 * time.Millisecond)
 	}
 	for _, check := range h.hubChecks(t)[before:] {
 		if _, _, logged := read(check, "pinned"); logged {

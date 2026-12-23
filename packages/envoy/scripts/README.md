@@ -1110,6 +1110,8 @@ delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Every target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass, unless the target's `FORCED_ORDER_MAY_SKIP` names it.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
+`controlwalk_seam_test` prebuilds `internal/catchup` against the hooked linked server and selects only `TestForcedOrderControlWalk` through `FORCED_ORDER_PREFIX`.
+The runner defaults that prefix to `TestForcedOrder`, so the other targets keep their full case lists.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 `.github/ci-notes/forced-order.md` explains the execution inputs, service and budget.
 

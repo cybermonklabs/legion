@@ -68,7 +68,15 @@ filegroup(
         "catchup_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
-    ] + glob(["testdata/catchup/*.json"]),
+        ":catchup_vectors",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "catchup_vectors",
+    srcs = glob(["testdata/catchup/*.json"]),
     visibility = ["//packages/contracts:__pkg__"],
 )
 

@@ -1114,7 +1114,7 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 				stored := *lr.r.named(removed)
 				end := time.UnixMilli(stored.UnixMs).Add(less - js)
 				chains.Set(lc.sid, chainRows(lc.sid, catchup.PredecessorGone, end, p)...)
-				time.Sleep(time.Until(end.Add(js + time.Millisecond)))
+				testwait.Span(lr.t, time.Until(end.Add(js+time.Millisecond)), "the next marker must receive a server-stored time past the missing copy's millisecond; no local clock steps the server's timestamp")
 				return stored
 			}
 		}

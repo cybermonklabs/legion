@@ -1430,11 +1430,8 @@ func TestARolloutPodReceivesNoStoredReadBeforeItHoldsASlot(t *testing.T) {
 	l.end()
 }
 
-// A replica whose renewals are lost unsent, so that it drops its last slot at its cutoff, receives
-// no stored read once a second has passed since the drain of its last subscription finished. A read
-// that reaches it after its cutoff and before that drain, a moment the seam holds open here at the
-// turn that drops the slots, is refused unavailable with a retry interval between one and three
-// seconds, counted under its kind, session, with reason rate.
+// The one-second grace is the routing claim: the other members learn the drain on their own
+// clocks, not on the replica's stepped slot clock.
 func TestAReadAfterTheLastDrainIsRefusedUnlessASlotCoversIt(t *testing.T) {
 	l := newLeaseRig(t)
 	holder := l.holdAll("holder", 1)
@@ -1486,7 +1483,7 @@ func TestAReadAfterTheLastDrainIsRefusedUnlessASlotCoversIt(t *testing.T) {
 	free()
 	testwait.Receive(t, "the holder's turn at its cutoff, its drain among it", stepped)
 	answered := answeredReads(t, holder.replica)
-	time.Sleep(time.Second)
+	testwait.Span(t, time.Second, "a stored read must no longer reach the holder one second after its last drain; the cluster's routes run on real time")
 	for range 10 {
 		if answer, err := reads.send(); !errors.Is(err, natsgo.ErrNoResponders) {
 			t.Fatalf("a read sent a second after the holder's last drain finished was answered %s (%v), want no responder", encoded(answer), err)
@@ -1498,10 +1495,8 @@ func TestAReadAfterTheLastDrainIsRefusedUnlessASlotCoversIt(t *testing.T) {
 	l.end()
 }
 
-// A restore of the bucket under a writer hold, after which the holder reads the new identity on its
-// next pinned connection and drops every slot, drains every stored-read subscription with them: its
-// member lists none, and a read sent a second later gets no responder rather than reaching a
-// replica that cannot admit it.
+// A restored bucket must remove the subscriptions as well as slot coverage: otherwise another
+// member can still route a read to a replica that cannot admit it.
 func TestARestoreDrainsEveryStoredReadSubscription(t *testing.T) {
 	l := newLeaseRig(t)
 	holder := l.holdAll("holder", 1)
@@ -1529,7 +1524,7 @@ func TestARestoreDrainsEveryStoredReadSubscription(t *testing.T) {
 	}
 	requireStoredReadSubscriptions(t, l.cluster, 0, 0, "once the restore dropped every slot")
 	answered := answeredReads(t, holder.replica)
-	time.Sleep(time.Second)
+	testwait.Span(t, time.Second, "a stored read must no longer reach the restored holder one second after its last drain; the cluster's routes run on real time")
 	if answer, err := reads.send(); !errors.Is(err, natsgo.ErrNoResponders) {
 		t.Fatalf("a read sent a second after the restore dropped every slot was answered %s (%v), want no responder", encoded(answer), err)
 	}

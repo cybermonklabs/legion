@@ -39,6 +39,7 @@ bun_test(
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
+        "//packages/envoy/listenerwire:catchup_vectors",
         "//packages/test-fixtures:srcs",
     ],
     overlay = API_GENERATED,

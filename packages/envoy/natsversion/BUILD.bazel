@@ -1,9 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags hubruletest
 
 go_library(
     name = "natsversion",
     srcs = [
         "hubbuild.go",
+        "hubrule_testbuild.go",
         "natsversion.go",
     ],
     importpath = "github.com/sjawhar/envoy/natsversion",
@@ -16,6 +19,7 @@ go_test(
     size = "small",
     srcs = [
         "hubbuild_test.go",
+        "hubrule_testbuild_test.go",
         "hubrule_untagged_test.go",
         "natsversion_connected_test.go",
         "natsversion_test.go",
@@ -26,4 +30,12 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "natsversion_hubruletest_test",
+    of = "natsversion_test",
+    deadline = 60,
+    tag = "hubruletest",
 )
