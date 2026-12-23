@@ -196,7 +196,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		waiting, failing := judgeStates(ts, st.s.LeavesCI, movedTo)
 		switch {
 		case len(waiting) > 0:
-			move = testingMove{Head: head, WaitsFor: WaitsForChecks, Waiting: waiting, NotEnded: notEnded(ts, waiting)}
+			move = testingMove{Head: head, WaitsFor: WaitsForChecks, Waiting: waiting}
 			if owesRead {
 				if atFormer, _ := judgeStates(ts, st.s.LeavesCI, former); len(atFormer) == 0 {
 					move.WaitsFor, move.Recorded = WaitsForHead, former
