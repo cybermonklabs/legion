@@ -1566,6 +1566,8 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 	t.Helper()
 	var pid uint32
 	var answer *httptest.ResponseRecorder
+	var diagnosed time.Time
+	var diagnosis string
 	testwait.Until(t, "the statement to wait on a lock, or the search to answer", func() (string, bool) {
 		select {
 		case answer = <-answered:
@@ -1575,13 +1577,49 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 		events := trace.recorded()[mark:]
 		at := statementTraceAt(events, sql, false)
 		if at < 0 {
-			return "it has not begun", false
+			if time.Since(diagnosed) > 5*time.Second {
+				diagnosed, diagnosis = time.Now(), hedgeDiagnosis(t, database, events, sql)
+			}
+			return "it has not begun; " + diagnosis, false
 		}
 		pid = events[at].pid
 		state, waiting := searchBackendState(t, database, pid)
 		return fmt.Sprintf("backend %d runs it, %s, waiting on a lock: %t", pid, state, waiting), waiting
 	})
 	return pid, answer
+}
+
+func hedgeDiagnosis(t *testing.T, database *store.Store, events []statementTraceEvent, sql string) string {
+	var b strings.Builder
+	missing, merr := database.MissingSearchIndexes(t.Context())
+	filled, ferr := database.MeaningVectorsFillDone(t.Context())
+	fmt.Fprintf(&b, "DIAG missing=%b (%v) filled=%t (%v) wanted=%.80q; ", missing, merr, filled, ferr, sql)
+	names := map[string]string{}
+	for _, missing := range []store.SearchIndexSet{0, missing} {
+		for _, beforeFill := range []bool{false, true} {
+			set := searchKinds(0).statementsFor(missing, beforeFill)
+			for _, form := range set.forms() {
+				names[*form.text] = fmt.Sprintf("%s(missing=%b,beforeFill=%t)", form.name, missing, beforeFill)
+			}
+			if set.vectors != nil {
+				for _, form := range set.vectors.forms() {
+					names[*form.text] = fmt.Sprintf("vectors.%s(missing=%b,beforeFill=%t)", form.name, missing, beforeFill)
+				}
+			}
+			for whole := range set.splits {
+				names[whole] = fmt.Sprintf("split-whole(missing=%b,beforeFill=%t)", missing, beforeFill)
+			}
+		}
+	}
+	fmt.Fprintf(&b, "%d events:", len(events))
+	for _, event := range events {
+		name, ok := names[event.sql]
+		if !ok {
+			name = fmt.Sprintf("%.60q len=%d", event.sql, len(event.sql))
+		}
+		fmt.Fprintf(&b, " [pid %d ended %t %s]", event.pid, event.ended, name)
+	}
+	return b.String()
 }
 
 // holdWaitingKeywordStatement holds the keyword statement statementWaitsOrSearchAnswers
