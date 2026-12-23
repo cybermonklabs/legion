@@ -220,9 +220,6 @@ func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, releas
 
 // EngineReadClient uses the daemon's machine identity without running its boot readiness loop.
 func EngineReadClient(cfg config.Config, getenv func(string) string, log *slog.Logger) (*dispatch.HTTPClient, error) {
-	if !cfg.DispatchTokenBroker {
-		return nil, errors.New("configure dispatch_token_broker in legion.yaml to read engine events")
-	}
 	client, _, err := daemonBrokerClient(cfg, "reading Dispatch engine facts", getenv, log)
 	if err != nil {
 		return nil, err

@@ -103,9 +103,7 @@ var callTimeout, tradeTimeout = 30 * time.Second, 30 * time.Second
 var clientTransport atomic.Pointer[http.RoundTripper]
 
 // SetTransport makes every client HTTPClient answers from then on send over rt, nil for
-// http.DefaultTransport, which is what a process that never calls it gets. agent-secrets' main
-// sets it once, to http.DefaultTransport with a record of each TLS handshake timeout it meets
-// (cmd/cipher's recordTLSTimeouts and Legion's daemon.RecordBrokerTLSTimeouts).
+// http.DefaultTransport. A process can install a transport that records TLS handshake timeouts.
 // It is safe for concurrent use: HTTPClient reads it once for each client it makes.
 func SetTransport(rt http.RoundTripper) {
 	if rt == nil {

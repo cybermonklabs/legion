@@ -23,6 +23,7 @@ Every branch the run touches is one the shared runner's manifest owns for one of
 
 Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
 That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, gives the listener the image of `--source`'s commit, the webhook route and the review App as its verdict App, and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
+For `engine-events` only, the override mounts a rendered NATS configuration and the daemon receives the matching seed.
 The address is one of `127.0.0.0/8` that [`packages/envoy/scripts/lib/nats-host.sh`](../../../packages/envoy/scripts/lib/nats-host.sh)'s `claim_nats_host` claims for the run, released at its teardown: NATS's `--addr` and health check, the buckets' and the listener's NATS URL, the listener's `ENVOY_LISTEN_HOST` and health check, and every URL the daemon, Dispatch and the relay reach them at.
 The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds, an untracked file among them, is refused.
 The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
@@ -33,7 +34,7 @@ Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/l
 Nothing is shared with another run but the test repository and the secrets broker.
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
-An operator's `NATS_AUTH=broker` in a pane has the agent's plugin trade a machine identity the rig's broker does not prove, and the agent exits at its first turn; the rig's NATS takes no credential.
+An operator's `NATS_AUTH=broker` would make a pane trade an identity the rig does not issue. Only `engine-events` sets NATS permissions for its proof users; the other scenarios continue without credentials.
 No process the run starts inherits an App credential: the two broker secrets and their read profiles, a review App key command or key, and every `*PRIVATE_KEY*` variable ([`lib/github-apps.sh`](lib/github-apps.md#libgithub-appssh)'s `app_credential_unsets`).
 
 ## The scenarios
@@ -48,6 +49,7 @@ No process the run starts inherits an App credential: the two broker secrets and
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
+- `engine-events`: set a scratch issue to `todo`, read the typed event with the daemon broker identity, and prove the daemon and monitor NATS users see the same event while the daemon user without the engine subscription is refused.
 
 - [`architect-a2`](lib/architect-a2.md): one planned implementation step and one pull request to `main`.
   The architect binds the pull request, then requests a retro and a merger after the implementation report.
@@ -69,14 +71,15 @@ A run whose plan registers fails when the issue does not reach `done` within 90 
 
 - `--kit`, optional, names prebuilt `legion` and `envoy-dispatch` (`-tags testhooks`) of `--source`; [`lib/built-from.sh`](lib/built-from.md) refuses binaries stamped with another commit or tree.
   Without it the run builds them from `--source`.
+  The `engine-events` scenario also needs Go with `--kit` to build its grant renderer and probe from `--source`.
 
 - The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.
 
 - The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
   The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
-  `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
-  Each App is proved against GitHub before the run writes anything (`read_app_logins`).
+  The merge scenarios also require a distinct review App (`SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET`). `engine-events` uses the implement App alone.
+  The rig proves the selected Apps against GitHub before it writes anything.
 
 - `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).
 
