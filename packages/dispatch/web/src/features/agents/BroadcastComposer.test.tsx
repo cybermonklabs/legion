@@ -12,12 +12,6 @@ import {
 } from "../../__tests__/stopped-role-picker";
 import { BroadcastComposer } from "./BroadcastComposer";
 
-/**
- * The broadcast box (`BroadcastComposer`) as the Inbox's compose dialog draws it once the reader
- * picked an issue: one comment of that issue, mentioning each selected agent.
- */
-
-/** The box in comment mode on CORE-1, holding its own draft, with no agent selected. */
 function CommentBox(): ReactNode {
   const [body, setBody] = useState("");
   return (
@@ -34,9 +28,6 @@ function CommentBox(): ReactNode {
   );
 }
 
-// The box's write in comment mode is a comment of the issue, so its mention of the issue's own
-// role nobody holds is kept for the role's next session (`keptForIssueRole` in the Go API): the
-// picker's row says so, as every box that writes a comment of the issue does.
 test("the broadcast box in comment mode says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

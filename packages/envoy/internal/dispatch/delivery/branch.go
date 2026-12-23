@@ -138,26 +138,8 @@ type BranchCarry struct {
 	unseen map[repoBranch]bool
 }
 
-// compareHold is what the compare reads of one repository-and-branch pair last did: when one
-// was last refused as unseen, which holds the pair for BranchCommitStaleAfter, with the id of the
-// read refused and its refusal, which a read the hold answers names (EarlierReadError), and when
-// one was last answered, which a hold arriving late loses to.
-//
-// Both moments are kept because a read that is slow to fail would otherwise hold a pair a
-// faster read has since been answered about. The failing read passes the moment it began, and a
-// hold is recorded only where no answer has been recorded since (markUnseen); an answer is
-// recorded for every pair that may be held and not only for a pair under a hold, since a read
-// that recorded nothing could beat nothing.
-//
-// So the map holds one entry per repository-and-branch pair this process has made a compare
-// read about and may hold: the repositories whose results are read, times the branches their
-// issues merged into, less each repository's own default branch, which no refusal holds under
-// any of the names it reaches here under (ApplyCommitOnBranch, isDefaultBranch). An entry read
-// once nothing about it still stands is deleted there and then (unseenHeld), and so is the one
-// entry a default branch can leave — written under its own name before this process had resolved
-// that name, and deleted the moment the name is recognised (isDefaultBranch); an entry whose
-// pair nothing asks about again lingers for the life of the process, as known's entry for a
-// repository does.
+// compareHold's by and cause are the id and the refusal of the read last refused as unseen, which a
+// read the hold answers names (EarlierReadError).
 type compareHold struct {
 	unseenAt   time.Time
 	answeredAt time.Time
@@ -196,20 +178,8 @@ func (r RepositoryRead) String() string {
 	}
 }
 
-// cachedBranch is what this process last learned about one repository's default branch: the
-// newest name GitHub gave for it, what the newest read said of Dispatch's access to the
-// repository, when that read was made, and the read's id and error where it failed or was
-// refused, which a read the entry answers names (EarlierReadError). A read that cannot name the
-// branch holds the name it already had rather than replacing it with nothing: the name is what a
-// stored answer in branch_commits is keyed under, so keeping it lets a commit Dispatch has already
-// answered for go on answering while the App cannot be read (ApplyCommitOnBranch). The entry is
-// held as long as any other answer, so a repository the App cannot see is not asked about on every
-// read; a read that failed is believed by the branch steps of a read while it is fresh, the read
-// that met it among them, and never by a later read of the repository (branchOf).
-//
-// It also keeps what the newest read that named the branch said of the repository, kept across
-// a read that could not name it as the name is (RepositoryFacts): whether it is a fork (fork) and
-// whether GitHub named it otherwise than the name read (renamed).
+// cachedBranch's by and cause are the id and the error of the newest read where it failed or was
+// refused, which a read the entry answers names (EarlierReadError).
 type cachedBranch struct {
 	branch        string
 	read          RepositoryRead
@@ -233,7 +203,10 @@ type cachedBranch struct {
 // answer about the work rather than a verdict about it. RepositoryReadFailed is a read that
 // failed for any other reason, which says nothing about the repository either.
 //
-// Where the newest read failed, it asks GitHub again however fresh that failure is (branchOf).
+// It is the read of a repository a results read makes before it asks about any branch of it
+// (api's comparisonReader.defaultBranchIn), so where the newest read failed it asks GitHub again
+// however fresh that failure is: a failure is believed by the branch steps of a read while it is
+// fresh, the read that met it among them (branchOf), and the next read asks the repository again.
 // The error is the error of a read this call made that did not name the branch: GitHub's refusal
 // or failure, the token mint's, a name GitHub's names do not allow, the GitHub deadline's or the
 // caller's end. Where the call answered from a held read that named no branch for an error, it is
@@ -289,17 +262,22 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // row is read before any call to GitHub, so such a branch Dispatch has already answered for
 // costs nothing at all. The repository's own default branch is resolved through branchOf for
 // the caller that spells it out as it is for the caller that names none, since the two ask the
-// same question of the same branch.
+// same question of the same branch; that resolve is this process's own and is held for
+// BranchCommitStaleAfter, so it costs at most one GET /repos/{owner}/{repo} a repository in
+// that span — the read the default-branch step of the same `after_merge` walk makes anyway
+// wherever the base-branch step did not carry the commit.
 //
 // A compare read the App is refused is BranchUnseen, and for every branch but the repository's
-// own default one it marks the pair unseen (markUnseen), so a read that meets the hold is answered
-// BranchUnseen without a compare read (unseenHeld). Two pairs would otherwise cost one refused
-// GitHub call per result commit on every read of the Verification tab, for as long as the issue
-// exists: a base branch deleted when its pull request merged, which a repository that deletes
-// merged branches does on every merge and which a compare read answers 404 for, and a repository
-// the App can no longer read. Neither failure says anything about the commit, so nothing is
-// written to branch_commits for it; the hold is this process's alone, and a writer's compare read
-// of the pair that GitHub answers releases it (markSeen).
+// own default one it holds that repository and branch for BranchCommitStaleAfter: every caller
+// asking about the pair meanwhile is answered BranchUnseen without a second call (unseenHeld).
+// Two pairs would otherwise cost one refused GitHub call per result commit on every read of
+// the Verification tab, for as long as the issue exists: a base branch deleted when its pull
+// request merged, which a repository that deletes merged branches does on every merge and
+// which a compare read answers 404 for, and a repository the App can no longer read, whose
+// refusal nothing else caches (githubapp.Client.RepositoryToken caches the tokens it minted,
+// not the mints it was refused). Neither failure says anything about the commit, so nothing is
+// written to branch_commits for it; the hold is this process's alone, and it is released as
+// soon as a compare read of the pair is answered (markSeen).
 //
 // Nothing is held for the branch this process holds as that repository's own default branch,
 // whoever named it. The rule is about the branch and not about the caller, because one branch
@@ -317,9 +295,20 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // no longer than that same span, after which branchOf reads again, learns nothing, and this
 // answers from the stored row while it stands and BranchUnknown otherwise, before any
 // compare read is spent. What is left is GitHub's third reason for those two statuses: a
-// commit the repository does not hold, which a result can be recorded at. One such commit must
-// not hold the branch that every `default_branch` result of the repository, and every
-// `after_merge` result of it no stored row answers, is measured against.
+// commit the repository does not hold, which a result can be recorded at — the record route
+// refuses a commit only on GitHub's 422 proof that the repository does not hold it, so a
+// result recorded while the App could not read the repository is recorded whatever the commit
+// (api/results_linked.go, refuseUnknownCommit). One such commit must not hold the branch that every
+// `default_branch` result of the repository, and every `after_merge` result of it no stored
+// row answers, is measured against.
+//
+// Only the first compare reads of a repository can leave a hold under its default branch's own
+// name: the base-branch step of an `after_merge` walk runs before anything has resolved that
+// repository's default branch, so a refusal there is held under a name nothing yet recognises.
+// The default-branch step of the same walk resolves the name, and by then isDefaultBranch
+// recognises it, so that step neither reads the hold nor is answered from it — which is the
+// whole of what this rule is for. The entry left behind is inert, and it is deleted as the
+// name is recognised rather than kept for a reader that will never come.
 //
 // Every other failure of the compare read — a rate limit, a 5xx, a timeout, a request whose
 // caller went away — is BranchUnknown and holds nothing at all, so the next read asks GitHub
@@ -341,7 +330,9 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // always did.
 //
 // It is readCommitOnBranch, which reads all of the above and writes no branch_commits row, then,
-// for a writer's read, the write of the answer a compare read earned to branch_commits.
+// for a writer's read, the write of the answer a compare read earned to branch_commits; a rate
+// limit GitHub answers a compare read with is recorded for every caller
+// (githubapp.Client.recordRESTLimit).
 //
 // fetched is the compare read PrefetchDefaultBranchCommit made ahead of this read, nil for none.
 // It answers in place of the compare read only where this read reaches its GitHub step with its
@@ -362,8 +353,12 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // unseen, its carry carries it instead, and where a writer's read marks a pair seen, it marks
 // nothing.
 //
-// Its compare read's answer is written nowhere. It deletes this process's holds as a writer's read
-// does: an entry unseenHeld finds lapsed, and any hold of the pair isDefaultBranch recognises.
+// Its compare read's answer is written nowhere: the caller answers it for the rest of its request
+// (api's comparisonReader.onBranch memo), where a writer's later read in the same request reads
+// the row its own read wrote. Two things of the process change as they do for a writer's read,
+// since neither changes an answer or a call: the GitHub client's token cache fills as its reads
+// mint installation tokens (githubapp.Client.RepositoryToken), and the lapsed holds it reads are
+// deleted (unseenHeld, isDefaultBranch).
 //
 // The error is why the answer is BranchUnknown or BranchUnseen, nil beside the other two. Where
 // the read of the repository could not name its default branch, it is that read's error, this
@@ -394,12 +389,8 @@ func (c *Branches) ApplyCommitOnBranch(
 // errRepositoryHeld naming it, is the cause instead.
 var errRepositoryNotRead = errors.New("no read of the repository named its default branch, and no stored answer stands")
 
-// errRepositoryHeld is the cause of an answer about a repository that an earlier read's answer,
-// held for BranchCommitStaleAfter, gave where that read named no default branch (branchOf).
 var errRepositoryHeld = errors.New("an earlier read of the repository named no default branch, and its answer is held")
 
-// errBranchHeldUnseen is the cause of a branch answer a hold answered (unseenHeld): a compare read
-// of the branch made within BranchCommitStaleAfter was refused.
 var errBranchHeldUnseen = errors.New("a compare read of the branch was refused within the span its refusal is held")
 
 // BranchComparison is an immutable GitHub comparison, not a branch answer or cached fact.
@@ -409,8 +400,6 @@ type BranchComparison struct {
 	err      error
 }
 
-// stands says whether a stored branch answer is still believed: a yes forever, a no until
-// BranchCommitStaleAfter has passed.
 func (b BranchCommit) stands(now time.Time) bool {
 	return b.OnBranch || now.Sub(b.CheckedAt) < BranchCommitStaleAfter
 }
@@ -441,12 +430,9 @@ type branchRead struct {
 	asked    bool
 	branch   string
 	onBranch bool
-	// err is why answer is BranchUnknown or BranchUnseen (ApplyCommitOnBranch).
-	err error
+	err      error
 }
 
-// readCommitOnBranch is the whole of ApplyCommitOnBranch but its write, as that doc comment
-// gives it.
 func (c *Branches) readCommitOnBranch(
 	ctx context.Context,
 	pool *store.Pool,
@@ -456,13 +442,6 @@ func (c *Branches) readCommitOnBranch(
 	repoFull, branch, sha string,
 	now time.Time, fetched *BranchComparison,
 ) branchRead {
-	// read is what the newest read of the repository said, which the two callers of the
-	// repository's own default branch ask for: the one naming no branch, which branchOf names
-	// that branch for as well, and the one spelling the branch out, which asks the same question
-	// of the same branch and so is gated on the same read. A caller naming any other branch has
-	// asked nothing of the repository, so the compare read below is what finds out. A results
-	// read asks this after its own read of the repository (DefaultBranchOf), so a failure that
-	// read met is believed here and the repository is not asked twice (branchOf).
 	read := RepositoryReadable
 	var readErr error
 	switch {
@@ -471,9 +450,6 @@ func (c *Branches) readCommitOnBranch(
 			return branchRead{answer: BranchUnknown, err: cmp.Or(readErr, errRepositoryNotRead)}
 		}
 	case c.isDefaultBranch(carry, repoBranch{repo: repoFull, branch: branch}):
-		// The caller's own name stands: branchOf is read here for whether the repository can
-		// be read at all, and a default branch renamed away from this one since leaves it an
-		// ordinary named branch rather than quietly measuring against another branch.
 		_, read, readErr = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
 	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
@@ -481,27 +457,15 @@ func (c *Branches) readCommitOnBranch(
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
-		// A merge the request learned and stored nowhere: the row a writer's read would have
-		// stored for it by now holds a yes, written over whatever the row held before.
 		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
 	}
 	if found && stored.stands(now) {
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {
-		// The newest read of this repository could not name its default branch, so a compare
-		// read of it would be refused or fail too: the stored row was the whole of what could
-		// answer. It is BranchUnknown whichever that read said, the App not seeing the
-		// repository or a read that failed: BranchUnseen is a compare read's refusal of one
-		// branch, which lets the walk go on to the next branch, and none was made. The caller
-		// tells the two apart by its own read of the repository (DefaultBranchOf).
 		return branchRead{answer: BranchUnknown, err: errors.Join(cmp.Or(readErr, errRepositoryNotRead), storedErr)}
 	}
 	pair := repoBranch{repo: repoFull, branch: branch}
-	// holdable is whether a refusal of this pair may be held at all, which the repository's own
-	// default branch is not: that pair reads no hold and leaves none, under whichever name the
-	// caller reached it. It is read once, before the call goes out, so the refusal below is
-	// held on the same terms the hold above was read on.
 	holdable := !c.isDefaultBranch(carry, pair)
 	if holdable {
 		if refused, held := c.unseenHeld(carry, pair, now); held {
@@ -530,8 +494,6 @@ func (c *Branches) readCommitOnBranch(
 	return branchRead{answer: branchAnswerOf(answer), asked: true, branch: branch, onBranch: answer}
 }
 
-// branchAnswerOf is GitHub's yes or no about a commit, read or stored, as the answer a caller is
-// given.
 func branchAnswerOf(onBranch bool) BranchAnswer {
 	if onBranch {
 		return BranchCarries
@@ -539,34 +501,6 @@ func branchAnswerOf(onBranch bool) BranchAnswer {
 	return BranchDoesNotCarry
 }
 
-// branchOf is the default branch this process holds for repoFull and what the newest read of it
-// said of Dispatch's access to the repository (RepositoryRead). The name is the newest GitHub
-// gave, kept across a read that could not name it and "" where no read ever named one
-// (cachedBranch); each answer is held for BranchCommitStaleAfter.
-//
-// branchOf answers the two together because a caller needs both. The results read names the
-// branch it compared against, and asks what the newest read said (DefaultBranchOf), which is the
-// whole of what "can Dispatch see this repository" means. ApplyCommitOnBranch wants the name
-// even when the newest read could not name it, since a branch_commits row is keyed by a branch
-// and the name has to come from somewhere before that row can be asked for at all.
-//
-// A read that failed is held as any other answer is, and askFailed says whether it is asked
-// again rather than believed: DefaultBranchOf and ReadDefaultBranchOf ask it again, and
-// readCommitOnBranch believes it. A writer's failure is in the process's cache, so while it is
-// fresh the default-branch steps of another read that carries no read of the repository believe
-// it too, and answer unknown where no stored answer stands.
-//
-// carry is a read-only read's (ReadDefaultBranchOf, ApplyCommitOnBranch), and nil for a
-// writer's: what it carries for the repository is read before what this process holds, and what
-// GitHub answers is carried in it in place of the cache, so the read-only read's later steps read
-// its own read where a writer's later steps read the entry the writer's read put.
-//
-// The error is the error of the read this call made where that read named no branch: the App's
-// refusal, GitHub's failure, the token mint's, a malformed name, the GitHub deadline's or the
-// caller's end. Where the call answered from a held read that named no branch for an error, it is
-// an EarlierReadError naming that read (errRepositoryHeld), for a read of another request or
-// another step of its own; and nil where the read named the branch, or the held read named none
-// for no error, as a process with no GitHub client's does.
 func (c *Branches) branchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time, askFailed bool,
 ) (string, RepositoryRead, error) {
@@ -598,9 +532,6 @@ func (c *Branches) branchOf(
 	return c.put(carry, repoFull, answer, read, now, by, causeText(readErr)), read, readErr
 }
 
-// heldError is err, the cause of an answer a held read gave, as an EarlierReadError naming that
-// read where the hold names the read's error, and err alone where it names none, as a read-only
-// read's own hold of a pair does (BranchCarry).
 func heldError(err error, read EarlierRead) error {
 	if read.Cause == "" {
 		return err
@@ -608,8 +539,6 @@ func heldError(err error, read EarlierRead) error {
 	return &EarlierReadError{Err: err, Read: read}
 }
 
-// get is what this process holds about repo's default branch, exactly as put left it, and
-// whether that answer still stands at now: carry's entry where carry holds one (heldLocked).
 func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -620,11 +549,6 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 	return held, true
 }
 
-// put records what GitHub said about repo at now, answer and read, by the read by whose error was
-// cause (both "" where the read met no error), and answers the name held afterwards. A read that
-// could not name the branch leaves the name and the repository's facts standing, for the reason
-// cachedBranch gives. A read-only read's answer is recorded in carry, on what heldLocked finds,
-// and this process's cache is left as it was.
 func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time, by, cause string) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -659,29 +583,6 @@ func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bo
 	return held, found
 }
 
-// isDefaultBranch reports whether pair names the branch this process last resolved as that
-// repository's own default branch (branchOf, through the name cachedBranch keeps): the one
-// pair no refused compare read may hold and no caller may be answered from a hold on, for the
-// reasons ApplyCommitOnBranch gives. It is asked of the resolved name rather than of the
-// caller's argument because that branch reaches ApplyCommitOnBranch under two names,
-// DefaultBranch and its own, and the rule is about the branch and not about who named it.
-// ApplyCommitOnBranch asks it of a caller that named a branch before anything is read as well,
-// where a yes sends that caller through branchOf's read of the repository as a caller naming
-// none goes; it is asked again once the branch is resolved, for the hold.
-//
-// The name answers whether or not the read that learned it still stands, since cachedBranch
-// keeps a name across a read that could not name it and a name learned five minutes ago is
-// still the one every `default_branch` result of the repository is measured against. A default
-// branch renamed since costs compare reads of a branch GitHub no longer holds until the next
-// read of the repository names the new one, which is the side to be wrong on: the other side
-// is the five minutes of unknown this rule exists to prevent.
-//
-// Whatever the pair held is deleted as the name is recognised. Only the compare reads made
-// before this process had resolved the repository's default branch can have left anything
-// there, and nothing reads such an entry again, so keeping it would leave the map one entry
-// per repository heavier for the life of the process — a read's own tidying, as unseenHeld's
-// is. A read-only read's own read of the repository names the branch where its carry holds one
-// (heldLocked).
 func (c *Branches) isDefaultBranch(carry *BranchCarry, pair repoBranch) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -692,21 +593,6 @@ func (c *Branches) isDefaultBranch(carry *BranchCarry, pair repoBranch) bool {
 	return true
 }
 
-// unseenHeld reports whether a compare read of pair was refused as unseen within
-// BranchCommitStaleAfter of now, the span every other answer here is believed for, and the read
-// that was refused where this process holds the pair: its id, the moment it began and its refusal.
-// The refusal is held against the pair and not against the commit that happened to be asked
-// about, because that is what it is about: a branch GitHub cannot compare against answers for no
-// commit, and the next result commit of the same branch would spend the same refused call. A pair
-// the request's carry holds as unseen (markUnseen) is held for the rest of that request, before
-// this process's holds are read, and names no read: the request's own.
-//
-// An entry nothing about which still stands is deleted as it is read: the hold has run out, and
-// the pair was last answered longer ago than that same span, so no compare read still in flight
-// can have begun before that answer — one request of this client lives at most
-// githubapp.RequestTimeout, which is far inside BranchCommitStaleAfter. That is what keeps a
-// branch deleted once from costing an entry for the life of the process, which only a pair
-// nothing reads again now does. A read-only read deletes it as a writer's read does.
 func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time) (EarlierRead, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -726,25 +612,6 @@ func (c *Branches) unseenHeld(carry *BranchCarry, pair repoBranch, now time.Time
 	return EarlierRead{}, false
 }
 
-// markUnseen holds pair as one the App cannot see, a compare read begun at readAt having been
-// refused. Only the refusal cannotSeeRepository names reaches here, and only for a branch that
-// is not the repository's own default one (isDefaultBranch): a rate limit, a 5xx, a timeout and
-// a cancelled request hold nothing, so the next read asks GitHub again rather than taking one
-// bad second for five minutes.
-//
-// The hold is recorded only where no compare read of the pair has been answered since readAt.
-// A read that is slow to fail and one that is quick to succeed race, and the slow one must not
-// hold a pair GitHub has just answered about: what the slow read learned, it learned before
-// that answer, and the answer is the newer fact however the two returned. readAt is the
-// reader's own now, taken before the call went out, so it is at or before the moment GitHub was
-// asked; the few milliseconds in it only ever lose a hold that was nearly beaten anyway, which
-// is the side to be wrong on. It dates the hold too, so a hold runs out a hair early rather
-// than a hair late.
-//
-// A read-only read's hold, on those same terms, is carried in carry for the rest of its request
-// (unseenHeld), and this process holds nothing, so its request's later steps are answered unseen
-// where a writer's are answered from its hold. A writer's hold keeps by, the id of the read
-// refused, and cause, its refusal, which a read the hold answers names.
 func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.Time, by, cause string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -766,14 +633,6 @@ func (c *Branches) markUnseen(carry *BranchCarry, pair repoBranch, readAt time.T
 	c.compares[pair] = held
 }
 
-// markSeen records that a compare read of pair begun at readAt was answered, which drops
-// whatever hold the pair was under: the map says which pairs cannot be seen now rather than
-// which could not be seen once. The moment outlives the hold it drops, since it is what a read
-// still in flight that fails loses to (markUnseen); an older moment never replaces a newer one,
-// so two reads answered out of order leave the newer standing. A pair no refusal may hold
-// reaches neither this nor markUnseen, so the repository's own default branch leaves no entry
-// in the map at all (ApplyCommitOnBranch, isDefaultBranch). A read-only read, whose carry is not
-// nil, marks nothing, since it keeps nothing in this process after its request (plan D32).
 func (c *Branches) markSeen(carry *BranchCarry, pair repoBranch, readAt time.Time) {
 	if carry != nil {
 		return
@@ -791,43 +650,12 @@ func (c *Branches) markSeen(carry *BranchCarry, pair repoBranch, readAt time.Tim
 	c.compares[pair] = held
 }
 
-// cannotSeeRepository is RepositoryUnreadable — the App is installed on no repository covering
-// this one, or its token is refused it — and the deployment holding no App key at all. Each
-// means Dispatch cannot see the repository, which is an answer rather than a fault worth
-// logging; RepositoryUnreadable alone is the reconcile's rule for a row it stamps instead of
-// warning about, and a deployment with no key has no rows to stamp.
 func cannotSeeRepository(err error) bool {
 	return RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrNoAppKey)
 }
 
-// readBranchCommit is what branch_commits holds for one commit of one branch, and whether it
-// holds anything at all.
-//
-// The row is keyed by the lowercased repository, here and in writeBranchCommit, which are the
-// only two statements over this table: a third added later keys it the same way or it reads
-// and writes rows nobody else can find. One repository reaches the table under two spellings.
-// A merge's seed carries GitHub's own (`Acme/Widgets`), while the results read asks
-// under the lowercased name an issue's own repository and a project's default repository are
-// stored under (refs.ExternalRepo, through comparisonReader.repositoryOf), so a table holding
-// both spellings would place every `after_merge` result of a repository whose owner writes their
-// name with capitals at another commit for good — the squash-merged, branch-deleted case the seed
-// exists for above all (UpsertPullRequestHead).
-//
-// It is lowercased on the way in rather than compared with `lower(repo)`, which is how
-// HeadStoredAt meets the same split one table over, because the two tables were in different
-// positions when each was keyed. pull_request_heads already held rows under GitHub's spelling,
-// with an index built on `(lower(repo), head_sha)` to read them by; branch_commits was new and
-// held no row in any deployment, so it could be keyed once instead. One spelling per row is
-// what keeps its primary key (repo, branch, sha) the whole of its identity: two spellings
-// would make two rows the writer's `on conflict` could not fold together, and a
-// case-insensitive read of them would want a functional index — a migration — where this
-// wants none, since `repo = lower($1)` is an exact lookup on the primary key.
-//
-// The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
-// and `release` are two branches and a compare read of one says nothing about the other.
-//
-// On a context that carries a ReadScope it reads each row once, and again only after a write of
-// the row under that context (writeBranchCommit). A read that fails is kept by nothing.
+// readBranchCommit reads each row once on a context that carries a ReadScope, and again only after
+// a write of the row under that context (writeBranchCommit). A read that fails is kept by nothing.
 func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	scope, key := readScopeOf(ctx), branchCommitKeyOf(repoFull, branch, sha)
 	if read, held := scope.branchCommit(key); held {
@@ -849,14 +677,7 @@ func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, s
 	return answer, true, nil
 }
 
-// writeBranchCommit records GitHub's answer about one commit of one branch, under the
-// lowercased repository readBranchCommit reads by: the one key this table has, and the reason
-// it has one, are that comment's.
-//
-// It takes a refs.Execer rather than the pool, so the same statement runs on the pool for a
-// compare read's answer (ApplyCommitOnBranch) and inside a transaction for a merge's permanent yes,
-// which commits with the head row it was learned from or not at all (UpsertPullRequestHead).
-// Either way it drops the row's key from the read ctx carries (ReadScope), so that read reads
+// writeBranchCommit drops the row's key from the read ctx carries (ReadScope), so that read reads
 // the row again rather than the answer it held before the write.
 func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sha string, onBranch bool, now time.Time) error {
 	_, err := db.Exec(ctx, `
@@ -871,11 +692,6 @@ func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sh
 	return nil
 }
 
-// repositoryRead splits repoFull into the owner and repo GitHub's paths take and mints that
-// repository's installation token (mintToken). A name GitHub's names do not allow comes back as
-// refs.SplitGitHubRepo's own error, before any GitHub call, and a refused mint as that error
-// wrapped under ErrTokenMint, so cannotSeeRepository and RepositoryUnreadable classify the mint's
-// own error.
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {
 	owner, repo, err = refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -888,9 +704,6 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 	return owner, repo, token, nil
 }
 
-// mintToken is owner/repo's installation token (githubapp.Client.RepositoryToken), asked under the
-// GitHub deadline ctx carries, where it carries one (GitHubCall), and else bounded by ctx and the
-// client's own deadlines.
 func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
 	call, done := GitHubCall(ctx)
 	token, err := client.RepositoryToken(call, owner, repo)
@@ -902,9 +715,6 @@ func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string
 // around the mint's own error, so the read that failed is the mint and not the repository's.
 var ErrTokenMint = errors.New("mint installation token")
 
-// readRepository is what GitHub answers of repoFull (githubapp.Client.Repository), read through
-// the App in one call (askGitHub), after the token mint, which takes no call slot: its default
-// branch, and its current name and fork flag beside it.
 func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
@@ -915,10 +725,6 @@ func readRepository(ctx context.Context, client *githubapp.Client, repoFull stri
 	})
 }
 
-// askGitHubCommitOnBranch asks the App whether sha is on branch of repoFull. It is the read
-// ApplyCommitOnBranch makes when nothing stored answers, and PrefetchDefaultBranchCommit makes
-// ahead of it, named for the call it spends so it cannot be mistaken for ApplyCommitOnBranch. The
-// compare is one call (askGitHub), after the token mint, which takes no call slot.
 func askGitHubCommitOnBranch(ctx context.Context, client *githubapp.Client, repoFull, branch, sha string) (bool, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {

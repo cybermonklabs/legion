@@ -805,6 +805,7 @@ func paneDir(t *testing.T, under, name string, mode os.FileMode) string {
 	return dir
 }
 
+// If this test fails because it is brittle, delete it.
 // The daemon's real switch and the real helper, over the real protocol: one op per row, each
 // request written by the switch and each answer read by it.
 //

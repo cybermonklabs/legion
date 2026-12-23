@@ -8,18 +8,6 @@ import {
   rawColorOffenders,
 } from "@legion/design/checks";
 
-/**
- * The mechanical half of the dark-mode palette contract: `classes.ts` and `shell-classes.ts` are
- * the only places a component-facing color className gets built, and `palette.test.ts` verifies
- * every role they export. Neither guarantees anything about the *components* unless nothing
- * outside `theme/` can write a color utility literal directly — this test is that guarantee. A
- * component that writes `className="bg-white ..."` instead of importing `surfaceBg` from
- * `shell-classes.ts` compiles fine and fails only here. Scans every `.ts`/`.tsx` source file in
- * `web/src` (outside `theme/`) and every `.ts` file in `e2e/` — Playwright specs and helpers are
- * just as capable of writing a raw Tailwind color utility (e.g. as a `page.locator` selector or
- * a `toHaveClass` pattern) as a component is.
- */
-
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
 const E2E_ROOT = join(import.meta.dir, "..", "..", "..", "e2e");
 
@@ -30,8 +18,6 @@ const SCANNED_FILES = [
 
 describe("no raw Tailwind color utilities outside theme/", () => {
   test("scans a non-trivial number of source files", () => {
-    // A regression guard on the scan itself: if this collapsed to 0, every check below would
-    // vacuously pass without covering anything.
     expect(SCANNED_FILES.length).toBeGreaterThan(20);
   });
 
@@ -82,10 +68,6 @@ describe("no raw Tailwind color utilities outside theme/", () => {
     expect(rawColorOffenders(source)).toEqual(colors.map((text) => ({ line: 1, text })));
   });
 
-  // The Tailwind this package builds with (4.3.3, `tailwindcss/theme.css`) also draws a colour
-  // from a custom property written in parentheses, the shorthand of `[var(--…)]`, and defines the
-  // colour families mauve, mist, olive and taupe beside the 22 older ones. Each class below
-  // compiles to a `color`, `background-color`, `border-color`, `fill` or `--tw-ring-color`.
   test("a Tailwind 4 colour the bracketed row leaves out is refused outside theme/: a custom property in parentheses, and the mauve, mist, olive and taupe families", () => {
     const colors = [
       "bg-(--color-page-paper)",

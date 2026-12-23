@@ -19,64 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A parent's pull request is one GitHub names among a fork's commit's pull requests: its head lives
-// in the fork and it is a pull request of the repository GitHub names as the fork's parent. Where
-// the App is installed on no repository that covers the parent, no event of the pull request
-// reaches Dispatch, so the read-through that learns it keys its row under the parent, with read_via
-// naming the fork (ReadCommitPulls), and nothing but this step reads the row again. Issues whose
-// pull request is opened upstream take their `before_merge` basis from such a row (api's
-// headBasis). The row is credited by its branch and its commits, which live in the fork, never by
-// its title or body, which the parent's maintainers edit (heldFacts). Once the App is installed on
-// the parent, the parent's own events reach the row, and the first of them clears its read_via
-// (headLaidRules), which ends this step's reads of it.
-//
-// The timer. The step reads each open row with a read_via whose last read is ParentPullRequestReadEvery
-// old or older, and each merged one no read has stamped (a read-through stores a merged row unread
-// where its attribution was incomplete, and the head pass offers no row with a read_via), the oldest
-// read first, at most ParentPullRequestBatch a pass, through the reconcile's own refresh
-// (freshPullRequestHead), which mints the token of read_via's installation and holds the row's
-// attribution to it (readPullRequestHead); a merged row a read has stamped, and a closed row, is never
-// read again. A read
-// that fails, or whose commit list GitHub failed to return now, still stamps the row, so it is read
-// again a period on and holds back no other row. A row so reads open at most about an hour and one
-// ReconcileInterval after GitHub merged or moved it, while no rate limit stops the step and at most
-// ParentPullRequestBatch rows fall due in one pass. Each due row costs one GET
-// /repos/{parent}/pulls/{n}, and its commit pages only where no source above commit trailers names
-// an issue, on the fork's installation; its mint costs an installation lookup only where the client
-// holds no token of that installation. The step's calls are counted under their own caller kind
-// (ParentPullRequestsCaller), on the context of the reconcile's attempt, so a read it gives up is
-// still noted on delivery_reconcile (githubreads).
-//
-// The move. Before it reads, and only while every live server process serves this build
-// (processes.EveryLiveServes), the step moves to the parent's own key each row the release before keyed
-// under the fork. It reads only the rows a write owes a check (pull_request_moves_owed): a trigger
-// owes the check of a row with no read_via whose url is a pull request URL (refs.PullRequestURLPattern)
-// of another repository with the row's own number, at its insert and at each write that changes its
-// key, its url or its read_via, and the migration that made the trigger owed the check of each such
-// row stored before it (pull_request_heads_moves_to names the url's repository). A pod of the release
-// before reads such a row's head as a commit of the parent, so while one lives its read-through would
-// write the row back under the fork, which the trigger would owe again, and its settle would publish
-// the row's issue at the parent's head rather than the fork's. It asks once a pass whether the App is
-// installed on each repository an owed row's url names, and settles the owe of each row of a
-// repository it is installed on (a renamed repository under its new name, or an installed parent),
-// which stays where it is. For a repository the App is not installed on, it reads the url's pull
-// request with the old key's installation token and moves the row only where that repository is the
-// one GitHub names as the old key's parent, read once a pass for each old key, and the pull request's
-// head lives in the old key's repository (parentRepositoryOf): any other answer, a pull request of
-// another fork of the parent, a transfer or a rename to a repository the App is not installed on, a
-// 404, a refused token, leaves the row, names it at WARN and settles its owe, so such a row costs one
-// read until a write owes it again. A row moves in a transaction of its own, under the head lock of
-// its old key and then of its new one (refs.PullRequestHeadLock), which settles its owe: its key and
-// read_via change in one update, which its texts and former heads follow (on update cascade), or,
-// where the parent's key holds a row already, the fork's row drops onto it (rekeyAndDropHead) and the
-// surviving row takes the read_via, and both issues are marked. A read or a move that fails is logged
-// at WARN and noted on the pass's attempt, as a failed read of a parent's pull request is, holds back
-// no row after it, does not fail the pass, and leaves the row owed for the next pass. Each settle
-// names the owe's revision it read, so an owe a write makes while the step reads GitHub stands. So
-// the move of a pass that follows no such write reads no row of pull_request_heads and asks GitHub
-// nothing, and a row the release before writes under the fork while a release rolls is checked once
-// the fleet serves this build (internal/dispatch/store/README.md, "Migration guardrails").
-
 // ParentPullRequestReadEvery is how long the reconcile leaves an open parent's pull request (a row
 // with a read_via) after its last read before it reads it again.
 const ParentPullRequestReadEvery = time.Hour
@@ -159,9 +101,6 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	return moveErr
 }
 
-// parentReadCounts is what the step's reads of one pass came to: read, each read that ended with an
-// answer, of which changed moved the row's head or state, closed left it merged or closed, and
-// unreadable only stamped it (a 404, or read_via's installation gone); failed, each read that failed.
 type parentReadCounts struct {
 	read, changed, closed, unreadable, failed atomic.Int64
 }
@@ -178,11 +117,6 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 		"unreadable", counts.unreadable.Load(), "failed", counts.failed.Load())
 }
 
-// dueParentPullRequestsQuery is listDueParentPullRequests' statement: the open rows with a
-// read_via read longest ago, which pull_request_heads_open_stale (checked_at, where state = 'open')
-// serves, and the merged rows with a read_via no read has stamped, which
-// pull_request_heads_merged_unread (where state = 'merged' and checked_at is null) serves. The step
-// stamps every read of a row, an unanswered one included, so a merged row is read once.
 const dueParentPullRequestsQuery = `
 	select repo, number, head_sha, state from pull_request_heads
 	where read_via is not null
@@ -206,23 +140,14 @@ func listDueParentPullRequests(ctx context.Context, pool *store.Pool, readBefore
 	return heads, nil
 }
 
-// owedMovesQuery is each row the move owes a check (pull_request_moves_owed), in key order, with
-// the revision of its owe and the repository its url names where the rule of the owe still takes
-// the row as it now stands (pull_request_heads_moves_to), null where the row is gone or the rule
-// takes it no more. It reads pull_request_heads by the key of an owed row alone. The move's recheck
-// under the head locks reads the same function (moveParentRow).
 const owedMovesQuery = `
 	select o.repo, o.number, o.revision, pull_request_heads_moves_to(h.repo, h.number, h.url, h.read_via)
 	from pull_request_moves_owed o
 	left join pull_request_heads h on h.repo = o.repo and h.number = o.number
 	order by o.repo, o.number`
 
-// settleMoveQuery settles the owe of a row's move, $3 being the revision the move read with it, so
-// an owe a write made since, which carries a revision of its own, stands.
 const settleMoveQuery = `delete from pull_request_moves_owed where repo = $1 and number = $2 and revision = $3`
 
-// parentRowCandidate is one row the move owes a check: its key, the revision of its owe, and the
-// repository its url names, "" where the rule takes the row no more.
 type parentRowCandidate struct {
 	repo     string
 	number   int
@@ -230,12 +155,6 @@ type parentRowCandidate struct {
 	revision int64
 }
 
-// installedForEvents reports whether the App is installed on owner/repo so that the repository's
-// own events reach Dispatch (githubapp.Client.Installed), with an installation GitHub lists and
-// mints no token for (githubapp.ErrInstallationSuspended) answered as not installed: no event of
-// it reaches Dispatch, so its pull request belongs under it, read through the fork. The
-// read-through (readThroughRowKey) and the move (moveParentPullRequests) both ask it. Every other
-// failure of the lookup is returned as Installed returns it, a rate limit among them.
 func installedForEvents(ctx context.Context, client *githubapp.Client, owner, repo string) (bool, error) {
 	installed, err := client.Installed(ctx, owner, repo)
 	if errors.Is(err, githubapp.ErrInstallationSuspended) {
@@ -244,13 +163,6 @@ func installedForEvents(ctx context.Context, client *githubapp.Client, owner, re
 	return installed, err
 }
 
-// moveParentPullRequests checks each row the move owes a check, as the package comment's move says,
-// once every live process serves this build (processes.EveryLiveServes, Reconcile.buildCommit), and
-// answers how many moved. A process of the release before reads a moved row's head as a commit of
-// the parent, so while one lives its settle would publish the issue the move marks at the parent's
-// head rather than the fork's, and its read-through would write the row under the fork again, which
-// the trigger would owe once more; so while a process of another build lives the move reads no owe
-// and nothing of GitHub, and the owes wait.
 func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 	uniform, err := processes.EveryLiveServes(ctx, r.pool, r.buildCommit)
 	if err != nil {
@@ -277,10 +189,6 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("list the rows owed a check of their move: %w", err)
 	}
-	// installedNow is this pass's answer for each repository it looked up, so each is asked once a
-	// pass; a lookup that failed holds no answer and skips the repository's rows this pass.
-	// forkParents is the parent GitHub names for each repository a guard read read it of
-	// (forkParentOf), so a pass reads each fork's once.
 	installedNow, failedNow, forkParents := map[string]bool{}, map[string]bool{}, map[string]string{}
 	moved := 0
 	for _, row := range owed {
@@ -324,10 +232,6 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 		}
 		done, err := r.moveParentRow(ctx, row)
 		if err != nil {
-			// The move of one row is that row's work, as a read of one parent's pull request is:
-			// a statement or a trigger that refuses it is logged and noted on the pass's attempt,
-			// and the pass goes on, so one row whose move keeps failing neither holds back the
-			// rows after it nor fails the delivery reconcile (ReadParentPullRequests).
 			r.logger().Warn("dispatch delivery: move a parent's pull request to its own repository",
 				"repo", row.repo, "number", row.number, "url_repo", row.urlRepo, "error", err)
 			githubreads.NoteFailuref(ctx, "move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
@@ -340,9 +244,6 @@ func (r *Reconcile) moveParentPullRequests(ctx context.Context) (int, error) {
 	return moved, nil
 }
 
-// settleMove settles row's owe at the revision the move read with it. A settle that fails leaves the
-// owe, so the next pass checks the row again; it is logged at WARN and noted on the pass's attempt,
-// as a failed move is.
 func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
 	if _, err := r.pool.Exec(ctx, settleMoveQuery, row.repo, row.number, row.revision); err != nil {
 		r.logger().Warn("dispatch delivery: settle the check of a row's move", "repo", row.repo, "number", row.number, "error", err)
@@ -350,14 +251,6 @@ func (r *Reconcile) settleMove(ctx context.Context, row parentRowCandidate) {
 	}
 }
 
-// guardParentRow reads row's url pull request with the installation token of row's own key, as a
-// refresh of the row reads it, and answers whether it is the pull request of row's repository's
-// parent, as GitHub names that parent (forkParentOf, through forkParents), whose head lives in row's
-// repository (parentRepositoryOf): the pull request of a fork's parent the release before keyed
-// under the fork. Any other answer, a pull request of another fork of the parent, a 404 or a refused
-// token among them, refuses the row (refuseParentRow). A rate limit is returned; a read that failed
-// otherwise is logged at WARN and noted on the attempt, and answers false without refusing the row,
-// so it stays owed and the next pass reads it again.
 func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, forkParents map[string]string) (bool, error) {
 	owner, name, err := refs.SplitGitHubRepo(row.repo)
 	if err != nil {
@@ -401,8 +294,6 @@ func (r *Reconcile) guardParentRow(ctx context.Context, row parentRowCandidate, 
 	return true, nil
 }
 
-// refuseParentRow names at WARN a row the move does not take to the repository its url names, and
-// settles the row's owe, so the move reads it again only once a write owes it again.
 func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate, headRepo string, cause error) {
 	attributes := []any{"repo", row.repo, "number", row.number, "url_repo", row.urlRepo}
 	if cause != nil {
@@ -414,16 +305,6 @@ func (r *Reconcile) refuseParentRow(ctx context.Context, row parentRowCandidate,
 	r.settleMove(ctx, row)
 }
 
-// moveParentRow moves row to the parent's key in a transaction of its own, under the head lock of its
-// old key and then of its new one: where no row of the pull request is stored under the parent, in any
-// letter case, one update changes its key and sets read_via to the old key, and its texts and former
-// heads follow (on update cascade), and the check states owe trigger marks its issue; where one is,
-// the fork's row drops onto it (rekeyAndDropHead, which keeps its former heads and lifetime and
-// appends the attribution move where the two rows credit different issues), the surviving row takes
-// read_via where it names none, and the issues holding it are marked. The move's events are published
-// once it commits, and it settles the row's owe. A row changed since the owe was read is left as it
-// stands, owed: the next pass settles the owe where the rule takes the row no more, and checks the
-// row again where the change owed it again.
 func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (bool, error) {
 	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -438,8 +319,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	}
-	// The row the guard read passed may have changed since, by a write of the fork's own pull request
-	// of that number: it moves only while the rule still takes it to the repository the guard read.
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
 		row.repo, row.number).Scan(&urlRepo)

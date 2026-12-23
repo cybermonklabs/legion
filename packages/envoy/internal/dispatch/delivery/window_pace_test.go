@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
-// The fake GitHub takes 2.7 seconds per query. Both repositories need 55 queries. The old
-// post-query pause spends another 5.4 seconds per query and ends the pass during the second
-// repository's open-pull-request read. The fake advances through any sleep.
 const windowHeavyTook = 2700 * time.Millisecond
 
 func TestAHeavyCompletePassWaitsForNoShareOfItsOwn(t *testing.T) {
@@ -35,9 +32,6 @@ func TestAHeavyCompletePassWaitsForNoShareOfItsOwn(t *testing.T) {
 	}
 }
 
-// Twelve slow list pages leave time for the queue and both batches of retained heads, even
-// when each query waits for its bulk GraphQL slot. The former 2× post-response sleep would
-// spend 345 seconds on this fixture and leave the pass incomplete.
 func TestTwelveSlowOpenPagesLeaveTimeForTheQueueAndRetainedHeads(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -66,8 +60,6 @@ type windowPacedRead struct {
 	err      error
 }
 
-// windowPacedPass runs the real repository pass and records its publication on the same
-// clock that measures the GitHub round trips and the slot waits before them.
 func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []windowPacedRepo) windowPacedRead {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -144,21 +136,16 @@ func (s windowPacedSlots) TakeGraphQLSlot(ctx context.Context, installation int6
 	return s.Store.TakeGraphQLSlot(ctx, installation, bulk)
 }
 
-// windowPace measures a reconcile on a fake clock. Each response from the fake GitHub and any
-// reconcile sleep advance the clock. The client's requests end only at the test's give-up.
 type windowPace struct {
 	*clocktest.Fake
 	took    time.Duration
 	queries atomic.Int64
 }
 
-// newWindowPace is a pace whose queries each take took, on a fake clock at windowTestStart.
 func newWindowPace(took time.Duration) *windowPace {
 	return &windowPace{Fake: clocktest.New(windowTestStart), took: took}
 }
 
-// query is the fake GitHub's part of one query, made as it begins to answer it: it counts the
-// query and moves the fake by its time.
 func (p *windowPace) query() {
 	p.queries.Add(1)
 	p.Advance(p.took)
@@ -172,8 +159,6 @@ func (p *windowPace) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// run runs call, a Pass or a Refresh of the reconcile, and answers the queries it made, its time on
-// the fake, and what it returned.
 func (p *windowPace) run(call func() error) (int, time.Duration, error) {
 	start, before := p.Now(), p.queries.Load()
 	err := call()

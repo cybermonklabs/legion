@@ -26,6 +26,7 @@ import (
 // the workflow core then takes the pass of entry 1 as c's, one entry behind c's run, at the head c's pull
 // request stands at.
 func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, false)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
@@ -40,6 +41,7 @@ func TestACompletionIsOfTheRunOfTheEntryItsClaimServes(t *testing.T) {
 // entry 2 is the claim's one open run. The completion is still task e's, of its step 1, at entry 1: the
 // route resolves the entry's run from the store, not from the latest run of each place.
 func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T) {
+	t.Parallel()
 	h, facts, tester := twoTasksOfOneClaim(t, claim.RoleTester, true)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}))
@@ -54,6 +56,7 @@ func TestACompletionIsOfTheRunOfItsEntryAfterThatStepIsEnteredAgain(t *testing.T
 // task (reviewTarget), task e's #51 here, and not to task c's #52, whose run on the same claim is the
 // open run of the latest start.
 func TestAReviewSubmissionTargetsThePullRequestOfTheEntryItsClaimServes(t *testing.T) {
+	t.Parallel()
 	h, _, reviewer := twoTasksOfOneClaim(t, claim.RoleReviewer, false)
 	c := h.stored(reviewer.token)
 	s := &server{pool: h.store.Pool(), records: record.NewStore(), project: testProject}

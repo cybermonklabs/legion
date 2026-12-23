@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// TestAnUpsertStoresWhetherItsAttributionIsComplete: the row stores the completeness of the write
-// it holds (attribution_complete). A complete write stores true, the insert and the update alike;
-// an incomplete one stores false, an insert included, and over a row a complete write credited it
-// keeps that issue and its source; a complete write over an incomplete row stores true again. A
-// write the event-time guard refuses leaves the row's completeness as it stands, in both
-// directions, and so does a stamp of checked_at alone (MarkPullRequestHeadChecked).
 func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -39,8 +33,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 		head.EventAt = &at
 		return head
 	}
-	// incomplete is the write an envelope whose commit messages could not be read makes: it
-	// credits nobody, carries no read time and says it did not read every source.
 	incomplete := func(number int, at time.Time) PullRequestHead {
 		head := attributedHeadRow(number, nil, sourceNone)
 		head.AttributionComplete, head.EventAt = false, &at
@@ -78,15 +70,12 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 		}
 	}
 
-	// #180 is written by turns: complete, then incomplete, then complete again.
 	write("the complete insert", complete(180, &issue, sourceTitleBody, first))
 	expect("the complete insert", 180, row{complete: true, issue: issue, source: string(sourceTitleBody)})
 
 	write("the incomplete write over the credited row", incomplete(180, second))
 	expect("the incomplete write over the credited row", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
-	// A complete write older than the row: the event-time guard refuses it, so neither its issue
-	// nor its completeness reaches the row.
 	write("the refused complete write", complete(180, &other, sourceBranch, first))
 	expect("the complete write the event-time guard refused", 180, row{complete: false, issue: issue, source: string(sourceTitleBody)})
 
@@ -98,7 +87,6 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	write("the complete write over the incomplete row", complete(180, &other, sourceBranch, third))
 	expect("the complete write over the incomplete row", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
-	// An incomplete write older than the row: refused, so the row stays complete.
 	write("the refused incomplete write", incomplete(180, second))
 	expect("the incomplete write the event-time guard refused", 180, row{complete: true, issue: other, source: string(sourceBranch)})
 
@@ -107,17 +95,10 @@ func TestAnUpsertStoresWhetherItsAttributionIsComplete(t *testing.T) {
 	}
 	expect("the stamp of the complete row", 180, row{complete: true, checked: true, issue: other, source: string(sourceBranch)})
 
-	// #181's first write is incomplete: the insert stores false, not the column's default.
 	write("the incomplete insert", incomplete(181, first))
 	expect("the incomplete insert", 181, row{complete: false, source: string(sourceNone)})
 }
 
-// TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps: where GitHub answers 404 for a pull
-// request, a read-only caller's read of it (ReadPullRequestHead) answers the stored row stamped
-// read at its moment, as the writer's stamp (MarkPullRequestHeadChecked) leaves the row, and the
-// stamp carries the row's completeness. A row a complete write stored stamps complete, so the
-// read-only caller's results read does not read it as one an incomplete write left
-// (HeadStoredAt), which the zero value of the field would say.
 func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -151,13 +132,6 @@ func TestAReadOnlyStampKeepsTheCompletenessOfTheRowItStamps(t *testing.T) {
 	}
 }
 
-// TestAGitHubReadOfADeletedForksPullRequestIsComplete: GitHub's own read of a pull request whose
-// fork was deleted names no head repository, so its title, body and branch are every source its
-// attribution will ever have (attributePayload). The read-through of the commit's pull requests
-// (ReadThroughCommitPulls) and the refresh of the pull request (RefreshPullRequestHead) each store
-// its row complete and read, credited to nobody whatever its title names, and page no commit
-// messages. An envelope naming no head repository stays incomplete
-// (TestAMergeEnvelopeNamingNoHeadRepositoryKeepsTheStoredAttribution).
 func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -206,14 +180,6 @@ func TestAGitHubReadOfADeletedForksPullRequestIsComplete(t *testing.T) {
 	}
 }
 
-// TestACutEnvelopeOfAForksPullRequestIsComplete: a `pull_request` envelope carries at most 2048
-// runes of the body and says so in body_truncated, and a cut body attributes nothing
-// (recordPullRequestHead). A head outside the pull request's own repository attributes nobody
-// whatever its title, body or branch say (headAttribution), so the cut hides no source from a
-// fork's pull request: its envelope stores the row complete and read, credited to nobody, although
-// its title and branch name an issue of this repository. The control is the same envelope from a
-// branch of the repository itself, whose cut body may hide the trailer that names its issue: it
-// stores the row incomplete and unread, for the reconcile's read of the whole body to decide.
 func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -228,7 +194,6 @@ func TestACutEnvelopeOfAForksPullRequestIsComplete(t *testing.T) {
 		name     string
 		number   int
 		headRepo string
-		// complete is whether the row stores its attribution complete, and so read.
 		complete bool
 	}{
 		{"a fork's pull request", 185, "stranger/widgets", true},

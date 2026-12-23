@@ -7,16 +7,6 @@ import (
 	"testing"
 )
 
-// A delivery row stored before 20261215043907 holds no head repository (attribution_head_repo
-// null): every merged pull request a deployment holds when this build rolls. The backfill reads
-// such a row's inputs from GitHub again (attributionInputsUnread), and the walk writes nothing of
-// it until then: it neither moves its head row, which it cannot judge without the head repository,
-// nor writes the head row's issue over the delivery row's. After the read, the walk moves it where
-// a link, a reparent, a project's default repository or a new issue changed what its inputs name,
-// with the move's event. The link test and the old-pass test each have a control: the same row
-// with its own repository stored, which the walk moves at once.
-
-// storeHeadRepo writes pull request number's stored head repository, nil for none.
 func (m *everyMove) storeHeadRepo(number int, headRepo *string) {
 	m.t.Helper()
 	if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set attribution_head_repo = $2 where repo = 'acme/gadgets' and number = $1`,
@@ -25,8 +15,6 @@ func (m *everyMove) storeHeadRepo(number int, headRepo *string) {
 	}
 }
 
-// rows fails the test unless pull request number's head row is credited to head and its delivery
-// row to delivery ("" for nobody) after the step named step.
 func (m *everyMove) rows(number int, step, head, delivery string) {
 	m.t.Helper()
 	gotHead := creditedTo(readHead(m.t, m.ctx, m.pool, "acme/gadgets", number).IssueKey)
@@ -40,7 +28,6 @@ func (m *everyMove) rows(number int, step, head, delivery string) {
 	}
 }
 
-// storedHeadRepo is pull request number's stored head repository, "null" for none.
 func (m *everyMove) storedHeadRepo(number int) string {
 	m.t.Helper()
 	var headRepo *string
@@ -54,7 +41,6 @@ func (m *everyMove) storedHeadRepo(number int) string {
 	return *headRepo
 }
 
-// unread reports whether the backfill lists pull request number (ListUnreadAttributionPullRequests).
 func (m *everyMove) unread(number int) bool {
 	m.t.Helper()
 	listed, err := ListUnreadAttributionPullRequests(m.ctx, m.pool, 1000)
@@ -77,11 +63,6 @@ var preMigrationRows = []struct {
 	{"control: a row that stores its own repository", ownRepository()},
 }
 
-// TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt: the body cites a GitHub issue no
-// issue links, so its trailer decides; after the deploy an issue of the pull request's repository
-// links that GitHub issue, which by the rule credits that issue (source 2). A row with no head
-// repository waits, unchanged, for the backfill's read, and the walk after it moves the pull
-// request with the move's event.
 func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 	t.Parallel()
 	for i, row := range preMigrationRows {
@@ -100,14 +81,11 @@ func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 			m.link(m.issues.own, cited)
 			moved := map[string]int{m.issues.bystander: 2, m.issues.own: 1}
 			if row.headRepo == nil {
-				// A pass whose backfill has not reached the row yet: its budget went to newer merges.
 				m.heads()
 				m.stored()
 				m.rows(number, "a pass before the read", m.issues.bystander, m.issues.bystander)
 				m.moved("a pass before the read", number, "", m.issues.bystander, sourceTitleBody, map[string]int{m.issues.bystander: 1})
 			}
-			// A whole pass: the head pass, the backfill, then the walk of the stored rows, in the
-			// order the reconcile runs them.
 			m.pass()
 			m.credited(number, "a link of the cited issue added after the deploy, and a whole pass", m.issues.own)
 			m.moved("a link of the cited issue added after the deploy, and a whole pass", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink, moved)
@@ -124,11 +102,6 @@ func TestALinkAddedAfterTheDeployMovesAPullRequestMergedBeforeIt(t *testing.T) {
 	}
 }
 
-// TestAForkMergedBeforeTheDeployStaysWithNobody: a fork's pull request stored before the
-// migration, whose title names an issue of the pull request's repository, is credited to nobody by
-// a read of GitHub; a pass whose backfill has not reached it, and whole passes after, leave it
-// there with no event. It holds whatever lets the rows above move: a pass that judged such a row
-// without the head repository would credit the title's issue.
 func TestAForkMergedBeforeTheDeployStaysWithNobody(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -154,12 +127,6 @@ func TestAForkMergedBeforeTheDeployStaysWithNobody(t *testing.T) {
 	}
 }
 
-// TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade: before the deploy an issue linked the
-// GitHub issue the body cites, and the old pass moved the delivery row to it with no event, leaving
-// the head row at the trailer's issue. The rule still credits the linking issue, so this build
-// moves the head row there with the move's event: at once for the control, and after the
-// backfill's read for a row with no head repository. It never writes the delivery row back to the
-// issue the head row was left at.
 func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 	t.Parallel()
 	for i, row := range preMigrationRows {
@@ -173,7 +140,6 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 				commits: []string{"Do the work"},
 			})
 			m.credited(number, "the merge", m.issues.bystander)
-			// What the release before wrote: the link, and its pass's move of the delivery row alone.
 			m.link(m.issues.own, cited)
 			if _, err := m.pool.Exec(m.ctx, `update delivery_pull_requests set issue_key = $2 where repo = 'acme/gadgets' and number = $1`,
 				number, m.issues.own); err != nil {
@@ -196,16 +162,6 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 	}
 }
 
-// TestAGoneRowStoredBeforeTheMigrationIsReadOnce: a row with no head repository whose pull
-// request GitHub answers gone (no installation for its repository) is read once a retry time, not
-// at every pass. Stored before 20261215043907, its inputs are of no whole read (no
-// attribution_whole_read_at), so the gone answer stores nothing back (StoreGoneAttributionInputs
-// stores back only a row a whole read stored): the row keeps no head repository and backs off
-// (attributionGoneBackOff), so the backfill does not list it again before its retry time. Its
-// head row decides nothing either, a head row a full read credited to nobody or one an incomplete
-// write left alike. The walk judges nothing of a row no whole read stored, so two whole passes
-// leave each row where it is, with no event, and a later link of the GitHub issue the body cites
-// moves nothing while the row waits for a read of GitHub.
 func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -222,8 +178,6 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 		}
 		m.merge(fork, pull)
 		if fork == 2144 {
-			// As an envelope that names no head repository leaves it: credited to nobody, by no
-			// read of every source.
 			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_complete = false where repo = 'acme/gadgets' and number = $1`,
 				fork); err != nil {
 				t.Fatalf("%s: leave #%d's head row incomplete: %v", name, fork, err)
@@ -266,14 +220,6 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	}
 }
 
-// TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead: a pull request whose head is in its own
-// repository, stored before the migration, whose head row an incomplete write left crediting
-// nobody, is answered gone (the App's installation removed): its row stores no head repository,
-// since no whole read stored its inputs, and backs off (StoreGoneAttributionInputs,
-// attributionGoneBackOff). Once the App is installed again, the next full read of the head row
-// credits the issue the title names, and its copy to the delivery row marks the stored inputs
-// stale and ends the back-off, so the backfill reads them again whole and stores the head's own
-// repository. Two whole passes then leave the head row at that issue, with the read's event alone.
 func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -281,8 +227,6 @@ func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
 	m.merge(number, &firstSourcePull{
 		title: m.issues.own + ": the work", body: "Works on it.", branch: "topic", commits: []string{"Do the work"},
 	})
-	// As an envelope naming no head repository left it before the deploy: incomplete, crediting
-	// nobody, with a delivery row that follows it and stores no head repository.
 	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set attribution_complete = false, issue_key = null where repo = 'acme/gadgets' and number = $1`,
 		number); err != nil {
 		t.Fatalf("leave #%d's head row incomplete: %v", number, err)
