@@ -43,6 +43,26 @@ type explainedStatement struct {
 	plan explainedPlan
 }
 
+// tracedBounds are the bounds of a pass whose statements a loopTracer explains, for a row that
+// reads plans and tests no bound. Each explain runs in the pass's own transaction, so its time
+// counts against the pass's bounds, and on a loaded race leg the client's time between two
+// statements can pass the 500 ms idle bound: either ends the batch, and its retry waits on
+// Deps.Clock, which a row on a fake clock does not move. So the idle bound is off, the statement
+// and transaction bounds end where the row's waits give up, and the lock bound stays the
+// product's, since no other writer holds the rows.
+func tracedBounds(t *testing.T) *taskProgressBounds {
+	bounds := taskProgressLimits
+	bounds.transaction, bounds.idle = testwait.UntilGiveUp(t), 0
+	bounds.statement = bounds.transaction
+	return &bounds
+}
+
+// tracerControl are the statements of a pass under bounds that open and end its transactions,
+// which a loopTracer keeps but does not explain.
+func tracerControl(bounds *taskProgressBounds) map[string]bool {
+	return map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true}
+}
+
 // loopTracer is a pgx tracer that keeps each statement whose context carries loopMark, with its
 // arguments, in the order they started; and, once armed, first runs `explain (analyze, buffers)` of
 // each such statement on the connection that is about to send it, inside a savepoint it rolls back
@@ -289,7 +309,8 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 	keys := seedCountedIssues(t, database, 1000)
 	requireTaskOwed(t, database, "once the counted issues have committed,")
 
-	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	bounds := tracedBounds(t)
+	tracer := &loopTracer{control: tracerControl(bounds)}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer })
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
@@ -302,7 +323,7 @@ func TestNoPassReadsEveryIssueWhileNothingIsOwed(t *testing.T) {
 		_ = service.Shutdown(context.Background())
 	})
 	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
+	service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: recordWaits(service, waits)}
 	started := time.Now()
 	loop := runTaskProgressLoopIn(t, context.WithValue(context.Background(), loopMark{}, true), service)
 	var booted loopWait
@@ -399,8 +420,10 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `analyze task_progress_owed`); err != nil {
 		t.Fatalf("read the owed rows' statistics: %v", err)
 	}
-	tracer := &loopTracer{control: map[string]bool{taskProgressLimits.beginQuery(): true, "commit": true, "rollback": true}}
+	bounds := tracedBounds(t)
+	tracer := &loopTracer{control: tracerControl(bounds)}
 	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
+	service.taskProgressTest = &taskProgressTest{bounds: bounds}
 	tracer.armed.Store(true)
 	passed := make(chan bool, 1)
 	go func() { passed <- service.ReconcileTaskProgress(context.WithValue(ctx, loopMark{}, true)) }()
