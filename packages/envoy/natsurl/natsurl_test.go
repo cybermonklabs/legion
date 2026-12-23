@@ -16,9 +16,6 @@ func TestCheck(t *testing.T) {
 		position int
 		reason   string
 	}{
-		// Check reads each URL alone and models no mixing of websocket and other schemes, which
-		// nats.go refuses for a list (ErrMixingWebsocketSchemes), so the rows keep each list to one
-		// kind.
 		{"a nats and tls list whose URLs each pass", []string{" nats://127.0.0.1:4222 ", "tls://legion@host:4223"}, 0, ""},
 		{"a websocket URL with a path and a query that pass", []string{"ws://host/nats?x=1"}, 0, ""},
 		{"a first URL with a user name and no scheme", []string{"legion@host:4222"}, 0, ""},
@@ -27,22 +24,13 @@ func TestCheck(t *testing.T) {
 		{"a later URL with a user name and no scheme", []string{"nats://user:8472", "tail@host:4222"}, 2, TailReason},
 		{"a later URL with a user name and a scheme no NATS server is written with", []string{"nats://head", "x://tail@host:4222"}, 2, TailReason},
 		{"a websocket path that stops parsing once decoded", []string{"ws://host/%25zz?x=1"}, 1, HandshakeReason},
-		// nats.go gives a later URL with no scheme the pool's, ws or wss once the first URL names
-		// it, and then runs the websocket handshake on it; in a nats list the same URL is no
-		// websocket URL and passes.
 		{"a ws list's later URL with no scheme whose path stops parsing once decoded", []string{"ws://host:4222", "host:4223/%25zz?x=1"}, 2, HandshakeReason},
 		{"a wss list's later URL with no scheme whose path stops parsing once decoded", []string{"WSS://host:4222", "host:4223/%25zz?x=1"}, 2, HandshakeReason},
 		{"a nats list's later URL with no scheme and the same path", []string{"nats://host:4222", "host:4223/%25zz?x=1"}, 0, ""},
-		// nats.go drops an empty entry before it builds its pool (processUrlString), so the pool's
-		// scheme is the first entry that is not empty, and a position is counted in the caller's
-		// list, empty entries included.
 		{"an empty first entry, then a ws list's later URL with no scheme whose path stops parsing", []string{"", "ws://host:4222", "host:4223/%25zz?x=1"}, 3, HandshakeReason},
 		{"a blank first entry, then a ws URL and a later URL with a user name and no scheme", []string{" ", "ws://host:4222", "tail@host:4223"}, 3, TailReason},
 		{"empty entries only", []string{"", " "}, 0, ""},
-		// nats.go reads the first URL's scheme as url.Parse does: one that begins `ws:` with its
-		// `://` further on is a ws URL, so a later scheme-less URL is dialled as ws.
 		{"an opaque ws first URL, then a later URL with no scheme whose path stops parsing", []string{"ws:opaque://x", "host:4223/%25zz?x=1"}, 2, HandshakeReason},
-		// A ws host that stops parsing once decoded is named as the host, not the path.
 		{"a websocket host that stops parsing once decoded", []string{"ws://host%25zz:4222/nats"}, 1, HandshakeHostReason},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

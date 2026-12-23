@@ -1,4 +1,3 @@
-// packages/envoy/internal/fileowner/fileowner_unix.go
 //go:build unix
 
 // Package fileowner reads which user owns a file, for the checks that refuse a private file or

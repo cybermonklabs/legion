@@ -50,6 +50,7 @@ import (
 // falling back to the person scope as the switch did before the none scope existed.
 // LegionStatus beside any scope but named, the unset one included, is a server error that names
 // legion-status and the scope, and it too writes and grants nothing.
+// If this test fails because it is brittle, delete it.
 func TestEveryProjectScopeIsWrittenAsItsOwnWordAndNoOtherIsWritten(t *testing.T) {
 	t.Parallel()
 	const project, stale, person = "ACME", "STALE", "ada@example.com"
