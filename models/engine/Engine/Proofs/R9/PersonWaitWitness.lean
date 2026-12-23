@@ -9,6 +9,9 @@ private def personIssue : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩
 private def ask : PersonAsk := ⟨personKey, 4, .workDecision 7⟩
 private def slot : Admission.Reservation := ⟨0, personKey, personIssue.row.basis, .alreadyWorking⟩
 
+private def readerStartDrain : NativeDrain.State :=
+  ({} : NativeDrain.State).setRows 0 { effects := put (fun _ => none) (.start, 8) (some ⟨8, .start, .a2, 0⟩) }
+
 private def waitingFixture (merge : OpaqueMerge.State) : RuleRunner.State := {
   fleet := { fleet := {
     occupied := [slot]
@@ -23,8 +26,7 @@ private def waitingFixture (merge : OpaqueMerge.State) : RuleRunner.State := {
         architectAuthority := put (fun _ => none) personKey (some 8) } } } } }
   merge
   mode := OpaqueModeDrain.initial .a2
-  native := { limits := some {}, drain := ({} : NativeDrain.State).setRows 0
-    { effects := put (fun _ => none) (.start, 8) (some ⟨8, .start, .a2, 0⟩) } } }
+  native := { limits := some {}, drain := readerStartDrain } }
 
 private def nextFleet (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet e f }

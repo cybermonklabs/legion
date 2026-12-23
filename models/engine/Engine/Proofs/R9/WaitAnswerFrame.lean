@@ -71,14 +71,18 @@ private theorem finalizedKeepsAnswers {allow} {s t : NativeFinalization.State} {
   case record => unfold NativeFinalization.recordFleet; split <;> rfl
 
 private def AnswerFrame (s t : RuleRunner.State) (e : RuleRunner.Event) (ask : Nat) : Prop :=
-  (world s).dispatch.personAnswers ask = none → (world t).dispatch.personAnswers ask = some () →
-    ∃ owed payload, e = .duties (.answer ask owed) ∧ (world s).dispatch.personAsks ask = some payload
+  ((world s).dispatch.personAnswers ask = none → (world t).dispatch.personAnswers ask = some () →
+    ∃ owed payload, e = .duties (.answer ask owed) ∧ (world s).dispatch.personAsks ask = some payload) ∧
+  ((world s).dispatch.personAnswers ask = some () → (world t).dispatch.personAnswers ask = some ())
 
 private theorem sameAnswerFrame {s t : RuleRunner.State} {e ask}
     (same : SameAnswers s.fleet t.fleet) : AnswerFrame s t e ask := by
-  intro absent written
-  have impossible := absent.symm.trans ((congrFun same ask).symm.trans written)
-  cases impossible
+  constructor
+  · intro absent written
+    have impossible := absent.symm.trans ((congrFun same ask).symm.trans written)
+    cases impossible
+  · intro present
+    exact (congrFun same ask).trans present
 
 private theorem nativeAnswerFrame {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (limits : Limits) (config : s.native.limits = some limits)
@@ -133,13 +137,17 @@ private theorem nativeAnswerFrame {s t : RuleRunner.State} {p e}
       have frame := finalizedKeepsAnswers recorded
       exact sameAnswerFrame (show SameAnswers _ _ from frame)
     case answer actual obligation payload openAsk _ _ _ _ =>
-      intro absent written
-      by_cases same : ask = actual
-      · subst actual
-        exact ⟨obligation, payload, rfl, openAsk⟩
-      · change put (world s).dispatch.personAnswers actual (some ()) ask = some () at written
-        rw [put, ite_eq_right same, absent] at written
-        cases written
+      constructor
+      · intro absent written
+        by_cases same : ask = actual
+        · subst actual
+          exact ⟨obligation, payload, rfl, openAsk⟩
+        · change put (world s).dispatch.personAnswers actual (some ()) ask = some () at written
+          rw [put, ite_eq_right same, absent] at written
+          cases written
+      · intro prior
+        change put (world s).dispatch.personAnswers actual (some ()) ask = some ()
+        by_cases same : ask = actual <;> simp [put, same, prior]
 
 /-- In a configured composed run, the matching typed answer is the only
 edge that changes any unanswered person ask to answered. -/
@@ -155,11 +163,34 @@ theorem configuredAnswerOrigin (r : Runner Original) (n ask : Nat) (limits : Lim
     rw [tag] at valid
     have native : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := by
       simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
-    exact nativeAnswerFrame native limits config ask absent written
+    exact (nativeAnswerFrame native limits config ask).1 absent written
   | some action =>
     rw [((r.senderMoveAt n action).mp tag).2.1, absent] at written
     cases written
 
+/-- Once Dispatch records the exact person's answer, neither a newer ask
+nor a mode change can erase it. -/
+theorem configuredAnswerPersists (r : Runner Original) (n ask : Nat) (limits : Limits)
+    (configured : ∀ m, (r.state m).native.limits = some limits)
+    (present : (world (r.state n)).dispatch.personAnswers ask = some ()) :
+    ∀ m ≥ n, (world (r.state m)).dispatch.personAnswers ask = some () := by
+  intro m later
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  induction k with
+  | zero => exact present
+  | succ k ih =>
+    cases tag : r.senderEvent (n + k) with
+    | none =>
+      have valid := r.valid (n + k)
+      rw [tag] at valid
+      have pinned : r.policy (n + k) = Original := by simp [Runner.policy]
+      exact (nativeAnswerFrame (pinned ▸ valid.1) limits (configured (n + k)) ask).2 ih
+    | some action =>
+      change (world (r.state (n + k + 1))).dispatch.personAnswers ask = some ()
+      rw [((r.senderMoveAt (n + k) action).mp tag).2.1]
+      exact ih
+
+#print axioms configuredAnswerPersists
 #print axioms configuredAnswerOrigin
 
 end Engine.V7.Contracts.Proofs.R9

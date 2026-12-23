@@ -11,6 +11,7 @@ private theorem capturedFleetKeepsRetained (s : RuleRunner.NativeState) (before 
   split <;> try rfl
   split <;> try rfl
   unfold RuleRunner.NativeState.captureWorkerEnd.classify
+  dsimp only
   split <;> try rfl
   split <;> try rfl
   split <;> rfl
@@ -22,18 +23,21 @@ private theorem capturedGapKeepsRetained (s : RuleRunner.NativeState) (before af
   split <;> first | rfl | exact capturedFleetKeepsRetained ..
 
 private theorem retainedStepFrame {s t : RuleRunner.State} {p e}
-    (step : RuleRunner.Step Original s p e t) (id deadline : Nat) (record : NativeTiming.RetentionRecord)
-    (found : s.native.workers.retained (id, deadline) = some record) :
-    t.native.workers.retained (id, deadline) = some record := by
+    (step : RuleRunner.Step Original s p e t) (query deadline : Nat) (prior : NativeTiming.RetentionRecord)
+    (found : s.native.workers.retained (query, deadline) = some prior) :
+    t.native.workers.retained (query, deadline) = some prior := by
   cases step <;> try exact found
   all_goals first
     | (rw [capturedFleetKeepsRetained]; exact found)
     | (rw [capturedGapKeepsRetained]; exact found)
     | skip
+  case ingress => cases ‹RuleRunner.Ingress› <;> exact found
+  case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact found
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> try exact found
-    case retain other next owed stamp seq exactOwed debtOpen architect clock reason nudged running source budget fresh =>
-      by_cases same : (id, deadline) = (other, owed.deadline)
+    case retain =>
+      expose_names
+      by_cases same : (query, deadline) = (id, owed.deadline)
       · rw [same, fresh] at found
         cases found
       · simpa only [put, ite_eq_right same] using found
@@ -42,17 +46,19 @@ private theorem retainedForever (r : Runner Original) (n id deadline : Nat) (rec
     (seen : (r.state n).native.workers.retained (id, deadline) = some record) :
     ∀ m ≥ n, (r.state m).native.workers.retained (id, deadline) = some record := by
   intro m later
-  induction m, later using Nat.le_induction with
-  | base => exact seen
-  | succ index _ ih =>
-    cases sender : r.senderEvent index with
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  induction k with
+  | zero => exact seen
+  | succ k ih =>
+    cases sender : r.senderEvent (n + k) with
     | none =>
-      have actual := r.valid index
+      have actual := r.valid (n + k)
       rw [sender] at actual
-      have original : r.policy index = Original := by simp [Runner.policy]
+      have original : r.policy (n + k) = Original := by simp [Runner.policy]
       exact retainedStepFrame (original ▸ actual.1) id deadline record ih
     | some action =>
-      rw [((r.senderMoveAt index action).mp sender).2.1]
+      change (r.state (n + k + 1)).native.workers.retained (id, deadline) = some record
+      rw [((r.senderMoveAt (n + k) action).mp sender).2.1]
       exact ih
 
 /-- Reflection of a real retain transition: the output record was stored in
@@ -83,12 +89,13 @@ theorem retentionAt {r : Runner Original} {input : InputTrace} {n id : Nat} {rec
       have sameRecord := Option.some.inj logged
       subst kept
       have actual := r.nativeStepAt n _ label (by intro a h; cases h)
+      generalize next : r.state (n + 1) = t at actual ⊢
       cases actual with
       | workerClock limits configured move keeps enabled =>
         obtain ⟨_, rfl, owed, nudge, seq, found, debtOpen, architect, deadline, reason, nudged, live, source,
           budget, fresh, rfl, stored⟩ := move.retainExactly
         exact ⟨limits, owed, nudge, seq, configured, found, debtOpen, architect, deadline, reason,
-          nudged, live, source, budget, deadline ▸ fresh, stored, rfl⟩
+          nudged, live, source, budget, by rw [deadline]; exact fresh, stored, rfl⟩
     next => cases logged
   next => cases logged
 

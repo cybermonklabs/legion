@@ -608,6 +608,13 @@ def CurrentWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Pro
     (world s).daemon.personWaits key.issue = some askId ∧
     (world s).agents.personWaitIntents key.issue = some askId ∧ (timed s).current key
 
+/-- The daemon's accepted registration still names the old ask if a newer
+intent has been declared but not accepted. -/
+def RegisteredWait (s : RuleRunner.State) (key : EscalationKey) (askId : Nat) : Prop :=
+  ∃ ask, (world s).dispatch.personAsks askId = some ask ∧ ask.key = key ∧
+    (world s).agents.personAskIntents askId = some ask ∧
+    (world s).daemon.personWaits key.issue = some askId ∧ (timed s).current key
+
 def DutyClock (s : RuleRunner.State) : DutyId → Option (Nat × Nat)
   | .work id => ((world s).dispatch.obligations id).map fun d => (d.since, d.deadline)
   | .parent id => ((fleet s).engine.owed id).map fun d => (d.owedSince, d.deadline)
@@ -806,7 +813,7 @@ only if the same registration and reservation were kept up to its cut. -/
 def SameWakeRegistration {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey)
     (ask : Nat) (res : Admission.Reservation) : Prop :=
   res.key = key ∧ ∀ j, n ≤ j → j ≤ m →
-    CurrentWait (r.state j) key ask ∧ res ∈ (fleet (r.state j)).occupied
+    RegisteredWait (r.state j) key ask ∧ res ∈ (fleet (r.state j)).occupied
 
 def WakeRunnable {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey) (ask : Nat) : Prop :=
   n ≤ m ∧ (∃ res, SameWakeRegistration r n m key ask res) ∧
@@ -833,8 +840,7 @@ admitted reservation in place. -/
 def ExactNativeWake {rules : Rules} (r : Runner rules) (n m : Nat) (key : EscalationKey)
     (ask : Nat) : Prop :=
   Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
-  CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = some () ∧
-  (world (r.state m)).daemon.personWaits key.issue = some ask ∧
+  RegisteredWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = some () ∧
   (world (r.state (m + 1))).daemon.personWaits key.issue = none ∧
   (fleet (r.state (m + 1))).hasAdmittedSlot key ∧
   (∃ res, SameWakeRegistration r n m key ask res ∧ res ∈ (fleet (r.state (m + 1))).occupied) ∧

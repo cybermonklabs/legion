@@ -43,8 +43,8 @@ private theorem growingCompletesGrant (merge : OpaqueMerge.State) :
     RuleRunner.Step growing (markGrowing (firstDrainCut merge)) .dispatch
       (.drain (.complete 0 (.admissionGrant 0, 3))) (markGrowing (readyDrainCut merge)) :=
   .drain _ rfl (.complete _ _ 0 (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ 0
-    ⟨by intro impossible; cases impossible, .a2, .a1, rfl⟩
-    ⟨rfl, rfl, rfl, by intro impossible; cases impossible⟩ rfl (by decide))
+    ⟨(by intro impossible; cases impossible), .a2, .a1, rfl⟩
+    ⟨rfl, rfl, rfl, (by intro impossible; cases impossible)⟩ rfl (show 0 < 1 from by decide))
     (by intro i h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 private theorem growingReady (merge : OpaqueMerge.State) :
@@ -143,7 +143,8 @@ private theorem lateCheckUncovered (merge : OpaqueMerge.State) :
     unfold NativeDutyDrain.State.cut
     have snapshot : (lateChecked merge).native.dutyDrain.snapshots (0, 0, .work 0) = none := rfl
     have inherited : (lateChecked merge).native.dutyDrain.inherited (0, 0, .work 0) = none := rfl
-    rw [snapshot, inherited]
+    have marked : (lateChecked merge).native.dutyDrain.growingCuts (0, 0) = some () := rfl
+    rw [snapshot, inherited, marked]
     simp [lateCheckIsOpen merge]
   have none : (lateChecked merge).native.dutyDrain.resolve (lateChecked merge).fleet 0 0 (.work 0) = none :=
     NativeDutyDrain.State.resolveWithoutProposal rfl rfl
@@ -194,7 +195,7 @@ private theorem lateCutOfEligible {s : RuleRunner.State} {id : Nat} {debt : Nati
     (inherited : s.native.dutyDrain.inherited (addr id) = none)
     (eligible : NativeDutyDrain.eligible s.fleet 0 (.work id) = some debt) :
     s.native.dutyDrain.cut s.fleet 0 .a2 0 (.work id) = some debt := by
-  simp [NativeDutyDrain.State.cut, addr, grows, snapshot, inherited, eligible]
+  simp [NativeDutyDrain.State.cut, grows, snapshot, inherited, eligible]
 
 private theorem notCoveredWithFreshLate {s : RuleRunner.State} {id : Nat} {debt : NativeDutyDrain.Debt}
     (grows : s.native.dutyDrain.growingCuts (0, 0) = some ())

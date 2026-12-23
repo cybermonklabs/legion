@@ -8,8 +8,8 @@ private abbrev wakeLabel (i : IssueId) : TimedFleet.Event := .base (.engine (.en
 
 /-- An answered wait has a genuine wake edge on the same ask and issue at
 a quiet sample with a connected replay route, without a live architect. -/
-theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (ask : Nat)
-    (wait : CurrentWait s key ask) (answered : (world s).dispatch.personAnswers ask = some ())
+theorem wakeEnabledAtRegisteredWait (s : RuleRunner.State) (key : EscalationKey) (ask : Nat)
+    (wait : RegisteredWait s key ask) (answered : (world s).dispatch.personAnswers ask = some ())
     (held : (fleet s).hasAdmittedSlot key)
     (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
     (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
@@ -18,7 +18,7 @@ theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (
       RuleRunner.Step Original s .daemon event after ∧ RuleRunner.NativeUrgency.permits Original s event ∧
       (world after).daemon.personWaits key.issue = none ∧ (fleet after).occupied = (fleet s).occupied ∧
       (fleet after).grantReplies = (fleet s).grantReplies := by
-  obtain ⟨payload, stored, belongs, _, waiting, _, row, current, same, openIssue⟩ := wait
+  obtain ⟨payload, stored, belongs, _, waiting, row, current, same, openIssue⟩ := wait
   let w := world s
   let worldAfter := { w with daemon := { w.daemon with
     personWaits := put w.daemon.personWaits key.issue none } }
@@ -73,6 +73,25 @@ theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (
     exact ⟨.gap (.fleet _), _, rfl, .gap s gap step (RuleRunner.State.keepsModeAtOfKeepsMode kept)
       (Or.inl rfl) nativeGap drainGap, Or.inr (Or.inl normal), effects _ rfl⟩
 
+theorem CurrentWait.registered {s : RuleRunner.State} {key : EscalationKey} {ask : Nat}
+    (wait : CurrentWait s key ask) : RegisteredWait s key ask := by
+  obtain ⟨payload, stored, belongs, authored, accepted, _, current⟩ := wait
+  exact ⟨payload, stored, belongs, authored, accepted, current⟩
+
+theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (ask : Nat)
+    (wait : CurrentWait s key ask) (answered : (world s).dispatch.personAnswers ask = some ())
+    (held : (fleet s).hasAdmittedSlot key)
+    (owns : RuleRunner.nativeDeciderOwns s.native.drain s.fleet key)
+    (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
+    (replay : ∀ cursor, s.gap = some cursor → (cursor.withFleet s.fleet).connected = true) :
+    ∃ event after, timedEvent event = some (wakeLabel key.issue) ∧
+      RuleRunner.Step Original s .daemon event after ∧ RuleRunner.NativeUrgency.permits Original s event ∧
+      (world after).daemon.personWaits key.issue = none ∧ (fleet after).occupied = (fleet s).occupied ∧
+      (fleet after).grantReplies = (fleet s).grantReplies :=
+  wakeEnabledAtRegisteredWait s key ask (CurrentWait.registered wait) answered held owns quiet mode replay
+
+#print axioms wakeEnabledAtRegisteredWait
+#print axioms CurrentWait.registered
 #print axioms wakeEnabledAtAnsweredWait
 
 end Engine.V7.Contracts.Proofs.R9

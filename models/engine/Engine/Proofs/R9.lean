@@ -42,3 +42,4 @@ import Engine.Proofs.R9.ParentProgress
 import Engine.Proofs.R9.WakeSelected
 import Engine.Proofs.R9.WorkerRetentionFrame
 import Engine.Proofs.R9.LateDutyDrainCut
+import Engine.Proofs.R9.WakeProgressCore
