@@ -906,7 +906,7 @@ func TestAnEnvelopesFirstCompleteWriteIsNotOfferedAgain(t *testing.T) {
 // an at-risk source and no marker, complete before it or not, is listed by
 // ListStalePullRequestHeads, by its unread arm or its rule arm, over as many passes as
 // RejudgedHeadsPerPass takes, each listed row stamped as a pass's refresh stamps it. The rule arm
-// offers the incomplete rows first; it offers no row of a safe source that rule 14 judged, and no
+// offers the incomplete rows first; it offers no row of a safe source that rule 16 judged, and no
 // closed row.
 func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 	t.Parallel()
@@ -935,8 +935,8 @@ func TestTheReconcileReachesEveryUnprovenRow(t *testing.T) {
 		{"merged", "none", false, true, 12, 5, true},
 		{"open", "title_body", true, false, 14, 5, true},
 		{"merged", "commit_message", false, false, 14, 5, true},
-		{"open", "branch", true, true, 14, 5, false},
-		{"merged", "external_link", true, true, 14, 5, false},
+		{"open", "branch", true, true, 16, 5, false},
+		{"merged", "external_link", true, true, 16, 5, false},
 		{"closed", "title_body", true, true, 14, 5, false},
 	} {
 		for range rows.count {

@@ -27,8 +27,9 @@
 -- build names is never trusted) is unproven unless it is complete and holds the marker. The
 -- one-time update makes every open or merged complete row of such a source incomplete, and
 -- check_states_owe_head_update, redefined below to watch attribution_complete too, owes each
--- credited issue's check states. It sets rule 15 on the open and merged rows of the safe sources
--- that rule 14 judged, since no history decides them.
+-- credited issue's check states. It sets rule 18 on the open and merged rows of the safe sources
+-- that rule 16 judged, since no history decides them; a row an older rule judged keeps its rule,
+-- since rule 16 can change the credit of a branch that names another repository's issue.
 --
 -- pull_request_heads_whole_read, before insert or update, sorts after
 -- pull_request_heads_unread_write. An update that leaves the marker as it was while it changes the
@@ -115,6 +116,6 @@ update pull_request_heads set attribution_complete = false
 where attribution_complete and state in ('open', 'merged')
   and attribution_source not in ('branch', 'external_link', 'github_issue_link');
 
-update pull_request_heads set attribution_rule = 15
-where attribution_rule = 14 and state in ('open', 'merged')
+update pull_request_heads set attribution_rule = 18
+where attribution_rule = 16 and state in ('open', 'merged')
   and attribution_source in ('branch', 'external_link', 'github_issue_link');

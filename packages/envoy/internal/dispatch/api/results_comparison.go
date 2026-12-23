@@ -1375,8 +1375,10 @@ func basisAt(bases []model.CheckBasis, sha string) *model.CheckBasis {
 // head of the issue's own, whatever commit the two heads share. A commit no basis names reads
 // nothing, and a basis a read names (`?at=`) is of every repository. Where the issue resolves to no
 // repository, or its resolve did not answer, no basis can be told for the issue's own from a linked
-// one, and the commit alone decides (basisAt). Of two such bases at the commit, a proven head wins
-// over an unproven one (comparison.unproven).
+// one, and the commit alone decides (basisAt). The basis of a pull request of a fork's parent is of
+// the fork its head's commit is of (model.CheckBasis.HeadRepo), not of the parent it names, so a
+// result recorded at the fork's commit stands at it. Of two such bases at the commit, a proven head
+// wins over an unproven one (comparison.unproven).
 func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, compared comparison, result displaymodel.CheckResult) (*model.CheckBasis, string) {
 	found := basisAt(compared.bases, result.CommitSHA)
 	if found == nil || found.Kind == model.CheckBasisNamed {
@@ -1385,7 +1387,13 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, c
 	ofRepository := func(model.CheckBasis) bool { return true }
 	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil {
 		repo := c.commitRepositoryName(ctx, issueKey, result.CommitRepo)
-		ofRepository = func(basis model.CheckBasis) bool { return strings.EqualFold(basis.Repo, repo) }
+		ofRepository = func(basis model.CheckBasis) bool {
+			against := basis.Repo
+			if basis.HeadRepo != "" {
+				against = c.commitRepositoryName(ctx, issueKey, &basis.HeadRepo)
+			}
+			return strings.EqualFold(against, repo)
+		}
 	}
 	var unproven *model.CheckBasis
 	var unprovenRepo string

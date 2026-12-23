@@ -58,17 +58,18 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 			continue
 		}
 		for _, head := range heads {
-			key := mergeRowOf(head.Repo, head.Number)
+			repo := head.RowRepo()
+			key := mergeRowOf(repo, head.Number)
 			if head.Proven || seen[key] {
 				continue
 			}
 			seen[key] = true
 			if refusedRecently(head, now) {
-				c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: head.Repo, number: head.Number},
+				c.unprovenCauses[key] = readCause{key: causeKey{dependency: dependencyPull, repo: repo, number: head.Number},
 					err: earlierReadErr(errRefusedRecently, head.Incomplete)}
 				continue
 			}
-			rows = append(rows, unprovenRow{issue: issue, repo: head.Repo, number: head.Number, merged: !head.Open})
+			rows = append(rows, unprovenRow{issue: issue, repo: repo, number: head.Number, merged: !head.Open})
 		}
 	}
 	if len(rows) == 0 {
@@ -128,7 +129,7 @@ func (c *comparisonReader) nameRefusals(ctx context.Context, rows []unprovenRow,
 		}
 		key := mergeRowOf(row.repo, row.number)
 		for _, head := range heads {
-			if head.Refused && mergeRowOf(head.Repo, head.Number) == key {
+			if head.Refused && mergeRowOf(head.RowRepo(), head.Number) == key {
 				cause := c.unprovenCauses[key]
 				cause.err = earlierReadErr(failed[index], head.Incomplete)
 				c.unprovenCauses[key] = cause
@@ -184,15 +185,15 @@ func (c *comparisonReader) unprovenBases(heads []delivery.AttributedHead) map[ba
 			unproven = map[basisKey]bool{}
 		}
 		unproven[basisKey{repo: strings.ToLower(head.Repo), commit: head.HeadSHA, number: head.Number}] = true
-		c.met(c.unprovenCause(head.Repo, head.Number, head.Incomplete))
+		c.met(c.unprovenCause(head.RowRepo(), head.Number, head.Incomplete))
 	}
 	return unproven
 }
 
-// unprovenCause is why pull request number of repo, an unproven row, is not proven after this
-// read: the cause resolveUnproven kept for it (unprovenCauses), and where it kept none, since this
-// read did not read it again, errStillUnproven naming the read stamp names, where the row holds a
-// stamp (earlierReadErr).
+// unprovenCause is why pull request number of repo, the key of an unproven row, is not proven
+// after this read: the cause resolveUnproven kept for it (unprovenCauses), and where it kept none,
+// since this read did not read it again, errStillUnproven naming the read stamp names, where the
+// row holds a stamp (earlierReadErr).
 func (c *comparisonReader) unprovenCause(repo string, number int, stamp delivery.EarlierRead) readCause {
 	if cause, held := c.unprovenCauses[mergeRowOf(repo, number)]; held {
 		return cause
