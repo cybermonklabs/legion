@@ -192,10 +192,21 @@ def DaemonService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ key, Services r .daemon fun input => ∃ id, timedEvent input = some (.start key id)) ∧
   (∀ id, Services r .daemon (· = .gap (.endObsolete id))) ∧
   (∀ id, Services r .daemon (· = .request (.retry id))) ∧
-  (∀ req, SenderService r (SenderOwner req) (.retry req))
+  (∀ req, SenderService r (SenderOwner req) (.retry req)) ∧
+  (∀ id, Services r .daemon (· = .queueExpired id)) ∧
+  (∀ attempt since, Services r .daemon (· = .workerClock (.due attempt since))) ∧
+  (∀ attempt, Services r .daemon (· = .workerClock (.exhaust attempt))) ∧
+  (∀ owed attempt, Services r .daemon (· = .replaceSilent owed attempt)) ∧
+  (∀ id attempt, Services r .daemon (· = .dutyInput (.work id) attempt)) ∧
+  (∀ id attempt, Services r .daemon (· = .dutyInput (.refusal id) attempt))
 
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
-  ∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e
+  (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
+  (∀ id, Services r .dispatch (fun e => timedEvent e = some (.base (.engine (.engine (.commitAsk id)))))) ∧
+  (∀ attempt sequence, Services r .dispatch (fun e => ∃ owed, e = .duties (.session attempt sequence owed))) ∧
+  (∀ attempt since, Services r .dispatch (fun e => ∃ owed, e = .workerDueSource (.commit attempt since owed))) ∧
+  (∀ key outcome, Services r .dispatch (fun e => ∃ owed, e = .duties (.finalized key outcome owed))) ∧
+  (∀ key outcome, Services r .dispatch (· = .finalization (.publish key outcome)))
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
