@@ -288,13 +288,14 @@ func parentWaitPathAtCall() *ruleAtCall {
 // closeMoveAtCall is the plan of a close that moves the issue (planBoardMove): before that plan
 // the write runs statements the census cannot read, so nothing shows the plan reads the rows the
 // check would read, and only the write plans the move. A close that moves nothing plans nothing.
+// The plan can refuse RANK_INPUT or RANK_CONTENDED (refuseBoardRank), and an at-call carries one
+// code, so its words claim neither.
 func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 	if call.fields.Rank == nil {
 		return nil
 	}
-	return ruleAtCallOf(apicode.RankInput, "a close runs statements before its rank plan that the check cannot read "+
-		"(writeIssueAttempt's application_name setting, and the statement the store sends as a connection goes back "+
-		"to the pool), so only the call decides the move")
+	return ruleAtCallOf(apicode.RankInput, "a close plans its move on the board only after statements the check cannot read, "+
+		"so only the call decides whether the plan refuses the move")
 }
 
 // issueAskStatesAtCall is the document work of a close (closing) or a reopen of the issue key,

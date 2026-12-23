@@ -19,8 +19,11 @@ import (
 
 // nonSQLWrite reports whether a call of name, path.recv.method, is a write that is no SQL, which
 // it judges at the call and does not enter: a method of docs.Service, the ledger's Queue and a
-// graphstore writer.
+// graphstore writer. A walk of the tables enters each, to read the statements it sends.
 func (w *writesWalk) nonSQLWrite(n *node, at place, name, path, recv, method string) bool {
+	if w.mode == tablesWalk {
+		return false
+	}
 	switch {
 	case path == docsPath && recv == "Service":
 		if _, read := w.table.DocsReads[name]; !read {

@@ -423,9 +423,11 @@ var corpusRows = []corpusRow{
 	// does an entry whose function's code, or one of whose Holds, no longer hashes to its pin. A
 	// later call's answer the judge holds to a check further on is carried as program's heldError
 	// reads it. Holds pins each function a write hands, between its two calls, a value that can
-	// share memory with the later call's operands, by their types; and where the write sends between
-	// them a statement that writes a table the later call reads, or one the census cannot read, the
-	// judge answers the later call at call time instead of holding it (laterAtCall).
+	// share memory with the later call's operands, by their types, and each function that answers
+	// the later call at call time; and where the write sends between them a statement that writes
+	// a table the later call reads, through a view too, or one the census cannot read, or makes a
+	// call the walk of the writes would report, every stop entered, the judge answers the later call
+	// at call time instead of holding it (laterAtCall).
 	{kind: "judgecarry", form: "nc9-blank", check: ckRule},
 	{kind: "judgecarry", form: "shared-mapper-dropped", check: ckRule},
 	{kind: "judgecarry", form: "later-call-missing", check: ckCarry, naming: []string{"it makes no call after that call"}},
@@ -451,6 +453,16 @@ var corpusRows = []corpusRow{
 		naming: []string{"api.tablesSettled at", "sends a statement whose SQL the census cannot read"}},
 	{kind: "judgecarry", form: "later-call-held-over-two-statements", check: ckCarry, naming: []string{"api.tablesSettled at",
 		"sends a statement whose SQL the census cannot read", "; api.tablesTwoWrite at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "later-call-held-over-a-docs-settlement", check: ckCarry,
+		naming: []string{"docs.Service.SettleMove at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "later-call-held-over-an-unread-call", check: ckCarry,
+		naming: []string{"api.tablesPausedWrite at", "is where the walk of the writes reports that it calls time.Sleep"}},
+	{kind: "judgecarry", form: "later-call-held-over-a-quoted-write", check: ckCarry,
+		naming: []string{"api.tablesQuotedWrite at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "later-call-held-reading-a-view", check: ckCarry,
+		naming: []string{"api.tablesViewWrite at", "writes moves, and api.tablesViewRead at", "reads the view moves_view"}},
+	{kind: "judgecarry", form: "later-held-at-call-code-moved", check: ckCarry,
+		naming: []string{"pins the code of api.tablesNeverAtCall as 0123456789abcdef in Holds"}},
 	{kind: "judgecarry", form: "admitted-later-call", check: ckAdmitted},
 	{kind: "judgecarry", form: "admitted-later-call-held", check: ckAdmitted},
 	{kind: "judgecarry", form: "admitted-later-call-held-failure-at-once", check: ckAdmitted},
@@ -546,6 +558,7 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "ledger-queue", check: ckWrites},
 	{kind: "writes", form: "outbound-call", check: ckWrites},
 	{kind: "writes", form: "beneath-drops-unpinned", check: ckHeld},
+	{kind: "writes", form: "beneath-drops-quoted-unpinned", check: ckHeld, naming: []string{"api.server.storeStepTreeQuoted writes display_trees"}},
 	{kind: "writes", form: "ow40-detached-context", check: ckWrites},
 	{kind: "writes", form: "go-statement", check: ckWrites},
 	{kind: "writes", form: "unread-sql", check: ckWrites},
@@ -589,6 +602,8 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "writing-sql-function-after-line-comment", check: ckWrites},
 	{kind: "writes", form: "admitted-read-comment-before-paren", check: ckAdmitted},
 	{kind: "writes", form: "unscanned-write-at-resolution-site", check: ckWrites},
+	{kind: "writes", form: "quoted-write-at-a-resolution-site-of-no-table", check: ckWrites},
+	{kind: "writes", form: "delete-at-a-resolution-site-of-no-table", check: ckWrites},
 	{kind: "writes", form: "for-share-with-comment-off-transaction", check: ckWrites},
 	{kind: "writes", form: "admitted-read-holding-commit-literal", check: ckAdmitted},
 	{kind: "writes", form: "pg-current-xact-id-on-transaction", check: ckWrites},

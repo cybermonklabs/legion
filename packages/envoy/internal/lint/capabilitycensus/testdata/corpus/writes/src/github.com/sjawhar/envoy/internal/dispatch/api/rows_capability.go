@@ -117,6 +117,12 @@ func (s *server) callerOf(ctx context.Context, pool *pgxpool.Pool, r *http.Reque
 		if err := s.markAgentTokenSeen(ctx, pool, token[0]); err != nil {
 			return err
 		}
+		if err := s.lockTokenQuoted(ctx, pool, token[0]); err != nil {
+			return err
+		}
+		if err := s.lockTokenDeleted(ctx, pool, token[0]); err != nil {
+			return err
+		}
 	}
 	proof := r.Header["Dpop"]
 	if len(proof) == 0 {
@@ -149,6 +155,33 @@ func (s *server) markAgentTokenSeen(ctx context.Context, pool *pgxpool.Pool, tok
 func sendTokenWrite(ctx context.Context, pool *pgxpool.Pool, sql, token string) error {
 	_, err := pool.Exec(ctx, sql, token)
 	return err
+}
+
+// sendTokenLock sends sql on pool, at a site whose entry in the caller resolution's list names no
+// table, as an entry names a lock's read.
+func sendTokenLock(ctx context.Context, pool *pgxpool.Pool, sql, token string) error {
+	_, err := pool.Exec(ctx, sql, token)
+	return err
+}
+
+// A lock through sendTokenLock, which its entry admits, and a write there of a table named in
+// quotes.
+// corpus: writes/quoted-write-at-a-resolution-site-of-no-table
+func (s *server) lockTokenQuoted(ctx context.Context, pool *pgxpool.Pool, token string) error {
+	if err := sendTokenLock(ctx, pool, `select pg_advisory_xact_lock(hashtext($1))`, token); err != nil {
+		return err
+	}
+	return sendTokenLock(ctx, pool, `update "agent_tokens" set last_used_at = now() where token_hash = $1`, token)
+}
+
+// A lock through sendTokenLock, which its entry admits, and a delete there, which writes no
+// columns.
+// corpus: writes/delete-at-a-resolution-site-of-no-table
+func (s *server) lockTokenDeleted(ctx context.Context, pool *pgxpool.Pool, token string) error {
+	if err := sendTokenLock(ctx, pool, `select pg_advisory_xact_lock(hashtext($1))`, token); err != nil {
+		return err
+	}
+	return sendTokenLock(ctx, pool, `delete from agent_tokens where token_hash = $1 and revoked_at is not null`, token)
 }
 
 // The caller resolution's spend of a broker caller's proof, the write its list names.
