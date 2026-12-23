@@ -6,3 +6,14 @@
      add constraint agent_tokens_scopes_check
 -        check (scopes <@ array['person','approve','p0','issue-create'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
 +        check (scopes <@ array['person','approve','p0'] and ('approve' <> all(scopes) or 'person' = any(scopes))) not valid;
+--- a/packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261223055711_baseline.up.sql
+@@ -586,7 +586,7 @@
+ -- pgmigrate:covers 20261211013535_text_tree_builds.up.sql sha256:198b883bc50e6146032ffb68a71e6d42d3eaa16bb72661e4dc2b52e2a2937ef8 applied sha256:198b883bc50e6146032ffb68a71e6d42d3eaa16bb72661e4dc2b52e2a2937ef8
+ -- pgmigrate:covers 20261211023000_refs_result_forms_owed.up.sql sha256:b40a00cbbb1d0d80b5c669aaf412421b0e1715910fef27f87126503a73878e6b applied sha256:b40a00cbbb1d0d80b5c669aaf412421b0e1715910fef27f87126503a73878e6b
+ -- pgmigrate:covers 20261211023100_refs_forms_result_relay_trigger.up.sql sha256:3da5722371e425911472e41aa54707d08cda4b26f0ca82b4c58ecd7195b52599 applied sha256:3da5722371e425911472e41aa54707d08cda4b26f0ca82b4c58ecd7195b52599
+--- pgmigrate:covers 20261211035406_agent_token_scopes_issue_create.up.sql sha256:aaf91f9b6f98d86b491d7d2e1d22869bc495676c6f3f72e1addcced5629a31ea applied sha256:aaf91f9b6f98d86b491d7d2e1d22869bc495676c6f3f72e1addcced5629a31ea
++-- pgmigrate:covers 20261211035406_agent_token_scopes_issue_create.up.sql sha256:c7259874ee8b8772ef4897ef0bc87765876dec19bf98a22f60461560c4b4c7fb applied sha256:c7259874ee8b8772ef4897ef0bc87765876dec19bf98a22f60461560c4b4c7fb
+ -- pgmigrate:covers 20261211052323_events_issue_created_by_session.up.sql sha256:3094c8cf76b92e81e407723e1b503ba7d1fa6ed49970f24862072f27fc31b816 applied sha256:3094c8cf76b92e81e407723e1b503ba7d1fa6ed49970f24862072f27fc31b816
+ -- pgmigrate:covers 20261211052420_events_session_issue_created.up.sql sha256:5f93198cf178d865899a8b9eaf78057feb895906acaa192b99c3639ade28ad86 applied sha256:5f93198cf178d865899a8b9eaf78057feb895906acaa192b99c3639ade28ad86
+ -- pgmigrate:covers 20261211052443_issue_sessions_session.up.sql sha256:76001dc5627157d58a1ba25aaabf3ea933b523db30ec73c756277d0b17e8ec81 applied sha256:76001dc5627157d58a1ba25aaabf3ea933b523db30ec73c756277d0b17e8ec81
