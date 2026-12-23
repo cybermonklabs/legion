@@ -144,8 +144,8 @@ type streamedLiveSub struct {
 type liveSubscriptionStream struct {
 	socket  *liveSocket
 	stopped atomic.Bool
-	// Only the writer touches writtenEvent. An eventCursorBarrier reads it in queue order.
-	writtenEvent int64
+	// Only the writer touches progress. An eventCursorBarrier reads it in queue order.
+	progress eventWriteProgress
 }
 
 // liveStreamFrame is one frame on a socket's stream queue, with the subscription that queued it.
@@ -154,20 +154,25 @@ type liveStreamFrame struct {
 	frame any
 }
 
-// eventCursorBarrier reports the last successful event write after the writer
-// has drained that subscription's earlier frames, including discarded ones.
-type eventCursorBarrier chan int64
+type eventWriteProgress struct {
+	written int64
+	dropped []LiveEventFrame
+}
 
-func writtenEventCursor(ctx context.Context, stream liveStreamer, start int64) (int64, bool) {
+// eventCursorBarrier takes the writer's cursor and the frames it discarded
+// before the barrier, after any write already in flight finishes.
+type eventCursorBarrier chan eventWriteProgress
+
+func flushEventWrites(ctx context.Context, stream liveStreamer) (eventWriteProgress, bool) {
 	reply := make(eventCursorBarrier, 1)
 	if stream.SendWait(ctx, reply) != nil {
-		return 0, false
+		return eventWriteProgress{}, false
 	}
 	select {
-	case last := <-reply:
-		return max(last, start), true
+	case progress := <-reply:
+		return progress, true
 	case <-ctx.Done():
-		return 0, false
+		return eventWriteProgress{}, false
 	}
 }
 

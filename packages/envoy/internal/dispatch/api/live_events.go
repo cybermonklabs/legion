@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strconv"
 	"time"
@@ -179,7 +180,8 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	if !sendReplayedEvents(ctx, stream, sub, replay.events, epoch) {
+	delivery := eventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
+	if !delivery.sendPage(ctx, replay.events) {
 		return
 	}
 
@@ -206,18 +208,20 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	// as it then stands.
 	after := replay.after
 	for {
-		accessChanged := false
 		select {
 		case <-ctx.Done():
 			return
-		case <-epoch:
-			accessChanged = true
+		case <-delivery.epoch:
+			if !delivery.refresh(ctx) {
+				return
+			}
+			continue
 		case event, open := <-subscription.events:
 			if open {
 				if event.Event.ID <= after {
 					continue
 				}
-				if stream.SendWait(ctx, liveEventFrameAt(sub, event, epoch)) != nil {
+				if !delivery.send(ctx, event) {
 					return
 				}
 				after = event.Event.ID
@@ -230,54 +234,121 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			return
 		default:
 		}
-		if accessChanged {
-			var open bool
-			after, open = writtenEventCursor(ctx, stream, replay.start)
-			if !open {
-				return
-			}
-			select {
-			case <-subscription.ended:
-				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended before the access-change catch-up"})
-				return
-			default:
-			}
-			readerCtx, epoch, err = s.socketViewContext(ctx, stream)
-			if err != nil {
-				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
-				return
-			}
-		} else {
-			slog.Info("dispatch: the event relay dropped an events subscription that fell behind", "sub", sub, "after", after, "lag", replayLag{})
+		slog.Info("dispatch: the event relay dropped an events subscription that fell behind", "sub", sub, "after", after, "lag", replayLag{})
+		if !delivery.refresh(ctx) {
+			return
 		}
-		next, caughtUp, end := s.resumeEvents(readerCtx, after)
+		next, caughtUp, end := s.resumeEvents(delivery.ctx, subscription.ended, after)
 		if end.reason != "" {
 			endEventsBehind(ctx, stream, sub, after, end)
 			return
 		}
 		subscription.cancel()
 		subscription = next
-		if !sendReplayedEvents(ctx, stream, sub, caughtUp.events, epoch) {
+		if !delivery.sendPage(ctx, caughtUp.events) {
 			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 			return
 		}
-		if !accessChanged {
-			slog.Info("dispatch: an events subscription caught up from the event log after a relay drop", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
-		}
+		slog.Info("dispatch: an events subscription caught up from the event log after a relay drop", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 		after = caughtUp.after
 	}
 }
 
-// sendReplayedEvents writes each replayed event's frame on sub, in order; false once the
-// subscription has ended.
-func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent, epoch <-chan struct{}) bool {
+type eventDelivery struct {
+	server *server
+	stream liveStreamer
+	sub    string
+	start  int64
+	ctx    context.Context
+	epoch  <-chan struct{}
+	ended  <-chan struct{}
+}
+
+func (d *eventDelivery) send(ctx context.Context, event relayedEvent) bool {
+	if !d.refresh(ctx) {
+		return false
+	}
+	return d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) == nil
+}
+
+func (d *eventDelivery) sendPage(ctx context.Context, events []relayedEvent) bool {
 	for _, event := range events {
-		if stream.SendWait(ctx, liveEventFrameAt(sub, event, epoch)) != nil {
+		if !d.send(ctx, event) {
 			return false
 		}
 	}
 	return true
 }
+
+// refresh repairs only the frames the writer discarded, not the still-queued
+// relay events or the unread part of a replay. Combining those ranges could
+// exceed the replay limit even though the original replay fit.
+func (d *eventDelivery) refresh(ctx context.Context) bool {
+	for {
+		select {
+		case <-d.epoch:
+		default:
+			return true
+		}
+		progress, ok := flushEventWrites(ctx, d.stream)
+		if !ok {
+			return false
+		}
+		after := max(progress.written, d.start)
+		select {
+		case <-d.ended:
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "the event relay ended before the access-change catch-up"})
+			return false
+		default:
+		}
+		var err error
+		d.ctx, d.epoch, err = d.server.socketViewContext(ctx, d.stream)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return false
+		}
+		if len(progress.dropped) == 0 {
+			continue
+		}
+		if err := d.rereadDiscarded(after, progress.dropped); err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not recover events discarded on access change", err: err})
+			return false
+		}
+		for _, frame := range progress.dropped {
+			frame.epoch = d.epoch
+			if d.stream.SendWait(ctx, frame) != nil {
+				return false
+			}
+		}
+	}
+}
+
+func (d *eventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
+	last := frames[len(frames)-1]
+	// Check the last row's identity in the read itself. A reset between the
+	// notification and this query must not match new events against old IDs.
+	rows, err := d.server.readEventRows(d.ctx, model.Actor{}, eventSelect+`
+		where e.id > $1 and e.id <= $2
+		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
+		order by e.id asc limit $4
+	`, after, last.position, last.createdAt, len(frames)+1)
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(frames) {
+		return errSocketEventLogChanged
+	}
+	// Keep the encoding the client would have received before the notice.
+	// An event's read-time decorations can change without changing its ID.
+	for i, event := range rows {
+		if event.ID != frames[i].position || !event.CreatedAt.Equal(frames[i].createdAt) {
+			return errSocketEventLogChanged
+		}
+	}
+	return nil
+}
+
+var errSocketEventLogChanged = errors.New("the discarded event frames no longer match the event log")
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
 // overflow (resumeEvents): the events to send, whether they are everything the page lacks
@@ -452,10 +523,14 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 // end, whose reason is empty for one that caught up: the subscription then ends, and its page
 // subscribes again from the last id it applied. Which bound a backlog passed is the count its
 // read stopped at (replayThrough); a failed read and a reset name no bound.
-func (s *server) resumeEvents(ctx context.Context, after int64) (relaySubscription, eventReplay, eventsEnd) {
+func (s *server) resumeEvents(ctx context.Context, previous <-chan struct{}, after int64) (relaySubscription, eventReplay, eventsEnd) {
 	next, err := s.eventRelay.subscribe(ctx, liveEventsBuffer)
 	if err != nil {
 		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "could not subscribe to the event stream relay", err: err}
+	}
+	if next.ended != previous {
+		next.cancel()
+		return relaySubscription{}, eventReplay{}, eventsEnd{reason: "the event relay ended during catch-up"}
 	}
 	head, cursorAt, behind, err := eventSubscriptionCheck(ctx, s.deps.Store.Pool, next.head, &after)
 	var end eventsEnd
@@ -583,7 +658,7 @@ func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 
 func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) LiveEventFrame {
 	frame := liveEventFrame(sub, event)
-	frame.epoch, frame.position = epoch, event.Event.ID
+	frame.epoch, frame.position, frame.createdAt = epoch, event.Event.ID, event.Event.CreatedAt
 	return frame
 }
 

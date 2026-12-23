@@ -40,6 +40,7 @@ func (changes *AccessChanges) Epoch() <-chan struct{} {
 	return changes.epoch
 }
 
+// Invalidate wakes holders of the old epoch without waiting for them to read.
 func (changes *AccessChanges) Invalidate() {
 	changes.mu.Lock()
 	defer changes.mu.Unlock()
@@ -57,6 +58,7 @@ func WithSocketReader(ctx context.Context, reader model.Actor) context.Context {
 	return context.WithValue(ctx, socketReaderKey{}, reader)
 }
 
+// SocketReader returns the caller carried to a socket read, when one was bound.
 func SocketReader(ctx context.Context) (model.Actor, bool) {
 	reader, ok := ctx.Value(socketReaderKey{}).(model.Actor)
 	return reader, ok
