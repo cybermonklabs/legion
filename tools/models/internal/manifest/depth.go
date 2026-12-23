@@ -25,8 +25,6 @@ func ParseSeed(seed string) (uint64, error) {
 	return strconv.ParseUint(seed, base, 64)
 }
 
-// tlcKinds are the bounds an exhaustive depth can override. `transpile` bounds the one
-// `quint compile --target=tlaplus` of an entry; the others bound one TLC run each.
 var tlcKinds = []string{"hold", "violate", "temporal", "witness", "fault", "transpile"}
 var heapPattern = fullMatch(`[1-9][0-9]*[kKmMgG]`)
 
@@ -76,8 +74,8 @@ func (v validator) depths(value any, facts modelFacts) error {
 	if err != nil {
 		return err
 	}
-	inTLC := make(set)      // The properties a depth that checks them runs in TLC.
-	faultInTLC := make(set) // The faults a depth that checks their property searches in TLC.
+	inTLC := make(set)
+	faultInTLC := make(set)
 	for _, name := range depths.keys {
 		field := "depths." + name
 		if name == "sim" {
@@ -195,10 +193,6 @@ func (v validator) depths(value any, facts modelFacts) error {
 	return nil
 }
 
-// faultModule checks decision 25's fault module: a Quint module that declares the witness
-// FaultWitness(f) of each planted fault f that this depth checks, so one simulator call decides them.
-// A fault of a Go property keeps its patch, since a Quint module cannot plant a change to Go code.
-// A fault the module decides keeps its patch, which deep runs, so deep must check that fault's property.
 func (v validator) faultModule(value any, facts modelFacts, depth, field string) error {
 	module, err := v.fields(value, field, "main module", "samples steps")
 	if err != nil {

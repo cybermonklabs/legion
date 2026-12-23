@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "selection_test",
-    size = "large",  # keep
+    size = "small",  # keep
     srcs = [
         "depths_test.go",
         "legs_test.go",
@@ -30,7 +30,7 @@ go_test(
         "workspace_test.go",
     ],
     data = ["//tests/models:manifest.json"],  # keep
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":selection"],
     deps = [
         "//tools/models/internal/buildjob",

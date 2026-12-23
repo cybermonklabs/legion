@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/tools/internal/testcheckout"
 )
 
 type fields = map[string]any
@@ -186,35 +184,6 @@ func TestViewRefusedWithTemporal(t *testing.T) {
 	f.valid(1)
 	f.prop(2)["depths"] = []string{"ci", "deep"}
 	f.refused("depths.deep.exhaustive.view", "properties[2] (live) is temporal")
-}
-
-func TestRepositoryManifest(t *testing.T) {
-	root := repositoryRoot(t)
-	if _, err := Load(t.Context(), root); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestMain runs the tests in the checkout's directory of this package, as go test does. Under Bazel
-// the test starts in its runfiles tree, whose files are links into the checkout, which the
-// manifest's checks refuse as no regular file; this file's link resolves to the checkout's copy.
-func TestMain(m *testing.M) {
-	testcheckout.Main(m, "manifest_test.go")
-}
-
-// repositoryRoot is the repository Root finds from this package's directory of the checkout, the
-// directory the tests run in (TestMain).
-func repositoryRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := Root(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return root
 }
 
 func ciPartFixture(t *testing.T) (*fixture, []fields) {

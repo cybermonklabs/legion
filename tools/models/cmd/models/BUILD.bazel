@@ -40,7 +40,7 @@ go_test(
         "//:dispatch_spec",
         "//tests/models:manifest.json",
     ],  # keep
-    deadline = 55,  # keep
+    deadline = 30,  # keep
     embed = [":models_lib"],
     deps = [
         "//tools/models/internal/buildjob",

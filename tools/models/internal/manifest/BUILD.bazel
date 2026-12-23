@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "manifest_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "family_test.go",
         "fault_module_test.go",
@@ -33,35 +33,9 @@ go_test(
         "test_fault_test.go",
     ],
     data = [
-        # The workspace and module files: TestRepositoryManifest validates the repository's
-        # manifest, whose walk of each Go test's workspace reads the modules the root go.work uses.
-        "//:go_work",  # keep
-        "//:.github/ci-tools.yaml",  # keep
-        "//packages/daemon/internal/agentsession/driver:all_files",  # keep
-        "//packages/daemon/internal/agentsession/executor:all_files",  # keep
-        "//packages/daemon/internal/agentsession/gateway:all_files",  # keep
-        "//packages/daemon/internal/agentsession/sessionlog:all_files",  # keep
-        "//packages/daemon/internal/agentsession/toolwrap:all_files",  # keep
-        "//packages/daemon/internal/core/agentsession:all_files",  # keep
-        "//packages/daemon/internal/core/agentsession/leancopy:all_files",  # keep
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy/cmd/dispatch:all_files",  # keep
-        "//packages/envoy/cmd/listener:all_files",  # keep
-        "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
-        "//packages/envoy/internal/dispatch/githubapp:all_files",  # keep
-        "//packages/envoy/internal/fold:tree",  # keep
-        "//packages/envoy/internal/mergestate:all_files",  # keep
-        "//packages/envoy/internal/store:all_files",  # keep
-        "//packages/envoy/internal/webhook:all_files",  # keep
-        "//packages/envoy/listenerwire/native:all_files",  # keep
-        "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep
-        "//packages/envoy/modelreplay/fixturelock:tree",  # keep
-        "//packages/envoy/modelreplay/roleepoch:tree",  # keep
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
-        "//tests/models:tree",  # keep
-        "//tools:go.mod",  # keep
-    ],
-    deadline = 285,  # keep
+        "//packages/envoy/internal/cipher/proxyrules:model_fault_patches",
+        "//tests/models:manifest.json",
+    ],  # keep
+    deadline = 30,  # keep
     embed = [":manifest"],
-    deps = ["//tools/internal/testcheckout"],
 )

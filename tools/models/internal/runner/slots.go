@@ -6,9 +6,6 @@ import (
 	"sync"
 )
 
-// slots is the one --jobs pool that every checker of a model draws from, whichever stage starts
-// it: a TLC run takes its workers, any other checker one slot. When only one JVM fits, a Java
-// waiter does not block eligible non-Java waiters while a Java process is active.
 type slots struct {
 	mu      sync.Mutex
 	size    int
@@ -27,8 +24,6 @@ func newSlots(jobs int) *slots {
 	return &slots{size: max(1, jobs)}
 }
 
-// weight is what a checker that wants n slots takes: a TLC run with more workers than --jobs
-// still runs, alone.
 func (s *slots) weight(n int) int {
 	return min(max(1, n), s.size)
 }
@@ -51,7 +46,7 @@ func (s *slots) acquire(ctx context.Context, n int, java bool) error {
 	case <-ctx.Done():
 		s.mu.Lock()
 		select {
-		case <-w.ready: // Granted while the context ended: give the slots back.
+		case <-w.ready:
 			s.used -= n
 			if java {
 				s.java = false
@@ -75,7 +70,7 @@ func (s *slots) release(n int, java bool) {
 	s.mu.Unlock()
 }
 
-// grant preserves CPU queue order among waiters that can run with the current Java process.
+// grant preserves queue order among waiters that can run with the current Java process.
 func (s *slots) grant() {
 	for e := s.waiters.Front(); e != nil; {
 		next := e.Next()

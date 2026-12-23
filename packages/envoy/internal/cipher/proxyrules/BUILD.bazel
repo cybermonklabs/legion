@@ -130,15 +130,24 @@ with_tools_test(
     ],
 )
 
+# The fit rule reads patch headers to tell whether a fault rebuilds the Lean model.
+filegroup(
+    name = "model_fault_patches",
+    srcs = glob(["testdata/mutants/*.patch"]),
+    visibility = ["//tools/models/internal/manifest:__pkg__"],
+)
+
 # The nested models command validates the airlock model's directory, fault patches,
-# patch targets and fuzz corpus before it selects the fixture model.
+# patch targets and fuzz corpus before it selects the real replay model.
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = ["airlock.go"] + glob([
+    srcs = [
+        "airlock.go",
+        ":model_fault_patches",
+    ] + glob([
         "lean/**",
         "testdata/fuzz/FuzzAirlock/**",
-        "testdata/mutants/*.patch",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

@@ -27,7 +27,7 @@ go_test(
         "verdict_test.go",
     ],
     data = glob(["testdata/**"]),  # keep
-    deadline = 55,  # keep
+    deadline = 30,  # keep
     embed = [":verdict"],
     deps = [
         "//tools/models/internal/checker",

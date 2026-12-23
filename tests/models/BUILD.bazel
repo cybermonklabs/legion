@@ -61,7 +61,10 @@ step_test(
 )
 
 _AGENTSESSION_PARTS = {
-    "scripted": ["cpu:16", "exclusive-if-local"],
+    "scripted": [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     "inductive-init": ["cpu:2"],
     "inductive-false-init": ["cpu:2"],
     "inductive-gateway": ["cpu:2"],
@@ -239,6 +242,7 @@ exports_files(
         "//packages/envoy/cmd/spec-check:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
         "//tools/models/internal/selection:__pkg__",
     ],

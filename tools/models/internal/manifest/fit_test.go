@@ -2,48 +2,27 @@ package manifest
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// agentsessionDeep is the agentsession entry with its inductive stage and its deep bounds, whose
-// figures these tests hold; its model files need not exist, so it is read without validation.
-func agentsessionDeep(t *testing.T, edit func(entry map[string]any)) Model {
+// fitCatalogModel reads the checked-in bounds and lets the fit rule read the declared patch headers.
+// The nested model replay and the formal models validation target check the full catalog.
+func fitCatalogModel(t *testing.T, id string) Model {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), Path))
+	catalog, err := read(filepath.Join("..", "..", "..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var catalog struct{ Models []map[string]any }
-	if err := json.Unmarshal(data, &catalog); err != nil {
-		t.Fatal(err)
+	for _, item := range catalog.models {
+		if entry, ok := item.(object); ok && entry.text("id") == id {
+			return Manifest{models: []any{entry}, root: catalog.root}.Models()[0]
+		}
 	}
-	for _, entry := range catalog.Models {
-		if entry["id"] != "agentsession" {
-			continue
-		}
-		if edit != nil {
-			edit(entry)
-		}
-		data, err := json.Marshal(entry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := ModelOf(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return m
-	}
-	t.Fatal("the manifest has no agentsession entry")
+	t.Fatalf("the manifest has no %s entry", id)
 	return Model{}
-}
-
-func deepBounds(entry map[string]any, stage string) map[string]any {
-	return entry["depths"].(map[string]any)["deep"].(map[string]any)[stage].(map[string]any)
 }
 
 func fixtureModel(t *testing.T, f *fixture) Model {
@@ -62,7 +41,7 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 // The serial sum of this entry's deep bounds is 534 minutes, above a 350-minute serial cap; the
 // runner's schedule ends them within 228 minutes on the hosted runner's 4 CPUs.
 func TestFitReplacesSerialCap(t *testing.T) {
-	m := agentsessionDeep(t, nil)
+	m := fitCatalogModel(t, "agentsession")
 	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 534 {
 		t.Fatalf("W(1), the serial sum = %v minutes, want 534", serial.WorstMinutes)
 	}
@@ -82,7 +61,8 @@ func TestFitReplacesSerialCap(t *testing.T) {
 
 // At the re-reviewed bounds, simulate.timeout 30m, W(4) is 286 and 286 + 15 > 288.
 func TestFitRefusesOversizedLeg(t *testing.T) {
-	m := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "simulate")["timeout"] = "30m" })
+	m := fitCatalogModel(t, "agentsession")
+	m.Depths["deep"].Simulate.SimulateTimeout = 30 * time.Minute
 	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 286 || at.Fits {
 		t.Fatalf("FitAt(4) = %+v, want W 286 and no fit", at)
 	}
@@ -107,7 +87,7 @@ func TestFitRefusesOversizedLeg(t *testing.T) {
 
 // H(J) comes from the same schedule as W(J): the heaps of the JVMs that run at once.
 func TestFitMemoryFromTheSchedule(t *testing.T) {
-	m := agentsessionDeep(t, nil)
+	m := fitCatalogModel(t, "agentsession")
 	for jobs, want := range map[int]float64{4: 10.5, 3: 9.25, 2: 6.25, 1: 6.25} {
 		if got := FitAt(m, "deep", "", HostedRunner, jobs).HeapGiB; got != want {
 			t.Errorf("H(%d) = %v GiB, want %v", jobs, got, want)
@@ -117,38 +97,26 @@ func TestFitMemoryFromTheSchedule(t *testing.T) {
 			t.Errorf("H(%d) with the transpile server at 4G = %v GiB, want %v", jobs, got, want+2)
 		}
 	}
-	big := agentsessionDeep(t, func(entry map[string]any) { deepBounds(entry, "exhaustive")["heap"] = "6G" })
-	if at := FitAt(big, "deep", "", HostedRunner, 4); at.HeapGiB != 14.5 || at.Fits {
+	m.Depths["deep"].Exhaustive.Heap = "6G"
+	if at := FitAt(m, "deep", "", HostedRunner, 4); at.HeapGiB != 14.5 || at.Fits {
 		t.Fatalf("FitAt(4) with a 6G TLC heap = %+v, want 14.5 GiB and no fit", at)
 	}
-	got := Fit(big, "deep", "", HostedRunner)
+	got := Fit(m, "deep", "", HostedRunner)
 	if got.Fits || !strings.Contains(got.Reason, "at --jobs 4, the memory term: 15.5 of 14 GiB") || !strings.Contains(got.Reason, "at --jobs 3, the time term") {
 		t.Fatalf("Fit with a 6G TLC heap = %+v, want memory named at --jobs 4 and time at --jobs 3", got)
 	}
 }
 
-// The repository's models at the base fit the hosted runner; each figure is the schedule's.
+// The checked-in fixture and airlock bounds fit the hosted runner with these exact schedules.
 func TestFitExistingModels(t *testing.T) {
-	catalog, err := Load(t.Context(), repositoryRoot(t))
-	if err != nil {
-		t.Fatal(err)
-	}
 	want := map[string]FitResult{
 		"fixture": {Jobs: 4, WorstMinutes: 152, HeapGiB: 10.5, Fits: true},
 		"airlock": {Jobs: 4, WorstMinutes: 208, HeapGiB: 0, Fits: true},
 	}
-	for _, m := range catalog.Models() {
-		w, ok := want[m.ID]
-		if !ok {
-			continue
+	for id, w := range want {
+		if got := Fit(fitCatalogModel(t, id), "deep", "", HostedRunner); got != w {
+			t.Errorf("%s: Fit = %+v, want %+v", id, got, w)
 		}
-		if got := Fit(m, "deep", "", HostedRunner); got != w {
-			t.Errorf("%s: Fit = %+v, want %+v", m.ID, got, w)
-		}
-		delete(want, m.ID)
-	}
-	if len(want) != 0 {
-		t.Fatalf("models not in the manifest: %v", want)
 	}
 }
 
