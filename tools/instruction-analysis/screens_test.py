@@ -389,6 +389,131 @@ class ScreensTest(unittest.TestCase):
         self.assertGreaterEqual(change['excluded_hosts']['unknown_or_absent_slot'], 1)
         self.assertGreaterEqual(change['excluded_hosts']['no_known_outcome_on_both_sides'], 1)
 
+    def test_version_change_counts_dated_action_without_ledger_turn_as_unknown(self):
+        f = fixture(hosts=tuple(f'box-{i}' for i in range(12)))
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(0, turn=3, ts=LATE, outcome='no', states=[('new', 'loaded')])
+        f.case(1, states=[('old', 'loaded')])
+        f.case(1, turn=3, ts=LATE, outcome='no', states=[('old', 'loaded')])
+        report, _, _ = f.run()
+        [complete] = result(report, 'new')['version_changes']['comparisons']
+        self.assertEqual(complete['status'], 'estimated')
+
+        episode, _ = f.case(0, turn=4, ts=LATE, outcome='UNKNOWN', ledger=False)
+        episode['message']['ts'] = EARLY
+        report, _, _ = f.run()
+        self.assertEqual(report['kinds']['mistake']['exclusions']['no_ledger_turn'], 1)
+        [change] = result(report, 'new')['version_changes']['comparisons']
+        self.assertEqual(change['status'], 'no_changing_series')
+        self.assertIsNone(change['risk_difference'])
+        self.assertEqual(change['excluded_hosts']['unknown_or_absent_slot'], 1)
+        self.assertEqual(change['coverage']['unclassified']['before']['unknown'], 0)
+        after = change['coverage']['unclassified']['after']
+        self.assertEqual((after['loaded'], after['not_loaded'], after['unknown']), (1, 0, 1))
+        self.assertEqual(after['known_outcome'], {'yes': 0, 'no': 1})
+        self.assertEqual(after['unknown_outcome'], 1)
+        self.assertEqual(change['hosts']['comparison'], [f.selected[1][0]])
+
+    def test_version_changes_include_return_to_an_already_observed_version(self):
+        f = fixture()
+        returned = '2026-01-05T00:00:00Z'
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(0, turn=3, ts=LATE, states=[('new', 'loaded')])
+        f.case(0, turn=4, ts=returned, states=[('old', 'loaded')])
+        report, _, packets = f.run()
+        changes = result(report, 'old')['version_changes']['comparisons']
+        self.assertEqual(
+            [(c['previous_version'], c['current_version'], c['first_observed']) for c in changes],
+            [('hash-old', 'hash-new', LATE), ('hash-new', 'hash-old', returned)],
+        )
+        [old_packet] = [p for p in packets if p['passage_id'] == 'old']
+        self.assertEqual(old_packet['first_observed'], EARLY)
+
+    def test_version_changes_include_restoration_of_an_earlier_origin(self):
+        f = fixture()
+        returned = '2026-01-05T00:00:00Z'
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(0, turn=3, ts=LATE, states=[('new', 'loaded')])
+        f.case(0, turn=4, ts=returned, observed_at=EARLY, states=[('old', 'loaded')])
+        report, _, _ = f.run()
+        changes = result(report, 'old')['version_changes']['comparisons']
+        self.assertEqual(
+            [(c['previous_version'], c['current_version'], c['first_observed']) for c in changes],
+            [('hash-old', 'hash-new', LATE), ('hash-new', 'hash-old', returned)],
+        )
+
+    def test_overlapping_observations_do_not_establish_a_version_change(self):
+        f = fixture()
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(1, ts=LATE, states=[('new', 'loaded')])
+        # The earlier origin is still loaded on this host, not a new read.
+        f.case(0, turn=3, ts='2026-01-05T00:00:00Z', observed_at=EARLY, states=[('old', 'loaded')])
+        report, _, _ = f.run()
+        version_changes = result(report, 'new')['version_changes']
+        self.assertEqual(version_changes['status'], 'insufficient_chronology')
+        [uncertain] = version_changes['comparisons']
+        self.assertEqual(uncertain['status'], 'insufficient_chronology')
+        self.assertIsNone(uncertain['risk_difference'])
+        self.assertNotIn('current_version', uncertain)
+
+    def test_simultaneous_versions_do_not_establish_a_version_change(self):
+        f = fixture()
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded'), ('new', 'loaded')])
+        report, _, _ = f.run()
+        version_changes = result(report, 'new')['version_changes']
+        self.assertEqual(version_changes['status'], 'insufficient_chronology')
+        self.assertIsNone(version_changes['comparisons'][0]['risk_difference'])
+
+    def test_versions_on_different_hosts_do_not_establish_a_switch(self):
+        f = fixture(hosts=tuple(f'box-{i}' for i in range(4)))
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(1, ts=LATE, states=[('new', 'loaded')])
+        report, _, _ = f.run()
+        self.assertEqual(result(report, 'new')['version_changes']['status'], 'insufficient_chronology')
+
+    def test_exact_git_boundary_does_not_backdate_discovery_exposure(self):
+        f = fixture()
+        commit = '2026-01-03T08:00:00Z'
+        f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+        f.case(0, states=[('old', 'loaded')])
+        f.case(0, turn=3, ts='2026-01-03T12:00:00Z', states=[('old', 'loaded')])
+        f.case(0, turn=4, ts=LATE, states=[('new', 'loaded')])
+        f.observations[-1]['origins'][0].update(git_commit='b' * 40, git_commit_at=commit)
+        report, _, packets = f.run()
+        [change] = result(report, 'new')['version_changes']['comparisons']
+        self.assertEqual(change['date_basis'], 'git_commit')
+        self.assertEqual(change['boundary_at'], commit)
+        self.assertEqual(change['first_observed'], LATE)
+        self.assertEqual(change['status'], 'no_changing_series')
+        self.assertEqual(change['excluded_hosts']['other_or_mixed_versions'], 1)
+        self.assertEqual(change['coverage']['unclassified']['after']['loaded'], 2)
+        [new_packet] = [p for p in packets if p['passage_id'] == 'new']
+        self.assertEqual(new_packet['first_observed'], LATE)
+        self.assertEqual(new_packet['loaded_decisive_turns'], 1)
+
+    def test_recorded_only_or_unsupported_git_date_uses_discovery_observation(self):
+        for commit, stamp in (
+            (None, '2026-01-03T08:00:00Z'),
+            ('b' * 40, '2026-01-05T00:00:00Z'),
+        ):
+            with self.subTest(commit=commit, stamp=stamp):
+                f = fixture()
+                f.catalog = [passage('old'), passage('new', text='Read every tool result.')]
+                f.case(0, states=[('old', 'loaded')])
+                f.case(0, turn=3, ts=LATE, states=[('new', 'loaded')])
+                f.observations[-1]['origins'][0].update(git_commit=commit, git_commit_at=stamp)
+                report, _, _ = f.run()
+                [change] = result(report, 'new')['version_changes']['comparisons']
+                self.assertEqual(change['date_basis'], 'first_discovery_exposure')
+                self.assertEqual(change['boundary_at'], LATE)
+                self.assertEqual(change['first_observed'], LATE)
+
     def test_version_date_uses_discovery_exposure_clock_not_turn_or_catalog_time(self):
         f = fixture()
         f.catalog = [passage('old'), passage('new', first=EARLY)]

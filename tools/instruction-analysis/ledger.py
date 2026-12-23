@@ -190,6 +190,7 @@ class Origin:
     observed_at: str
     evidence: str
     git_commit: str | None
+    git_commit_at: str | None = None
 
 
 class Catalog:
@@ -226,7 +227,7 @@ class Catalog:
                                          scope=combined_scope, slot=slot if item is None else item['slot'],
                                          text=body, version=version, first_observed=ts,
                                          git_commit=commit, git_observed_at=edited_at)
-            observed.append((key, Origin(scope, version, slot, ts, evidence, commit)))
+            observed.append((key, Origin(scope, version, slot, ts, evidence, commit, edited_at)))
         return observed
 
     def prompt(self, blocks, ts, evidence='recorded'):
@@ -249,9 +250,12 @@ def replay(session, catalog, overrides, donors, select_turn):
     skills = ()
     gaps = ()
     branch_states = {}
-    last_entry = None
+    last_entry, last_entry_line = None, None
     turns = 0
     complete = session['complete']
+    sparse_store = not complete and session['source'] == 'transcript-store'
+    missing_parents = set()
+    branch_seen = False
     for event in session['events']:
         line = event['line']
         kind = event['kind']
@@ -262,12 +266,19 @@ def replay(session, catalog, overrides, donors, select_turn):
             parent = event.get('parent_id')
             if parent != last_entry and 'parent_id' in event:
                 if parent in branch_states:
+                    branch_seen = True
                     base, prompt_since_turn, skills, gaps = branch_states[parent]
-                elif complete:
-                    base, prompt_since_turn, skills, gaps = None, False, (), (line,) if parent else ()
                 else:
+                    # The normalized store omits entries. A missing parent alone
+                    # does not contradict a prompt on a still-possible linear chain.
+                    branch_seen = (branch_seen or parent is None or parent in missing_parents
+                                   or last_entry_line == line - 1)
+                    if not sparse_store or branch_seen:
+                        base, prompt_since_turn = None, False
+                    else:
+                        missing_parents.add(parent)
                     skills, gaps = (), (line,) if parent else ()
-            last_entry = eid
+            last_entry, last_entry_line = eid, line
         if kind == 'prompt':
             base = catalog.prompt(event['blocks'], ts)
             snapshots.add(event.get('digest'), event['blocks'])
@@ -293,14 +304,17 @@ def replay(session, catalog, overrides, donors, select_turn):
             if (kept := event.get('first_kept_line')) is None:
                 skills, gaps = (), (line,)
             else:
-                summary = event.get('retained_instruction_text') or ''
+                summary = event.get('retained_instruction_text')
                 dropped = tuple(record for at, records in skills if at < kept for record in records)
-                retained = tuple(record for record in dropped if catalog.entries[record[0]]['text'] in summary)
+                retained = tuple(record for record in dropped
+                                 if catalog.entries[record[0]]['text'] in summary) if summary else ()
                 skills = tuple((at, records) for at, records in skills if at >= kept)
                 if retained:
                     skills = (*skills, (line, retained))
+                # Without the original text, only an empty summary proves an older gap did not survive.
+                gap_in_summary = summary != '' and any(at < kept for at in gaps)
                 gaps = tuple(at for at in gaps if at >= kept)
-                if event.get('retained_instruction_text') is None and dropped:
+                if gap_in_summary or (summary is None and dropped):
                     gaps = (*gaps, line)
         elif kind == 'turn':
             turns += 1
@@ -487,7 +501,7 @@ def build_ledger(sessions, out_dir, *, start, end, exposures=(), git_history=Non
                                 content_hash=item['content_hash'], state=LOADED, written_at=written_at)
                     passages_out.write(json.dumps(data, ensure_ascii=False) + '\n')
                     by_origin = sorted(origins, key=lambda o: (o.scope, o.version, o.slot, o.observed_at,
-                                                                o.evidence, o.git_commit or ''))
+                                                                o.evidence, o.git_commit or '', o.git_commit_at or ''))
                     observation = dict(row, passage_id=key, origins=[asdict(origin) for origin in by_origin])
                     observations_out.write(json.dumps(observation, ensure_ascii=False) + '\n')
                     stats['passage_rows_with_git_commit'] += commit is not None

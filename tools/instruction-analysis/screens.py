@@ -40,13 +40,15 @@ METHOD = {
                   'before exposure. Null role is a separate stratum.',
     'overlap': 'Use strata with a known outcome on each side. Weight loaded by 1-p and known absent by p.',
     'uncertainty': 'Approximate 95% intervals cluster by host/session and condition on the fitted weights and cohorts.',
-    'version': 'Use seven days on each side of the first recorded exposure in discovery to the incoming version.',
-    'comparison': 'Compare hosts that switch versions with hosts that keep one version on every discovery '
-                  'ledger turn in the same periods, including turns without labels.',
+    'version': "Use seven days on each side of the incoming version's exact Git commit time when supported, "
+               'otherwise its first recorded exposure in the incoming run on a discovery host.',
+    'comparison': 'Compare hosts that switch versions with hosts that keep one version on every discovery turn '
+                  'in the same periods. Include unlabelled ledger turns and dated decisive actions without a ledger join.',
     'limitations': [
         'Known outcomes and exposure are not assumed representative of missing outcomes and exposure.',
         'The propensity model does not control for unmeasured differences or effects of exposure on earlier turns.',
-        'A first observation is not an edit time. The version screen does not establish parallel trends.',
+        'A Git commit time is not an exposure time, and a first observation is not an edit time. '
+        'The version screen does not establish parallel trends.',
         'A slot is a recorded position in a file, not proof that two passages give the same instruction.',
         'Intervals do not account for host-level shocks or selection of the most promising passages.',
         'Rubric counts point a human to text to read. They do not diagnose writing faults.',
@@ -81,6 +83,9 @@ class Turn:
         return self.default(scope)
 
 
+NO_LEDGER_TURN = Turn(None, None, {})
+
+
 @dataclass(frozen=True)
 class Case:
     action: Action
@@ -94,6 +99,15 @@ class Case:
     @property
     def stratum(self):
         return self.action.key[0], self.turn.number, self.turn.role
+
+
+@dataclass(frozen=True, slots=True)
+class VersionChange:
+    previous: tuple[str, str]
+    current: tuple[str, str]
+    boundary: datetime
+    date_basis: str
+    first_observed: datetime
 
 
 def split_sessions(identities, seed):
@@ -360,13 +374,20 @@ def _read_origins(path, receipt, catalog, ledger, by_number, exceptions, window)
             observed = _timestamp(origin.get('observed_at'))
             if (scope in SCOPES and _identity((version,)) and (slot is None or _identity((slot,)))
                     and origin.get('evidence') in ('recorded', 'digest-match')):
-                yield key, pid, (scope, version, slot), observed, origin.get('git_commit')
+                commit = origin.get('git_commit')
+                try:
+                    commit_at = _timestamp(origin.get('git_commit_at')) if _identity((commit,)) else None
+                except ValueError:
+                    commit_at = None
+                if observed is None or (commit_at is not None and commit_at > observed):
+                    commit_at = None
+                yield key, pid, (scope, version, slot), observed, commit, commit_at
 
 
 def _provenance(origins):
     metadata = defaultdict(dict)
     first_seen = {}
-    for _, pid, origin, observed, commit in origins:
+    for _, pid, origin, observed, commit, _ in origins:
         previous = metadata[pid].get(origin)
         if previous is None or (observed is not None and (previous[0] is None or observed < previous[0])):
             metadata[pid][origin] = observed, commit
@@ -508,53 +529,134 @@ def _propensity(pid, scope, strata, loaded, totals):
 
 
 def _slot_versions(catalog, metadata, exposed):
-    slots = defaultdict(dict)
+    slots = defaultdict(set)
     for pid, origins in metadata.items():
-        for (scope, version, slot), (seen, _) in origins.items():
+        for scope, version, slot in origins:
             if slot is not None:
-                slots[scope, catalog[pid]['file'], slot][pid, version] = seen
+                slots[scope, catalog[pid]['file'], slot].add((pid, version))
     return {slot: versions for slot, versions in slots.items()
-            if any(pid in exposed for pid, _ in versions)
-            and len({seen for seen in versions.values() if seen is not None}) > 1}
+            if len(versions) > 1 and any(pid in exposed for pid, _ in versions)}
 
 
-def _changes(versions):
-    at = defaultdict(list)
-    for revision, seen in sorted(versions.items()):
-        if seen is not None:
-            at[seen].append(revision)
-    dates = sorted(at)
-    return [(after, at[before], at[after]) for before, after in zip(dates, dates[1:])]
+def _session_spans(turns):
+    active = last_turn = None
+    for _, ts, origins in turns:
+        if active is not None and len(origins) == 1 and active[1] in origins:
+            start, revision, _, commit_at = active
+            active = start, revision, ts, commit_at
+        else:
+            if active is not None:
+                yield active
+            active = None
+            for revision, (observed, commit_at) in origins.items():
+                # Restoring a saved origin restores its old clock. The new
+                # run starts at the first turn that proves the return.
+                start = ts if last_turn is not None and observed <= last_turn else observed
+                span = start, revision, ts, commit_at
+                if len(origins) == 1:
+                    active = span
+                else:
+                    yield span
+        last_turn = ts
+    if active is not None:
+        yield active
 
 
-def _slot_coverage(slots, origins, catalog, ledger):
-    # Keep only one version (or an ambiguity marker) per turn for slots
-    # with possible comparisons, and only within their comparison periods.
-    # Other passage states are not needed after collecting discovery origins.
-    windows = {}
-    for slot, versions in slots.items():
-        dates = [date for date, old, new in _changes(versions) if len(old) == len(new) == 1]
-        if dates:
-            windows[slot] = dates[0] - CHANGE_WINDOW, dates[-1] + CHANGE_WINDOW
-    if not windows:
-        return {}
-    covered = defaultdict(dict)
-    for key, pid, (scope, version, slot), _, _ in origins:
-        placement = scope, catalog[pid]['file'], slot
-        ts = ledger[key].ts
-        if placement not in windows or ts is None:
+def _observation_runs(spans):
+    # An origin can remain loaded on several turns. Overlapping exposure
+    # spans on one host cannot establish the order of distinct versions.
+    end = None
+    for observed, revision, last_turn, commit_at in sorted(spans, key=lambda span: span[:2]):
+        if end is None or observed > end:
+            if end is not None:
+                yield start, revisions, git_date
+            start, end, revisions, git_date = observed, last_turn, {revision}, commit_at
+        else:
+            end = max(end, last_turn)
+            revisions.add(revision)
+            if observed == start and git_date != commit_at:
+                git_date = None
+    if end is not None:
+        yield start, revisions, git_date
+
+
+def _slot_changes(revisions, by_host, undated):
+    changes = {}
+    unclear = set().union(*undated.values())
+    for host, spans in by_host.items():
+        if host in undated:
+            unclear.update(revision for _, revision, _, _ in spans)
             continue
-        first, last = windows[placement]
-        if first <= ts < last:
-            revision = pid, version
-            states = covered[placement]
-            states[key] = revision if key not in states or states[key] == revision else None
-    return covered
+        previous = None
+        for observed, simultaneous, commit_at in _observation_runs(spans):
+            if len(simultaneous) != 1:
+                unclear.update(simultaneous)
+                previous = None
+                continue
+            current = next(iter(simultaneous))
+            if current == previous:
+                continue
+            if previous is not None:
+                # A commit before the outgoing run cannot date the switch
+                # from that run. It may be an older revision observed again.
+                if commit_at is not None and previous_seen < commit_at:
+                    boundary, basis = commit_at, 'git_commit'
+                else:
+                    boundary, basis = observed, DATE_BASIS
+                transition = boundary, previous, current, basis
+                changes[transition] = min(changes.get(transition, observed), observed)
+            previous, previous_seen = current, observed
+    ordered = [VersionChange(previous, current, boundary, basis, observed)
+               for (boundary, previous, current, basis), observed in sorted(changes.items())]
+    compared = {revision for c in ordered for revision in (c.previous, c.current)}
+    return ordered, unclear | (revisions - compared)
 
 
-def _version_change(cases, dated, dates, exceptions, slot, presence, pids, previous, current, observed,
-                    full_turn_scope):
-    start, end = observed - CHANGE_WINDOW, observed + CHANGE_WINDOW
+def _slot_history(slots, origins, catalog, ledger):
+    observations = defaultdict(dict)
+    for key, pid, (scope, version, slot), observed, _, commit_at in origins:
+        placement = scope, catalog[pid]['file'], slot
+        if placement not in slots:
+            continue
+        versions = observations[placement].setdefault(key, {})
+        revision = pid, version
+        prior = versions.get(revision)
+        if prior is None or (observed is not None and (prior[0] is None or observed < prior[0])):
+            versions[revision] = observed, commit_at
+        elif observed == prior[0] and commit_at != prior[1]:
+            versions[revision] = observed, None
+
+    histories, covered = {}, {}
+    for slot, revisions in slots.items():
+        sessions = defaultdict(list)
+        undated = defaultdict(set)
+        presence = {}
+        for key, versions in observations.pop(slot, {}).items():
+            turn = ledger[key]
+            if turn.ts is not None:
+                presence[key] = next(iter(versions)) if len(versions) == 1 else None
+            if turn.ts is None or any(seen is None or seen > turn.ts for seen, _ in versions.values()):
+                undated[key[0]].update(versions)
+            else:
+                sessions[key[:2]].append((turn.number, turn.ts, versions))
+        spans = defaultdict(list)
+        for (host, _), turns in sessions.items():
+            turns.sort()
+            if any(left[1] > right[1] for left, right in zip(turns, turns[1:])):
+                for _, _, versions in turns:
+                    undated[host].update(versions)
+            else:
+                spans[host].extend(_session_spans(turns))
+        changes, unclear = _slot_changes(revisions, spans, undated)
+        histories[slot] = revisions, changes, unclear
+        if changes:
+            covered[slot] = presence
+    return histories, covered
+
+
+def _version_change(cases, dated, dates, exceptions, slot, presence, pids, change, full_turn_scope):
+    previous, current, boundary = change.previous, change.current, change.boundary
+    start, end = boundary - CHANGE_WINDOW, boundary + CHANGE_WINDOW
     periods = ('before', 'after')
     by_host = defaultdict(lambda: {period: Counter() for period in periods})
     versions = defaultdict(lambda: {period: set() for period in periods})
@@ -562,7 +664,7 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, previ
     for i in range(bisect_left(dates, start), bisect_left(dates, end)):
         ts, key, turn = dated[i]
         host = key[0]
-        period = 'before' if ts < observed else 'after'
+        period = 'before' if ts < boundary else 'after'
         revision = presence.get(key)
         if revision is not None:
             state = 'loaded'
@@ -577,9 +679,14 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, previ
 
     by_action = defaultdict(lambda: {period: [] for period in periods})
     for case in cases:
-        ts = case.turn.ts
+        missing = case.turn is NO_LEDGER_TURN
+        ts = case.action.ts if missing else case.turn.ts
         if ts is not None and start <= ts < end:
-            by_action[case.identity[0]]['before' if ts < observed else 'after'].append(case)
+            host = case.identity[0]
+            period = 'before' if ts < boundary else 'after'
+            by_action[host][period].append(case)
+            if missing:
+                by_host[host][period]['unknown'] += 1
     coverage = {group: {period: Counter() for period in periods}
                 for group in ('treated', 'comparison', 'unclassified')}
     cohorts = {group: {period: [] for period in periods} for group in ('treated', 'comparison')}
@@ -617,8 +724,9 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, previ
     result = {
         'previous_passage_id': previous[0], 'current_passage_id': current[0],
         'previous_version': previous[1], 'current_version': current[1],
-        'scope': scope, 'file': file, 'slot': position, 'date_basis': DATE_BASIS,
-        'first_observed': utc(observed.isoformat()), 'window_start': utc(start.isoformat()),
+        'scope': scope, 'file': file, 'slot': position, 'date_basis': change.date_basis,
+        'boundary_at': utc(boundary.isoformat()), 'first_observed': utc(change.first_observed.isoformat()),
+        'window_start': utc(start.isoformat()),
         'window_end_exclusive': utc(end.isoformat()), **counts,
         'coverage': {
             group: {period: {**{state: c[state] for state in STATES}, 'known_outcome': _binary(c),
@@ -643,21 +751,22 @@ def _version_change(cases, dated, dates, exceptions, slot, presence, pids, previ
 
 def _versions(cases, slots, dated, dates, exceptions, covered, exposed, full_turn_scope):
     comparisons = defaultdict(list)
-    for slot, revisions in sorted(slots.items()):
+    for slot, (revisions, changes, unclear) in sorted(slots.items()):
         pids = {pid for pid, _ in revisions}
         if pids.isdisjoint(exposed):
             continue
-        for observed, prior, incoming in _changes(revisions):
-            if len(prior) == len(incoming) == 1:
-                change = _version_change(cases, dated, dates, exceptions, slot, covered.get(slot, {}), pids,
-                                         prior[0], incoming[0], observed, full_turn_scope)
-            else:
-                change = {'status': 'simultaneous_versions', 'risk_difference': None, 'date_basis': DATE_BASIS,
-                          'first_observed': utc(observed.isoformat()),
-                          'previous_versions': [{'passage_id': p, 'version': v} for p, v in prior],
-                          'current_versions': [{'passage_id': p, 'version': v} for p, v in incoming]}
-            for pid in sorted({p for p, _ in prior + incoming}):
-                comparisons[pid].append(change)
+        for change in changes:
+            result = _version_change(cases, dated, dates, exceptions, slot, covered.get(slot, {}), pids,
+                                     change, full_turn_scope)
+            for pid in {change.previous[0], change.current[0]}:
+                comparisons[pid].append(result)
+        if unclear:
+            scope, file, position = slot
+            result = {'status': 'insufficient_chronology', 'risk_difference': None,
+                      'scope': scope, 'file': file, 'slot': position,
+                      'observed_versions': [{'passage_id': p, 'version': v} for p, v in sorted(unclear)]}
+            for pid in {p for p, _ in unclear}:
+                comparisons[pid].append(result)
     return comparisons
 
 
@@ -711,6 +820,8 @@ def _kind_screens(cases, catalog, slots, dated, dates, exceptions, covered, acti
                                           if all(sum(scores[state].values()) for state in STATES[:2]) else None),
                                       'propensity': propensity}, 'echo': echo,
                          'version_changes': {'status': ('estimated' if any(c['status'] == 'estimated' for c in changes)
+                                                        else 'insufficient_chronology' if any(
+                                                            c['status'] == 'insufficient_chronology' for c in changes)
                                                         else 'no_supported_change' if changes else 'no_observed_change'),
                                              'comparisons': changes}})
     return sorted(passages, key=lambda r: (r['evidence_level'] != 'suspect', -r['loaded_failing_sessions'],
@@ -857,10 +968,10 @@ def _read_discovery(path, receipt, discovery, window, decisive, counts):
     slots = _slot_versions(scoped, metadata, exposed)
     if not slots:
         return actions, scoped, first_seen, {}, [], [], {}, {}
-    covered = _slot_coverage(slots, origins(), catalog, ledger)
+    histories, covered = _slot_history(slots, origins(), catalog, ledger)
     dated = sorted((turn.ts, key, turn) for key, turn in ledger.items()
                    if turn.ts is not None and _in_window(turn.ts, window))
-    return actions, scoped, first_seen, slots, dated, [ts for ts, _, _ in dated], exceptions, covered
+    return actions, scoped, first_seen, histories, dated, [ts for ts, _, _ in dated], exceptions, covered
 
 
 def _run(args):
@@ -874,7 +985,6 @@ def _run(args):
     joined, exclusions = _actions(args.episodes, args.labels, episodes, discovery, window, counts)
     receipt = verify_artifacts(args.ledger_dir, LEDGER_FILES)
     decisive = {key for actions in joined.values() for key in actions}
-    empty = Turn(None, None, {})
     if decisive:
         ledger, catalog, first_seen, slots, dated, dates, exceptions, covered = _read_discovery(
             args.ledger_dir, receipt, discovery, window, decisive, counts)
@@ -884,7 +994,7 @@ def _run(args):
     reconstruction = _reconstructions(args.reconstruction, decisive)
     kinds, all_cases, action_phrases = {}, {}, {}
     for kind in sorted(exclusions):
-        cases = [Case(action, ledger.get(key, empty), outcome)
+        cases = [Case(action, ledger.get(key, NO_LEDGER_TURN), outcome)
                  for key, (action, outcome) in sorted(joined[kind].items())]
         for case in cases:
             all_cases[case.action.key] = case
@@ -901,8 +1011,9 @@ def _run(args):
         else:
             status = 'suspects_ranked' if suspects else 'no_screen_signal'
         reasons = dict(exclusions[kind])
-        reasons['no_ledger_turn'] = sum(case.turn is empty for case in cases)
-        reasons['ambiguous_ledger_turn'] = sum(case.turn.number is None and case.turn is not empty for case in cases)
+        reasons['no_ledger_turn'] = sum(case.turn is NO_LEDGER_TURN for case in cases)
+        reasons['ambiguous_ledger_turn'] = sum(case.turn.number is None and case.turn is not NO_LEDGER_TURN
+                                               for case in cases)
         kinds[kind] = {'status': status, 'outcomes': {o: outcomes[o] for o in OUTCOMES},
                        'exclusions': reasons, 'suspects': suspects, 'passages': passages,
                        'reconstructed_candidates': _reconstruction_echoes(cases, reconstruction, action_phrases)}

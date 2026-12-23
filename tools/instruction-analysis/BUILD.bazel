@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
+_TEST_DATA = glob(
+    ["**"],
+    exclude = ["**/__pycache__/**"],
+) + ["//:bazel_pins"]
+
 deadline_test(
     name = "unittest_test",
     size = "small",
@@ -18,15 +23,22 @@ deadline_test(
         "report_test",
         "live_test",
         "page_data_test",
+    ],
+    data = _TEST_DATA,
+)
+
+deadline_test(
+    name = "ledger_unittest_test",
+    size = "medium",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/instruction-analysis",
         "ledger_inputs_test",
         "ledger_reconstruct_test",
         "ledger_test",
         "screens_test",
     ],
-    data = glob(
-        ["**"],
-        exclude = ["**/__pycache__/**"],
-    ) + ["//:bazel_pins"],
+    data = _TEST_DATA,
 )
 
 filegroup(

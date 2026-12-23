@@ -1,6 +1,7 @@
 from contextlib import nullcontext
 import hashlib
 import json
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
 import tempfile
@@ -59,6 +60,7 @@ class LoadedLedgerTest(unittest.TestCase):
         turns = {(t['session_id'], t['turn']): t for t in rows(root / 'turns.jsonl')}
         lookup = {(p['session_id'], p['turn'], p['passage_id']): p
                   for p in rows(root / 'passages.jsonl')}
+        observations = [r for r in rows(root / 'observations.jsonl') if r['turn'] in (3, 5, 8)]
         prompt = catalog['- Read the actual result.']
         skill = catalog['- Quote the result once.']
         self.assertEqual(prompt['file'], PROMPT_FILE)
@@ -73,6 +75,18 @@ class LoadedLedgerTest(unittest.TestCase):
             'missing-prompt': (['unknown'] * 3, ['unknown'] * 3),
             'drops-skill': (['loaded'] * 3, ['not_loaded', 'loaded', 'not_loaded']),
         }
+        expected_origins = {}
+        documents = (
+            ('prompt', PROMPT, ('# Work', '- Read the actual result.')),
+            ('skill', SKILL, ('## Evidence', '- Quote the result once.')),
+        )
+        for session, pair in expected.items():
+            for (scope, text, passages), states in zip(documents, pair):
+                version = hashlib.sha256(text.encode()).hexdigest()
+                for turn, state in zip((3, 5, 8), states):
+                    if state == 'loaded':
+                        for passage in passages:
+                            expected_origins[session, turn, catalog[passage]['passage_id']] = [(scope, version)]
         for session, pair in expected.items():
             for passage, states in zip((prompt, skill), pair):
                 for turn, expected_state in zip((3, 5, 8), states):
@@ -82,6 +96,10 @@ class LoadedLedgerTest(unittest.TestCase):
                         self.assertEqual(state, expected_state)
                         if state == 'loaded':
                             self.assertEqual(actual['content_hash'], hashlib.sha256(passage['text'].encode()).hexdigest())
+        keys = [(r['session_id'], r['turn'], r['passage_id']) for r in observations]
+        self.assertCountEqual(keys, expected_origins)
+        for key, row in zip(keys, observations):
+            self.assertEqual([(o['scope'], o['version']) for o in row['origins']], expected_origins[key], key)
 
     def test_four_planted_sessions(self):
         ledger = module(self)
@@ -104,6 +122,26 @@ class LoadedLedgerTest(unittest.TestCase):
             with patch.object(ledger, 'build_ledger', without_compaction):
                 with self.assertRaisesRegex(AssertionError, 'loaded.*not_loaded'):
                     control.check_plants(ledger, Path(tmp))
+
+    def test_c_loaded_wrong_per_turn_version_is_rejected(self):
+        ledger = module(self)
+        build = ledger.build_ledger
+
+        def with_wrong_version(sessions, root, **kwargs):
+            receipt = build(sessions, root, **kwargs)
+            path = root / 'observations.jsonl'
+            observations = rows(path)
+            for row in observations:
+                if row['session_id'] == 'drops-skill' and row['turn'] == 5:
+                    for origin in row['origins']:
+                        if origin['scope'] == 'skill':
+                            origin['version'] = 'wrong-version'
+            path.write_text(''.join(json.dumps(row) + '\n' for row in observations))
+            return receipt
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ledger, 'build_ledger', with_wrong_version):
+            with self.assertRaisesRegex(AssertionError, 'wrong-version'):
+                self.check_plants(ledger, Path(tmp))
 
     def test_captured_turn_never_inherits_overridden_base_prompt(self):
         ledger = module(self)
@@ -169,6 +207,37 @@ class LoadedLedgerTest(unittest.TestCase):
             self.assertIn('- Quote the new result.', active(2))
             self.assertNotIn('- Quote the result once.', active(3))
             self.assertIn('- Quote the new result.', active(3))
+
+    def test_unreadable_compaction_does_not_erase_earlier_skill_gap(self):
+        ledger = module(self)
+        for known_skill_kept in (False, True):
+            with self.subTest(known_skill_kept=known_skill_kept), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                one = next(planted())
+                one['events'] = [event(1, 'prompt', blocks=[PROMPT]), event(2, 'skill_gap')]
+                if known_skill_kept:
+                    one['events'].append(event(3, 'skill', file=SKILL_FILE, text=SKILL))
+                one['events'].extend([event(4, 'compaction', first_kept_line=3), event(5, 'turn')])
+                ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+                [turn] = rows(root / 'turns.jsonl')
+                self.assertEqual(turn['skill_default'], 'unknown')
+                self.assertEqual(turn['skill_text_observed'], known_skill_kept)
+
+    def test_nonempty_compaction_preserves_skill_gap_until_known_loss(self):
+        ledger = module(self)
+        one = next(planted())
+        one['events'] = [
+            event(1, 'prompt', blocks=[PROMPT]), event(2, 'skill_gap'),
+            event(3, 'skill', file=SKILL_FILE, text=SKILL), event(4, 'turn'),
+            event(5, 'compaction', first_kept_line=4, retained_instruction_text=SKILL),
+            event(6, 'turn'), event(7, 'compaction', first_kept_line=6, retained_instruction_text=''),
+            event(8, 'turn'),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+            self.assertEqual([(t['skill_default'], t['skill_text_observed']) for t in rows(root / 'turns.jsonl')],
+                             [('unknown', True), ('unknown', True), ('not_loaded', False)])
 
     def test_writer_rejects_clickhouse_error_even_with_http_success(self):
         ledger = module(self)
@@ -240,6 +309,31 @@ class LoadedLedgerTest(unittest.TestCase):
             with self.assertRaisesRegex(ledger.SourceError, 'Do not use dotfiles Git'):
                 ledger.GitHistory([dict(origin='https://example.invalid/owner/dotfiles.git',
                                         checkout=root, source_prefix='/example')])
+
+            observed_at = (datetime.fromisoformat(ts) + timedelta(hours=1)).isoformat()
+            skill_version = PROMPT + '- This edit has no commit.\n'
+            one = next(planted())
+            one['events'] = [
+                event(1, 'prompt', blocks=[f'<file path="/example/instructions.md">\n{PROMPT}</file>']),
+                event(2, 'skill', file='/example/instructions.md', text=skill_version),
+                event(3, 'turn'), event(4, 'reset'), event(5, 'prompt_gap'), event(6, 'turn'),
+            ]
+            for entry in one['events']:
+                entry['ts'] = observed_at
+            out = root / 'ledger'
+            ledger.build_ledger([one], out, start=ts, end=(datetime.fromisoformat(ts) + timedelta(days=1)).isoformat(),
+                                git_history=history)
+            ledger.verify_artifacts(out, ['observations.jsonl', 'passages.jsonl'])
+            pid = next(row['passage_id'] for row in rows(out / 'catalog.jsonl')
+                       if row['text'] == '- Read the actual result.')
+            observations = rows(out / 'observations.jsonl')
+            self.assertEqual({row['turn'] for row in observations}, {1})
+            [observation] = [row for row in observations if row['passage_id'] == pid]
+            self.assertEqual({o['scope']: (o['git_commit'], o.get('git_commit_at')) for o in observation['origins']},
+                             {'prompt': (commit, ts), 'skill': (None, None)})
+            [passage] = [row for row in rows(out / 'passages.jsonl') if row['passage_id'] == pid]
+            self.assertEqual(passage['state'], 'loaded')
+            self.assertIsNone(passage['git_commit'])
 
     def test_digest_only_receiver_uses_exact_agreeing_text_but_not_an_ambiguous_donor(self):
         ledger = module(self)
@@ -319,6 +413,60 @@ class LoadedLedgerTest(unittest.TestCase):
             actual = {catalog[row['passage_id']] for row in rows(root / 'passages.jsonl')
                       if row['turn'] == 3 and row['state'] == 'loaded'}
             self.assertEqual(actual, {'# Work', '- Read the actual result.'})
+
+    def test_unresolved_parent_does_not_inherit_prompt_from_known_other_branch(self):
+        ledger = module(self)
+        for source in ('local-journal', 'transcript-store'):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                one = dict(next(planted()), source=source, complete=False)
+                one['events'] = [
+                    event(1, 'prompt', blocks=[PROMPT], entry_id='root', parent_id=None),
+                    event(2, 'link', entry_id='original', parent_id='root'),
+                    event(4, 'prompt', blocks=['# Other branch\n'], entry_id='other', parent_id='root'),
+                    event(6, 'turn', entry_id='unresolved', parent_id='missing'),
+                    event(7, 'link', entry_id='known-child', parent_id='other'),
+                    event(8, 'turn', entry_id='restored', parent_id='known-child'),
+                ]
+                ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+                turns = rows(root / 'turns.jsonl')
+                self.assertEqual([(t['prompt_default'], t['prompt_text_observed']) for t in turns],
+                                 [('unknown', False), ('unknown', True)])
+                self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {2})
+
+    def test_store_prompt_survives_unrepresented_chain_without_branch_evidence(self):
+        ledger = module(self)
+        one = dict(next(planted()), source='transcript-store', complete=False)
+        one['events'] = [
+            event(4, 'turn', entry_id='sparse-turn', parent_id='unrepresented-user'),
+            event(6, 'link', entry_id='known-child', parent_id='stored-prompt'),
+            event(8, 'turn', entry_id='linked-turn', parent_id='known-child'),
+        ]
+        stored = dict(event(2, 'prompt', blocks=[PROMPT], entry_id='stored-prompt', parent_id=None),
+                      **{key: one[key] for key in ('host', 'session_id', 'raw_file')})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02', recorded_prompts=[stored])
+            turns = rows(root / 'turns.jsonl')
+            self.assertEqual([(t['prompt_default'], t['prompt_text_observed']) for t in turns],
+                             [('unknown', True), ('unknown', True)])
+            self.assertEqual({r['turn'] for r in rows(root / 'observations.jsonl')}, {1, 2})
+
+    def test_store_prompt_is_unknown_when_missing_parent_cannot_descend_from_it(self):
+        ledger = module(self)
+        cases = (('same omitted parent', 'missing', 5), ('no intervening line', 'earlier', 3))
+        for case, prompt_parent, turn_line in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                one = dict(next(planted()), source='transcript-store', complete=False)
+                one['events'] = [
+                    event(2, 'prompt', blocks=[PROMPT], entry_id='prompt', parent_id=prompt_parent),
+                    event(turn_line, 'turn', entry_id='turn', parent_id='missing'),
+                ]
+                ledger.build_ledger([one], root, start='2026-01-01', end='2026-01-02')
+                [turn] = rows(root / 'turns.jsonl')
+                self.assertEqual((turn['prompt_default'], turn['prompt_text_observed']), ('unknown', False))
+                self.assertEqual(rows(root / 'observations.jsonl'), [])
 
     def test_clear_drops_skill_without_changing_the_recorded_base(self):
         ledger = module(self)

@@ -389,7 +389,10 @@ class LedgerInputsTest(unittest.TestCase):
                 reader = Store(messages=store.messages) if raw_summary == summary else store
                 [local] = reader.sessions(target_files={KEY}, local_host=HOST, local_root=root)
                 [compaction] = [e for e in local['events'] if e['kind'] == 'compaction']
-                self.assertEqual(compaction['retained_instruction_text'], summary)
+                if raw_summary == summary:
+                    self.assertEqual(compaction['retained_instruction_text'], summary)
+                else:
+                    self.assertNotIn('retained_instruction_text', compaction)
                 self.assertEqual(compaction['first_kept_line'], 2)
         [stored] = store.sessions(target_files={KEY})
         [compaction] = [e for e in stored['events'] if e['kind'] == 'compaction']
