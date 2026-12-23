@@ -269,6 +269,9 @@ func dispatchTriggers() []triggerListing {
 	add("design_gate_changes", "merge_window_design_gate_rows", "merge_window_design_gate_rows", "delivery")
 	add("workflow_nodes", "merge_window_workflow_rows", "merge_window_workflow_rows", "delivery")
 	add("merge_bot_stagings", "merge_window_group_rows", "merge_window_group_rows", "delivery")
+	// The pull request moves owed, each a head whose key, url or reader names another repository.
+	add("pull_request_heads", "pull_request_moves_owe_insert", "pull_request_moves_owe", "GitHub")
+	add("pull_request_heads", "pull_request_moves_owe_update", "pull_request_moves_owe", "GitHub")
 	return list
 }
 
