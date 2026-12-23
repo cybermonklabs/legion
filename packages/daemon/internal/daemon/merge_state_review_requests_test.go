@@ -720,7 +720,6 @@ func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	captureInTesting(t, pool)
 	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
-	// The record keeps the times to the microsecond.
 	ladder := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	var served atomic.Int64
 	api := pullStandInWith(t, rest, func(asked []int) string {
