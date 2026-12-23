@@ -188,6 +188,42 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
+# Build only the CLI test's executable runfiles. Go still runs the requested tests
+# and produces the test events used for the Job's verdict.
+daemon_go_legion_fixtures() {
+  local scratch=$1 target=//packages/daemon/cmd/legion:legion_test bindings labels outputs root key label path
+  local -a bazel=("${BAZEL:-bazel}" --batch)
+  local -A paths=()
+  shift
+  if ! bindings=$("${bazel[@]}" query --output=streamed_jsonproto --proto:output_rule_attrs=env "$target" |
+    jq -r --arg pkg "${target%:*}" '
+      .rule.attribute[] | select(.name == "env") | .stringDictValue[]? |
+      select(.key | startswith("LEGION_TEST_FIXTURE_")) |
+      .key as $key | .value | capture("^\\$\\(rlocationpath (?<label>[^ )]+)\\)$").label |
+      [$key, (if startswith(":") then $pkg + . else . end)] | @tsv'); then
+    return 1
+  fi
+  [ -n "$bindings" ] || return 0
+  labels=$(cut -f2 <<<"$bindings" | sort -u) || return 1
+  local -a targets=() flags=(--spawn_strategy=local)
+  mapfile -t targets <<<"$labels"
+  [ "$#" -eq 0 ] || flags+=(--config=race)
+  echo "Building cmd/legion test fixtures with Bazel" >&2
+  "${bazel[@]}" build "${flags[@]}" "${targets[@]}" >&2 || return 1
+  root=$("${bazel[@]}" info execution_root) || return 1
+  outputs=$("${bazel[@]}" cquery "${flags[@]}" --output=starlark \
+    --starlark:expr='str(target.label) + "\t" + providers(target)["DefaultInfo"].files_to_run.executable.path' \
+    "set(${targets[*]})") || return 1
+  while IFS=$'\t' read -r label path; do
+    paths["${label#@@}"]=$root/$path
+  done <<<"$outputs"
+  while IFS=$'\t' read -r key label; do
+    if [[ -n ${paths[$label]-} ]]; then
+      printf '%s=%s\n' "$key" "${paths[$label]}"
+    fi
+  done <<<"$bindings" >"$scratch/legion-fixtures.env"
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid='' server postgresql
   local -a verdict_rows=() step_codes=() race=() database=() go_flags=() go_test=()
@@ -283,6 +319,8 @@ daemon_go_main() {
   local whole actual_steps=$scratch/executed-steps.ndjson actual_skips=$scratch/subtest-skips.tsv subtest_count
   [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
   go_flags=(-count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}")
+  local -a fixture_env=() step_env=()
+  local fixture_cache=$scratch/legion-fixtures.env fixtures_ready=false
   : >"$actual_steps"
   : >"$actual_skips"
   : >"$database_checks"
@@ -296,13 +334,29 @@ daemon_go_main() {
     logged=$out/step-$n.log errors=$out/step-$n.stderr.log
     : >"$logged"
     : >"$errors"
+    step_env=(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM)
+    if [ "$dir" = packages/daemon ]; then
+      for name in "${packages[@]}"; do
+        if [[ ${name%/} = "$module/cmd/legion" ||
+          ( $name = ./* && "$(realpath -ms "$dir/$name")" = "$PWD/$dir/cmd/legion" ) ]]; then
+          if [ "$fixtures_ready" = false ]; then
+            daemon_go_legion_fixtures "$scratch" "${race[@]}" 2>>"$errors" || { cat "$errors" >&2; return 3; }
+            if [ -f "$fixture_cache" ]; then
+              mapfile -t fixture_env <"$fixture_cache"
+            fi
+            fixtures_ready=true
+          fi
+          step_env+=("${fixture_env[@]}")
+          break
+        fi
+      done
+    fi
     names=$(jq -c '.tests' <<<"$step")
     whole=$(jq -r '.whole_package // false' <<<"$step")
     step_status=0
     if [ "$whole" = true ]; then
       # Ask Go on the Job: the checked-out sources, build flags and cgo must be those of the run.
-      if ! listing=$(env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
-        "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
+      if ! listing=$("${step_env[@]}" "${go_test[@]}" -json -list . "${go_flags[@]}" "${packages[@]}" 2>>"$errors"); then
         printf 'step %s: Go could not list %s tests\n%s\n' "$n" "${packages[0]}" "$listing" >&2
         cat "$errors" >&2
         return 3
@@ -331,12 +385,12 @@ daemon_go_main() {
       if [ "$(jq length <<<"$pg_names")" -lt "$(jq length <<<"$names")" ]; then
         local -a skip=()
         [ -z "$pg_pattern" ] || skip=(-skip "^($pg_pattern)\$")
-        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+        daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
           "${go_test[@]}" -json "${go_flags[@]}" "${skip[@]}" "${packages[@]}" || return 3
         step_status=$status
       fi
       if [ -n "$pg_pattern" ]; then
-        daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT \
+        daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
           DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL \
           "${go_test[@]}" -json "${go_flags[@]}" -run "^($pg_pattern)\$" "${packages[@]}" || return 3
         [ "$status" -eq 0 ] || step_status=$status
@@ -350,7 +404,7 @@ daemon_go_main() {
         pg_stat) database=(DISPATCH_TEST_DATABASE_URL_FROM=DISPATCH_PG_STAT_DATABASE_URL) ;;
         *) echo "step $n names a database the Job does not run: $(jq -c '.database' <<<"$step")" >&2; return 3 ;;
       esac
-      daemon_go_run_tests "$logged" "$errors" env -u OUTPUT -u INPUT -u DISPATCH_TEST_DATABASE_URL_FROM \
+      daemon_go_run_tests "$logged" "$errors" "${step_env[@]}" \
         "${database[@]}" "${go_test[@]}" -json "${go_flags[@]}" -run "^($pattern)\$" "${packages[@]}" || return 3
       step_status=$status
     fi

@@ -5612,6 +5612,84 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
+test("the runner sets the CLI fixture paths from the tested checkout's Bazel target", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const remote = join(dir, "remote");
+  const repo = checkout(dir);
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const fixture = join(dir, "exec/bin/fixture");
+  mkdirSync(dirname(fixture), { recursive: true });
+  writeFileSync(fixture, "#!/bin/sh\nprintf 'test fixture\\n'\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "bazel"),
+    `#!/bin/bash
+set -eu
+[[ "$PWD" = "$REPO" ]]
+shift
+case "$1" in
+  query) echo '{"rule":{"attribute":[{"name":"env","stringDictValue":[{"key":"LEGION_TEST_FIXTURE_EXTRA","value":"$(rlocationpath :new_fixture)"}]}]}}' ;;
+  build) [[ "\${@: -1}" = //packages/daemon/cmd/legion:new_fixture ]]; echo built >> "$REPO/builds" ;;
+  cquery) printf '//packages/daemon/cmd/legion:new_fixture\\tbin/fixture\\n' ;;
+  info) printf '%s\\n' "$EXEC_ROOT" ;;
+  *) exit 3 ;;
+esac`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+set -eu
+if [[ "$3" = mod ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [[ "\${@: -1}" = ./internal/intake ]]; then
+  [[ -z "\${LEGION_TEST_FIXTURE_EXTRA-}" ]]
+else
+  [[ -x "\${LEGION_TEST_FIXTURE_EXTRA-}" && $("$LEGION_TEST_FIXTURE_EXTRA") = 'test fixture' ]]
+fi
+echo '{"Action":"pass","Package":"example.test/daemon","Test":"TestFixture"}'`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      ...postgresConfig,
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: ["./cmd/legion", "./internal/intake", "./cmd/legion/"].map((pkg) => ({
+        dir: "packages/daemon",
+        packages: [pkg],
+        tests: ["TestFixture"],
+      })),
+    })
+  );
+  const result = Bun.spawnSync(
+    ["bash", stagedRunner(dir), config, join(dir, "out"), remote, join(dir, "work")],
+    {
+      cwd: repo,
+      env: {
+        ...process.env,
+        BAZEL: join(bin, "bazel"),
+        PATH: `${bin}:${process.env.PATH}`,
+        REPO: repo,
+        EXEC_ROOT: join(dir, "exec"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
+    "1\tTestFixture\tPASS\t.\n2\tTestFixture\tPASS\t.\n3\tTestFixture\tPASS\t.\n"
+  );
+  expect(readFileSync(join(repo, "builds"), "utf8")).toBe("built\n");
+});
+
 test.each([
   ["missing", [], ["example.test/Tools@v1.0.0"]],
   ["partially cached", ["info", "mod"], ["example.test/Tools@v1.0.0"]],
