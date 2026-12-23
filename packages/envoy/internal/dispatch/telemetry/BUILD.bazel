@@ -236,8 +236,7 @@ filegroup(
 [
     go_test_part(
         name = name,
-        size = "medium",
-        timeout = CONTAINER_PART_TIMEOUTS.get(name, "moderate"),
+        timeout = CONTAINER_PART_TIMEOUTS.get(name),
         of = "telemetry_test",
         args = [
             "-test.run",
@@ -270,7 +269,6 @@ filegroup(
 [
     go_test_part(
         name = name,
-        size = "medium",
         of = "telemetry_test",
         args = [
             "-test.run",
