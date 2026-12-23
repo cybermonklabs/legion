@@ -28,3 +28,6 @@ import Engine.Proofs.R9.R9C
 import Engine.Proofs.R12b.AdmissionReserve
 import Engine.Proofs.R12b.AdmissionRetention
 import Engine.Proofs.R12b.AdmissionTurnOrigin
+import Engine.Proofs.R12b.AdmissionFirstTurn
+import Engine.Proofs.R12b.AdmissionGrant
+import Engine.Proofs.R12a.StopArrival
