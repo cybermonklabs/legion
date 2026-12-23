@@ -14,8 +14,6 @@ import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
 import { type Filter, isFilter, type PresetSignal } from "./presets";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -27,13 +25,10 @@ const SIGNALS: Readonly<Record<Filter, PresetSignal>> = {
   verification: { count: 1 },
 };
 
-/** The address the row moved to, which a chosen view changes. */
 function Address(): ReactNode {
   return <output aria-label="address">{useLocation().pathname}</output>;
 }
 
-/** The one control's menu while it is open: the shared display menu's panel, a `dialog` named as
- *  the row is; null while it is closed. */
 function viewMenu(): HTMLElement | null {
   return screen.queryByRole("dialog", { name: CONTROL_LABELS.presets });
 }
@@ -42,17 +37,11 @@ function menuItem(preset: Preset): HTMLElement {
   return screen.getByRole("radio", { name: new RegExp(`^${PRESET_NAMES[preset]}\\b`) });
 }
 
-/** The row of the menu's radio named `name`: its label, which draws the view's name and its
- *  signal. */
 function menuChoice(name: RegExp | string): Element {
   const radio = screen.getByRole("radio", { name });
   return radio.closest("label") ?? radio;
 }
 
-// Below 1280 px the row is one control that opens the shared display menu of the seven. The
-// control keeps a menu button's keys to open it (the tester's reading of part V at 390 px), and
-// Enter in the menu presses the view it is on, as on a menu button's item; the views in it are a
-// radio group, in which an arrow chooses.
 test("the one control opens on the view that is on by Enter, Space, Down and Up, Enter in it presses that view, Down chooses the next view and Up the previous one, each with the focus back on the control, Escape gives the focus back, and Tab closes it on the control", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -77,9 +66,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
       expect(document.activeElement, "Escape left the focus off the control").toBe(chooser);
     }
 
-    // Down in the open menu chooses the view after the one on and Up the view before it, as a
-    // radio group does; each choice closes the menu and gives the focus back to the control. The
-    // views are read in `PRESET_ORDER`, so the walk holds whichever views stand beside Spec.
     const at = PRESET_ORDER.indexOf("spec");
     for (const [key, to] of [
       ["{ArrowDown}", PRESET_ORDER[at + 1]],
@@ -95,8 +81,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
       expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
     }
 
-    // Enter on the view that is on presses it, which keeps it on: the menu closes, the address
-    // stays where it was, and the focus goes back to the control.
     await user.keyboard("{ArrowDown}");
     const before = screen.getByRole("status", { name: "address" }).textContent;
     await user.keyboard("{Enter}");
@@ -107,8 +91,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
     ).toBe(before);
     expect(document.activeElement, "a chosen view left the focus off the control").toBe(chooser);
 
-    // Tab closes the menu with the focus on the control, and the next Tab moves on from the
-    // control, not through the seven.
     await user.keyboard("{ArrowDown}");
     await user.keyboard("{Tab}");
     expect(viewMenu(), "Tab left the menu open").toBeNull();
@@ -122,8 +104,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
     restoreMatchMedia();
   }
 
-  // Enter on Conversation, the view that is on, presses it again: from an address of the issue
-  // that is no view's, it goes to Conversation's own.
   const restoreConversation = stubViewport(PHONE_WIDTH);
   const conversation = render(
     <MemoryRouter initialEntries={["/issues/CORE-1/collaborators"]}>
@@ -151,9 +131,6 @@ test("the one control opens on the view that is on by Enter, Space, Down and Up,
   }
 });
 
-// A press on a view control leaves the focus where it is (decision 93). Focus taken on
-// mousedown would leave the outline, whose row then closes its body under the pointer, and on an
-// address that names a node (`#b-`) the press would end elsewhere and do nothing.
 test("a press on a view control leaves the focus where it is, and moves to the view's address", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -180,9 +157,6 @@ test("a press on a view control leaves the focus where it is, and moves to the v
   }
 });
 
-// A press on a control's signal, the `<label>` of its button, leaves the focus where it is too
-// (decision 93): a label takes no focus, so its mousedown would move the focus to the body, and
-// its own activation would focus the button at the click.
 test("a press on a view control's count leaves the focus where it is, and moves to the view's address", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -211,8 +185,6 @@ test("a press on a view control's count leaves the focus where it is, and moves 
   }
 });
 
-// Below 1280 px a press on the one control leaves the focus where it is until its menu opens
-// and takes it (decision 93), so the outline keeps its row open under the pointer.
 test("a press on the one control leaves the focus where it is, then opens its menu on the view that is on", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -241,9 +213,6 @@ test("a press on the one control leaves the focus where it is, then opens its me
   }
 });
 
-/** A dialog over the row that `useDialog` holds open, opened by a press on its own control
- *  outside the menu, as the Outline control opens the Outline sheet. It names itself no
- *  `aria-modal`, so only `useDialog`'s registry says that it is open. */
 function DialogOverTheRow(): ReactNode {
   const [open, setOpen] = useState(false);
   const dialog = useDialog<HTMLDivElement>({ onClose: () => setOpen(false), open });
@@ -262,14 +231,6 @@ function DialogOverTheRow(): ReactNode {
   );
 }
 
-// Escape closes the innermost layer. A dialog the reader opens while the menu is open is opened
-// by a press outside the menu, which closes the menu first, as a press outside every shared
-// panel does. The dialog then takes Escape wherever the focus is: on the dialog itself in its
-// first frame, or on the page after a press on the dialog's text. In the second case the key's
-// target is outside the dialog, and only whether a dialog is open tells the page's layers to
-// leave the key to it. That is `useDialog`'s registry's answer (`dialogOpen()`, decision 318),
-// the one that decides which dialog the key closes and that Details' drawer asks too, so a
-// dialog's markup does not change it. The menu, opened again, closes on the next Escape.
 test("below 1280 px, a dialog opened over the menu closes the menu first, and Escape then closes the dialog alone, wherever the focus is", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -291,8 +252,6 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     );
     const dialog = () => screen.queryByRole("dialog", { name: "Over the row" });
 
-    // The dialog names no field, so it holds the focus itself until its control takes it a frame
-    // after it opens (`useDialog`); with that frame held, the Escape lands on the dialog.
     const frames = spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     try {
       await user.click(opener);
@@ -308,8 +267,6 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
     expect(dialog(), "Escape in the dialog's first frame left it open").toBeNull();
     expect(viewMenu(), "that Escape opened the menu again").toBeNull();
 
-    // Once its frame has given the focus to its control, a press on the dialog's text puts the
-    // focus on the page, and the Escape's target is no part of the dialog.
     chooser.focus();
     await user.keyboard("{Enter}");
     expect(viewMenu(), "Enter did not open the menu again").not.toBeNull();
@@ -339,13 +296,6 @@ test("below 1280 px, a dialog opened over the menu closes the menu first, and Es
   }
 });
 
-// The menu closes on a press or Tab, so it stays open while the focus moves to a field outside it
-// with no press, which the case does by script. A reader typing Chinese, Japanese or Korean there
-// drops a candidate with Escape: that Escape is the input method's,
-// marked `isComposing`, or sent unmarked with keyCode 229 after the composition's end, as Safari
-// sends it (WebKit bug 165004), and the menu stays open. A plain Escape there is the field's own
-// key, as beside every shared panel, which takes Escape only from inside it or from its control:
-// the menu stays open, and a plain Escape in the menu closes it.
 test("below 1280 px, an input method's Escape in a field leaves the menu open, as a plain Escape there does, and a plain Escape in the menu closes it", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -380,8 +330,6 @@ test("below 1280 px, an input method's Escape in a field leaves the menu open, a
   }
 });
 
-/** The ids an `aria-describedby` or `aria-labelledby` under `within` names that no element of
- *  the document carries. */
 function missingReferences(within: HTMLElement): string[] {
   return [...within.querySelectorAll("[aria-describedby], [aria-labelledby]")].flatMap((element) =>
     ["aria-describedby", "aria-labelledby"]
@@ -390,11 +338,6 @@ function missingReferences(within: HTMLElement): string[] {
   );
 }
 
-// The view row has no signals to give while the reads its counts come from are out
-// (`slots/view-row.tsx`), since a count drawn then reads as the real one. The row is drawn all
-// the same, each control with its name alone, and no control points at a signal that is not
-// there. The case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row is the
-// row of six.
 test("with no signals the row of six draws every view's control with its name alone, and no description names a missing element", () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const view = render(
@@ -427,10 +370,6 @@ test("with no signals the row of six draws every view's control with its name al
   }
 });
 
-// The same below 1280 px, where the one control and each choice of its menu are named by their
-// signal beside their name: with no signals, each is named by its name alone. The case draws it
-// at 390 px (`PHONE_WIDTH`), where the row is the one control. The menu is drawn in the
-// document's body, outside the row's container, so the case reads the whole body.
 test("with no signals the one control and its menu draw every view named alone, and no name points at a missing element", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(PHONE_WIDTH);
@@ -461,9 +400,6 @@ test("with no signals the one control and its menu draw every view named alone, 
   }
 });
 
-/** The room `control` holds for its signal (`data-preset-signal`): whether it is hidden from
- *  assistive technology, the words it holds, and its class, which sizes it; null where the
- *  control holds none. */
 function signalRoom(
   control: Element
 ): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
@@ -477,17 +413,6 @@ function signalRoom(
       };
 }
 
-// On a large issue the counts arrive seconds after the row, once every read has answered
-// (`slots/view-row.tsx`), and a control that grew then moved every control after it under a press
-// aimed at one of them. So each filter control holds its signal's room from its first draw: drawn
-// empty and hidden from assistive technology until the signal is known, with the class that sizes
-// it, which it keeps once the signal is in it. Dashboard and Conversation draw no signal and hold
-// no room, and Threads, which draws its count only where it has one (`IssuePresets`'s `threads`),
-// holds none either. From 1280 px the signal describes its toggle, so no toggle's name changes as
-// it arrives; below 1280 px the one control and each item of its menu are named by the signal
-// beside their name (WCAG 2.5.3), so each is named by its view's name alone before it and by that
-// name first after it. The case draws the row of seven at 1440 px (`DESKTOP_WIDTH`) and the one
-// control and its menu at 390 px (`PHONE_WIDTH`).
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
   async (width) => {
@@ -502,9 +427,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
     try {
       const row = width === DESKTOP_WIDTH;
       if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-      // Each control by what it is and the view it is drawn for, found by `named`, its name: the
-      // row's seven toggles, each read in the box it stands in with its signal's label, or the one
-      // control, which draws the view that is on, and each item of its menu.
       const controls = (
         named: (preset: Preset) => RegExp | string
       ): (readonly [string, Preset, Element])[] =>
@@ -547,8 +469,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
       }
 
       view.rerender(drawn(SIGNALS));
-      // From 1280 px each toggle is named by its view's name alone after the counts as before them;
-      // below 1280 px each control is named by its view's name first, then its signal.
       for (const [what, preset, control] of controls((preset) =>
         row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
       )) {
@@ -609,11 +529,6 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
   }
 );
 
-// dispatch://INFRA-5702/spec#b-r-new-page (R2): Dashboard is the first control of the row, in
-// both its shapes, drawn and pressed as every control is: pressing it while it is on returns to
-// Conversation, at Conversation's own address, and Conversation's control opens that address
-// from Dashboard's, the issue's own among them. Dashboard draws no signal: what waits on the
-// reader is counted in the header.
 test("Dashboard is the first control, draws no count, and a press of it while it is on returns to Conversation", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
