@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // A typed block that an earlier build wrote before one of its attributes existed does not hold
@@ -68,7 +70,8 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 // of this build creates one: markdown written in whole or in part, a retype, or a tree written
 // over a document that does not hold the element. Each refusal tells the writer what to do. A tree
 // written over an empty document as content a stored version already holds (a rebuild's seed)
-// creates nothing, so it is written.
+// creates nothing, so it is written. A content element, a block whose children keep a wider rule
+// its type reads and creates by no version, is such an element (contentElementIsReadAndNeverCreated).
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
 	shipped := SchemaVersion()
@@ -169,12 +172,16 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	} else if rendered, err := Render(seeded); err != nil || rendered != markdown {
 		t.Fatalf("the seeded document renders %q (%v), want the stored %q", rendered, err, markdown)
 	}
+
+	t.Run("a content element", contentElementIsReadAndNeverCreated)
 }
 
 // DocumentSince is the highest since among the declared elements a document holds: the schema
 // version a client needs to represent all of it. A document of version 1 elements is 1, one that
 // also holds an element the staged manifest reads from its own version is that version, and no
-// document is 0. An element the manifest does not declare has no since, and counts for nothing.
+// document is 0. An element the manifest does not declare has no since, and counts for nothing. A
+// block whose children keep a wider rule its type reads from a later version counts that version,
+// and a paragraph-only block of the same type counts the type's own since.
 func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", true)
 	if err != nil {
@@ -204,6 +211,21 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 			t.Errorf("DocumentSince(%s) = %d, want %d", c.name, got, c.want)
 		}
 	}
+
+	t.Run("a widened block", func(t *testing.T) {
+		requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
+		if !declared {
+			t.Fatal("the manifest declares no requirement")
+		}
+		if got := DocumentSince(mustParse(t, ":::requirement{#r}\nThe rule.\n\nIts second paragraph.\n:::\n")); got != requirement.Since {
+			t.Errorf("DocumentSince(a paragraph-only requirement) = %d, want the type's own since, %d", got, requirement.Since)
+		}
+		for _, file := range widenedCorpus(t) {
+			if got := DocumentSince(mustParse(t, file.markdown)); got != widenedContentSince() {
+				t.Errorf("DocumentSince(%s) = %d, want %d", file.name, got, widenedContentSince())
+			}
+		}
+	})
 }
 
 // AdmitDeclared admits a stored version by the schema version it declares: no declaration (0),
@@ -773,9 +795,12 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // created from version 19. This build reads a document that holds any of them and edits beside
 // it, and it writes each into a document that holds none and into no document (api's
 // TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass runs the write routes under the manifest
-// of the build at 12, which reads the decision group and creates none of it). This case reads the
-// shipped manifest as it is, so it fails when blocks.json moves a since or a creatable_since of
-// these elements, or stays at a version below 19, where each write of plan_role, ci_repo, issue
+// of the build at 12, which reads the decision group and creates none of it). The block+ content of
+// the four widened types, read and created from this build's version, is
+// TestTheFourTypesCreateTheirBlockContentAtThisRelease's, and the entries the manifest stages above
+// this version are TestABuildAtThisVersionCreatesNoneOfTheStagedEntries'. This case reads
+// the shipped manifest as it is, so it fails when blocks.json moves a since or a creatable_since
+// of these elements, or stays at a version below 19, where each write of plan_role, ci_repo, issue
 // and branches is refused as an element the build reads but cannot write yet (a build of 18 takes
 // a size and writes it as F0 does; TestAVersionReadListsTaskSizeSkillsAndDocs fails there).
 func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
@@ -827,16 +852,130 @@ func TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19(t *testing.T) {
 			t.Errorf("this build, at version %d, reading a stored document that holds %s: %v", version, write.what, err)
 			continue
 		}
-		if _, err := ParseForWrite(write.markdown, plain); err != nil {
-			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
-		}
-		if _, err := ParseForWrite(write.markdown, nil); err != nil {
-			t.Errorf("this build, at version %d, writing %s into no document = %v, want it taken", version, write.what, err)
+		_, err = ParseForWrite(write.markdown, plain)
+		if wanted, versioned := want[write.element]; versioned && wanted.CreatableSince <= version {
+			if err != nil {
+				t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want it taken", version, write.what, err)
+			}
+			if _, err := ParseForWrite(write.markdown, nil); err != nil {
+				t.Errorf("this build, at version %d, writing %s into no document = %v, want it taken", version, write.what, err)
+			}
+		} else if refusal := "this Dispatch build reads " + write.element.String() + " but cannot write it yet"; !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
+			t.Errorf("this build, at version %d, adding %s to a document that holds none = %v, want ErrSchema saying %q", version, write.what, err, refusal)
 		}
 		if _, err := ParseForWrite(write.markdown+"\nMore.\n", stored); err != nil {
 			t.Errorf("this build, at version %d, writing beside %s in a document that holds it = %v, want it taken", version, write.what, err)
 		}
 	}
+}
+
+// A build at this version, V, creates no entry the manifest stages above V: each attribute of
+// plan_task, and each choice of one, whose creatable_since is above V, and a needs that names a task
+// of another issue of the issue tree while needs' issue_tree_creatable_since is above V. A write that
+// adds such an attribute to a document that holds none is refused as an element the build reads but
+// cannot write yet, and so is one into no document; a stored document that holds it is read, and a
+// write beside it is taken. A needs introduced into another issue of the tree is refused, and one a
+// stored document already holds is kept. The row reads the shipped manifest as it is, so it fails
+// when blocks.json creates any such entry at V; a staged entry it cannot write, a node, a mark, a
+// typed block, a content shape or an attribute of another type or kind, fails it too, so that a
+// later stage is not passed over.
+func TestABuildAtThisVersionCreatesNoneOfTheStagedEntries(t *testing.T) {
+	t.Parallel()
+	version := SchemaVersion()
+	const task = ":::plan_task{#t1}\nBuild the parser.\n:::\n"
+	plain, err := Parse(task)
+	if err != nil {
+		t.Fatalf("read a plan task: %v", err)
+	}
+	manifest := active.Load()
+	for _, name := range slices.Sorted(maps.Keys(manifest.types)) {
+		typ := manifest.types[name]
+		if typ.CreatableSince > version {
+			t.Fatalf("the manifest creates typed block %s from %d, above %d, and this row writes no typed block: give it one", name, typ.CreatableSince, version)
+		}
+		for _, attribute := range typ.Attributes {
+			staged := attribute.CreatableSince > version || attribute.IssueTreeCreatableSince > version
+			for _, versions := range attribute.ChoiceVersions {
+				staged = staged || versions.CreatableSince > version
+			}
+			if staged && name != "plan_task" {
+				t.Fatalf("the manifest stages %s's %s above %d, and this row writes only plan_task's attributes: give it one", name, attribute.Name, version)
+			}
+		}
+	}
+	for element, versions := range manifest.versions {
+		if (element.Kind == NodeElement || element.Kind == MarkElement) && versions.CreatableSince > version {
+			t.Fatalf("the manifest creates %s from %d, above %d, and this row writes no node or mark: give it one", element, versions.CreatableSince, version)
+		}
+	}
+	for element, entry := range manifest.contentVersions {
+		if entry.CreatableSince != nil && *entry.CreatableSince > version {
+			t.Fatalf("the manifest creates %s from %d, above %d, and this row writes no content shape: give it one", element, *entry.CreatableSince, version)
+		}
+	}
+
+	written := 0
+	for _, attribute := range manifest.types["plan_task"].Attributes {
+		element := Element{Kind: AttributeElement, Block: "plan_task", Name: attribute.Name}
+		var values []string
+		if attribute.CreatableSince > version {
+			switch attribute.Kind {
+			case BlockAttributeBlockList:
+				values = append(values, "dispatch://CORE-1/artifact/plan-md#b-t1")
+			case BlockAttributeString:
+				values = append(values, "acme/widgets#41")
+			case BlockAttributeEnum:
+				values = append(values, attribute.Choices[0])
+			default:
+				t.Fatalf("the manifest creates %s, of kind %s, from %d, and this row has no value of that kind: give it one", element, attribute.Kind, attribute.CreatableSince)
+			}
+		}
+		for _, choice := range slices.Sorted(maps.Keys(attribute.ChoiceVersions)) {
+			if attribute.ChoiceVersions[choice].CreatableSince > version {
+				values = append(values, choice)
+			}
+		}
+		for _, value := range values {
+			written++
+			markdown := task + "\n:::plan_task{#t2 " + attribute.Name + "=\"" + value + "\"}\nCheck the parser.\n:::\n"
+			stored, err := Parse(markdown)
+			if err != nil {
+				t.Errorf("this build, at version %d, reading a stored document whose task gives %s %q: %v", version, element, value, err)
+				continue
+			}
+			if _, err := ParseForWrite(markdown, plain); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "but cannot write it yet") {
+				t.Errorf("this build, at version %d, adding %s %q to a document that holds none = %v, want ErrSchema saying it cannot write it yet", version, element, value, err)
+			}
+			if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "but cannot write it yet") {
+				t.Errorf("this build, at version %d, writing %s %q into no document = %v, want ErrSchema saying it cannot write it yet", version, element, value, err)
+			}
+			if _, err := ParseForWrite(markdown+"\nMore.\n", stored); err != nil {
+				t.Errorf("this build, at version %d, writing beside %s %q in a document that holds it = %v, want it taken", version, element, value, err)
+			}
+		}
+		if attribute.IssueTreeCreatableSince <= version {
+			continue
+		}
+		if attribute.Name != "needs" {
+			t.Fatalf("the manifest creates %s into the issue tree from %d, and this row writes only a needs there: give it one", element, attribute.IssueTreeCreatableSince)
+		}
+		written++
+		tree, err := Parse(":::plan_task{#run needs=\"dispatch://CORE-2/artifact/plan-md#b-build\"}\nRun it.\n:::\n")
+		if err != nil {
+			t.Fatalf("read a plan task whose needs names a task of CORE-2: %v", err)
+		}
+		inTree := func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+			return BlockWriting{Document: "CORE-1/plan-md", Issue: "CORE-1", Ancestors: []string{"CORE-2"}},
+				map[string]BlockTarget{text.TargetID(pointers[0].Target): {Types: []string{"plan_task"}, Document: "CORE-2/plan-md", Issue: "CORE-2", InIssueTree: true}}, nil
+		}
+		if err := CheckBlockPointers(tree, nil, inTree); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "cannot introduce needs") {
+			t.Errorf("this build, at version %d, introducing a needs into another issue of the tree = %v, want ErrBlockPointer saying it cannot introduce needs", version, err)
+		}
+		if err := CheckBlockPointers(tree, tree, inTree); err != nil {
+			t.Errorf("this build, at version %d, keeping a needs into another issue of the tree = %v, want it taken", version, err)
+		}
+	}
+	t.Logf("%d writes of entries staged above version %d", written, version)
 }
 
 // checkWithoutCIRepo is a check CI proves that names no repository, and checkWithCIRepo is the same

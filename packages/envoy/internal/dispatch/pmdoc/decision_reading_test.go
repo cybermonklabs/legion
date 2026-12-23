@@ -193,7 +193,7 @@ func TestAReadingStandsOnlyAfterTheContentOfItsParent(t *testing.T) {
 }
 
 // A live document keeps a decision and an ask whatever order their blocks and readings stand in,
-// as the browser editor builds them (proof-editor's relaxAskContentCheck): a person's paragraph
+// as the browser editor builds them (proof-editor's relaxContentChecks): a person's paragraph
 // added at the end of a decision and an agent's first reading added there at once land in an
 // order the shared document decides, [paragraph, reading, paragraph] among them, and a tree the
 // server refused would leave the document unreadable while every browser keeps it. Its rendering

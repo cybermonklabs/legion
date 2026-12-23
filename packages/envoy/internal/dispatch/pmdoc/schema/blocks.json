@@ -1,5 +1,5 @@
 {
-  "version": 22,
+  "version": 23,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -113,6 +113,7 @@
     {
       "name": "requirement",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 23, "creatable_since": 23 } },
       "render": "host",
       "attributes": {},
       "since": 3,
@@ -121,6 +122,7 @@
     {
       "name": "plan_task",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 23, "creatable_since": 23 } },
       "render": "host",
       "attributes": {
         "serves": {
@@ -184,7 +186,7 @@
         "pull_request": {
           "kind": "string",
           "since": 20,
-          "creatable_since": 23
+          "creatable_since": 24
         },
         "workspace": {
           "kind": "enum",
@@ -199,6 +201,7 @@
     {
       "name": "check",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 23, "creatable_since": 23 } },
       "render": "host",
       "attributes": {
         "serves": {
@@ -310,6 +313,7 @@
     {
       "name": "reading",
       "content": "paragraph+",
+      "content_versions": { "block+": { "since": 23, "creatable_since": 23 } },
       "render": "host",
       "attributes": {},
       "parents": ["decision", "ask"],

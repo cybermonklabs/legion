@@ -27,7 +27,11 @@ import "sync/atomic"
 // background fill (texttreefill) runs one pass per version, and only a version's first pass reads
 // every stored text, so the raise is what gives the texts stored before the mode their trees in
 // it.
-const DisplayTreeVersion = 10
+//
+// A change to the shipped manifest that changes what the display read keeps typed raises it too,
+// whether or not the golden's corpus holds such a block: a content_versions entry keeps typed a block
+// whose children follow the wider rule, which a tree stored before the entry holds as a fence.
+const DisplayTreeVersion = 11
 
 // displayTreeVersionNow is the version this process keys a stored tree by. It is a variable
 // seeded from the constant rather than the constant itself because a test has to stand the

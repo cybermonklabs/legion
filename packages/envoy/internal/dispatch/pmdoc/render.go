@@ -526,12 +526,12 @@ func (r *renderer) block(n *Node, prefix string) {
 		}
 		r.writeSyntax(fence + n.Type + "{" + attrs + "}\n" + prefix)
 		tight := r.inTightItemBelowQuotes()
-		// The block's own schema fills an empty paragraph in ahead of another block
-		// (opensWithAParagraph, emptyParagraphFirst), so writing that paragraph's line would put a
-		// blank line in the block that neither parser reads back as it: written as nothing, both
-		// read the block holding it again.
+		// An empty paragraph opening a block whose rule opens with one is written as nothing
+		// (writesNoOpeningParagraph): its line would be a blank line in the block that neither
+		// parser reads back as a paragraph, and the block's own schema fills it in again ahead of
+		// another block (emptyParagraphFirst).
 		children := n.Children
-		if opensWithAParagraph(n.Type) && opensWithUnwrittenParagraph(n) {
+		if writesNoOpeningParagraph(n) && opensWithUnwrittenParagraph(n) {
 			children = children[1:]
 		}
 		r.enterTyped(n, prefix, colons)

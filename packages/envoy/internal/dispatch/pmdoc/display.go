@@ -707,7 +707,10 @@ func displayNodeType(block ast.Node) string {
 // its list alone keeps the empty paragraph the rule wants ahead of it (emptyParagraphFirst reads
 // displayFillAttr), while one written with a heading fits nowhere and is drawn. The blocks the
 // type admits after its content (TypedContent) close it, so the rule reads what stands before
-// them, and a block holding them alone is filled with a paragraph ahead of them.
+// them, and a block holding them alone is filled with a paragraph ahead of them. Where the type's
+// own rule fits nowhere, a wider rule it declares (content_versions) keeps the block typed if the
+// blocks keep that rule as they stand: the browser then builds the block around exactly them,
+// with no fill.
 func displayContentFit(name string, children []string) (fill, fits bool) {
 	typ, known := typedBlock(name)
 	if !known {
@@ -717,8 +720,23 @@ func displayContentFit(name string, children []string) (fill, fits bool) {
 	for len(content) > 0 && AdmitsAfterContent(name, content[len(content)-1]) {
 		content = content[:len(content)-1]
 	}
+	if fill, fits := displayRuleFit(typ.Content, content, children); fits {
+		return fill, true
+	}
+	for _, rule := range active.Load().contentRules[name] {
+		if fill, fits := displayRuleFit(rule, content, children); fits && !fill {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// displayRuleFit is displayContentFit by one content rule, rule: whether content, the blocks a
+// typed block holds ahead of those it closes with, fit it once filled, and whether that fill opens
+// them with an empty paragraph. children is all the block holds.
+func displayRuleFit(rule BlockContentRule, content, children []string) (fill, fits bool) {
 	empty := len(content) == 0 && len(children) > 0
-	switch typ.Content {
+	switch rule {
 	case BlockContentBlocks:
 		for _, child := range content {
 			if !isBlockNodeType(child) {

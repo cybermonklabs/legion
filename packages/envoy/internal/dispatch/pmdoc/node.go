@@ -242,7 +242,12 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
+		// A list item's rule is fixed, unless the manifest declares a wider one for list_item, which
+		// its children may keep instead (widerRuleKept), as a typed block's do (typedContentError).
 		if contentBreak(listItemContentRule, n.Children) != "" {
+			if _, kept := manifest.widerRuleKept(n.Type, n.Children); kept {
+				break
+			}
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -345,7 +350,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 }
 
 // keepsAnyOrder reports whether the browser editor keeps a block of type name holding its
-// children in any order (proof-editor's relaxAskContentCheck): an ask, and a block of a type that
+// children in any order (proof-editor's relaxContentChecks): an ask, and a block of a type that
 // admits blocks after its own content (TypedContent: a decision, which readings close).
 // Concurrent browser edits can leave one off its content rule - an ask with two bullet lists or a
 // paragraph after its list, a decision or an ask with a paragraph landing after a reading another
@@ -362,10 +367,12 @@ func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
 
-// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
-// or nil. The blocks of the types it admits after its content (TypedContent) are no part of the
-// rule, which reads the rest as it reads a block that holds none; a block of such a type standing
-// anywhere else is refused by name (misplacedBlock).
+// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule
+// and every wider rule the manifest declares for typ (content_versions, widerRuleKept), or nil:
+// children that keep a wider rule are read, whether or not this build may create them
+// (refuseUncreatable). The blocks of the types it admits after its content (TypedContent) are no
+// part of the rule, which reads the rest as it reads a block that holds none; a block of such a
+// type standing anywhere else is refused by name (misplacedBlock).
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
@@ -380,6 +387,9 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	}
 	content, _ := TypedContent(n)
 	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if _, kept := active.Load().widerRuleKept(n.Type, content); kept {
 		return nil
 	}
 	if err := misplacedBlock(content); err != nil {
@@ -557,11 +567,13 @@ func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken 
 // IntroducedContentBreak is the content rule of parent, the block an insert or a move writes blocks
 // into (Boundary.Holder) as the tree before that write holds it, and what of the children children
 // builds, parent's children after the write, breaks it (ContentBreak). broken is "" where those
-// children keep the rule, where parent holds the write by no such rule - the document (parent nil),
-// a list that list content joins - and where parent's own children already broke it before the
-// write: an ask a browser edit left so is no reason to refuse the write, since Validate keeps such
-// an ask and the writer's ask check weighs the one the write leaves (AskContentError). children is
-// called only where the rule decides, so a write the rule does not weigh builds no children.
+// children keep the rule, or keep a wider rule parent's type declares whose shape this build
+// creates (creatableRuleKept), as the editor's rule for that type is the wider one; where parent
+// holds the write by no such rule - the document (parent nil), a list that list content joins -
+// and where parent's own children already broke it before the write: an ask a browser edit left
+// so is no reason to refuse the write, since Validate keeps such an ask and the writer's ask check
+// weighs the one the write leaves (AskContentError). children is called only where the rule
+// decides, so a write the rule does not weigh builds no children.
 func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
 	if parent == nil {
 		return "", ""
@@ -569,7 +581,11 @@ func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockCo
 	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
 		return rule, ""
 	}
-	return ContentBreak(parent, children())
+	written := children()
+	if rule, broken = ContentBreak(parent, written); broken != "" && creatableRuleKept(parent.Type, written) {
+		return rule, ""
+	}
+	return rule, broken
 }
 
 // RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an

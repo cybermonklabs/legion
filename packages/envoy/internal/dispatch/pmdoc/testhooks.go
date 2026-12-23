@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"sync/atomic"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // createStaged is whether this process creates the elements its manifest stages for the next
@@ -44,12 +46,13 @@ func UseManifestForTest(manifest []byte) (restore func(), err error) {
 
 // ManifestAsOfForTest is the manifest SchemaJSON serves, as the build of another release reads it,
 // in blocks.json's format: its version set to version, and every element it reads only from a
-// later one dropped. SchemaJSON serves the embedded file, or what the store's installer
-// (Install) or SetBlockSchemaForTest installed; UseManifestForTest leaves it as it was, so a
-// manifest a test swapped in that way is not what this reads. An element whose since is at most
-// version stays as it is, creatable_since above version included: that is an element that build
-// already read and did not create. A version above this build's keeps every element, as the next
-// release's build declares them. A test installs it with UseManifestForTest to act as that build.
+// later one dropped, a content_versions entry among them. SchemaJSON serves the embedded file, or
+// what the store's installer (Install) or SetBlockSchemaForTest installed; UseManifestForTest
+// leaves it as it was, so a manifest a test swapped in that way is not what this reads. An element
+// whose since is at most version stays as it is, creatable_since above version or null included:
+// that is an element that build already read and did not create. A version above this build's
+// keeps every element, as the next release's build declares them. A test installs it with
+// UseManifestForTest to act as that build.
 // It lives here, beside the other test hooks, and not in pmdoctest, because this package's own
 // tests call it too, and they cannot import pmdoctest, which imports this package: Go refuses that
 // import cycle in a test.
@@ -60,12 +63,16 @@ func ManifestAsOfForTest(version int) ([]byte, error) {
 	}
 	later := func(since int) bool { return since > version }
 	value.Version = version
-	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaElement) bool { return later(node.Since) })
+	value.Nodes = slices.DeleteFunc(value.Nodes, func(node BlockSchemaNode) bool { return later(node.Since) })
+	for index := range value.Nodes {
+		value.Nodes[index].ContentVersions = contentVersionsAsOf(value.Nodes[index].ContentVersions, version)
+	}
 	value.Marks = slices.DeleteFunc(value.Marks, func(mark BlockSchemaElement) bool { return later(mark.Since) })
 	value.Types = slices.DeleteFunc(value.Types, func(typ BlockTypeSchema) bool { return later(typ.Since) })
 	for index := range value.Types {
 		typ := &value.Types[index]
 		typ.Attributes = slices.DeleteFunc(typ.Attributes, func(attr BlockAttribute) bool { return later(attr.Since) })
+		typ.ContentVersions = contentVersionsAsOf(typ.ContentVersions, version)
 		for attrIndex := range typ.Attributes {
 			attr := &typ.Attributes[attrIndex]
 			attr.Choices = slices.DeleteFunc(slices.Clone(attr.Choices), func(choice string) bool {
@@ -183,4 +190,12 @@ func UseStagedBlockForTest(name string, creatable bool) (restore func(), err err
 		return nil, fmt.Errorf("encode the manifest staging the typed block %q: %w", name, err)
 	}
 	return UseManifestForTest(encoded)
+}
+
+// ReadBlockUnsharedForTest is ReadBlockForRendering of e, an element at the top level of a
+// document, with each text read as ReadUnshared reads it (readUnsharedText), for a test that holds
+// the document's lock and has no view of it, as a commit note's hook does: ReadBlockForRendering's
+// ToDelta would take that lock again. It does not validate the block.
+func ReadBlockUnsharedForTest(e *crdt.YXmlElement) (*Node, error) {
+	return readElement(e, readUnsharedText, 1, true)
 }
