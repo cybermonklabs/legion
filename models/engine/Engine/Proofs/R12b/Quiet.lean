@@ -160,7 +160,7 @@ private theorem tickDoesNotCommit (f t : TimedFleet.State) (i : IssueId) (a : Na
 
 theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none)
-    (unbuffered : s.native.pendingInput = none)
+    (unbuffered : s.native.pendingInput = none) (noQueuedRelease : s.native.pendingRelease = none)
     (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     RuleRunner.Step rules (atClock s n) .daemon (.fleet .tick) (atClock s (n + 1)) := by
   let before := atClock s n
@@ -192,22 +192,12 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       cases role <;> cases phase <;> first | rfl | exact (noWorker id key found).elim
   have drainFrame : s.native.drain.afterFleet before.fleet .tick after.fleet = s.native.drain := by
     simp [NativeDrain.State.afterFleet, tickDoesNotQueue, tickDoesNotCommit]
-  have queuedFrame :
-      (s.native.pendingRelease.bind fun queued =>
-        match before.fleet.fleet.release, after.fleet.fleet.release with
-        | .ready _, .active _ => none
-        | _, _ => some queued) = s.native.pendingRelease := by
-    change (s.native.pendingRelease.bind fun queued =>
-      match s.fleet.fleet.release, s.fleet.fleet.release with
-      | .ready _, .active _ => none
-      | _, _ => some queued) = s.native.pendingRelease
-    cases s.native.pendingRelease <;> cases s.fleet.fleet.release <;> rfl
   have nativeFrame : s.native.captureFleet before.fleet .tick after.fleet = s.native := by
     cases configured : s.native.limits.isSome <;>
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, queuedFrame] <;> rfl
+        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease] <;> rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet

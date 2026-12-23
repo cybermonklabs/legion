@@ -114,7 +114,7 @@ private theorem traceStep (reads : Bool) (n : Nat) :
   · exact mailboxComposed terminalReceiveStep rfl
   · change ComposedStep (gitRules reads) (atClock settled n) settledSender .daemon (.fleet .tick) none
       (atClock settled (n + 1)) settledSender
-    exact ⟨settledClockStep settled n rfl rfl rfl noWorker, rfl, Or.inr (Or.inl trivial)⟩
+    exact ⟨settledClockStep settled n rfl rfl rfl rfl noWorker, rfl, Or.inr (Or.inl trivial)⟩
 
 /-- Only the Git rule differs; both policies follow the same boot, send, stop,
 retirement, release, and durable receipt history at revision zero. -/
