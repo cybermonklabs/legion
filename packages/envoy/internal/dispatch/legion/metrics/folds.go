@@ -18,7 +18,7 @@ import (
 //
 // A part folds the per-issue values IssueFacts holds (factsOf), which dispatch://INFRA-5577
 // stores as one row an issue: each finished issue's work time, its part of each of its bars (the
-// seven, and one for each role the deployment defines whose step it worked), its idle hours in
+// seven, and one for each role an issue's plan defines whose step it worked), its idle hours in
 // each role, its slot wait, its rework row and its children. A filing is an IssueFiling, which
 // that slice stores as rows too.
 //
@@ -40,7 +40,7 @@ import (
 
 // The series of the six Legion evals before their cut (CutSeries). legion-phase-time's series
 // are its bars' roles: the seven bars' (architect, planner, implementer, tester, reviewer, merger
-// and no_role), and the role of each step of a role the deployment defines that a finished issue
+// and no_role), and the role of each step of a role the issue's plan defines that a finished issue
 // worked (barsOf). legion-idle-time's are the six roles, and legion-splitting's filings
 // FilingSeries.
 const (
@@ -164,7 +164,7 @@ func WorkTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 // sample, zero where no hour of the issue fell on it, so each bar's median is over the same
 // issues (metric 2); the bar's five segments, summed over the issues that hold hours on it, and
 // how many those are (CountIssues) are its counts. The bars of a cut are the seven and one for
-// each role the deployment defines whose step an issue of the cut worked (stepRolesIn, barsOf),
+// each role an issue's plan defines whose step an issue of the cut worked (stepRolesIn, barsOf),
 // so an issue of the cut that worked no step of that role is a zero on its bar too. A day on
 // which no issue of the cut worked such a step builds no part of the role's bar, and the fold
 // counts that day's issues on it as zeros (FoldPhaseTime).
@@ -200,7 +200,7 @@ func PhaseTimeDay(day time.Time, finished []IssueFacts) []measures.DayPart {
 
 // stepRolesIn is roles with each role of an issue's parts of metric 2 (IssueFacts.Bars,
 // barPartsOf) added that names none of the seven bars (ownBar) and that roles does not hold: the
-// roles the deployment defines whose step the issue's timeline holds.
+// roles the issues' plans define whose step the issue's timeline holds.
 func stepRolesIn(roles []string, parts map[string]BarPart) []string {
 	for role := range parts {
 		if !ownBar(role) && !slices.Contains(roles, role) {
@@ -420,7 +420,7 @@ type PhaseTimeFold struct {
 
 // FoldPhaseTime is legion-phase-time over parts, cut by cut
 // (computed:legion/metrics.FoldPhaseTime): the bars of metric 2, the seven (bars) and one for each
-// role the deployment defines whose bar a part of the cut is of (stepBarsIn, barsOf), each with
+// role the issue's plan defines whose bar a part of the cut is of (stepBarsIn, barsOf), each with
 // its segments summed, and the idle share, the bars' rounded idle hours over their rounded hours;
 // nil when parts hold no part of any bar's series in the cut. parts are the eval's own, so every
 // series of the cut that names none of the seven is such a role's bar.
@@ -464,7 +464,7 @@ func FoldPhaseTime(parts []measures.DayPart, cut Scope) *PhaseTimeFold {
 	return fold
 }
 
-// stepBarsIn is the roles the deployment defines whose bar a part of cut among parts is of, the
+// stepBarsIn is the roles the issues' plans define whose bar a part of cut among parts is of, the
 // series that name none of the seven bars (ownBar), each once, and how many samples the cut's
 // no-role bar holds: every finished issue of the cut, since a day builds that bar in every cut
 // (PhaseTimeDay).

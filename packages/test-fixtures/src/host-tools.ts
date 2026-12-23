@@ -92,25 +92,6 @@ export function hostToolsBin(
 }
 
 /**
- * The interpreter `python3` names in this process's own environment (`sys.executable`), by its
- * absolute path, for a test that starts Python under an environment of its own
- * (docs/testing/bun-tests.md). Call it once, where the test starts: it runs python3, and it throws,
- * naming what python3 answered, when that is no absolute path.
- */
-export function pythonInterpreter(): string {
-  const answer = Bun.spawnSync(["python3", "-I", "-c", "import sys; print(sys.executable)"], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const executable = answer.stdout.toString().trim();
-  if (answer.exitCode !== 0 || !isAbsolute(executable))
-    throw new Error(
-      `python3 named no interpreter of its own (status ${answer.exitCode}, ${JSON.stringify(executable)}): ${answer.stderr.toString()}`
-    );
-  return executable;
-}
-
-/**
  * Whether this host is missing any of the named programs, for `describe.skipIf(...)` and
  * `test.skipIf(...)`. It prints one warning that names every missing program and the file whose
  * tests will not run, so a reader of the CI output knows what to install. With no names it is

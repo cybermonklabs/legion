@@ -40,6 +40,7 @@ async function runHook(
 const DISPATCH_TOKEN = fixtureSecret("dsp")
 const withDispatch = { DISPATCH_URL: "http://127.0.0.1:9", DISPATCH_TOKEN }
 
+// If this test fails because it is brittle, delete it.
 test("with Dispatch configured, puts the plugin's dispatch-first skill into the session as SessionStart context", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-"))
   try {
@@ -50,15 +51,12 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
     expect(output.hookSpecificOutput.hookEventName).toBe("SessionStart")
     const context: string = output.hookSpecificOutput.additionalContext
     expect(context.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
-    // Claude Code keeps an additionalContext string whole only up to 10,000 characters.
     expect(context.length).toBeLessThan(10_000)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
 })
 
-// A role the daemon launched gets the skill, as a person's session does: the role's own prompt
-// points to the Dispatch skills and says nothing of how to use them.
 test("a daemon role under profile omitted gets the dispatch-first skill", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
   try {
@@ -105,7 +103,6 @@ test("a subagent gets the skill under its own SubagentStart event", async () => 
 
     expect(result.exitCode).toBe(0)
     const output = JSON.parse(result.stdout)
-    // Claude Code applies additionalContext only under the event that ran the hook.
     expect(output.hookSpecificOutput.hookEventName).toBe("SubagentStart")
     expect(output.hookSpecificOutput.additionalContext.startsWith(DISPATCH_FIRST_MARKER)).toBe(true)
   } finally {
@@ -138,6 +135,7 @@ test("a plugin installed without the skill fails the hook naming the missing fil
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("a mode hooks.json does not name fails the hook naming the modes", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-session-hook-mode-"))
   try {

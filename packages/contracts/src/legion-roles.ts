@@ -72,11 +72,11 @@ export function isLegionRole(role: string): role is LegionRole {
   return LEGION_ROLES.some((candidate) => candidate === role);
 }
 
-/** The names of the step grammar an issue pod uses for itself, which no role a deployment defines
+/** The names of the step grammar an issue pod uses for itself, which no role an issue's plan defines
  * may take: the launcher's own log prefix, the test database program's and the Go runtime's crash
  * lines of the launcher (`launcher`, `legion-testpg`, `panic`, `runtime`), and the pod's own
  * entries of its roles directory (`testpg`, `workload-identity`, `session-writer`). The Go daemon's
- * `claim.PodNames` is its twin, which its loader refuses as a role's name. */
+ * `claim.PodNames` is its twin, which it refuses as a role's name. */
 const POD_NAMES: readonly string[] = [
   "launcher",
   "legion-testpg",
@@ -87,8 +87,8 @@ const POD_NAMES: readonly string[] = [
   "session-writer",
 ];
 
-/** Whether a claim of an issue can be on `role`: each of Legion's six, each role a deployment
- * defines and each role an issue's plan defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of
+/** Whether a claim of an issue can be on `role`: each of Legion's six and each role an issue's plan
+ * defines, a name of `^[a-z][a-z0-9-]{0,31}$` that is none of
  * `POD_NAMES`. The controller is none: its claim holds no issue. The one definition of a role of the
  * step grammar. It takes `sub-owner`, the name the Go daemon reserves for a task's sub-owner, whose
  * `claim.IsRole` refuses that name besides the controller's and `POD_NAMES`, so the daemon builds no

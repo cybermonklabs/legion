@@ -1,28 +1,4 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # root, work, evidence and bun_bin are the caller's (lib/rig.sh); the arrays are the caller's to read
-# The secrets broker of a proof that runs a Legion daemon on its own Dispatch. A daemon that
-# configures dispatch_url refuses to boot without dispatch_token_broker (bootreads.go,
-# sharedBearerRefusal), so the daemon trades its machine identity at a broker for a token of the
-# session legion-daemon:<PROJECT>, and Dispatch reads that token back at the same broker. The broker
-# is this checkout's packages/dispatch/e2e/fake-broker.ts, which mints the daemon's token (projects
-# [PROJECT], scope legion-status) and answers Dispatch's introspection of it. It checks no subject
-# token and no caller, so the identity file the daemon presents is a placeholder.
-#
-# Sourced, never run, after lib/rig.sh (start_process, await_start, report_port). It records the
-# caller's own AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY and AGENT_SECRETS_MACHINE_TOKEN_FILE
-# when it is sourced. dispatch_broker_start needs $bun_bin, the Bun lib/rig.sh's pinned_bun printed,
-# and this checkout's node_modules (bun install), starts the broker as the service dispatch_broker on
-# a port the kernel chose, and sets:
-#   dispatch_broker_url            the broker's URL
-#   dispatch_broker_dispatch_env   DISPATCH_AGENT_SECRETS_URL and _ACCOUNT_TOKEN_FILE, for Dispatch
-#   dispatch_broker_daemon_env     AGENT_SECRETS_URL, AGENT_SECRETS_MACHINE_IDENTITY=kubernetes and
-#                                  AGENT_SECRETS_MACHINE_TOKEN_FILE, for the daemon's own process
-#                                  alone: pass them with env right before `legion start`, inside any
-#                                  agent-secrets run that wraps the daemon
-#   dispatch_broker_client_preamble shell text that gives the three names back the caller's own
-#                                  values, for every command the daemon runs that calls the real
-#                                  broker (lib/github-apps.sh's github_apps_client_preamble)
-# The legion.yaml of the daemon sets dispatch_token_broker: true. Under tmux it keeps
-# dispatch_token_file, which is then the panes' bearer alone.
 
 dispatch_broker_url=
 dispatch_broker_dispatch_env=()
@@ -41,7 +17,6 @@ unset _dispatch_broker_name
 dispatch_broker_start() {
   local log="$evidence/logs/dispatch_broker.log" port identity="$work/dispatch-broker-identity"
   : >"$log"
-  # An empty FAKE_BROKER_PORT is the unset one to harness-ports.ts: the kernel chooses the port.
   FAKE_BROKER_PORT='' start_process dispatch_broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
   await_start dispatch_broker "$dispatch_broker_pid" 120 "the fake secrets broker to report its port" \
     report_port "$log" 'fake broker listener on 127\.0\.0\.1:'

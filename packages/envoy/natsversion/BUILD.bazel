@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "natsversion_test",
+    size = "small",
     srcs = [
         "natsversion_connected_test.go",
         "natsversion_test.go",

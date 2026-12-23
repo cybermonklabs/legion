@@ -28,7 +28,7 @@ Each item below names a function, then what it does.
 
   starts CMD in the background, appending to NAME's log, and sets `NAME_pid`, the leader of a process group of its own (monitor mode), with its start recorded (`record_start`).
   A service that has already exited when its start is read, or is a zombie, is recorded `gone`, so `stop_pid` and `signal_group` send it nothing and say nothing, and `start_process` still succeeds, so a driver's `set -e` never ends the run there with no line saying why: `await_start` names the service's log.
-  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once; `lib/unread-proc.test.ts` holds both, and that the broker walkthrough rig (`docs/site/media/broker/rig.sh`) starts no service through one
+  A `setsid` in front of CMD would fork, since the job already leads its group, and leave `NAME_pid` a `setsid` that exits at once.
 
 - `start_with_settings NAME NAME=value… -- CMD…`
 
@@ -65,7 +65,6 @@ Each item below names a function, then what it does.
   starts the keeper NAME (`held-port.py keep`), which holds one socket on a port the kernel chose for the whole run, and sets PORT_VAR once it hands out copies.
   Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
   The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
-  `keep-port.test.ts` drives `keep_port` and `start_kept` from a work directory past that limit: the keeper holds its port, a kept server serves it, and the directory is gone once the keeper stops.
   A configuration can name the port before its service starts, and a restart cannot lose it.
   Between two servers the port listens unanswered, so every poll of it carries a timeout
 
@@ -145,9 +144,9 @@ Each item below names a function, then what it does.
 
   prints, by its absolute path, the binary the first `bun` on `PATH` runs (its `process.execPath`), once that bun has said it is the release `$root/.bun-version` pins.
   A caller starts that binary by its path, since the first `bun` can be a version manager's shim, which runs a Bun only where it finds its own configuration.
-  The Claude Code backend proof starts `bun` by name in two places: `check_github_apps` ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh), through `read_app_logins`), whose tests stand a `bun` of their own in by that name, and the reading of its step records (`read_step_models`), under a `PATH` whose first `bun` is the binary this prints, which the proof links into `real_bin_path`'s directory.
+  The Claude Code backend proof starts `bun` by name in two places: `check_github_apps` ([`lib/github-apps.sh`](./github-apps.md#libgithub-appssh), through `read_app_logins`) and the reading of its step records (`read_step_models`), under a `PATH` whose first `bun` is the binary this prints, which the proof links into `real_bin_path`'s directory.
   One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
   It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
   It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
-  The Claude Code backend proof and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
+  The Claude Code backend proof, [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh)'s `proof_prerequisites`, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
   A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).
