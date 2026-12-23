@@ -1,6 +1,22 @@
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "clickhouse_linux_amd64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "d64b69ce0a13a1e89960b5ffcc6f07ea471b314ae21348e457dd232c8fa5506e",
+    strip_prefix = "clickhouse-common-static-26.8.34.13",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.34.13-lts/clickhouse-common-static-26.8.34.13-amd64.tgz"],
+)
+
+http_archive(
+    name = "clickhouse_linux_arm64",
+    build_file_content = 'exports_files(["usr/bin/clickhouse"])',
+    sha256 = "152b78259e897481260d65914bf40a63148235b072548e0229c11d9b7a80de37",
+    strip_prefix = "clickhouse-common-static-26.8.34.13",
+    urls = ["https://github.com/ClickHouse/ClickHouse/releases/download/v26.8.34.13-lts/clickhouse-common-static-26.8.34.13-arm64.tgz"],
+)
+
+http_archive(
     name = "gh_session_2106_amd64",
     build_file_content = 'exports_files(["bin/gh"])',
     sha256 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
@@ -52,6 +68,20 @@ http_archive(
     sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
     strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
     urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
+)
+
+http_archive(
+    name = "redpanda_connect_linux_amd64",
+    build_file_content = 'exports_files(["redpanda-connect"])',
+    sha256 = "0b1e3b37ea6e7e733a75b92d71d4d3ed685ee29b0a83fd6647e511864dbf8869",
+    urls = ["https://github.com/redpanda-data/connect/releases/download/v4.123.0/redpanda-connect_4.123.0_linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "redpanda_connect_linux_arm64",
+    build_file_content = 'exports_files(["redpanda-connect"])',
+    sha256 = "452865842b5995ba650982c54765ee7bf7865bafdf8ae16fdbcf1a3e72f43efd",
+    urls = ["https://github.com/redpanda-data/connect/releases/download/v4.123.0/redpanda-connect_4.123.0_linux_arm64.tar.gz"],
 )
 
 http_archive(

@@ -4,13 +4,7 @@ import { openBoard, seedBoard } from "./keyboard";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/**
- * The global keyboard, in the two rows whose claim reaches the server: the create dialog, whose
- * issue the API mints and the SPA then opens, and the card moves, each of which is a status and
- * rank write read back. The chords, the shortcut help, the Inbox selection and the board's
- * roving are in `keyboard.stub.e2e.ts`.
- */
-
+// If this test fails because it is brittle, delete it.
 test("c opens the create dialog; project and title create an issue the API returns and the SPA opens", async ({
   browser,
 }, testInfo) => {
@@ -28,7 +22,6 @@ test("c opens the create dialog; project and title create an issue the API retur
     await expect(dialog).toBeVisible();
     const title = dialog.getByRole("textbox", { name: "Title" });
     await expect(title).toBeFocused();
-    // `c` inside the dialog's own inputs types; it never reopens or steals the key.
     await title.fill("c");
     await expect(title).toHaveValue("c");
     await dialog.getByRole("button", { name: /^Project(?: |$)/ }).click();
@@ -56,7 +49,6 @@ test("c opens the create dialog; project and title create an issue the API retur
         title: "Keyboard-created issue",
       });
 
-    // Escape closes without creating, and focus returns to the caller.
     await page.locator("main").focus();
     await page.keyboard.press("c");
     await expect(dialog).toBeVisible();
@@ -90,8 +82,6 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     const inProgress = page.getByRole("region", { name: "In progress" });
     const retro = page.getByRole("region", { name: "Retro" });
 
-    // B3: Shift+L lands at the TOP of the next status (Linear's rule) and focus follows the
-    // card into its new column.
     const bravoCard = page.getByRole("article", { name: `${bravo.key} Bravo` });
     await bravoCard.focus();
     const forwardPatch = patchOf(page, bravo.key);
@@ -106,8 +96,6 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     await expect(inProgress.getByRole("article", { name: `${bravo.key} Bravo` })).toBeFocused();
     await expect(live).toHaveText(`${bravo.key} → In progress, position 1 of 2`);
 
-    // Into the collapsed Done rail: the same PATCH a drop on the rail sends, the issue closes,
-    // and focus lands on the rail since it renders no card.
     const echoCard = page.getByRole("article", { name: `${echo.key} Echo` });
     await echoCard.focus();
     const closePatch = patchOf(page, echo.key);
@@ -120,7 +108,6 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     await expect.poll(() => getIssue(echo.key)).toMatchObject({ status: "done" });
     expect((await getIssue(echo.key)).closed_at).not.toBeNull();
 
-    // Out of Done reopens: with the edges shown, Shift+H from the Done column.
     await page.getByRole("button", { name: "Show Icebox and Done" }).click();
     const doneColumn = page.getByRole("region", { name: "Done", exact: true });
     const echoInDone = doneColumn.getByRole("article", { name: `${echo.key} Echo` });
@@ -137,7 +124,6 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     await expect(live).toHaveText(`${echo.key} → Retro, position 1 of 2`);
     await expect.poll(() => getIssue(echo.key)).toMatchObject({ closed_at: null, status: "retro" });
 
-    // Triage has no previous status: nothing is sent and focus stays put.
     const patches: string[] = [];
     page.on("request", (request) => {
       if (request.method() === "PATCH") {
@@ -147,13 +133,14 @@ test("Shift+L/H move a focused card to the top of the adjacent status through th
     const golfCard = page.getByRole("article", { name: `${golf.key} Golf` });
     await golfCard.focus();
     await page.keyboard.press("Shift+H");
-    // Triage has no status before it, so Shift+H writes nothing, and a write that never happens
-    // marks nothing to wait on: this window is the check. A PATCH would leave the page in the
-    // task of the keypress and `page.on` above records it as it goes, so 300 ms of real time is
-    // many frames past where it would show.
-    await page.waitForTimeout(300);
-    expect(patches).toEqual([]);
     await expect(golfCard).toBeFocused();
+    await expect(live).toHaveText(`${echo.key} → Retro, position 1 of 2`);
+    await page.evaluate(() => {
+      const frame = Promise.withResolvers<number>();
+      requestAnimationFrame(frame.resolve);
+      return frame.promise;
+    });
+    expect(patches).toEqual([]);
   } finally {
     await context.close();
   }

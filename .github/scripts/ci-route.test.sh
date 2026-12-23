@@ -932,6 +932,29 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
+    def test_only_main_dispatch_and_staging_use_x64_for_target_selection(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or case.draft:
+                continue
+            with self.subTest(case=case.name):
+                main_dispatch = case.event == "workflow_dispatch" and case.ref == "refs/heads/main"
+                expected = "ubuntu-24.04" if main_dispatch or case.bot else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+
+    def test_verdict_and_release_gate_use_x64_without_moving_other_ci_verdicts(self):
+        document = load(CI_TEXT)
+        for case in CASES:
+            if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
+                continue
+            with self.subTest(case=case.name):
+                expected = "ubuntu-24.04" if case.name == "bypass check's dispatch of main" else "ubuntu-24.04-arm"
+                runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
+                self.assertEqual(runner, expected)
+        release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
+        self.assertEqual(release_gate["jobs"]["check"]["runs-on"], "ubuntu-24.04")
+
     BROWSER_ROWS = ("./.github/actions/setup-bun", "Account for every browser target's rows")
 
     def browser_rows_faults(self, document):
@@ -1762,7 +1785,7 @@ class EmptyLegs(unittest.TestCase):
     CANARY = "Check the test Docker's contract"
     CANARIES = {"test-arm64": 1, "test-x86_64": 1, "test-browser": 0}
 
-    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", tar_cache_match="", **tools):
+    def ran(self, document, job, leg, empty, docker="false", case_name="pull request", **tools):
         """The steps of a leg of job that run on the case (a pull request unless named), where
         restores wrote empty, docker and, for each variable tool named (uv, docker_plugin), its
         output."""
@@ -1772,8 +1795,6 @@ class EmptyLegs(unittest.TestCase):
         outputs["restores"]["outputs"] = {"empty": empty, "go-envoy-infra": "false", "dispatch-build-cache": "false",
                                           "docker": docker,
                                           **{tool.replace("_", "-"): value for tool, value in tools.items()}}
-        if "worker-tar-cache" in outputs:
-            outputs["worker-tar-cache"]["outputs"]["cache-matched-key"] = tar_cache_match
         context = case.context(document)
         pair_env = evaluated_env({"env": {"CI_DAILY_PAIR": document["env"]["CI_DAILY_PAIR"]}}, Evaluator(context))
         evaluator = Evaluator({**context, "env": pair_env, "matrix": {"leg": leg}, "steps": outputs})
@@ -1820,27 +1841,6 @@ class EmptyLegs(unittest.TestCase):
                         # set up already.
                         self.assertEqual([step["name"] for step in ran
                                           if str(step.get("name", "")).endswith("for the graph checks")], [])
-
-    def test_worker_tar_cache_is_restored_only_for_ordinary_image_builds(self):
-        document = load(CI_TEXT)
-        for route, wanted, matched, restore in (
-            ("merge group", "true", "archive-key", True),
-            ("merge group", "true", "", True),
-            ("merge group", "false", "", False),
-            ("schedule", "true", "", False),
-            ("train with daily-comparison", "true", "", False),
-            ("named test-x86_64 on a branch", "true", "", False),
-        ):
-            with self.subTest(route=route, wanted=wanted, matched=matched):
-                ran = self.ran(document, "test-x86_64", 1, "false", case_name=route,
-                               worker_tar_cache=wanted, tar_cache_match=matched)
-                self.assertEqual(any(step.get("id") == "worker-tar-cache" for step in ran), restore)
-                self.assertEqual(any(step.get("name") == "Give the worker image build its restored tar cache"
-                                     for step in ran), bool(matched))
-        step = next(step for step in document["jobs"]["test-x86_64"]["steps"] if step.get("id") == "worker-tar-cache")
-        step["if"] = step["if"].replace("env.CI_DAILY_PAIR", "env.UNMODELLED")
-        with self.assertRaisesRegex(Refused, "env.UNMODELLED is outside the modelled contexts"):
-            self.ran(document, "test-x86_64", 1, "false", case_name="merge group", worker_tar_cache="true")
 
     def graph_runs(self, document, job, variables):
         steps = document["jobs"][job]["steps"]

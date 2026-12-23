@@ -4,22 +4,16 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import type { MarkAction, ProofEditorHandle } from "../src/lib";
 import { withMarksEditor } from "./marks-editor";
 
-// The paragraph opens at 0 and its text at 1: "quick brown" runs from 5 to 16, and the caret
-// after the closing "-" stands at 22, where a typed ">" makes the " ->" comment shortcut.
 const SENTENCE = "The quick brown fox -";
 const RANGE = { from: 5, to: 16 };
 const AFTER_DASH = 22;
 
-/** Out of margin mode, as a host that draws no margin builds the editor: there the default
- *  installs the mark popover and the " ->" shortcut beside the selection bar. */
 const NO_MARGIN = { onMarkClick: undefined, onMarkHover: undefined };
 
 function select(view: EditorView, from: number, to: number): void {
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
 }
 
-/** Types `text` at `at` as a keystroke reaches the editor: every plugin's `handleTextInput` is
- *  offered it first, and the text goes in as the browser puts it in where none takes it. */
 function type(view: EditorView, at: number, text: string): boolean {
   select(view, at, at);
   const insert = () => view.state.tr.insertText(text, at, at);
@@ -31,12 +25,8 @@ function type(view: EditorView, at: number, text: string): boolean {
   return taken;
 }
 
-/** The window functions the mark popover calls as globals, where `withDomWindow` installs only
- *  `document` and `window`. */
 const POPOVER_GLOBALS = ["cancelAnimationFrame", "getComputedStyle", "requestAnimationFrame"];
 
-/** Runs `run` with each of `POPOVER_GLOBALS` answered by the window installed at the moment of
- *  the call, as a browser's globals are its window's, then puts back exactly what was there. */
 async function withWindowGlobals(run: () => Promise<void>): Promise<void> {
   const previous = POPOVER_GLOBALS.map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const
@@ -62,7 +52,6 @@ async function withWindowGlobals(run: () => Promise<void>): Promise<void> {
   }
 }
 
-/** The record marks the document holds: every comment, suggestion and ask. */
 function recordMarks(view: EditorView): string[] {
   const names: string[] = [];
   view.state.doc.descendants((node) => {
@@ -76,11 +65,6 @@ function recordMarks(view: EditorView): string[] {
   return names;
 }
 
-/** What the editor offers and writes for a reader who selects "quick brown", types ">" after
- *  the closing "-" and then types " ok" at the end: the selection bar and its buttons, the mark
- *  popover, the popover hook (`window.proof`), Comment from the keyboard (`commentOnSelection`),
- *  whether the ">" was taken by the " ->" shortcut, which deletes the "-" and opens the comment
- *  composer, and whether the markdown carries the authorship of what was typed. */
 function offered(view: EditorView, handle: ProofEditorHandle) {
   const document = view.dom.ownerDocument;
   const bar = document.querySelector<HTMLElement>(".dispatch-action-bar");

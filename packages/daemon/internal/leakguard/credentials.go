@@ -15,31 +15,6 @@ import (
 	"github.com/zricethezav/gitleaks/v8/regexp"
 )
 
-// CredentialRules is gitleaks' own default rule set, the gitleaks.toml that the linked release of
-// gitleaks embeds (config.DefaultConfig), the rules `gitleaks detect` runs when no configuration
-// names others, and one rule of this package's own beside them, for Dispatch's agent token
-// (dispatchAgentTokenRule). Those rules detect credentials and private keys and nothing else: no
-// private name, no customer, none of the deployment's rules and no shared check. Nobody here keeps
-// a list of gitleaks' credential shapes; packages/daemon/go.mod pins the release that supplies them.
-// Seven of its allowlist regexes are anchored, and every other stays as
-// gitleaks writes it: the global allowlist's regex `(?i)^true|false|null$` anchors only its first
-// and last words, so it lets through any secret that starts with true, holds false or ends with
-// null (anchorGlobalBooleanValue), and curl-auth-user's six, for a placeholder, a variable or a
-// pair of placeholders as the password, have no anchor at their end, read any user, a token among
-// them, and read a single-quoted $ as a variable (anchorCurlAuthUserPasswords). The global
-// allowlist's stopwords, the lower-case alphabet and a placeholder UUID, and its regexes for
-// placeholders such as $VAR stay. Beside them the set allows three shapes no secret has that a rule
-// matches (credentialAllowlists): a Dispatch document token, a personal token's id in a Dispatch
-// act, and an SSH key's fingerprint. generic-api-key does not match a short or low-entropy password
-// (its length and entropy bounds) or one that holds one of its stopwords, some 1,450 common words
-// such as admin, so the set passes `PGPASSWORD=Admin…`.
-//
-// It is compiled as a deployment's rule file is (LoadRules): through a viper of this package's own,
-// never the process's, and with the engine's inline `gitleaks:allow` escape turned off, so a text
-// cannot exempt one of its own lines. A release whose global or curl-auth-user allowlist regexes,
-// or whose allowlists of the global set or of any rule, are not the ones pinned
-// (pinReleaseAllowlists), or a set that passes one of credentialCanaries, is an error, so a release
-// that adds, drops or changes an allowlist, a regex or a stopword is read before it ships.
 func CredentialRules() (*RuleSet, error) {
 	rules, err := LoadRules([]byte(config.DefaultConfig + dispatchAgentTokenRule))
 	if err != nil {
@@ -66,13 +41,8 @@ func CredentialRules() (*RuleSet, error) {
 	return rules, nil
 }
 
-// credentialCanary is a credential that one allowlist regex gitleaks ships unanchored allows: what
-// a refusal calls it, and its text.
 type credentialCanary struct{ what, text string }
 
-// credentialCanaries are the credentials the set must refuse, one or more for each regex
-// CredentialRules anchors. Their secrets end in 16 characters of a hash, so no line of this file
-// holds a value a scanner reads as a secret.
 func credentialCanaries() []credentialCanary {
 	run := func(seed string) string {
 		sum := sha256.Sum256([]byte(seed))
@@ -112,15 +82,6 @@ func (r *RuleSet) refuseCredentialCanaries() error {
 	return nil
 }
 
-// dispatchAgentTokenRule is the rule CredentialRules adds to gitleaks' default set, as a table of
-// its rule file: a Dispatch agent token, `dsp_` and the 43 characters 32 random bytes take in
-// URL-safe base64 with no padding (newAgentToken, packages/envoy/internal/dispatch/api/
-// agent_tokens.go), the credential captured Dispatch text is the likeliest to hold. gitleaks'
-// generic-api-key matches one only after a keyword and an assignment, so a bare one in prose
-// passes the default set. The token is matched whole: between the start of a line or a character
-// no token holds, and the end of a line or such a character, so 42 or 44 of its characters, or
-// another prefix, are no match. The end of a line is tried first, so the newline after a token is
-// left for a token at the start of the next line.
 const dispatchAgentTokenRule = `
 [[rules]]
 id = "dispatch-agent-token"
@@ -130,16 +91,10 @@ secretGroup = 1
 keywords = ["dsp_"]
 `
 
-// globalBooleanValue is the regex of gitleaks' global allowlist for a value that is true, false or
-// null. Its alternation binds looser than its anchors, so it allows any secret that starts with
-// true, holds false or ends with null.
 const globalBooleanValue = `(?i)^true|false|null$`
 
 var wholeBooleanValue = regexp.MustCompile(`(?i)^(?:true|false|null)$`)
 
-// releaseGlobalRegexes are the regexes of the global allowlist of the release packages/daemon/go.mod
-// pins, as it writes them: globalBooleanValue, which CredentialRules anchors, and the others it
-// keeps, each anchored at both ends already.
 var releaseGlobalRegexes = []string{
 	globalBooleanValue,
 	`^(?i:a+|b+|c+|d+|e+|f+|g+|h+|i+|j+|k+|l+|m+|n+|o+|p+|q+|r+|s+|t+|u+|v+|w+|x+|y+|z+|\*+|\.+)$`,
@@ -164,11 +119,6 @@ func releaseCurlAuthUserRegexes() []string {
 	return regexes
 }
 
-// pinReleaseAllowlists is an error where the regexes of cfg's global allowlists, or of its
-// curl-auth-user's allowlists, are not exactly releaseGlobalRegexes or releaseCurlAuthUserRegexes,
-// or where the allowlists of the global set or of any rule are not the ones releaseAllowlistDigests
-// pins: a release that adds, drops or changes an allowlist, a regex or a stopword is read before it
-// ships, since what it adds would allow what the anchors above, or a rule, refuse.
 func pinReleaseAllowlists(cfg config.Config) error {
 	if err := pinRegexes("gitleaks' global allowlists", cfg.Allowlists, releaseGlobalRegexes); err != nil {
 		return err
@@ -179,9 +129,6 @@ func pinReleaseAllowlists(cfg config.Config) error {
 	return pinAllowlistDigests(cfg)
 }
 
-// releaseAllowlistDigests is the allowlistDigest of the global allowlists, under "", and of each
-// rule's allowlists, under its id, in the release packages/daemon/go.mod pins; a rule it does not
-// name has none.
 var releaseAllowlistDigests = map[string]string{
 	"":                       "590fa8abd8e3fca43ba91db8010a3d9b3cd41a025bf306c8c80bc2549af9a647",
 	"aws-access-token":       "03834869aeaa4c5042c73d4b3fedf4a602493e83ca7b3843c89b0e1fedf774f2",
@@ -195,9 +142,6 @@ var releaseAllowlistDigests = map[string]string{
 	"vault-service-token":    "3fd1169de19efb859877afb7eaf4b6bddebb227901ddc7c620b75efee48e2457",
 }
 
-// allowlistDigest is a SHA-256, in hexadecimal, of what allowlists allow: each one's condition,
-// target, regexes, stopwords, paths and commits, each list sorted and the allowlists sorted, so an
-// order change is no change.
 func allowlistDigest(allowlists []*config.Allowlist) string {
 	sources := func(regexes []*regexp.Regexp) []string {
 		var each []string
@@ -284,9 +228,6 @@ func pinRegexes(what string, allowlists []*config.Allowlist, want []string) erro
 	return fmt.Errorf("%s hold %d regexes where this package pins %d: added %q, dropped %q, repeated %q", what, len(held), len(want), added, dropped, repeated)
 }
 
-// anchorGlobalBooleanValue puts wholeBooleanValue in place of globalBooleanValue in cfg's global
-// allowlists. It is an error that the release holds no such allowlist, so a release that changes
-// it is read before it ships.
 func anchorGlobalBooleanValue(cfg *config.Config) error {
 	allowlists, found, err := replaceAllowlistRegex(cfg.Allowlists, globalBooleanValue, wholeBooleanValue)
 	if err != nil {
@@ -299,51 +240,20 @@ func anchorGlobalBooleanValue(cfg *config.Config) error {
 	return nil
 }
 
-// curlPlaceholderPassword is the regex of the allowlist gitleaks' rule curl-auth-user ships for a
-// placeholder password. It has no anchor after the word, so it allows any password that starts
-// with x, test, token, pass, pwd, changeit, changeme or an asterisk.
 const curlPlaceholderPassword = `[^:]+:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)`
 
-// curlUser is a curl -u user that is no token: it holds a character no hexadecimal token holds, or
-// is shorter than 20 characters, empty among them, as Azure DevOps writes a token as the password
-// (`":$PAT"`), and the quotes of a quoted user or pair may stand round it. A user of 20 or more
-// hexadecimal digits (and dashes, as a UUID writes them) is a credential whatever its password,
-// which gitleaks' allowlists, reading any user, pass.
 const curlUser = `['"]?(?:[^:'"]*[^0-9A-Fa-f:'"-][^:'"]*|[0-9A-Fa-f-]{0,19})['"]?`
 
-// wholeCurlPlaceholderPassword allows those placeholders only as the whole password, after a user
-// that is no token. The secret the rule takes is the user, a colon and the password, with the
-// quotes round them where the command quotes the pair.
 var wholeCurlPlaceholderPassword = regexp.MustCompile(`^` + curlUser + `:(?:change(?:it|me)|pass(?:word)?|pwd|test|token|\*+|x+)['"]?$`)
 
-// curlTokenWithOAuthPassword allows a variable reference or a placeholder in angle brackets as the
-// user and x-oauth-basic as the password: GitHub's documentation gives a token as the user and that
-// fixed password (`"<token>:x-oauth-basic"`), and the unanchored placeholder regex allowed it for
-// its leading x.
 var curlTokenWithOAuthPassword = regexp.MustCompile(`^['"]?(?:\$\{?\w+\}?|<[^>]+>):x-oauth-basic['"]?$`)
 
-// curlVariablePassword is the regex of the allowlist gitleaks' rule curl-auth-user ships for a
-// password that is a variable reference. It has no anchor after the reference, and its name may
-// start with a digit, so it allows any password that starts with $ and a word character.
 const curlVariablePassword = `['"]?[^:]+['"]?:['"]?\$(?:\d|\w+|\{(?:\d|\w+)})['"]?`
 
-// wholeCurlVariablePassword allows a password that is only a reference the shell expands, $NAME,
-// ${NAME}, or a positional $1 or ${12}, after a user that is no token, where no single quote ends
-// the password: unquoted or in double quotes.
 var wholeCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:"?\$(?:\d|[A-Za-z_]\w*|\{(?:\d+|[A-Za-z_]\w*)\})"?$`)
 
-// quotedCurlVariablePassword allows, in single quotes too, where the shell writes $ as it is, a
-// password in only the forms gitleaks' global allowlist reads as a placeholder: $NAME in one case,
-// ${NAME}, $1 or ${12}. Unbraced, a shell reads one digit as the positional, so `$31415` is $3 and
-// the literal 1415.
 var quotedCurlVariablePassword = regexp.MustCompile(`^` + curlUser + `:['"]?\$(?:\d|\{\d+\}|[A-Z_]+|[a-z_]+|\{(?:[A-Z_]+|[a-z_]+)\})['"]?$`)
 
-// curlPlaceholderPairs are the other allowlist regexes gitleaks' rule curl-auth-user ships, each for
-// a user and a password that are both placeholders: <user>:<password> or <user:password>,
-// user:[password], $(command):$(command) and {{user}}:{{password}}. None has an anchor at its end,
-// so each allows a password that starts with such a placeholder and goes on with a secret. Each is
-// anchored to the whole secret, the quotes of a quoted pair included, and user:[password] to a
-// user that is no token (curlUser).
 var curlPlaceholderPairs = []struct {
 	old   string
 	whole *regexp.Regexp
@@ -354,11 +264,6 @@ var curlPlaceholderPairs = []struct {
 	{`['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?`, regexp.MustCompile(`^['"]?\$?{{[^}]+}}['"]?:['"]?\$?{{[^}]+}}['"]?$`)},
 }
 
-// anchorCurlAuthUserPasswords puts wholeCurlPlaceholderPassword and curlTokenWithOAuthPassword in
-// place of curlPlaceholderPassword, wholeCurlVariablePassword and quotedCurlVariablePassword in
-// place of curlVariablePassword, and each of curlPlaceholderPairs' anchored regexes in place of its
-// own, in the allowlists of rules' curl-auth-user. It is an error that the release holds one of
-// those regexes nowhere, so a release that changes one is read before it ships.
 func anchorCurlAuthUserPasswords(rules map[string]config.Rule) error {
 	const id = "curl-auth-user"
 	type swap struct {
@@ -387,10 +292,6 @@ func anchorCurlAuthUserPasswords(rules map[string]config.Rule) error {
 	return nil
 }
 
-// replaceAllowlistRegex answers allowlists with every one that holds the regex old rebuilt to hold
-// the regexes with in its place, each time it holds it, and its other checks unchanged; and whether
-// any held old. A rebuilt allowlist is a new one, since Validate keeps the regex it joined from the
-// ones an allowlist held when it ran.
 func replaceAllowlistRegex(allowlists []*config.Allowlist, old string, with ...*regexp.Regexp) ([]*config.Allowlist, bool, error) {
 	replaced := slices.Clone(allowlists)
 	found := false
@@ -424,36 +325,6 @@ func replaceAllowlistRegex(allowlists []*config.Allowlist, old string, with ...*
 	return replaced, found, nil
 }
 
-// credentialAllowlists are the allowlists CredentialRules adds to gitleaks' own, each a shape
-// gitleaks' rule generic-api-key matches after a keyword (token, key) and an assignment, and that
-// no secret has: the rule reads the word before the assignment as a key's name and what follows
-// as its secret. Each reads the rule's whole match (regexTarget "match"), not the secret it found,
-// and allows a match that is the shape and nothing around it: so any other secret, on the same
-// line as such a shape or not, is matched as before. Each is a global allowlist, so it holds for
-// every rule, and every rule stays. Each call makes new ones, since Validate writes into them.
-//
-//   - A Dispatch document token, `sha256:` and 64 lowercase hexadecimal digits, the token a
-//     document's version, text and blocks carry, which a rebuilt case's captured Dispatch text
-//     holds wherever it read a document. The rule matches it after the word token ("token
-//     sha256:<64 digits>"), reading `sha256` as the end of the key's name and the colon as its
-//     assignment, so the secret it finds is the 64 digits alone. The match must end in `sha256:`,
-//     exactly 64 lowercase hexadecimal digits, at most one period and at most the one character
-//     the rule ends a secret on, which leaves the secret those 64 digits after `sha256:` and
-//     nothing else, or those digits and the period of a sentence they end, which the rule reads
-//     as part of the secret.
-//   - A personal token's id in a Dispatch act, the JSON member `"token_id":"<uuid>"`
-//     (model.ActorAct's TokenID, packages/envoy/internal/dispatch/model/model.go): the id of the
-//     token an actor acted under, not the token. The match must be, from its start, the member's
-//     name and the canonical lowercase UUID with nothing else around them, in one of two forms:
-//     the member as JSON writes it, its colon and the UUID in quotes; or the member as the
-//     rebuild stage's scan feeds it (credential-scans.ts scanString), each quoted part of a string
-//     on a line of its own, so the name, a line of its colon alone (white space around it) and a
-//     line of the UUID alone. So the UUID as the value of any other name (a share link's
-//     `?token=<uuid>`, `my_token_id`) is matched as before.
-//   - An SSH key's fingerprint after the word key, `key SHA256:` and the 43 base64 characters of
-//     a public key's hash, as `ssh-keygen -l` and GitHub write one. The match must be the word key,
-//     white space, `SHA256:` and exactly 43 base64 characters, from its start, at most one period
-//     (a sentence it ends) and at most the one character the rule ends a secret on.
 func credentialAllowlists() []*config.Allowlist {
 	const end = `\.?(?:[\x60'"\s;]|\\[nr])?$`
 	const uuid = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
@@ -477,45 +348,20 @@ func credentialAllowlists() []*config.Allowlist {
 	}
 }
 
-// CredentialFinding is one match of a rule in a text: the id of the gitleaks rule that matched
-// and the line of the text, counted from 1, that its match starts on. It holds nothing of the text,
-// so a report of it can go where the text must not.
 type CredentialFinding struct {
 	Rule string
 	Line int
 }
 
-// Credentials is the pass of the set over text, answered as the rules that matched and the lines
-// their matches start on: each pair once, in the order of the line and then of the rule's id, and
-// nil where no rule matches. It keeps nothing of what matched. A text carries no path, so no path
-// rule of the set matches it. Its error is a scan that did not finish: the context ended under it,
-// which stops the engine's own loop and leaves it answering no finding, so the error is answered
-// rather than a text that holds nothing (RuleSet.scan).
-//
-// It scans the text in fragments (credentialFragments) of at most credentialFragmentBytes, each
-// after the first starting at least credentialOverlapBytes before the end of the one before it: the
-// engine places each match it finds by a walk over every newline of the fragment
-// (gitleaks' detect.location), so a match costs the fragment's lines, and over a whole text of
-// many mebibytes and many matches that walk is the scan's time. A match the overlap holds is found
-// in two fragments and reported once.
 func (r *RuleSet) Credentials(ctx context.Context, text string) ([]CredentialFinding, error) {
 	return r.credentials(ctx, text, credentialFragmentBytes, credentialOverlapBytes)
 }
 
-// The bounds of the fragments Credentials scans a text in. A fragment holds at most 256 KiB, but
-// for one line longer than that, which is a fragment of its own. The overlap of two fragments
-// holds at least 32 KiB of whole lines, past the longest match of a multi-line rule of the set:
-// private-key's PEM key, whose regex stops at the first `KEY-----` after its 64 characters or more,
-// and which for the largest RSA key OpenSSL writes, 16384 bits, is about 12.6 KB; the curl rules,
-// which span the curl line and at most 5 more; and kubernetes-secret-yaml, which spans about 300
-// bytes and the white space after them.
 const (
 	credentialFragmentBytes = 256 << 10
 	credentialOverlapBytes  = 32 << 10
 )
 
-// credentials is Credentials with the fragments' bounds given: each fragment at most bound bytes,
-// and the overlap of two at least overlap bytes.
 func (r *RuleSet) credentials(ctx context.Context, text string, bound, overlap int) ([]CredentialFinding, error) {
 	var found []CredentialFinding
 	for _, fragment := range credentialFragments(newRecordText(text), bound, overlap) {
@@ -541,28 +387,13 @@ func (r *RuleSet) credentials(ctx context.Context, text string, bound, overlap i
 	return slices.Compact(found), nil
 }
 
-// textFragment is a run of whole lines of a text: the line it starts on, counted from 0, and its
-// text, the newline of its last line included.
 type textFragment struct {
 	firstLine int
 	text      string
 }
 
-// credentialFragments cuts whole into fragments of whole lines, each of at most bound bytes but
-// for one line longer than that, which is one fragment alone. Each fragment after the first starts
-// at the latest line whose start leaves at least overlap bytes of the fragment before it in both,
-// or at the second line of the fragment before it where that one holds fewer; so a match of at
-// most overlap bytes that starts in one fragment and ends past it is whole in the next. Where the
-// line after a fragment does not fit in a fragment from there, the next fragment starts at the
-// first line from which that line fits, or at that line itself where none does, and so holds less
-// of the fragment before it: a fragment from there would end where the one before ends, and hold
-// only lines that one holds, so it would find nothing that one does not, and the fragments after
-// it would scan the lines before the long line again from each line of the overlap in turn. So
-// each fragment ends past the one before it. A text of at most bound bytes is one fragment, the
-// whole text.
 func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
 	lines := len(whole.newlines) + 1
-	// past is the offset past line k, its newline included.
 	past := func(k int) int {
 		if k < len(whole.newlines) {
 			return whole.newlines[k] + 1
@@ -590,19 +421,6 @@ func credentialFragments(whole *recordText, bound, overlap int) []textFragment {
 	}
 }
 
-// CheckCredentials is the check of text, a write of what, by gitleaks' default rule set and the rule
-// of Dispatch's agent token, with the allowlists of a Dispatch document token, a personal token's
-// id and an SSH key's fingerprint (CredentialRules):
-// no shared check, no private-name rule, no visibility read and no read of any environment.
-// `legion leak-check credentials` runs it over a text that may stay inside the company but must
-// hold no secret, such as a rebuilt case a build bucket holds for its runs.
-//
-// It answers nil where no rule matches; a *Refusal by byCredentialRules whose report is one line
-// for each finding, "line <n>: <rule id>", to maxLinesShown lines and one more that counts the rest
-// (shownReport), then "rules: <id>,<id>", the id of every rule that matched, each once and in
-// order, however many findings there are; never the text that matched or the line it stands on,
-// since a caller may keep the report where the text must not go; and a *SetupFailure where the
-// rules did not compile or the scan did not finish.
 func CheckCredentials(ctx context.Context, what, text string) error {
 	rules, err := CredentialRules()
 	if err != nil {

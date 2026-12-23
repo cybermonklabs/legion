@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// An issue that holds its slot and whose next change's start waits for the head of the merge that
-// change starts from is not working now, and reads `waiting` with what the start waits for: a head
-// that the record names, or that a read of GitHub gives. The condition is the outbox's own: the
-// issue stands on a next change (record.OnNextChange), so every start of its roles carries the
-// branch (workflow's nextChangeStartAt), and the merge its branch starts from names its pull request and
-// no head (record.Issue.NextChangeStart), the record's test of the outbox's startMergedHead. A next
-// change whose start merge names no merge, the run it left having merged nothing in the issue's own
-// repository, has no head to move the working copy past: its starts carry no start at the branch,
-// and no event would end a wait for one, so it reads no wait.
-//
-// Four slot holders stand on generation 2 in implementing: LEGION-800 on a next change whose record
-// holds no merge, LEGION-801 on one whose merge names pull request #41 and no head, LEGION-802 on
-// one whose merge names its head, and LEGION-803 on no next change. LEGION-801 reads the wait, its
-// sentence naming its pull request; the other three carry no answer.
 func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *testing.T) {
 	opened := projectedAt.Add(-2 * time.Hour)
 	onNextChange := func(key string, merge record.Merge) record.Issue {
