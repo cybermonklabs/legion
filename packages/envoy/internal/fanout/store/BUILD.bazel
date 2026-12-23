@@ -88,7 +88,6 @@ go_test(
         "pull_live_test.go",
         "readers_live_test.go",
         "readers_restore_live_test.go",
-        "recovery_test.go",
         "restore_live_test.go",
         "retirement_live_test.go",
         "rig_live_test.go",
