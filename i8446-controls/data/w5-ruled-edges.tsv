@@ -1,0 +1,2 @@
+consumer	owner	ruling	reason
+envoy	daemon-workflow	dispatch://INFRA-8446/comment/75eb7d47-b98d-461d-a4e2-47141a012972	packages/envoy/scripts/lib/legacy-subjects-gate-judge.jq:135 matches ^legion-go-.+-dispatch$, the format of the daemon's dispatch consumer name (dispatchConsumerName, packages/daemon/internal/intake/consume.go:2150, owner daemon-workflow); a regular expression in a jq script matches no listing kind (e550c951 point 3)
