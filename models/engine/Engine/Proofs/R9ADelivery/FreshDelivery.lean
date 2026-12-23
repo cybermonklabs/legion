@@ -251,9 +251,10 @@ private theorem capturedAuthorIsNative {s t : RuleRunner.State} {p event e key i
     cases ‹GapControls.Event› <;> try contradiction
     have original := Option.some.inj label
     subst e
-    apply nativeAuthoringGuard configured selected
-    have gate : Original.permitsNativeGap s (.fleet _) _ := by assumption
-    simpa only [RuleRunner.Rules.permitsNativeGap, configured] using gate
+    expose_names
+    have gate := native
+    simp only [RuleRunner.Rules.permitsNativeGap, configured] at gate
+    exact nativeAuthoringGuard configured selected gate
   case admission =>
     have original := Option.some.inj label
     subst e

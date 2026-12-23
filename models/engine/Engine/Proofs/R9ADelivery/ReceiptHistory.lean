@@ -272,6 +272,9 @@ private theorem composedParentMarks {s t : RuleRunner.State} {p event limits}
       expose_names
       have persists := finalizationKeepsParentMarks recorded
       exact marksFrame before rfl persists
+    case delivery =>
+      expose_names
+      exact False.elim internal
   case finalization =>
     exact marksFrame before rfl (finalizationKeepsParentMarks (by assumption))
   case trainInput =>

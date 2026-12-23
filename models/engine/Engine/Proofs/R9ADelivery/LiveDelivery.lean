@@ -4,6 +4,9 @@ import Engine.Proofs.R9ADelivery.ReceiptHistory
 import Engine.Proofs.Outbox.DrainAlignment
 import Engine.Proofs.R9.NativeStampFrame
 import Engine.Proofs.R9A.DutyClockFrame
+import Engine.Proofs.R9A.CurrentRunFrame
+import Engine.Proofs.R9A.NativeLeaseFrame
+import Engine.Proofs.R9ADelivery.FirstFence
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -215,5 +218,62 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
 #print axioms accountableDepartureKeepsDebt
 
 #print axioms deliveryOrFirstReaderCut
+
+/-- A stamped architect's stable native interval cannot starve delivery.
+If delivery does not occur, a genuine departure or a fence of the exact
+native generation interrupts that interval. -/
+theorem nativeDeliveryOrActualInterruption (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (fair : DaemonService r)
+    (n : Nat) (key : EscalationKey) (duty : DutyId) (attempt : SessionId)
+    (current : (timed (r.state n)).current key) (live : (world (r.state n)).currentArchitect key attempt)
+    (owned : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
+    (stamped : ((r.state n).native.drain.rows key.issue).effects (.start, attempt) = some
+      ⟨attempt, .start, .a2, ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch⟩) :
+    DeliveryOutcome r (project r input) n key duty ∨
+      (∃ m ≥ n, (world (r.state m)).currentArchitect key attempt ∧
+        ¬ (world (r.state (m + 1))).currentArchitect key attempt) ∨
+      ∃ m ≥ n, ∃ target,
+        IssueFenceAt r key.issue ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target := by
+  by_cases already : DeliveryOutcome r (project r input) n key duty
+  · exact Or.inl already
+  refine Or.inr ?_
+  by_cases departed : ∃ m ≥ n, (world (r.state m)).currentArchitect key attempt ∧
+      ¬ (world (r.state (m + 1))).currentArchitect key attempt
+  · exact Or.inl departed
+  refine Or.inr ?_
+  apply Classical.byContradiction
+  intro neverFenced
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  have activeIssue := R9A.noReplacementKeepsCurrent r n key current
+    (fun m later replaced => already (Or.inr ⟨m, later, Or.inr (Or.inl replaced)⟩))
+  have startingOwner := owned
+  obtain ⟨initial, stored, _, _, phase, epoch⟩ := startingOwner
+  have window : NativeWindowAt (r.state n) key.issue initial.modeEpoch := ⟨⟨initial, stored, rfl⟩, phase, epoch⟩
+  have unchanged (m : Nat) (later : n ≤ m) (row : Issue)
+      (found : (world (r.state m)).dispatch.issues key.issue = some row) : row.modeEpoch = initial.modeEpoch := by
+    apply Classical.byContradiction
+    intro changed
+    obtain ⟨fence, when, _, target, actual, _⟩ := firstFenceAfterNativeWindow r configured n m key.issue
+      initial.modeEpoch later window ⟨row, found, changed⟩
+    exact neverFenced ⟨fence, when, target, epoch.symm ▸ actual⟩
+  have native := R9A.stableModeEpochKeepsNativeOwnership r configured n key initial owned activeIssue unchanged
+  have stillRunning (m : Nat) (later : n ≤ m) : (world (r.state m)).currentArchitect key attempt := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    induction k with
+    | zero => exact live
+    | succ k ih => exact Classical.byContradiction (fun lost => departed ⟨n + k, by omega, ih, lost⟩)
+  rw [epoch] at stamped
+  apply already
+  apply stableAccountableReaderDelivers r input boot causal fair n key duty attempt
+  intro m later
+  have owns := native m later
+  obtain ⟨row, found, _, _, _, same⟩ := native m later
+  have latestStamp := R9.queuedEffectPersists r n key.issue (.start, attempt)
+    ⟨attempt, .start, .a2, initial.modeEpoch⟩ stamped m later
+  refine ⟨activeIssue m later, stillRunning m later, Or.inr ⟨owns, Or.inl ?_⟩⟩
+  rw [same, unchanged m later row found]
+  exact latestStamp
+
+#print axioms nativeDeliveryOrActualInterruption
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

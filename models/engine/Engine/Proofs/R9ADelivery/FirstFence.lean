@@ -25,10 +25,10 @@ private theorem attachedConclusionPrestate {s t : RuleRunner.State} {p event iss
     (kind : (∃ epoch target, event = .finishSwitch epoch target) ∨ ∃ epoch, event = .abortSwitch epoch) :
     ∃ old target, (s.native.drain.ledger s.fleet issue).phase = .draining old target := by
   have agree := step.attachedControlAgreesAtPhaseEdge configured attached mirrors
-  have opaque : ∃ final, OpaqueModeDrain.Step Original.mode s.mode p event final := by
+  have labeled : ∃ final, OpaqueModeDrain.Step Original.mode s.mode p event final := by
     cases step
     exact ⟨_, by assumption⟩
-  obtain ⟨final, actual⟩ := opaque
+  obtain ⟨final, actual⟩ := labeled
   have phase := opaqueConclusionPrestate actual
   rcases kind with ⟨_, _, rfl⟩ | ⟨_, rfl⟩ <;> rw [agree.1] <;> exact phase
 
@@ -39,9 +39,15 @@ private theorem selectedConclusionPrestate (r : Runner Original) (n issue genera
   rcases selected with ⟨_, _, label, _⟩ | ⟨_, label, _⟩ | ⟨attached, ⟨_, _, label, _⟩ | ⟨_, label, _⟩⟩
   · exact nativeConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)).drainEffect
   · exact nativeConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)).drainEffect
-  · apply attachedConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)) configured attached rfl
+  · have step := r.nativeStepAt n _ label (by intro _ h; cases h)
+    have uniform : r.policy n = Original := by simp [Runner.policy]
+    rw [uniform] at step
+    apply attachedConclusionPrestate step configured attached rfl
     exact Or.inl ⟨_, _, rfl⟩
-  · apply attachedConclusionPrestate (r.nativeStepAt n _ label (by intro _ h; cases h)) configured attached rfl
+  · have step := r.nativeStepAt n _ label (by intro _ h; cases h)
+    have uniform : r.policy n = Original := by simp [Runner.policy]
+    rw [uniform] at step
+    apply attachedConclusionPrestate step configured attached rfl
     exact Or.inr ⟨_, rfl⟩
 
 def NativeWindowAt (s : RuleRunner.State) (issue epoch : Nat) : Prop :=
