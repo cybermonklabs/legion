@@ -469,7 +469,7 @@ func userIssueStateCheck(t *testing.T) (*store.Store, storetest.CheckCase) {
 
 // issueState reads alice's row of user_issue_state for s's issue.
 func (s sliceBServer) issueState() func(context.Context) string {
-	return s.read("row", `select format('seq:%s,pinned:%s', seq, pinned) from user_issue_state where login = 'alice' and issue_key = $1`, s.issue)
+	return s.read("row", `select format('seq:%s,pinned:%s', seq, pinned::text) from user_issue_state where login = 'alice' and issue_key = $1`, s.issue)
 }
 
 // userAgentStateCheck: alice's read mark of session s1's conversation waits for her marks lock,
