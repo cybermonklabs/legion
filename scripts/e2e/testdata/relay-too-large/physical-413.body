@@ -1,0 +1,1 @@
+{"error":"too large to publish whole: a message of 1048736 bytes, its headers included, against the server's max payload of 1048576 bytes"}
