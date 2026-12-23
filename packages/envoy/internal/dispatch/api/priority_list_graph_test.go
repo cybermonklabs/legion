@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -126,11 +127,11 @@ var listGraphV2Requests = []struct {
 // SQL with it would not protect these boundaries if the fixture no longer distinguished them.
 func holdListGraphBoundaries(t *testing.T, body []byte) {
 	t.Helper()
-	var issues []model.IssueSummary
+	var issues []displaymodel.IssueSummary
 	if err := json.Unmarshal(body, &issues); err != nil {
 		t.Fatalf("decode the complete listing: %v", err)
 	}
-	byKey := make(map[string]model.IssueSummary, len(issues))
+	byKey := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}

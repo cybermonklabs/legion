@@ -460,9 +460,9 @@ func TestARelabelReadsAgainAfterAConcurrentStatusUpdate(t *testing.T) {
 // A request inside a launch's wait ends with the wait's budget: the old pod stays in the store for
 // most of awaitPodGone's budget, then the confirming read of it is answered overloaded, and the wait
 // still ends at its budget rather than a boot timeout after that read began.
+//
+//nolint:paralleltest // it holds awaitPodGone's wall-clock span to 1.3 s of its 1 s budget, a bound other tests' load would move.
 func TestARequestInsideALaunchsWaitEndsWithTheWaitsBudget(t *testing.T) {
-	// Not parallel: it holds awaitPodGone's wall-clock span to 1.3 s of its 1 s budget, a bound
-	// other tests' load would move.
 	const boot = time.Second
 	name := SandboxName(workerToken)
 	labels := map[string]string{labelProject: testProject, labelTree: testTree, labelIssue: testTree}

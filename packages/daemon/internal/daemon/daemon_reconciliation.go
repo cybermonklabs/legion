@@ -440,10 +440,9 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
-	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
-	if hasCaches {
-		// Prime caches after boot reconciliation without waiting for the first tick.
-		s.sweepRepositoryCaches(ctx, caches)
+	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
+		// A release waits for cache creation that has already begun, including this first pass.
+		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
 	}
 	for {
 		select {
@@ -451,46 +450,70 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		started := time.Now()
-		claims, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("reconcile orphans: read the claims", "error", err)
-			}
-			continue
+		if !s.sweepOnce(ctx) {
+			return
 		}
-		claimsSeconds := time.Since(started).Seconds()
+	}
+}
+
+// sweepOnce is one pass of the sweep (reconcileOrphans), and false once ctx has ended in it. While
+// the project release holds every start, the pass skips each act of it that makes a pod or starts
+// a role, or writes a record of a pod replacement: orphan reconciliation, the repository cache
+// pass, pod replacement hold recovery and stale-plugin refresh. It reads the mark and runs those
+// acts holding the mark's sweep turn (projectRelease.sweep), which the release takes once it has
+// set the mark (projectRelease.awaitSweep), so the release waits for a pass in flight that read
+// the mark clear, and records, reads, asks and deletes nothing until that pass has ended those
+// acts. Pod-update rounds run in their own scheduler (schedulePodUpdates), whose replacements the
+// runtime refuses once the mark is set (runtime.ErrProjectReleased). A release whose request ends
+// while it waits clears the mark and records nothing, and every pass after runs those acts again.
+// The stall backstop and the silence report run outside that turn, and still run while the mark
+// holds: neither makes a pod itself, and what each starts is held where it starts — the launch
+// check refuses the backstop's relaunch, and the outbox holds the starts the silence report's
+// facts queue. The pass's one completed line times each step; a step the mark skipped times zero.
+func (s *supervision) sweepOnce(ctx context.Context) bool {
+	started := time.Now()
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reconcile orphans: read the claims", "error", err)
+		}
+		return true
+	}
+	claimsSeconds := time.Since(started).Seconds()
+	var orphans, repositoryCaches, holds, plugins float64
+	s.plan.release.sweep(func() {
 		step := time.Now()
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
-		orphans := time.Since(step).Seconds()
+		orphans = time.Since(step).Seconds()
 		step = time.Now()
-		if hasCaches {
+		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
 			s.sweepRepositoryCaches(ctx, caches)
 		}
-		repositoryCaches := time.Since(step).Seconds()
+		repositoryCaches = time.Since(step).Seconds()
 		step = time.Now()
 		s.reconcilePodReplacementHolds(ctx, claims)
-		holds := time.Since(step).Seconds()
+		holds = time.Since(step).Seconds()
 		step = time.Now()
 		s.refreshStalePlugins(ctx, claims, "sweep")
-		plugins := time.Since(step).Seconds()
-		step = time.Now()
-		s.backstopStalledTurns(ctx, claims)
-		backstop := time.Since(step).Seconds()
-		step = time.Now()
-		s.tellSilentPhaseWorkers(ctx, claims)
-		if ctx.Err() != nil {
-			return
-		}
-		completed := time.Now()
-		s.log.Info("supervise: orphan sweep completed",
-			"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
-			"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
-			"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
-			"silentWorkersSeconds", completed.Sub(step).Seconds())
+		plugins = time.Since(step).Seconds()
+	})
+	step := time.Now()
+	s.backstopStalledTurns(ctx, claims)
+	backstop := time.Since(step).Seconds()
+	step = time.Now()
+	s.tellSilentPhaseWorkers(ctx, claims)
+	if ctx.Err() != nil {
+		return false
 	}
+	completed := time.Now()
+	s.log.Info("supervise: orphan sweep completed",
+		"startedAt", started.UTC(), "completedAt", completed.UTC(), "seconds", completed.Sub(started).Seconds(),
+		"claimsSeconds", claimsSeconds, "orphansSeconds", orphans, "repositoryCachesSeconds", repositoryCaches,
+		"replacementHoldsSeconds", holds, "pluginRefreshSeconds", plugins, "backstopSeconds", backstop,
+		"silentWorkersSeconds", completed.Sub(step).Seconds())
+	return true
 }
 
 // The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
