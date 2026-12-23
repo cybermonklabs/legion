@@ -520,6 +520,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// own clock, and a test's seams see them and each confirmation of a task. Nothing applies a
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
+		workflow.flowClock = plan.clock
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity

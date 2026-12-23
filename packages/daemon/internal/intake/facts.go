@@ -1332,6 +1332,10 @@ type FlowHoldsChanged struct {
 
 func (FlowHoldsChanged) namedIssue() (string, bool) { return "", false }
 
+type FlowDeadline struct{ At time.Time }
+
+func (FlowDeadline) namedIssue() (string, bool) { return "", false }
+
 // PullRequestOpened registers a pull request on an issue's branch, or one an issue links
 // (decodePullRequest).
 type PullRequestOpened struct {

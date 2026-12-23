@@ -741,7 +741,8 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// once a signal crosses back under its limit: it runs its pass whatever it wrote, as a
 		// deadline's pass (signals.PassDeadline), which the pass rule's promote would run as an
 		// event's.
-		if _, deadline := fact.(intake.SignalDeadline); deadline {
+		switch fact.(type) {
+		case intake.SignalDeadline, intake.FlowDeadline:
 			_, returned, err := a.promoteHolds(ctx, tx, true, signals.PassDeadline)
 			return returned, nil, err
 		}
@@ -3381,6 +3382,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err != nil {
 		return 0, nil, err
 	}
+	a.reportFlowWake(ctx, gate.flow)
 	read, err := a.adoptQueuedRoots(ctx, tx, respectHolds)
 	if err != nil {
 		return 0, nil, err
@@ -4056,8 +4058,8 @@ func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, fac
 	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
 		return ""
 	}
-	if gate.flow.holds(entry) {
-		return record.PassedFlow
+	if reason := gate.flow.hold(entry, gate.kind); reason != "" {
+		return reason
 	}
 	if a.cap <= 0 {
 		return record.PassedCap

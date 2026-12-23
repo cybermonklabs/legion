@@ -17,10 +17,28 @@ import (
 type flowConfig struct {
 	targets map[string]*big.Rat
 	reasons func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
+	wake    func(uint64, time.Time)
 }
 
 func (a *Admission) UseFlowTargets(targets map[string]*big.Rat, reasons func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)) {
-	a.flow = flowConfig{targets: targets, reasons: reasons}
+	a.flow.targets, a.flow.reasons = targets, reasons
+}
+
+func (a *Admission) UseFlowWake(wake func(uint64, time.Time)) {
+	a.flow.wake = wake
+}
+
+func (a *Admission) reportFlowWake(ctx context.Context, gate *flowPassGate) {
+	wake := a.flow.wake
+	if wake == nil {
+		return
+	}
+	var next time.Time
+	if gate != nil {
+		next = gate.deadline
+	}
+	pass := a.passes.Add(1)
+	afterCommit(ctx, func() { wake(pass, next) })
 }
 
 type flowPosition struct {
@@ -32,6 +50,7 @@ type flowPassGate struct {
 	names     record.FlowSnapshot
 	positions map[string]flowPosition
 	openings  map[string]record.FlowOpening
+	deadline  time.Time
 }
 
 func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (*flowPassGate, error) {
@@ -39,7 +58,7 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 		return nil, nil
 	}
 	holds, err := store.FlowHoldsTx(ctx, tx, a.project)
-	if err != nil || !holds {
+	if err != nil || (!holds && a.flow.wake == nil) {
 		return nil, err
 	}
 	var reasons map[string][]string
@@ -55,34 +74,58 @@ func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (
 		return nil, err
 	}
 	targets := snapshot.FlowTargets(a.flow.targets)
-	positions := make(map[string]flowPosition, len(targets))
+	var deadline time.Time
+	if a.flow.wake != nil {
+		for _, run := range snapshot.Runs {
+			if run.DeliveredAt == nil || run.DeliveryRepo == nil || targets[strings.ToLower(*run.DeliveryRepo)] == nil {
+				continue
+			}
+			next := run.DeliveredAt.Add(record.FlowDeliveryWindow)
+			if at.Before(next) && (deadline.IsZero() || next.Before(deadline)) {
+				deadline = next
+			}
+		}
+	}
+	gate := &flowPassGate{deadline: deadline}
+	if !holds {
+		return gate, nil
+	}
+	gate.positions = make(map[string]flowPosition, len(targets))
 	for _, reading := range snapshot.Readings {
 		repo := strings.ToLower(reading.Repo)
 		if target := targets[repo]; target != nil && len(reading.Reasons) == 0 {
-			positions[repo] = flowPosition{inFlight: reading.InFlight, limit: signals.FlowLimit(reading.Delivered, target)}
+			gate.positions[repo] = flowPosition{inFlight: reading.InFlight, limit: signals.FlowLimit(reading.Delivered, target)}
 		}
 	}
-	if len(positions) == 0 {
-		return nil, nil
+	if len(gate.positions) != 0 {
+		if gate.openings, err = a.store.FlowOpeningsTx(ctx, tx, a.project); err != nil {
+			return nil, err
+		}
+		snapshot.Runs, snapshot.Readings = nil, nil
+		gate.names = snapshot
 	}
-	openings, err := a.store.FlowOpeningsTx(ctx, tx, a.project)
-	if err != nil {
-		return nil, err
-	}
-	snapshot.Runs, snapshot.Readings = nil, nil
-	return &flowPassGate{names: snapshot, positions: positions, openings: openings}, nil
+	return gate, nil
 }
 
 func (g *flowPassGate) repository(repo string) string {
 	return strings.ToLower(g.names.Repository(repo))
 }
 
-func (g *flowPassGate) holds(entry record.LineEntry) bool {
+func (g *flowPassGate) hold(entry record.LineEntry, kind signals.PassKind) record.SlotPassedReason {
 	if g == nil || entry.Issue.Repo == "" || (!promotedFlowKind(entry.Kind) && entry.Kind != record.LineMemberRestart) {
-		return false
+		return ""
 	}
 	position, on := g.positions[g.repository(entry.Issue.Repo)]
-	return on && position.inFlight >= position.limit && g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds)
+	if !on || !g.openings[entry.Issue.Key].Opens(entry.Issue, entry.Holds) {
+		return ""
+	}
+	if position.inFlight >= position.limit {
+		return record.PassedFlow
+	}
+	if kind == signals.PassTick {
+		return record.PassedFlowTick
+	}
+	return ""
 }
 
 func promotedFlowKind(kind record.LineKind) bool {

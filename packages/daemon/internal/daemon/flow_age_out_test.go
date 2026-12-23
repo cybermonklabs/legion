@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"math/big"
 	"slices"
 	"testing"
@@ -24,8 +25,14 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	r.move(1, "todo", 2)
 	r.waitSlot(key)
 	fixture := loadFlowEnvelopes(t)
+	r.seedFlowRepository("FP-77", liveRepo)
 	r.publishPull(fixture, "pr-1-opened", true)
 	r.publishPull(fixture, "pr-1-closed", true)
+	run := r.runID(key)
+	// Finish the worker before advancing a day. Its registration watchdog would otherwise
+	// attempt to relaunch the deliberately unregistered worker in this fixture.
+	r.move(1, "done", 20)
+	r.waitStatus(key, "done")
 	var deliveredAt time.Time
 	if err := r.st.Pool().QueryRow(t.Context(), `select delivered_at from flow_runs where project=$1 and issue=$2`, project, key).Scan(&deliveredAt); err != nil {
 		t.Fatalf("delivery before age-out: got %v (%v), want one delivered run", deliveredAt, err)
@@ -47,7 +54,7 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	if got := wakes(); got != 0 {
 		t.Fatalf("before age-out: got %d deadline passes, want 0", got)
 	}
-	r.wantDelivered("before age-out", r.runID(key))
+	r.wantDelivered("before age-out", run)
 	clock.Set(deadline)
 	testwait.Until(t, "the timer alone to commit the admission pass at age-out", func() (int, bool) {
 		got := wakes()
@@ -58,6 +65,12 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 }
 
 type flowAgeTestClock struct{ *clocktest.Fake }
+
+// Worker launch retries take no fake time, as in waveClock.Sleep. A timer callback
+// cannot wait for the clock to move while Set waits for that callback to return.
+func (c flowAgeTestClock) Sleep(ctx context.Context, _ time.Duration) error {
+	return ctx.Err()
+}
 
 func (c flowAgeTestClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
 	return c.Fake.AfterFunc(d, f)

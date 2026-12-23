@@ -37,11 +37,7 @@ func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
 	flowSeedRuns(t, db, acmeProject, flowRepoA, 1, 1)
 	flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(48, 1)}, nil)
 	reports := make(chan time.Time, 4)
-	waker, ok := any(a).(interface{ UseFlowWake(func(uint64, time.Time)) })
-	if !ok {
-		t.Fatal("delivery age-out: got no admission wake registration, want a pass at the delivery's deadline")
-	}
-	waker.UseFlowWake(func(_ uint64, due time.Time) { reports <- due })
+	a.UseFlowWake(func(_ uint64, due time.Time) { reports <- due })
 	flowPass(t, db, a, "before-deadline")
 	want := fixedNow.Add(23 * time.Hour)
 	if got := testwait.Receive(t, "the committed pass's flow deadline", reports); !got.Equal(want) {

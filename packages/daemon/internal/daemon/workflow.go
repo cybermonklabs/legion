@@ -286,6 +286,8 @@ type workflowRuntime struct {
 	// daemon's one timer for it (wakeAtLingerDeadlines); openWorkflow registers it with the
 	// admission pass.
 	lingerWake *lingerWake
+	flowWake   *lingerWake
+	flowClock  supervise.Clock
 	rankWake   chan struct{}
 	// rankClock is the rank reader's clock (rankReadClock): the request stamp of each decision, and
 	// the waits for a retry and for a decision's expiry. nil means real; a test supplies a
@@ -765,7 +767,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	w.admission.UseFlowTargets(cfg.Projects[cfg.Project].FlowTargetHours, w.flowReadingReasons)
+	flowTargets := cfg.Projects[cfg.Project].FlowTargetHours
+	w.admission.UseFlowTargets(flowTargets, w.flowReadingReasons)
+	if len(flowTargets) != 0 {
+		w.flowWake = newLingerWake()
+		w.admission.UseFlowWake(w.flowWake.arm)
+	}
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).

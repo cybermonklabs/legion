@@ -45,7 +45,7 @@ func replayFlowMembership(t *testing.T, reference bool) {
 	fixture := loadFlowEnvelopes(t)
 	p := newFlowLive(t, url, "FP", "", clock)
 	p.limits, p.reference = true, reference
-	p.seedOtherRepository()
+	p.seedFlowRepository("FP-77", flowOtherRepo)
 	p.setFlowHolds(false)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
@@ -107,7 +107,7 @@ func replayFlowMembership(t *testing.T, reference bool) {
 	p.wantDelivered("reboot", initial...)
 
 	p.publishPull(fixture, "pr-12-closed", true)
-	p.publishPull(fixture, "pr-112-opened", true)
+	replacementOpened := p.receivePull(fixture, "pr-112-opened")
 	p.wantInFlight("unmerged close and replacement", r11, r12, r13, r14)
 	p.wantDelivered("unmerged close and replacement", initial...)
 
@@ -126,20 +126,24 @@ func replayFlowMembership(t *testing.T, reference bool) {
 	p.wantInFlight("backlog", r12, r14)
 	p.wantDelivered("backlog", withEleven...)
 	p.publishPull(fixture, "pr-42-opened", false)
-	p.publishPull(fixture, "pr-42-closed", false)
+	unrelatedApplied := p.receivePull(fixture, "pr-42-closed")
 	p.wantInFlight("unrelated pull request", r12, r14)
 	p.wantDelivered("unrelated pull request", withEleven...)
-	p.publishPull(fixture, "pr-14-closed", false)
+	p.requirePullOutcome("pr-42-closed", unrelatedApplied, false)
+	forkApplied := p.receivePull(fixture, "pr-14-closed")
 	p.wantInFlight("fork merge", r12, r14)
 	p.wantDelivered("fork merge", withEleven...)
+	p.requirePullOutcome("pr-14-closed", forkApplied, false)
 
 	clock.advance(time.Minute)
-	p.publishPull(fixture, "pr-112-closed", true)
+	replacementMerged := p.receivePull(fixture, "pr-112-closed")
 	p.move(12, "done", 20)
 	p.waitStatus("FP-12", "done")
 	withReplacement := append(slices.Clone(withEleven), r12)
 	p.wantInFlight("the replacement's merge and done", r14)
 	p.wantDelivered("the replacement's merge and done", withReplacement...)
+	p.requirePullOutcome("pr-112-opened", replacementOpened, true)
+	p.requirePullOutcome("pr-112-closed", replacementMerged, true)
 
 	p.move(11, "todo", 30)
 	p.waitSlot("FP-11")
@@ -192,6 +196,11 @@ func loadFlowEnvelopes(t *testing.T) map[string]json.RawMessage {
 
 func (r *flowLive) publishPull(fixture map[string]json.RawMessage, name string, applied bool) {
 	r.t.Helper()
+	r.requirePullOutcome(name, r.receivePull(fixture, name), applied)
+}
+
+func (r *flowLive) receivePull(fixture map[string]json.RawMessage, name string) bool {
+	r.t.Helper()
 	ctx := r.t.Context()
 	var envelope flowEnvelope
 	if err := json.Unmarshal(fixture[name], &envelope); err != nil {
@@ -211,8 +220,16 @@ func (r *flowLive) publishPull(fixture map[string]json.RawMessage, name string, 
 	})
 	var got bool
 	if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from processed_events where source='github' and event_id=$1)`,
-		envelope.DedupeKey).Scan(&got); err != nil || got != applied {
-		r.t.Fatalf("%s applies a workflow fact: got %v (%v), want %v", name, got, err, applied)
+		envelope.DedupeKey).Scan(&got); err != nil {
+		r.t.Fatalf("read whether %s applied a workflow fact: %v", name, err)
+	}
+	return got
+}
+
+func (r *flowLive) requirePullOutcome(name string, got, applied bool) {
+	r.t.Helper()
+	if got != applied {
+		r.t.Fatalf("%s applies a workflow fact: got %v, want %v", name, got, applied)
 	}
 }
 
@@ -388,15 +405,14 @@ func (r *flowLive) setFlowHolds(holds bool) {
 	}
 }
 
-func (r *flowLive) seedOtherRepository() {
+func (r *flowLive) seedFlowRepository(key, repo string) {
 	r.t.Helper()
 	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		const key = "FP-77"
 		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: key, Tree: key, Title: key, Project: r.cfg.Project,
-			Repo: flowOtherRepo, GitHubRepo: flowOtherRepo, DefaultBranch: "main", Phase: phase.Admitted, Generation: 1,
+			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo"})
 	}); err != nil {
 		r.t.Fatal(err)
