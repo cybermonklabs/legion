@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
+  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -111,7 +114,15 @@ function wroteIn(directory: string, name: string): () => boolean {
   return () => existsSync(join(directory, name));
 }
 
-const ANSWERS_PINGS = "while :; do if [ -f ping ]; then rm -f ping; : > pong; fi; sleep 0.01; done";
+function makePipe(path: string): void {
+  const made = Bun.spawnSync(["mkfifo", path]);
+  if (made.exitCode !== 0) throw new Error(`mkfifo ${path}: ${made.stderr.toString()}`);
+}
+
+function openGate(path: string): number {
+  makePipe(path);
+  return openSync(path, constants.O_RDWR | constants.O_NONBLOCK);
+}
 
 describe("running a person's command", () => {
   beforeEach(() => {
@@ -404,30 +415,36 @@ describe("running a person's command", () => {
   test("stops a command past its limit and keeps what it printed", async () => {
     const directory = scratch();
     try {
-      const result = await answerOnHeldClock({
-        command: `printf early; : > printed; ${ANSWERS_PINGS}`,
-        directory,
-        limitMs: 1_000,
-        steps: [
-          {
-            what: "the command's mark that it printed",
-            holds: wroteIn(directory, "printed"),
-            act: () => {
-              jest.advanceTimersByTime(999);
-              writeFileSync(join(directory, "ping"), "");
+      const ping = openGate(join(directory, "ping"));
+      try {
+        const result = await answerOnHeldClock({
+          command:
+            "printf early; : > printed; IFS= read -r _ < ping && : > pong && IFS= read -r _ < ping",
+          directory,
+          limitMs: 1_000,
+          steps: [
+            {
+              what: "the command's mark that it printed",
+              holds: wroteIn(directory, "printed"),
+              act: () => {
+                jest.advanceTimersByTime(999);
+                writeSync(ping, "\n");
+              },
             },
-          },
-          {
-            what: "the command's answer to a ping 1 ms short of its limit",
-            holds: wroteIn(directory, "pong"),
-            act: () => {
-              jest.advanceTimersByTime(1);
+            {
+              what: "the command's answer to a ping 1 ms short of its limit",
+              holds: wroteIn(directory, "pong"),
+              act: () => {
+                jest.advanceTimersByTime(1);
+              },
             },
-          },
-        ],
-      });
-      expect(result.output).toBe("early");
-      expect(result.status).toBe("The command was stopped after 1000 ms.");
+          ],
+        });
+        expect(result.output).toBe("early");
+        expect(result.status).toBe("The command was stopped after 1000 ms.");
+      } finally {
+        closeSync(ping);
+      }
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -538,34 +555,49 @@ describe("running a person's command", () => {
       }
     };
     try {
-      const result = await answerOnHeldClock({
-        command:
-          `echo $$ > pid; ${setsid} sh -c 'echo $$ > holder; printf gone > escaped;` +
-          ` while [ -f escaped ]; do sleep 0.02; done' &` +
-          " while [ ! -f escaped ]; do sleep 0.02; done; printf hi",
-        directory,
-        limitMs: 1_000,
-        steps: [
-          {
-            what: "the command's shell leaving the process table",
-            holds: () => {
-              const pid = pidIn("pid");
-              return pid > 0 && !alive(pid);
+      makePipe(join(directory, "ready"));
+      const escaped = join(directory, "escaped");
+      const gate = openGate(escaped);
+      try {
+        const result = await answerOnHeldClock({
+          command:
+            `echo $$ > pid; ${shellQuote(setsid)} sh -c 'echo $$ > holder; exec 3<> ready; printf "ready\\n" >&3;` +
+            ` IFS= read -r _ < escaped' &` +
+            " IFS= read -r _ < ready && printf hi",
+          directory,
+          limitMs: 1_000,
+          steps: [
+            {
+              what: "the command's shell leaving the process table",
+              holds: () => {
+                const pid = pidIn("pid");
+                return pid > 0 && !alive(pid);
+              },
+              act: (stop) => stop(),
             },
-            act: (stop) => stop(),
-          },
-          {
-            what: "a turn after the stop",
-            holds: () => true,
-            act: () => {
-              jest.advanceTimersByTime(1_000);
+            {
+              what: "a turn after the stop",
+              holds: () => true,
+              act: () => {
+                jest.advanceTimersByTime(1_000);
+              },
             },
-          },
-        ],
-      });
-      expect(result.output).toBe("hi");
-      expect(result.status).toBeUndefined();
-      expect(alive(pidIn("holder"))).toBe(true);
+          ],
+        });
+        expect(result.output).toBe("hi");
+        expect(result.status).toBeUndefined();
+        expect(alive(pidIn("holder"))).toBe(true);
+      } finally {
+        try {
+          // A late holder must either read this release or fail to open the unlinked pipe.
+          rmSync(escaped);
+          writeSync(gate, "\n");
+        } finally {
+          closeSync(gate);
+        }
+        const holder = pidIn("holder");
+        if (holder > 0) await settled("the escaped holder to end", processEnded(holder));
+      }
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

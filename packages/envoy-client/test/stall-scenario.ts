@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
-import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, type KV } from "nats";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
+import { connect, KvWatchInclude } from "nats";
 import { z } from "zod";
 import { deliverSubject } from "../src/consumer-delivery";
 import { STORED_WHILE_AWAY_SUFFIX } from "../src/delivery-ledger";
@@ -16,12 +16,11 @@ export interface FreezeScenarioHost {
   readonly stack: EnvoyStack;
   readonly sessionID: string;
   readonly proxy: StallProxy;
+  readonly exited?: Promise<string>;
+  readonly registrationDeadline?: number;
   shown(marker: string): readonly string[];
-  waitFor(
-    condition: () => boolean | Promise<boolean>,
-    deadline: number | undefined,
-    what: string
-  ): Promise<void>;
+  onMessage(listener: () => void): () => void;
+  registered(): Promise<void>;
 }
 
 const SessionEntrySchema = z.object({
@@ -40,15 +39,6 @@ const ConnzSchema = z.object({
     .optional(),
 });
 
-async function sessionEntry(
-  sessions: KV,
-  sessionID: string
-): Promise<z.infer<typeof SessionEntrySchema> | undefined> {
-  const entry = await sessions.get(sessionID);
-  if (entry === null || entry.operation !== "PUT") return undefined;
-  return SessionEntrySchema.parse(entry.json());
-}
-
 async function subscribedSince(monitorUrl: string, subject: string, since: number) {
   const response = await fetch(`${monitorUrl}/connz?subs=1`);
   if (!response.ok) return false;
@@ -60,8 +50,28 @@ async function subscribedSince(monitorUrl: string, subject: string, since: numbe
   );
 }
 
+async function waitBy<T>(what: string, work: Promise<T>, deadline?: number): Promise<T> {
+  if (deadline === undefined) return settled(what, work);
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => expired.reject(new Error(`timed out waiting for ${what}`)),
+    Math.max(0, deadline - Date.now())
+  );
+  try {
+    return await settled(what, Promise.race([work, expired.promise]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void> {
-  const { label, stack, sessionID, proxy, shown, waitFor } = host;
+  const { label, stack, sessionID, proxy, shown } = host;
+  const hostExit = host.exited?.then((reason) => {
+    throw new Error(reason);
+  });
+  hostExit?.catch(() => undefined);
+  const observe = <T>(what: string, work: Promise<T>, deadline?: number): Promise<T> =>
+    waitBy(what, hostExit === undefined ? work : Promise.race([work, hostExit]), deadline);
   const sessionSubject = deliverSubject(sessionID);
   const send = async (marker: string) => {
     const answer = await fetch(`${stack.envoyUrl}/v1/messages/send`, {
@@ -70,6 +80,17 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
       body: JSON.stringify({ target_session: sessionID, source: "agent", message: marker }),
     });
     expect(answer.status).toBe(200);
+  };
+  const sendAndSee = async (marker: string, what: string, deadline?: number): Promise<void> => {
+    const delivered = Promise.withResolvers<void>();
+    const unsubscribe = host.onMessage(() => {
+      if (shown(marker).length > 0) delivered.resolve();
+    });
+    try {
+      await observe(what, Promise.all([send(marker), delivered.promise]), deadline);
+    } finally {
+      unsubscribe();
+    }
   };
   const run = crypto.randomUUID();
   const observer = await connect({
@@ -81,30 +102,41 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     const sessions = await observer
       .jetstream({ timeout: timeLeft() })
       .views.kv("envoy_sessions", { bindOnly: true });
-    let firstEpoch: string | undefined;
-    await waitFor(
-      async () => {
-        const entry = await sessionEntry(sessions, sessionID);
-        if (entry === undefined) return false;
-        firstEpoch = entry.delivery === "consumer" ? entry.epoch : undefined;
-        if (firstEpoch === undefined) return false;
-        return await subscribedSince(stack.monitorUrl, sessionSubject, 0);
-      },
-      undefined,
-      "the session's registration answered consumer, with its relay subject subscribed"
+    const changes = await sessions.watch({ key: sessionID, include: KvWatchInclude.LastValue });
+    const entries = changes[Symbol.asyncIterator]();
+    const nextEntry = async (matches: (entry: z.infer<typeof SessionEntrySchema>) => boolean) => {
+      for (;;) {
+        const { value: update, done } = await entries.next();
+        if (done) throw new Error(`the JetStream watch for ${sessionID} ended`);
+        if (update.operation !== "PUT") continue;
+        const entry = SessionEntrySchema.parse(update.json());
+        if (matches(entry)) return entry;
+      }
+    };
+    const registration = await observe(
+      "the session's registration",
+      nextEntry(() => true),
+      host.registrationDeadline
     );
+    await host.registered();
+    const first =
+      registration.delivery === "consumer" && registration.epoch !== undefined
+        ? registration
+        : await observe(
+            "the session's registration as a relay consumer",
+            nextEntry((entry) => entry.delivery === "consumer" && entry.epoch !== undefined)
+          );
+    expect(await subscribedSince(stack.monitorUrl, sessionSubject, 0)).toBe(true);
 
     const live = `stall-live-before-${run}`;
-    await send(live);
-    await waitFor(() => shown(live).length > 0, undefined, "the live message");
+    await sendAndSee(live, "the live message");
 
     const frozenAt = proxy.freeze();
     const missed = `stall-missed-${run}`;
-    await send(missed);
-    await waitFor(
-      () => shown(missed).length > 0,
-      frozenAt + RECOVERY_BOUND_MS,
-      "the message sent while the path was frozen"
+    await sendAndSee(
+      missed,
+      "the message sent while the path was frozen",
+      frozenAt + RECOVERY_BOUND_MS
     );
     const shownAt = Date.now();
     const resubscribed = proxy.connections.find(
@@ -119,22 +151,16 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     );
     expect(shownAt - frozenAt).toBeLessThan(RECOVERY_BOUND_MS);
     expect(await subscribedSince(stack.monitorUrl, sessionSubject, frozenAt)).toBe(true);
-    let renewed: z.infer<typeof SessionEntrySchema> | undefined;
-    await waitFor(
-      async () => {
-        renewed = await sessionEntry(sessions, sessionID);
-        return renewed?.delivery === "consumer" && renewed.epoch !== firstEpoch;
-      },
-      undefined,
-      "the session's registration of a new epoch"
+    const renewed = await observe(
+      "the session's registration of a new epoch",
+      nextEntry((entry) => entry.delivery === "consumer" && entry.epoch !== first.epoch)
     );
     expect(renewed?.delivery).toBe("consumer");
     expect(renewed?.epoch).toBeDefined();
-    expect(renewed?.epoch).not.toBe(firstEpoch);
+    expect(renewed?.epoch).not.toBe(first.epoch);
 
     const after = `stall-live-after-${run}`;
-    await send(after);
-    await waitFor(() => shown(after).length > 0, undefined, "the message after the reconnect");
+    await sendAndSee(after, "the message after the reconnect");
 
     for (const marker of [live, missed, after]) {
       const messages = shown(marker);

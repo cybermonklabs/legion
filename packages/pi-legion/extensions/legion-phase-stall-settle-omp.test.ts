@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { closeSync, constants, openSync, writeSync } from "node:fs";
 import * as path from "node:path";
-import type { LegionOwed } from "@legion/contracts/legion-api";
+import { LegionActivityRequest, type LegionOwed } from "@legion/contracts/legion-api";
+import { ASYNC_JOB_KIND } from "@legion/pi-shared/session-activity";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import { call, type Request } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
+import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 import {
   ASKS_ROUTE,
   COLD_PANE_GUARD_MS,
@@ -112,8 +114,6 @@ test.skipIf(skip)(
 
 const releaseDirectory = temporaryDirectories("legion-phase-stall-release");
 
-const PARKED_ON_JOB_MS = 4_000;
-
 test.skipIf(skip)(
   "a turn that ends while the session waits on its own background job gets no reminder, and the job's result wakes it into a turn that is reminded as any other",
   async () => {
@@ -121,57 +121,84 @@ test.skipIf(skip)(
     const run = setup();
     const releaseDir = releaseDirectory();
     const release = path.join(releaseDir, "release");
+    const fifo = Bun.spawnSync(["mkfifo", release]);
+    if (fifo.exitCode !== 0) throw new Error(`mkfifo ${release}: ${fifo.stderr.toString()}`);
+    const releaseFd = openSync(release, constants.O_RDWR | constants.O_NONBLOCK);
+    let parked = false;
+    let reportedJob = false;
     let released = false;
-    const pane = await stallPane(
-      run,
-      [
+    let closed = false;
+    const releaseWhenParked = () => {
+      if (closed || !parked || !reportedJob || released) return;
+      writeSync(releaseFd, "\n");
+      released = true;
+    };
+    try {
+      const pane = await stallPane(
+        run,
         [
-          call("bash", {
-            command: `until [ -e '${release}' ] || [ ! -d '${releaseDir}' ]; do sleep 0.2; done; echo background-done`,
-            async: true,
-          }),
+          [
+            call("bash", {
+              command: `IFS= read -r _ < '${release}' && echo background-done`,
+              async: true,
+            }),
+          ],
+          [{ type: "text", text: "I started the build; I will be woken when it is done." }],
+          [{ type: "text", text: "The build is done." }],
+          [{ type: "text", text: "Still on the change." }],
+          NEVER,
         ],
-        [{ type: "text", text: "I started the build; I will be woken when it is done." }],
-        [{ type: "text", text: "The build is done." }],
-        [{ type: "text", text: "Still on the change." }],
-        NEVER,
-      ],
-      {
-        onFrame: (frame) => {
-          const parked =
-            "type" in frame &&
-            frame.type === "agent_end" &&
-            "awaitingAsyncWork" in frame &&
-            frame.awaitingAsyncWork === true;
-          if (!parked || released) return;
-          released = true;
-          setTimeout(() => {
-            if (existsSync(releaseDir)) writeFileSync(release, "");
-          }, PARKED_ON_JOB_MS);
-        },
-        settledWhen: {
-          what: "the turn the background job's result woke, the reminder's turn after it, and the activity report of the timer that turn's settle armed",
-          done: (progress) =>
-            progress.turns().some((turn) => userText(turn).includes("background-done")) &&
-            progress.turns().length >= 4 &&
-            wakesAfter(progress, 4).length > 0,
-        },
-      }
-    );
+        {
+          answer: (url, body) => {
+            if (url.pathname !== ACTIVITY_ROUTE) return undefined;
+            const { activity } = LegionActivityRequest.parse(body);
+            if (activity.backgroundWork.kinds.includes(ASYNC_JOB_KIND)) {
+              reportedJob = true;
+              releaseWhenParked();
+            }
+            return undefined;
+          },
+          onFrame: (frame) => {
+            if (
+              "type" in frame &&
+              frame.type === "agent_end" &&
+              "awaitingAsyncWork" in frame &&
+              frame.awaitingAsyncWork === true
+            ) {
+              parked = true;
+              releaseWhenParked();
+            }
+          },
+          settledWhen: {
+            what: "the turn the background job's result woke, the reminder's turn after it, and the activity report of the timer that turn's settle armed",
+            done: (progress) =>
+              progress.turns().some((turn) => userText(turn).includes("background-done")) &&
+              progress.turns().length >= 4 &&
+              wakesAfter(progress, 4).length > 0,
+          },
+        }
+      );
 
-    const turns = pane.turns();
-    expect(turns).toHaveLength(4);
-    expect(userText(turns[2] as Request)).toContain("background-done");
-    expect(
-      turns.map((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
-    ).toEqual([false, false, false, true]);
-    const entries = await pane.phaseEntries();
-    expect(stallCounts(entries).filter((count) => count !== 0)).toEqual([1]);
-    expect(entries.at(-1)).toMatchObject({ state: "active", count: 1 });
-    expect(pane.completions()).toHaveLength(0);
-    const wakes = wakesAfter(pane, 4);
-    expect(wakes.length).toBeGreaterThan(0);
-    for (const wake of wakes) expect(wake).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
+      const turns = pane.turns();
+      expect(turns).toHaveLength(4);
+      expect(userText(turns[2] as Request)).toContain("background-done");
+      expect(
+        turns.map((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+      ).toEqual([false, false, false, true]);
+      const parkedWakes = wakeReportsAfter(pane, 1, 3);
+      expect(parkedWakes).toContain(null);
+      expect(parkedWakes.filter((wake) => wake !== null)).toEqual([]);
+      const entries = await pane.phaseEntries();
+      expect(stallCounts(entries).filter((count) => count !== 0)).toEqual([1]);
+      expect(entries.at(-1)).toMatchObject({ state: "active", count: 1 });
+      expect(pane.completions()).toHaveLength(0);
+      const wakes = wakesAfter(pane, 4);
+      expect(wakes.length).toBeGreaterThan(0);
+      for (const wake of wakes) expect(wake).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
+    } finally {
+      closed = true;
+      closeSync(releaseFd);
+    }
   },
   COLD_PANE_GUARD_MS
 );

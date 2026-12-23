@@ -1,8 +1,11 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
+  closeSync,
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -423,23 +426,34 @@ const captureEnvoyMultiline =
   "I hit the priority scope check.\nCan you give me a credential with the P0 scope?";
 
 const foreignProcesses = [
-  "import ctypes, os, signal, sys, time",
+  "import ctypes, os, select, signal, sys",
   "request, report = sys.argv[1], sys.argv[2]",
-  "deadline = time.monotonic() + 900",
-  "while not os.path.exists(request):",
-  "    if time.monotonic() > deadline: sys.exit('foreign: no request within 900 s')",
-  "    time.sleep(0.01)",
-  "helper = os.getpid()",
+  "started = False",
+  "def stop(*args):",
+  "    if not started: sys.exit(0)",
+  "signal.signal(signal.SIGTERM, stop)",
+  "with open(request, 'rb', buffering=0) as start:",
+  "    ready = select.poll()",
+  "    ready.register(start, select.POLLIN)",
+  "    if not ready.poll(900_000) or not start.read(1): sys.exit('foreign: no request within 900 s')",
+  "started = True",
+  "parent = os.pidfd_open(os.getpid())",
   "for kind in ('unreadable', 'readable'):",
-  "    if os.fork() != 0: continue",
+  "    pid = os.fork()",
+  "    if pid:",
+  "        with open(f'/proc/{pid}/stat') as stat: start = stat.read().rsplit(') ', 1)[1].split()[19]",
+  "        with open(f'{report}.{kind}.tmp', 'w') as out: out.write(f'{pid} {start}\\n')",
+  "        os.rename(f'{report}.{kind}.tmp', f'{report}.{kind}')",
+  "        continue",
   "    try:",
   "        libc = ctypes.CDLL(None, use_errno=True)",
   "        if kind == 'unreadable' and (libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0):",
   "            raise OSError('PR_SET_DUMPABLE 0 did not hold')",
-  "        while os.getppid() == helper: time.sleep(0.01)",
-  "        with open(f'/proc/{os.getpid()}/stat') as stat: start = stat.read().rsplit(') ', 1)[1].split()[19]",
-  "        with open(f'{report}.{kind}.tmp', 'w') as out: out.write(f'{os.getpid()} {start}\\n')",
-  "        os.rename(f'{report}.{kind}.tmp', f'{report}.{kind}')",
+  "        orphaned = select.poll()",
+  "        orphaned.register(parent, select.POLLIN)",
+  "        orphaned.poll()",
+  "        os.close(parent)",
+  "        with open(f'{report}.{kind}.ready', 'w') as out: out.write('ready\\n')",
   "    except BaseException as error:",
   "        print(f'foreign {kind}: {error}', file=sys.stderr)",
   "        os._exit(1)",
@@ -456,16 +470,13 @@ shell_line_has() {
   return 1
 }
 foreign_started() {
-  local kind pid start parent waited shell
+  local kind pid start parent ready shell
   shell=$(proc_start "$$")
-  : >"$CONTROLLER_P0_FOREIGN_REQUEST"
+  printf '\\n' >"$CONTROLLER_P0_FOREIGN_REQUEST"
   for kind in unreadable readable; do
-    waited=0
-    until [ -s "$CONTROLLER_P0_FOREIGN_REPORT.$kind" ]; do
-      [ "$waited" -lt 6000 ] || fail "the row's helper started no $kind foreign process within 60 s"
-      sleep 0.01
-      waited=$((waited + 1))
-    done
+    read -r -t 60 ready <"$CONTROLLER_P0_FOREIGN_REPORT.$kind.ready" &&
+      [ "$ready" = ready ] ||
+      fail "the row's helper started no $kind foreign process within 60 s"
     read -r pid start <"$CONTROLLER_P0_FOREIGN_REPORT.$kind"
     [ "$(proc_start "$pid")" = "$start" ] || fail "the $kind foreign process $pid has ended"
     [ "$start" -ge "$shell" ] || fail "the $kind foreign process $pid started before this shell"
@@ -480,19 +491,20 @@ foreign_started() {
     fail "foreign process $foreign_readable's environment cannot be read"
 }
 own_walk_checked() {
-  local own walked=0 waited=0
-  python3 -I -c 'import ctypes, signal, sys
+  local own walked=0 ready
+  coproc OWN_UNREADABLE {
+    exec python3 -I -c 'import ctypes, signal, sys
 libc = ctypes.CDLL(None, use_errno=True)
 if libc.prctl(4, 0, 0, 0, 0) != 0 or libc.prctl(3, 0, 0, 0, 0) != 0: sys.exit("PR_SET_DUMPABLE 0 did not hold")
-open(sys.argv[1], "w").close()
-signal.pause()' "$R/own-unreadable.ready" &
+print("ready", flush=True)
+signal.pause()'
+  }
   own=$!
-  until [ -e "$R/own-unreadable.ready" ]; do
-    kill -0 "$own" 2>/dev/null || fail "the capture's own unreadable process $own exited"
-    [ "$waited" -lt 6000 ] || fail "the capture's own unreadable process $own was not ready within 60 s"
-    sleep 0.01
-    waited=$((waited + 1))
-  done
+  if ! read -r -t 60 -u "\${OWN_UNREADABLE[0]:-}" ready || [ "$ready" != ready ]; then
+    kill "$own" 2>/dev/null || :
+    wait "$own" 2>/dev/null || :
+    fail "the capture's own unreadable process $own did not report readiness within 60 s"
+  fi
   run_env_pids "$R" >"$R/own-walk.out" 2>"$R/own-walk.err" || walked=$?
   kill "$own"
   wait "$own" 2>/dev/null || :
@@ -610,10 +622,21 @@ test.skipIf(skip)(
     mkdirSync(foreign, { recursive: true });
     const request = path.join(foreign, "request");
     const report = path.join(foreign, "process");
-    const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
-      stdio: ["ignore", "ignore", "inherit"],
-    });
+    const pipes: number[] = [];
+    let stopHelper: (() => Promise<unknown>) | undefined;
     try {
+      for (const file of [request, ...foreignKinds.map((kind) => `${report}.${kind}.ready`)]) {
+        const made = Bun.spawnSync(["mkfifo", file]);
+        if (made.exitCode !== 0) throw new Error(`mkfifo ${file}: ${made.stderr.toString()}`);
+        pipes.push(openSync(file, constants.O_RDWR | constants.O_NONBLOCK));
+      }
+      const helper = Bun.spawn(["python3", "-I", "-c", foreignProcesses, request, report], {
+        stdio: ["ignore", "ignore", "inherit"],
+      });
+      stopHelper = () => {
+        if (helper.exitCode === null) helper.kill();
+        return helper.exited;
+      };
       const fn = scriptFunctions(rig);
       const assignment = scriptAssignments(rig);
       const prelude = [
@@ -820,11 +843,11 @@ done`,
       const fixtureOut = process.env.SKILL_SCENARIOS_T37_ENVOY_OUT;
       if (fixtureOut) copyFileSync(envoyFile, fixtureOut);
     } finally {
+      await stopHelper?.();
+      for (const fd of pipes) closeSync(fd);
       for (const { pid, start } of foreignReported(report)) {
         if (runningStart(pid) === start) process.kill(Number(pid), "SIGKILL");
       }
-      if (helper.exitCode === null) helper.kill();
-      await helper.exited;
       dropRunDatabases(work);
     }
   },

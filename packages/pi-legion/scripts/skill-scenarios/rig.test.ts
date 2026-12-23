@@ -1317,9 +1317,15 @@ describe("launch", () => {
     before?.({ run, profile, bin, tools });
     const standIns = `
 command_service() { mkdir -p "$commands"; touch "$commands/gh" "$commands/bun"; }
-tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && bash -c "\${@: -1}") & ;; esac; }
-open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f "$R/pane-gate"; fi; }
-sleep() { open_gate; command sleep 0.05; }`;
+tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && bash -c "\${@: -1}") & pane_pid=$! ;; esac; }
+open_gate() {
+  if [ -n "\${pane_pid:-}" ] && [ -p "$R/pane-gate" ]; then
+    echo looked >"$R/pane-gate"
+    wait "$pane_pid"
+    rm -f "$R/pane-gate"
+  fi
+}
+sleep() { open_gate; }`;
     const functions = [
       "fail",
       "pinned_omp",

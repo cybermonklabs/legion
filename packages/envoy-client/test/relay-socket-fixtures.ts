@@ -88,8 +88,16 @@ export function relaySocketFixtures(prefix: string) {
             credential.stale?.(...args);
           },
         },
-        outage: heard.outage ?? { refused: () => undefined },
-        log: (line) => heard.logs?.push(line),
+        outage: {
+          refused: (reason) => {
+            heard.outage?.refused(reason);
+            server.events.dispatchEvent(new Event("change"));
+          },
+        },
+        log: (line) => {
+          heard.logs?.push(line);
+          server.events.dispatchEvent(new Event("change"));
+        },
       },
       AbortSignal.timeout(heard.boundMs ?? 20_000)
     );
@@ -133,11 +141,28 @@ export async function registerOnce(
   }).catch(() => undefined);
 }
 
-export async function until(check: () => boolean, ms: number, what: () => string): Promise<void> {
-  const ends = Date.now() + ms;
-  while (!check()) {
-    if (Date.now() > ends) throw new Error(what());
-    await Bun.sleep(5);
+export async function until(
+  server: RelaySocketStandIn,
+  check: () => boolean,
+  ms: number,
+  what: () => string
+): Promise<void> {
+  const ready = Promise.withResolvers<void>();
+  const changed = () => {
+    try {
+      if (check()) ready.resolve();
+    } catch (error) {
+      ready.reject(error);
+    }
+  };
+  const timer = setTimeout(() => ready.reject(new Error(what())), ms);
+  server.events.addEventListener("change", changed);
+  try {
+    changed();
+    await ready.promise;
+  } finally {
+    clearTimeout(timer);
+    server.events.removeEventListener("change", changed);
   }
 }
 

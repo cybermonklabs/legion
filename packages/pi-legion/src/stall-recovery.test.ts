@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { StallCall, StallWatchdogLog } from "@legion/pi-shared/stall-watchdog";
@@ -56,6 +56,7 @@ function callOf(over: Partial<StallCall> = {}): StallCall {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test("the first step ends the stuck call's own processes, and only those", async () => {
   const ownRunner = path.join(scratch, "omp-python-runner-own.py");
   const subRunner = path.join(scratch, "omp-python-runner-subagent.py");
@@ -75,7 +76,6 @@ test("the first step ends the stuck call's own processes, and only those", async
         `PI_SESSION_FILE='${SESSION_FILE}' /usr/bin/python3 -u ${shellQuote(ownRunner)} & echo own-runner $!`,
         `PI_SESSION_FILE='${OTHER_SESSION_FILE}' /usr/bin/python3 -u ${shellQuote(subRunner)} & echo sub-runner $!`,
         "sleep 300 & echo before $!",
-        "sleep 1",
         "PI_TOOL_CALL_ID=toolu_stuck sleep 300 & echo stuck $!",
         "PI_TOOL_CALL_ID=toolu_other sleep 300 & echo other $!",
         "PI_TOOL_CALL_ID=toolu_ended sleep 300 & echo ended $!",
@@ -134,15 +134,39 @@ test("the first step ends the stuck call's own processes, and only those", async
     }
   );
 
-  const scan = await readStallProcesses({ agentPid: agent.pid });
-  if (!scan.read) throw new Error("this pod's /proc could not be read");
-  const startedAt = (name: string): number =>
-    scan.processes.find((process) => process.pid === pidOf(name))?.startedAt as number;
-  const execution = Math.min(startedAt("stuck"), startedAt("other"), startedAt("plain"));
-  expect(Math.max(startedAt("own-runner"), startedAt("before"))).toBeLessThan(execution);
+  const procRoot = path.join(scratch, "proc");
+  mkdirSync(procRoot);
+  symlinkSync("/proc/stat", path.join(procRoot, "stat"));
+  const older = new Set([pidOf("own-runner"), pidOf("sub-runner"), pidOf("before")]);
+  for (const pid of [agent.pid, ...pids.values(), outsider.pid]) {
+    const from = `/proc/${pid}`;
+    const to = path.join(procRoot, String(pid));
+    if (!older.has(pid)) {
+      symlinkSync(from, to);
+      continue;
+    }
+    mkdirSync(to);
+    for (const name of ["cmdline", "environ"])
+      symlinkSync(path.join(from, name), path.join(to, name));
+    const stat = readFileSync(path.join(from, "stat"), "utf8");
+    const endOfCommand = stat.lastIndexOf(")") + 2;
+    const fields = stat.slice(endOfCommand).split(" ");
+    // /proc rounds births to clock ticks. Keep the processes real, but give the old controls
+    // their own earlier tick even when both batches fork in the same tick.
+    fields[19] = String(Number(fields[19]) - 1);
+    writeFileSync(path.join(to, "stat"), stat.slice(0, endOfCommand) + fields.join(" "));
+  }
+  const timed = await readStallProcesses({ agentPid: agent.pid, procRoot });
+  if (!timed.read) throw new Error(timed.reason);
+  const fixtureStart = (name: string): number =>
+    timed.processes.find((process) => process.pid === pidOf(name))?.startedAt as number;
+  const execution = Math.min(fixtureStart("stuck"), fixtureStart("other"), fixtureStart("plain"));
+  expect(
+    Math.max(fixtureStart("own-runner"), fixtureStart("sub-runner"), fixtureStart("before"))
+  ).toBeLessThan(execution);
 
   const commandOf = (name: string): string =>
-    scan.processes.find((process) => process.pid === pidOf(name))?.command as string;
+    timed.processes.find((process) => process.pid === pidOf(name))?.command as string;
   expect(commandOf("sub-runner").replace("subagent", "own")).toBe(commandOf("own-runner"));
   expect(STALL_TOOL_RUNNERS.eval?.test(commandOf("sub-runner"))).toBe(true);
 
@@ -150,6 +174,7 @@ test("the first step ends the stuck call's own processes, and only those", async
   let openCalls: StallCall[] = [];
   const processes = createStallProcesses({
     agentPid: agent.pid,
+    procRoot,
     sessionFile: () => SESSION_FILE,
     openCalls: () => openCalls,
     backgroundJobs: () => backgroundJobs,

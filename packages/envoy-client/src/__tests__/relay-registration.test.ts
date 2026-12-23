@@ -322,6 +322,7 @@ describe("one registration", () => {
     const followed = new Set([kept, denied]);
     const handed: string[] = [];
     const receipts: string[] = [];
+    const done = Promise.withResolvers<void>();
     const delivery = createConsumerDelivery({
       sessionID: "ses_a",
       host: {
@@ -334,6 +335,7 @@ describe("one registration", () => {
       },
       publish: (_reply, body) => {
         receipts.push(body);
+        if (body === "done") done.resolve();
       },
       ledger: { delivered: () => false, liveFailed: async () => true },
       persist: () => true,
@@ -353,11 +355,15 @@ describe("one registration", () => {
       headers: { get: (name) => headers[name] ?? "" },
       data: new TextEncoder().encode(JSON.stringify({ event_id: "evt-1", source: "agent" })),
     });
-    await until(
-      () => receipts.includes("done"),
-      5_000,
-      () => `the frame was never answered done; receipts ${JSON.stringify(receipts)}`
+    const timer = setTimeout(
+      () => done.reject(new Error("the frame was never answered done")),
+      5_000
     );
+    try {
+      await done.promise;
+    } finally {
+      clearTimeout(timer);
+    }
     expect(handed).toEqual(["notifications.dispatch.issue.DSP-3.comment"]);
     delivery.close();
   });
@@ -554,6 +560,7 @@ describe("a relay socket", () => {
     tradeFails.count = 1;
     server.close(4401, "credential_expired");
     await until(
+      server,
       () => opens(server).length === 2,
       10_000,
       () => `no reopen after the 4401 close; upgrades ${JSON.stringify(server.upgrades)}`
@@ -572,6 +579,7 @@ describe("a relay socket", () => {
     tradeFails.count = 1;
     server.close(4401, "credential_expired");
     await until(
+      server,
       () => told.length > 0,
       10_000,
       () => `the failed trade was never told; upgrades ${JSON.stringify(server.upgrades)}`
@@ -579,6 +587,7 @@ describe("a relay socket", () => {
     expect(told).toEqual([expect.stringContaining("the secrets broker refused the trade")]);
     await registerOnce(outage, () => true);
     await until(
+      server,
       () => opens(server).length === 2,
       10_000,
       () => `no reopen after the failed trade; upgrades ${JSON.stringify(server.upgrades)}`
@@ -704,6 +713,7 @@ describe("a relay socket", () => {
     );
     if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
     await until(
+      server,
       () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
       5_000,
       () =>

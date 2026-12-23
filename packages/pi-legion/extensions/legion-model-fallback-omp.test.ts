@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { closeSync, constants, openSync, writeSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
@@ -120,6 +121,16 @@ afterEach(async () => {
   }
 }, COLD_PANE_GUARD_MS);
 
+function shellRelease(file: string): () => void {
+  const made = Bun.spawnSync(["mkfifo", file]);
+  if (made.exitCode !== 0) throw new Error(`mkfifo ${file}: ${made.stderr.toString()}`);
+  const fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  cleanup.push(async () => closeSync(fd));
+  return () => {
+    writeSync(fd, "\n");
+  };
+}
+
 function replies(blocks: readonly Block[], id: string): Response {
   return new Response(messageStream(blocks, id), {
     headers: { "content-type": "text/event-stream" },
@@ -174,7 +185,6 @@ interface FallbackPane extends LegionPane {
 
 interface IdleLife {
   readonly served: readonly Served[];
-  readonly workspace: string;
   readonly prompt: (message: string) => Promise<void>;
   readonly runs: () => number;
   readonly runAfter: (runs: number) => Promise<void>;
@@ -245,7 +255,6 @@ async function fallbackPane(options: {
     };
     return {
       served,
-      workspace,
       prompt: async (message) => {
         const ended = runsEnded;
         rpc.send({ type: "prompt", message });
@@ -454,16 +463,18 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const release = ".release-job";
+    let releaseJob: (() => void) | undefined;
     let first = 0;
     const pane = await fallbackPane({
       prompt: ["Start FALL-1."],
-      answer: (_model, nth) => {
+      answer: (_model, nth, _request, running) => {
         if (nth === 1) return replies([{ type: "text", text: "Ready." }], `msg_${nth}`);
         if (nth === 2) {
+          releaseJob = shellRelease(path.join(running.workspace, release));
           return replies(
             [
               call("bash", {
-                command: `until [ -e ${release} ]; do sleep 0.2; done; echo released`,
+                command: `IFS= read -r _ < ${release} && echo released`,
                 async: true,
               }),
             ],
@@ -478,7 +489,8 @@ test.skipIf(skip)(
         await life.failuresRecorded(1);
         first = life.served.length;
         const runs = life.runs();
-        await writeFile(path.join(life.workspace, release), "");
+        if (releaseJob === undefined) throw new Error("the background job did not arm its release");
+        releaseJob();
         await life.runAfter(runs);
       },
     });
@@ -536,7 +548,7 @@ function startBarrier(
   const live = (): void => {
     if (stop.signal.aborted) throw stopped;
   };
-  const file = path.join(running.workspace, COOLDOWN_OVER);
+  const release = shellRelease(path.join(running.workspace, COOLDOWN_OVER));
   const outcome = (async (): Promise<Barrier> => {
     try {
       const cooledUntil = await until(
@@ -555,7 +567,7 @@ function startBarrier(
       live();
       return { cooledUntil, served: running.served.length };
     } finally {
-      await writeFile(file, "");
+      release();
     }
   })().then(
     (value): Outcome<Barrier> => ({ ok: true, value }),
@@ -576,7 +588,7 @@ function fallbackStep(nth: number): Response {
     [
       { type: "text", text: FALLBACK_WORDS },
       call("bash", {
-        command: `until [ -e ${COOLDOWN_OVER} ]; do sleep 0.2; done; echo fallback-step-1`,
+        command: `IFS= read -r _ < ${COOLDOWN_OVER} && echo fallback-step-1`,
       }),
     ],
     `msg_${nth}`

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { closeSync, constants, openSync, watch, writeSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
@@ -36,7 +37,7 @@ import {
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
-import { span, until } from "@legion/test-fixtures/wait";
+import { settled, span, until } from "@legion/test-fixtures/wait";
 
 const { skip, setup } = ompNatsGuard();
 
@@ -299,6 +300,11 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await startRolePane();
     const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
+    const input = path.join(pane.workspace, "service-heartbeat.in");
+    const made = Bun.spawnSync(["mkfifo", input]);
+    if (made.exitCode !== 0) throw new Error(`mkfifo ${input}: ${made.stderr.toString()}`);
+    const fd = openSync(input, constants.O_RDWR | constants.O_NONBLOCK);
+    cleanup.push(async () => closeSync(fd));
     const ticks = async (): Promise<number> => {
       try {
         return (await readFile(heartbeat, "utf8")).split("\n").filter(Boolean).length;
@@ -306,19 +312,40 @@ test.skipIf(skip)(
         return 0;
       }
     };
+    const heartbeatName = path.basename(heartbeat);
+    const heartbeatAfter = async (previous: number, pulse: () => void): Promise<number> => {
+      const observed = Promise.withResolvers<number>();
+      const watcher = watch(pane.workspace, (_event, file) => {
+        if (file !== null && file !== heartbeatName) return;
+        void ticks().then((count) => {
+          if (count > previous) observed.resolve(count);
+        }, observed.reject);
+      });
+      watcher.once("error", observed.reject);
+      try {
+        pulse();
+        return await settled(`the service's heartbeat after ${previous}`, observed.promise);
+      } finally {
+        watcher.close();
+      }
+    };
+    const pulse = () => {
+      writeSync(fd, "\n");
+    };
 
     const first = await pane.next("the role's first turn", isRoleTurn);
-    first.reply([
-      call("bash", {
-        command: `while true; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; sleep 0.2; done`,
-        name: SERVICE_NAME,
-      }),
-    ]);
+    const started = await heartbeatAfter(0, () =>
+      first.reply([
+        call("bash", {
+          command:
+            `printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; ` +
+            `while IFS= read -r _; do printf 'tick\\n' >> ${JSON.stringify(heartbeat)}; done < ${JSON.stringify(input)}`,
+          name: SERVICE_NAME,
+        }),
+      ])
+    );
     const serviceTurn = await pane.next("the role's turn after the service started", isRoleTurn);
     expect(conversation(serviceTurn.request)).toContain(SERVICE_NAME);
-    const started = await pane.until("the service's first heartbeat", async () =>
-      (await ticks()) > 0 ? await ticks() : undefined
-    );
     const serviceSeenAt = Date.now();
     const beforeTheService = pane.reports.length;
 
@@ -348,7 +375,7 @@ test.skipIf(skip)(
       Math.max(0, serviceSeenAt + SERVICE_ONLY_MS - Date.now()),
       "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
     );
-    const serviceTicks = await ticks();
+    const serviceTicks = await heartbeatAfter(started, pulse);
     expect(serviceTicks).toBeGreaterThan(started);
     await pane.until("the session's first activity report", () =>
       pane.reports.length > 0 ? pane.reports.length : undefined
@@ -387,6 +414,7 @@ test.skipIf(skip)(
       running: true,
       kinds: [ASYNC_JOB_KIND, SUBAGENT_KIND],
     });
+    await heartbeatAfter(serviceTicks, pulse);
     expect(await ticks()).toBeGreaterThan(serviceTicks);
 
     const kinds = new Set(pane.reports.flatMap((report) => report.backgroundWork.kinds));

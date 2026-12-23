@@ -14,7 +14,6 @@ const REPLY_WINDOW_MS = 10 * 60_000;
 const MOST_SOCKETS = 4;
 const MOST_SUBSCRIPTIONS = 1;
 const MOST_FRAME_BYTES = 1 << 20;
-const PING_EVERY_MS = 20_000;
 
 export interface StandInToken {
   readonly value: string;
@@ -48,11 +47,11 @@ interface SocketData {
   readonly token: string;
   readonly subs: Map<number, string>;
   readonly replies: Map<string, number>;
-  ping?: ReturnType<typeof setInterval>;
 }
 
 export interface RelaySocketStandIn {
   readonly url: string;
+  readonly events: EventTarget;
   readonly minted: StandInToken[];
   readonly upgrades: StandInUpgrade[];
   readonly refusedSubs: {
@@ -135,9 +134,12 @@ export function startRelaySocketStandIn(
   const open = new Set<ServerWebSocket<SocketData>>();
   let nextSocket = 0;
   let origin = "";
+  const events = new EventTarget();
+  const changed = () => events.dispatchEvent(new Event("change"));
 
   const refuse = (session: string, token: string, status: number, why: string): Response => {
     upgrades.push({ session, token, at: Date.now(), status, why, proof: "" });
+    changed();
     return new Response(why, { status });
   };
 
@@ -160,6 +162,7 @@ export function startRelaySocketStandIn(
     get url() {
       return origin;
     },
+    events,
     minted,
     upgrades,
     refusedSubs: [],
@@ -220,7 +223,6 @@ export function startRelaySocketStandIn(
       revoked.add(token);
     },
     stop() {
-      for (const socket of open) clearInterval(socket.data.ping);
       server.stop(true);
     },
   };
@@ -322,6 +324,7 @@ export function startRelaySocketStandIn(
           why: "",
           proof: request.headers.get("DPoP") ?? "",
         });
+        changed();
         return undefined;
       }
       return refuse(session, token, 400, "the request is no WebSocket upgrade");
@@ -330,11 +333,9 @@ export function startRelaySocketStandIn(
       maxPayloadLength: MOST_FRAME_BYTES,
       open(socket) {
         open.add(socket);
-        socket.data.ping = setInterval(() => socket.ping(), PING_EVERY_MS);
       },
       close(socket) {
         open.delete(socket);
-        clearInterval(socket.data.ping);
       },
       ping(socket, data) {
         standIn.handled.push({
@@ -383,6 +384,7 @@ export function startRelaySocketStandIn(
           }
           socket.data.subs.set(sid, subject);
           standIn.subs.push({ session, subject });
+          changed();
           return;
         }
         if (frame?.op === "unsub") {
@@ -410,6 +412,7 @@ export function startRelaySocketStandIn(
           reply: subject,
           body: Buffer.from(String(frame.data), "base64").toString("utf8"),
         });
+        changed();
       },
     },
   });

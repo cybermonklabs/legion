@@ -72,24 +72,22 @@ turn() {
   rm -f "$run/fake-omp.streaming"
   echo '{"type":"agent_end"}'
 }
-notice() {
-  local acts ends i=0
-  acts=$(jq -r '.notice.acts // -1' "$plan") ends=$(jq -r '.notice.ends' "$plan")
+notice=$(jq -c '.notice // null' "$plan")
+notice_open=false
+if [ "$notice" != null ]; then
+  if jq -e .held <<<"$notice" >/dev/null; then : >"$run/hold"; fi
   : >"$run/fake-omp.streaming"
   echo '{"type":"agent_start"}'
-  while [ "$i" -lt "$ends" ] && [ ! -e "$run/fake-omp.aborted" ]; do
-    [ "$i" != "$acts" ] || : >"$run/acts-made"
-    sleep 0.1
-    i=$((i + 1))
-  done
-  report 0
-  rm -f "$run/fake-omp.streaming"
-  echo '{"type":"agent_end"}'
-}
-(sleep 0.5 &&
-  { ! jq -e '.notice.held' "$plan" >/dev/null || : >"$run/hold"; } &&
-  jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log" &&
-  if jq -e .notice "$plan" >/dev/null; then notice; fi) &
+  if jq -e .acts <<<"$notice" >/dev/null; then : >"$run/acts-made"; fi
+  if jq -e .openUntilAbort <<<"$notice" >/dev/null; then
+    notice_open=true
+  else
+    report 0
+    rm -f "$run/fake-omp.streaming"
+    echo '{"type":"agent_end"}'
+  fi
+fi
+jq -cn --arg at "$(now)" '{at: $at, path: "/legion/v1/claims/ready", status: 204}' >>"$evidence/daemon.log"
 turn_before_prompt_reply=$(jq -r '.turnBeforePromptReply // false' "$plan")
 while IFS= read -r line; do
   id=$(jq -r .id <<<"$line")
@@ -113,7 +111,15 @@ while IFS= read -r line; do
     jq -cn --arg id "$id" --argjson s "$streaming" '{type: "response", id: $id, command: "get_state", success: true, data: {isStreaming: $s}}'
     ;;
   abort)
-    [ ! -e "$run/fake-omp.streaming" ] || : >"$run/fake-omp.aborted"
+    if [ -e "$run/fake-omp.streaming" ]; then
+      : >"$run/fake-omp.aborted"
+    fi
+    if [ "$notice_open" = true ]; then
+      notice_open=false
+      report 0
+      rm -f "$run/fake-omp.streaming"
+      echo '{"type":"agent_end"}'
+    fi
     jq -cn --arg id "$id" '{type: "response", id: $id, command: "abort", success: true}'
     ;;
   esac
@@ -125,7 +131,7 @@ interface FakeOmpPlan {
   turnSeconds?: number;
   turnBeforePromptReply?: boolean;
   reminders?: number;
-  notice?: { acts?: number; ends: number; held?: boolean };
+  notice?: { acts?: boolean; openUntilAbort?: boolean; held?: boolean };
 }
 
 let fakeOmpRelease: FakeRelease | undefined;
@@ -282,7 +288,7 @@ describe("launch_rpc", () => {
     const check = 'test -e "$R/acts-made"';
     const made = rpcRun(
       "rpc-part-acts",
-      { notice: { acts: 5, ends: 100 } },
+      { notice: { acts: true, openUntilAbort: true } },
       [],
       {},
       { thens: [question], check }
@@ -307,7 +313,7 @@ describe("launch_rpc", () => {
 
     const ended = rpcRun(
       "rpc-part-ended",
-      { notice: { ends: 5 } },
+      { notice: {} },
       [],
       {},
       {
@@ -357,15 +363,15 @@ describe("launch_rpc", () => {
     for (const [name, notice, why, turn, sent] of [
       [
         "rpc-part-mark-acts",
-        { acts: 5, ends: 100 },
+        { acts: true, openUntilAbort: true },
         "each act of the case was made",
         "running",
         ["abort"],
       ],
-      ["rpc-part-mark-ended", { ends: 5, held: true }, "the turn ended", "ended", []],
+      ["rpc-part-mark-ended", { held: true }, "the turn ended", "ended", []],
       [
         "rpc-part-mark-acts-ended",
-        { acts: 2, ends: 5, held: true },
+        { acts: true, held: true },
         "each act of the case was made",
         "ended",
         [],
@@ -393,7 +399,7 @@ describe("launch_rpc", () => {
     writeFileSync(check, `echo '{"writes":7}'\ntest -e "$1/acts-made"\n`);
     const ran = rpcRun(
       "rpc-part-unsettled",
-      { notice: { acts: 3, ends: 100, held: true } },
+      { notice: { acts: true, openUntilAbort: true, held: true } },
       [],
       {},
       { check: `bash ${JSON.stringify(check)} "$R"`, bound: 3 }
@@ -457,7 +463,7 @@ describe("launch_rpc", () => {
     ] as const) {
       const ran = rpcRun(
         name,
-        { notice: { ends: 5 } },
+        { notice: {} },
         [],
         {},
         { thens: ["The question.\n"], check: `bash ${JSON.stringify(check)} "$R/${file}"` }

@@ -76,6 +76,9 @@ test.skipIf(skip)(
     useRowGuard(COLD_PANE_GUARD_MS);
     const state = scratchDir("background-state");
     const pidFile = path.join(scratchDir("background-pid"), "child.pid");
+    const hold = path.join(path.dirname(pidFile), "hold");
+    const made = Bun.spawnSync(["mkfifo", hold]);
+    if (made.exitCode !== 0) throw new Error(`mkfifo ${hold}: ${made.stderr.toString()}`);
     const pane = await startPane({
       name: "stall-background",
       stateDir: state,
@@ -85,7 +88,7 @@ test.skipIf(skip)(
         index === 1
           ? [
               call("bash", {
-                command: `echo $$ > ${JSON.stringify(pidFile)}; while true; do sleep 0.5; done`,
+                command: `echo $$ > ${JSON.stringify(pidFile)}; IFS= read -r _ <> ${JSON.stringify(hold)}`,
                 timeout: SHELL_DEADLINE_MS / 1_000,
               }),
             ]

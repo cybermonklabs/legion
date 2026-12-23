@@ -887,15 +887,11 @@ describe("userConfigChain", () => {
   it("kills a wrapper's detached child after jj returns a config path", async () => {
     const row = rowGeneration;
     const pidFile = await childPidFile();
-    const quotedDir = JSON.stringify(path.dirname(pidFile));
     const quotedFile = JSON.stringify(pidFile);
     const env = await withJj(
       [
-        `sh -c 'echo $$ > "$1" && exec sleep ${CHILD_SLEEP_S}' sh ${quotedFile} </dev/null >/dev/null 2>&1 &`,
-        `until read -r pid 2>/dev/null <${quotedFile}; do`,
-        `  [ -d ${quotedDir} ] || exit 1`,
-        "  sleep 0.01",
-        "done",
+        `ready=$(sh -c 'echo $$ > "$1" && echo $$ && exec sleep ${CHILD_SLEEP_S} >/dev/null' sh ${quotedFile} </dev/null 2>/dev/null &)`,
+        '[ -n "$ready" ] || exit 1',
         "printf '/u/a.toml\\n'",
       ].join("\n")
     );

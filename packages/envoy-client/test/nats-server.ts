@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -33,7 +33,7 @@ export interface NatsServer {
   readonly url: string;
   start(deadline: number): Promise<void>;
   stop(deadline: number): Promise<void>;
-  log(deadline: number): Promise<string>;
+  waitForLog(what: string, matches: (line: string) => boolean, signal: AbortSignal): Promise<void>;
 }
 
 export function sessionGrantConfig(options: {
@@ -120,22 +120,33 @@ export function useNatsServerDirectory(): string {
   return temporaryDirectory("nats-server");
 }
 
-function readNatsLog(name: string, output: ReadableStream<Uint8Array>, journal?: string) {
+function readNatsLog(
+  name: string,
+  output: ReadableStream<Uint8Array>,
+  onLine: (line: string) => void
+) {
   const ready = Promise.withResolvers<string>();
   const decoder = new TextDecoder();
   let starting: string | undefined = "";
+  let partial = "";
   const drained = (async () => {
     for await (const bytes of output) {
-      if (journal !== undefined) appendFileSync(journal, bytes);
-      if (starting === undefined) continue;
-      starting += decoder.decode(bytes, { stream: true });
-      if (starting.includes("Server is ready")) {
-        ready.resolve(starting);
-        starting = undefined;
+      const text = decoder.decode(bytes, { stream: true });
+      if (starting !== undefined) {
+        starting += text;
+        if (starting.includes("Server is ready")) {
+          ready.resolve(starting);
+          starting = undefined;
+        }
       }
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      for (const line of lines) onLine(line);
     }
+    partial += decoder.decode();
+    if (partial !== "") onLine(partial);
     if (starting !== undefined) {
-      ready.reject(new Error(`NATS ${name} did not become ready: ${starting + decoder.decode()}`));
+      ready.reject(new Error(`NATS ${name} did not become ready: ${starting}`));
     }
   })();
   void drained.catch(ready.reject);
@@ -199,20 +210,6 @@ function boundAddress(name: string, log: string, line: string, host: string): st
   return `${host}:${bound[2]}`;
 }
 
-async function waitForDockerNats(name: string, deadline: number): Promise<string> {
-  const run = Bun.spawn(["docker", "logs", "--follow", name], {
-    stdout: "ignore",
-    stderr: "pipe",
-  });
-  const output = readNatsLog(name, run.stderr);
-  try {
-    return await beforeNatsDeadline(name, output.ready, deadline);
-  } finally {
-    if (run.exitCode === null && run.signalCode === null) run.kill("SIGKILL");
-    await Promise.all([run.exited, output.drained]);
-  }
-}
-
 export function natsServer(directory: string, nkeyUser?: string): NatsServer {
   return natsServerWithConfig(
     directory,
@@ -226,12 +223,16 @@ export function natsServerWithConfig(directory: string, configuration: string): 
   const name = `legion-nats-test-${crypto.randomUUID()}`;
   const config = path.join(directory, `${name}.conf`);
   const host = loopbackHost();
-  const journal = path.join(directory, `${name}.log`);
   const store = path.join(directory, `${name}-store`);
   let processUnderTest: Bun.Subprocess | undefined;
   let url: string | undefined;
   let monitor: string | undefined;
   let processLog: Promise<void> | undefined;
+  let dockerLog: Bun.Subprocess | undefined;
+  const listeners = new Set<(line: string) => void>();
+  const onLine = (line: string) => {
+    for (const listen of listeners) listen(line);
+  };
   return {
     name,
     get url() {
@@ -242,13 +243,12 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       writeFileSync(config, configuration, { mode: 0o644 });
       let log: string;
       if (native) {
-        writeFileSync(journal, "");
         const child = Bun.spawn(
           [native, "-c", config, "-a", host, "-p", "-1", "-m", "-1", "-sd", store],
           { stdout: "ignore", stderr: "pipe" }
         );
         processUnderTest = child;
-        const output = readNatsLog(name, child.stderr, journal);
+        const output = readNatsLog(name, child.stderr, onLine);
         processLog = output.drained;
         log = await beforeNatsDeadline(name, output.ready, deadline);
       } else {
@@ -287,7 +287,14 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         await docker(deadline, "the start's", "start", name).catch((error: unknown) => {
           throw new Error(`NATS container ${name}: its docker start failed: ${reason(error)}`);
         });
-        log = await waitForDockerNats(name, deadline);
+        const logs = Bun.spawn(["docker", "logs", "--follow", name], {
+          stdout: "ignore",
+          stderr: "pipe",
+        });
+        dockerLog = logs;
+        const output = readNatsLog(name, logs.stderr, onLine);
+        processLog = output.drained;
+        log = await beforeNatsDeadline(name, output.ready, deadline);
       }
       const client = boundAddress(name, log, "Listening for client connections on", host);
       const bound = boundAddress(name, log, "Starting http monitor on", host);
@@ -324,7 +331,6 @@ export function natsServerWithConfig(directory: string, configuration: string): 
           if (processUnderTest) {
             processUnderTest.kill("SIGKILL");
             await processUnderTest.exited;
-            await processLog;
             processUnderTest = undefined;
           }
         } else {
@@ -333,11 +339,19 @@ export function natsServerWithConfig(directory: string, configuration: string): 
       } catch (error) {
         throw new Error(`NATS container ${name}: its docker rm failed: ${reason(error)}`);
       } finally {
+        if (dockerLog !== undefined) {
+          if (dockerLog.exitCode === null && dockerLog.signalCode === null) {
+            dockerLog.kill("SIGKILL");
+          }
+          await dockerLog.exited;
+          dockerLog = undefined;
+        }
         rmSync(config, { force: true });
         if (native) {
           rmSync(store, { recursive: true, force: true });
-          rmSync(journal, { force: true });
         }
+        await processLog;
+        processLog = undefined;
       }
       if (clients instanceof Error) throw new Error(`NATS container ${name}: ${clients.message}`);
       if (clients.length > 0) {
@@ -348,14 +362,31 @@ export function natsServerWithConfig(directory: string, configuration: string): 
         );
       }
     },
-    async log(deadline) {
-      if (native) return readFileSync(journal, "utf-8");
-      const { stdout, stderr } = await docker(deadline, "the log read's", "logs", name).catch(
-        (error: unknown) => {
-          throw new Error(`NATS container ${name}: its docker logs failed: ${reason(error)}`);
+    async waitForLog(what, matches, signal) {
+      signal.throwIfAborted();
+      if (processLog === undefined) throw new Error(`NATS ${name}'s log has not started`);
+      const matched = Promise.withResolvers<void>();
+      const listen = (line: string) => {
+        try {
+          if (matches(line)) matched.resolve();
+        } catch (error) {
+          matched.reject(error);
         }
-      );
-      return `${stdout}\n${stderr}`;
+      };
+      const abort = () => matched.reject(signal.reason);
+      listeners.add(listen);
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        await Promise.race([
+          matched.promise,
+          processLog.then(() => {
+            throw new Error(`NATS ${name}'s log closed before ${what}`);
+          }),
+        ]);
+      } finally {
+        signal.removeEventListener("abort", abort);
+        listeners.delete(listen);
+      }
     },
   };
 }

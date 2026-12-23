@@ -32,6 +32,8 @@ interface ChannelServer {
   readonly sessionID: string
   readonly home: string
   readonly channel: readonly string[]
+  readonly exited: Promise<string>
+  onMessage(listener: () => void): () => void
   readonly ended: AbortSignal
   waitFor(
     condition: () => boolean | Promise<boolean>,
@@ -106,6 +108,7 @@ async function startChannelServer(
     const socketPath = sessionModSocket(sessionID, { XDG_RUNTIME_DIR: home })
     const stderr = collected(server.stderr)
     const channel: string[] = []
+    const messageListeners = new Set<() => void>()
     const mod = await startFakeMod(socketPath, {
       sessionId: sessionID,
       exited: server.exited,
@@ -114,6 +117,7 @@ async function startChannelServer(
       answers: {
         "session.message": (args) => {
           channel.push(shownText(args))
+          for (const listener of messageListeners) listener()
           return { as: "prompt" }
         },
       },
@@ -144,6 +148,13 @@ async function startChannelServer(
       sessionID,
       home,
       channel,
+      exited: server.exited.then(() => exit() ?? "the channel server exited"),
+      onMessage(listener) {
+        messageListeners.add(listener)
+        return () => {
+          messageListeners.delete(listener)
+        }
+      },
       ended: ended.signal,
       async waitFor(condition, deadline, what) {
         const doing = `waiting for ${what}`
@@ -189,38 +200,32 @@ describe.skipIf(!envoyStackEnabled)(
 
     async function recoversDelivery(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack
-      const { channel, proxy, sessionID, stop, waitFor } = await startChannelServer(
+      const { channel, exited, onMessage, proxy, sessionID, stop } = await startChannelServer(
         stack,
         "ses_stall",
       )
       try {
-        let registered: unknown
-        await waitFor(
-          async () => {
-            const answer = await fetch(`${envoyUrl}/v1/registry/${sessionID}`)
-            if (!answer.ok) return false
-            registered = await answer.json()
-            return true
-          },
-          undefined,
-          "the session's registration",
-        )
-        const registration = {
-          session_id: sessionID,
-          plugin: "@sjawhar/claude-envoy",
-          plugin_version: "source",
-        }
-        expect(registered).toMatchObject(registration)
-        expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
-          expect.objectContaining(registration),
-        )
         await runFreezeScenario({
           label: "claude-envoy stall",
           stack,
           sessionID,
           proxy,
           shown: (marker) => channel.filter((content) => content.includes(marker)),
-          waitFor,
+          exited,
+          onMessage,
+          async registered() {
+            const registration = {
+              session_id: sessionID,
+              plugin: "@sjawhar/claude-envoy",
+              plugin_version: "source",
+            }
+            const registry = await fetch(`${envoyUrl}/v1/registry/${sessionID}`)
+            expect(registry.ok).toBe(true)
+            expect(await registry.json()).toMatchObject(registration)
+            expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
+              expect.objectContaining(registration),
+            )
+          },
         })
       } finally {
         await stop()

@@ -14,23 +14,27 @@ import {
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  watch,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import {
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
-  AGENT_STREAM_WATCH_INTERVAL_MS,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
@@ -205,6 +209,51 @@ const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"
 );
+
+function shellGate(file: string): () => void {
+  const made = Bun.spawnSync(["mkfifo", file]);
+  if (made.exitCode !== 0) throw new Error(`mkfifo ${file}: ${made.stderr.toString()}`);
+  const fd = openSync(file, constants.O_RDWR | constants.O_NONBLOCK);
+  rowShutdown(() => closeSync(fd));
+  let signaled = false;
+  return () => {
+    if (signaled) return;
+    writeSync(fd, "\n");
+    signaled = true;
+  };
+}
+
+async function waitForShellMark<T>(
+  file: string,
+  what: string,
+  read: () => T | undefined,
+  start: () => void
+): Promise<T> {
+  const observed = Promise.withResolvers<T>();
+  const name = basename(file);
+  const check = () => {
+    try {
+      const value = read();
+      if (value !== undefined) observed.resolve(value);
+    } catch (error) {
+      observed.reject(error);
+    }
+  };
+  const watcher = watch(dirname(file), (_event, changed) => {
+    if (changed === null || changed === name) check();
+  });
+  watcher.once("error", observed.reject);
+  const stop = rowShutdown(() => watcher.close());
+  try {
+    start();
+    check();
+    return await settled(what, observed.promise);
+  } finally {
+    await stop();
+  }
+}
+
+const runningShell = "!echo $$ > running; IFS= read -r _ < go &&";
 
 const { recordBootstrappedSession } = await import("@legion/pi-shared/subagent-session");
 
@@ -4291,7 +4340,8 @@ describe("envoy OMP extension", () => {
     const other = makeCommandDirectory();
     const confirmedAt = Date.now();
     const slug = `returned-shell-waits-off-handoff-${moveAgain ? "move" : "stay"}`;
-    const running = "!touch running; until [ -f go ]; do sleep 0.05; done; printf first";
+    const release = shellGate(join(cwd, "go"));
+    const running = "!touch running; IFS= read -r _ < go && printf first";
     const pending = "!printf 'once\\n' >> runs; printf second";
     const following = "66666666-6666-4666-8666-666666666666";
     const { accepts, agent, context, fixture, inputs, replied, replies } = await bootDirectSession(
@@ -4332,11 +4382,15 @@ describe("envoy OMP extension", () => {
     let now = confirmedAt;
     const clock = spyOn(Date, "now").mockImplementation(() => now);
     try {
-      agent.push(
-        directDispatchEnvelope("steer", `${slug}-running`, { messageID: NEXT_MESSAGE_ID })
-      );
-      await until("the first shell to reach its release gate", () =>
-        existsSync(join(cwd, "running"))
+      const started = join(cwd, "running");
+      await waitForShellMark(
+        started,
+        "the first shell to reach its release gate",
+        () => existsSync(started) || undefined,
+        () =>
+          agent.push(
+            directDispatchEnvelope("steer", `${slug}-running`, { messageID: NEXT_MESSAGE_ID })
+          )
       );
       agent.push(frame(slug), first);
       agent.push(frame(`${slug}-copy`), duplicate);
@@ -4361,7 +4415,7 @@ describe("envoy OMP extension", () => {
       } else {
         now += 60_001;
       }
-      writeFileSync(join(cwd, "go"), "");
+      release();
       if (moveAgain) {
         await settled(
           "the earlier shell's result while the original session is closed",
@@ -4409,7 +4463,7 @@ describe("envoy OMP extension", () => {
       ]);
     } finally {
       clock.mockRestore();
-      writeFileSync(join(cwd, "go"), "");
+      release();
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }
   }
@@ -17518,24 +17572,29 @@ describe("envoy OMP extension", () => {
           await shutDown();
           await settled("each loop this row ran to end with its session", Promise.all(loopEnds));
         });
-        const loopRunning = async (file: string, what = "the command to be running") => {
-          const written = await until(what, () => {
-            const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-            return /^\d+\n$/u.test(text) ? text : undefined;
-          });
+        const loopRunning = async (
+          file: string,
+          start: () => void,
+          what = "the command to be running"
+        ) => {
+          const written = await waitForShellMark(
+            file,
+            what,
+            () => {
+              const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+              return /^\d+\n$/u.test(text) ? text : undefined;
+            },
+            start
+          );
           const pid = Number(written);
           const ended = processEnded(pid);
           ended.catch(() => undefined);
           loopEnds.push(ended);
           return pid;
         };
-        const watch = () =>
-          natsState.controls
-            .get("agentstream.ses_delivery.control")
-            ?.push(JSON.stringify({ type: "watch", v: 1 }));
-        watch();
-        const ping = setInterval(watch, AGENT_STREAM_WATCH_INTERVAL_MS);
-        rowShutdown(() => clearInterval(ping));
+        const control = natsState.controls.get("agentstream.ses_delivery.control");
+        if (control === undefined) throw new Error("the shell session's viewer control is missing");
+        control.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
         return { ...session, loopRunning, work };
       };
 
@@ -17655,11 +17714,12 @@ describe("envoy OMP extension", () => {
       test("stops a command past its limit and says when, keeping what it printed", async () => {
         const command =
           "!printf early; : > printed;" +
-          " while :; do if [ -f ping ]; then rm -f ping; : > pong; fi; sleep 0.01; done";
+          " IFS= read -r _ < ping && : > pong && IFS= read -r _ < ping";
         const { agent, replies, work } = await bootShellSession("shell-command-stopped", {
           accept: () => ({ accepted: true, body: command }),
           limitMs: 1_000,
         });
+        const ping = shellGate(join(work, "ping"));
         const moments = [
           "the command's mark that it printed",
           "the command's answer to a ping 1 ms short of its limit",
@@ -17674,7 +17734,7 @@ describe("envoy OMP extension", () => {
               if (taken === 0 && existsSync(join(work, "printed"))) {
                 taken = 1;
                 jest.advanceTimersByTime(999);
-                writeFileSync(join(work, "ping"), "");
+                ping();
               } else if (taken === 1 && existsSync(join(work, "pong"))) {
                 taken = 2;
                 jest.advanceTimersByTime(1);
@@ -17802,13 +17862,15 @@ describe("envoy OMP extension", () => {
           {
             accept: () => ({
               accepted: true,
-              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: `${runningShell} printf hi`,
             }),
           }
         );
+        const release = shellGate(join(work, "go"));
 
-        agent.push(directDispatchEnvelope("steer", "shell-command-switched"));
-        await loopRunning(join(work, "running"));
+        await loopRunning(join(work, "running"), () =>
+          agent.push(directDispatchEnvelope("steer", "shell-command-switched"))
+        );
 
         await fixture.handlers.get("session_switch")?.(
           { reason: "new" },
@@ -17819,7 +17881,7 @@ describe("envoy OMP extension", () => {
           ?.push(JSON.stringify({ type: "watch", v: 1 }));
         for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
-        writeFileSync(join(work, "go"), "");
+        release();
         await replied(1);
 
         expect(replies[0]?.body).toMatchObject({
@@ -17845,19 +17907,21 @@ describe("envoy OMP extension", () => {
           {
             accept: () => ({
               accepted: true,
-              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: `${runningShell} printf hi`,
             }),
             hostSessionID: () => live,
           }
         );
+        const release = shellGate(join(work, "go"));
 
-        agent.push(directDispatchEnvelope("steer", "shell-command-host-moved"));
-        await loopRunning(join(work, "running"));
+        await loopRunning(join(work, "running"), () =>
+          agent.push(directDispatchEnvelope("steer", "shell-command-host-moved"))
+        );
 
         live = "ses_after_shell";
         for (let index = 0; index < 10; index += 1) await Promise.resolve();
 
-        writeFileSync(join(work, "go"), "");
+        release();
         await replied(1);
 
         expect(replies[0]?.body).toMatchObject({
@@ -18343,6 +18407,7 @@ describe("envoy OMP extension", () => {
         workDirectories.push(gate);
         const started = join(gate, "started");
         const go = join(gate, "go");
+        const release = shellGate(go);
         const ended = Promise.withResolvers<void>();
         const stopSink = logger.registerLogSink((entry) => {
           if (
@@ -18359,7 +18424,7 @@ describe("envoy OMP extension", () => {
             {
               accept: () => ({
                 accepted: true,
-                body: `!echo $$ > ${shellQuote(started)}; while [ ! -e ${shellQuote(go)} ]; do sleep 0.02; done; printf hi`,
+                body: `!echo $$ > ${shellQuote(started)}; IFS= read -r _ < ${shellQuote(go)} && printf hi`,
               }),
               dispatch: broker.trade,
               dispatchCredential: "broker",
@@ -18367,10 +18432,11 @@ describe("envoy OMP extension", () => {
           );
           broker.watch();
 
-          agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
-          await loopRunning(started);
+          await loopRunning(started, () =>
+            agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"))
+          );
           await moveHost(fixture, other);
-          writeFileSync(go, "");
+          release();
           await settled("the reply to the command", replied(1));
 
           expect(replies.map((reply) => reply.body.actor)).toEqual([
@@ -18463,16 +18529,17 @@ describe("envoy OMP extension", () => {
           {
             accept: (count) => ({
               accepted: true,
-              body:
-                count === 1
-                  ? "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first"
-                  : "!touch ran; printf second",
+              body: count === 1 ? `${runningShell} printf first` : "!touch ran; printf second",
             }),
           }
         );
+        const release = shellGate(join(work, "go"));
 
-        agent.push(directDispatchEnvelope("steer", "shell-command-busy-other-1"));
-        await loopRunning(join(work, "running"), "the first session's command to be running");
+        await loopRunning(
+          join(work, "running"),
+          () => agent.push(directDispatchEnvelope("steer", "shell-command-busy-other-1")),
+          "the first session's command to be running"
+        );
 
         await moveHost(fixture, other);
         const moved = natsState.controls.get("notifications.agent.ses_after_shell");
@@ -18493,12 +18560,12 @@ describe("envoy OMP extension", () => {
         expect(existsSync(join(other, "ran"))).toBe(true);
         expect(existsSync(join(work, "ran"))).toBe(false);
 
-        writeFileSync(join(work, "go"), "");
+        release();
         await replied(2);
         expect(replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID))?.body).toEqual({
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
-          body: `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
+          body: `${runningShell} printf first\n\n\`\`\`\nfirst\n\`\`\`\n\n${withheldOutput}`,
           command_outcome: "ran",
         });
       });
@@ -18509,18 +18576,20 @@ describe("envoy OMP extension", () => {
           await bootShellSession("shell-command-withheld-copy", {
             accept: () => ({
               accepted: true,
-              body: "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi",
+              body: `${runningShell} printf hi`,
             }),
           });
+        const release = shellGate(join(work, "go"));
 
-        agent.push(directDispatchEnvelope("steer", "shell-command-withheld-copy"));
-        await loopRunning(join(work, "running"));
+        await loopRunning(join(work, "running"), () =>
+          agent.push(directDispatchEnvelope("steer", "shell-command-withheld-copy"))
+        );
 
         await moveHost(fixture, other);
-        writeFileSync(join(work, "go"), "");
+        release();
         await replied(1);
 
-        const report = `!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
+        const report = `${runningShell} printf hi\n\n\`\`\`\nhi\n\`\`\`\n\n${withheldOutput}`;
         expect(replies[0]?.body).toMatchObject({ body: report });
         const frames = streamFrames();
         expect(frames).toHaveLength(1);
@@ -18543,8 +18612,11 @@ describe("envoy OMP extension", () => {
             accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }),
           });
 
-        agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-kill"));
-        const pid = await loopRunning(join(work, "pid"), "the command to write its pid");
+        const pid = await loopRunning(
+          join(work, "pid"),
+          () => agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-kill")),
+          "the command to write its pid"
+        );
         expect(pid).toBeGreaterThan(0);
         expect(alive(pid)).toBe(true);
 
@@ -26102,17 +26174,6 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     await stack?.stop();
   });
 
-  async function waitFor(
-    condition: () => boolean | Promise<boolean>,
-    deadline: number,
-    what: string
-  ): Promise<void> {
-    while (!(await condition())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await Bun.sleep(100);
-    }
-  }
-
   // If this test fails because it is brittle, delete it.
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
     useRowGuard(120_000);
@@ -26126,29 +26187,20 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     globalThis.fetch = originalFetch;
     natsState.realConnect = true;
     const sessionID = `ses_stall_${crypto.randomUUID().replaceAll("-", "")}`;
-    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-stall");
-    const fixture = createPi();
-    await envoyExtension(fixture.pi);
     const context = sessionContext(sessionID);
+    const fixture = createPi();
+    let shownMessage: (() => void) | undefined;
     try {
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?nats-stall");
+      await envoyExtension({
+        ...fixture.pi,
+        sendMessage: (message, options) => {
+          fixture.pi.sendMessage(message, options);
+          shownMessage?.();
+        },
+      });
       await fixture.handlers.get("session_start")?.({}, context);
-      const started = Date.now();
-      await waitFor(
-        async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok,
-        started + 30_000,
-        "the session's registration"
-      );
-      const registration = {
-        session_id: sessionID,
-        plugin: "@sjawhar/pi-envoy",
-        plugin_version: packageVersion,
-      };
-      expect(await (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).json()).toMatchObject(
-        registration
-      );
-      expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
-        expect.objectContaining(registration)
-      );
+      const registrationDeadline = Date.now() + 30_000;
       await runFreezeScenario({
         label: "pi-envoy stall",
         stack,
@@ -26161,13 +26213,38 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
                 delivery.customType === "envoy-message" && delivery.content.includes(marker)
             )
             .map((delivery) => delivery.content),
-        waitFor,
+        registrationDeadline,
+        onMessage(listener) {
+          shownMessage = listener;
+          return () => {
+            shownMessage = undefined;
+          };
+        },
+        async registered() {
+          const registration = {
+            session_id: sessionID,
+            plugin: "@sjawhar/pi-envoy",
+            plugin_version: packageVersion,
+          };
+          const registry = await fetch(`${envoyUrl}/v1/registry/${sessionID}`);
+          expect(registry.ok).toBe(true);
+          expect(await registry.json()).toMatchObject(registration);
+          expect(await (await fetch(`${envoyUrl}/v1/sessions`)).json()).toContainEqual(
+            expect.objectContaining(registration)
+          );
+        },
       });
     } finally {
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-      await proxy.close();
-      if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
-      else process.env.ENVOY_HEARTBEAT_MS = originalHeartbeat;
+      try {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      } finally {
+        try {
+          await proxy.close();
+        } finally {
+          if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;
+          else process.env.ENVOY_HEARTBEAT_MS = originalHeartbeat;
+        }
+      }
     }
   }, 120_000);
 });
