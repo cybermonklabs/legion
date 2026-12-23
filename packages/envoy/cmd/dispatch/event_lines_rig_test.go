@@ -99,7 +99,7 @@ type ackFact struct {
 }
 
 // eventLinesRun is what the test caused, which the lines it kept must show (check): the routes,
-// the moments it marked as the number of lines kept by then, the answers to the durables, and each
+// the moments it marked as the number of lines before each, the answers to the durables, and each
 // request of the held durables' first lookups and creates' reads that the wire carried a 10014
 // answer to (held).
 type eventLinesRun struct {
@@ -189,7 +189,9 @@ func newEventLinesRig(t *testing.T) *eventLinesRig {
 		rig.process.waitForLog(t, time.Minute, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
 	rig.run.held = watch.answered()
-	rig.run.mark("10014", len(rig.keptLines(t)))
+	// Dispatch's log reaches standard error at once and its event lines through the Log's queue, so
+	// a line written before the bound log can reach the copy after it.
+	rig.run.mark("10014", rig.linesBefore(t, time.Now()))
 
 	rig.publisher = bustest.Client(t, natsURL)
 	conn := bustest.Connect(t, natsURL)

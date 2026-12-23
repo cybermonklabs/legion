@@ -62,11 +62,12 @@ func TestDispatchWritesOneLineForEachAcknowledgementAndRoleRoute(t *testing.T) {
 	}
 }
 
-// Dispatch starts its Log before redeliver-webhooks, the one subcommand that connects to NATS, so
-// that subcommand's JetStream answers have their lines, and stops it before the process exits,
-// which writes each line it queued: a run refused before it connects still writes its Log's first
-// mark. Every other subcommand, settings among them, starts no Log and writes no line.
-func TestDispatchStartsItsLogBeforeTheSubcommandThatConnectsToNATS(t *testing.T) {
+// Dispatch starts its Log in each subcommand that connects to NATS (writesLines), here
+// redeliver-webhooks, so that its JetStream answers have their lines, and stops it before the
+// process exits, which writes each line it queued: a run refused before it connects still writes
+// its Log's first mark. Every other subcommand, settings among them, starts no Log and writes no
+// line.
+func TestDispatchStartsItsLogBeforeEachSubcommandThatConnectsToNATS(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.BuildCommand(t, eventLinesCommand())
 	for _, row := range []struct {
@@ -231,6 +232,9 @@ func (r *eventLinesRig) blocked(t *testing.T) {
 // to (model.DeliveryClaimSinceSQL), so the sender, whose lookups end unanswered, leaves the
 // attempts pending whenever its writes come. The batch then holds the forward as a
 // comment_fallback_copies row; the attempts stay owed, so no fallback pass publishes the row.
+// The batch writes the route's line once the row's insert has committed (holdFallbackCopy), so
+// the line can reach the copy after the test reads the row, and the hold's moment is the row's
+// created_at: a line stamped before it was written before the hold.
 func (r *eventLinesRig) row(t *testing.T) {
 	commentID, eventID := r.comment(t, r.issues[rowRole], "For the row route.", "role:"+unnamedFirst, "role:"+unnamedSecond)
 	r.rowComment = commentID
@@ -243,17 +247,17 @@ func (r *eventLinesRig) row(t *testing.T) {
 		t.Fatalf("age the row route's attempts past the bound with live claims: %v", err)
 	}
 	roleTopic := contracts.RoleTopicPrefix + rowRole
-	testwait.Until(t, "the row route's forward held as a comment_fallback_copies row", func() (bool, bool) {
-		var held bool
+	created := testwait.Until(t, "the row route's forward held as a comment_fallback_copies row", func() (*time.Time, bool) {
+		var created *time.Time
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from comment_fallback_copies where comment_id = $1 and destination = $2)
-		`, commentID, roleTopic).Scan(&held); err != nil {
+			select (select created_at from comment_fallback_copies where comment_id = $1 and destination = $2)
+		`, commentID, roleTopic).Scan(&created); err != nil {
 			t.Fatalf("read the row route's fallback rows: %v", err)
 		}
-		return held, held
+		return created, created != nil
 	})
 	r.requireRoleSend(t, fact, "the batch holds its forward as a row")
-	r.run.mark("row held", len(r.keptLines(t)))
+	r.run.mark("row held", r.linesBefore(t, *created))
 }
 
 // deleted is the comment.deleted event of the row route's comment, which a person deletes once
@@ -272,18 +276,21 @@ func (r *eventLinesRig) deleted(t *testing.T) {
 
 // twin is the event with two copies: its role route goes to a holder the comment does not
 // mention, which the outbox forwards, while its other copy, the copy of the issue's claimant, waits
-// on the comment's mention of the claimant, whose send the listener holds.
+// on the comment's mention of the claimant, whose send the listener holds. The outbox writes the
+// route's line before it records the forward among the event's destinations (settleEvent), so the
+// forward's moment is when the test reads it there.
 func (r *eventLinesRig) twin(t *testing.T) {
 	_, eventID := r.comment(t, r.issues[twinRole], "For the twin route.", "session:"+twinClaimant)
 	fact := routeFact{name: "twin", role: twinRole, eventID: eventID, actor: dispatchTestLogin}
 	r.run.route(fact)
 	r.awaitEvent(t, eventID, "its role route reached while the event waits on its claimant's mention",
 		fmt.Sprintf("published_at is null and %s = any(published_destinations)", quoteSQL(contracts.RoleTopicPrefix+twinRole)))
+	forwarded := time.Now()
 	r.requireRoleSend(t, fact, "its route is forwarded while its event waits on a mention")
 	if r.published(t, eventID) {
 		t.Fatalf("event %s was published while its claimant's copy waits on the claimant's mention", eventID)
 	}
-	r.run.mark("twin waiting", len(r.keptLines(t)))
+	r.run.mark("twin waiting", r.linesBefore(t, forwarded))
 }
 
 // released is the route a re-read leaves released: the route's first forward goes unanswered
@@ -509,6 +516,8 @@ func acksBesideGiveUp(fact ackFact, acks int) string {
 const (
 	unresponsiveLate = "the unresponsive route has no line before its holder came back"
 	blockedEarly     = "the blocked route has a line while it is still blocked"
+	rowEarly         = "the row route has a line before the batch held it as a row"
+	twinLate         = "the twin route has no line at its forward, while its event waits on a mention"
 )
 
 // noRoleSendLine is checkRoutes' failure for a route with no role-send line.
@@ -559,15 +568,15 @@ func (r *eventLinesRun) checkRoutes(lines []keptLine, marks map[string]int) []st
 				failures = append(failures, blockedEarly)
 			}
 		case "row":
-			if at, ok := before("row held"); ok && first >= at {
-				failures = append(failures, "the row route has no line by the time the batch held it as a row")
+			if at, ok := before("row held"); ok && first < at {
+				failures = append(failures, rowEarly)
 			}
 			if at, ok := before("row deleted"); ok && first >= at {
 				failures = append(failures, "the row route has no line before its comment was deleted")
 			}
 		case "twin":
 			if at, ok := before("twin waiting"); ok && first >= at {
-				failures = append(failures, "the twin route has no line at its forward, while its event waits on a mention")
+				failures = append(failures, twinLate)
 			}
 		case "released":
 			// Two passes settle the route: the one that released its event and the one that sent
@@ -596,8 +605,8 @@ func (r *eventLinesRun) checkNotFound(lines []keptLine) []string {
 	return r.checkNotFoundLocked(lines, r.marks)
 }
 
-// checkNotFoundLocked: the lines kept by the moment the held durables were bound, at marks, hold
-// one 10014 line of CONSUMER.INFO for each request the wire carried a 10014 answer to, from
+// checkNotFoundLocked: the lines written before the test saw the held durables bound, at marks,
+// hold one 10014 line of CONSUMER.INFO for each request the wire carried a 10014 answer to, from
 // heldDurable.consumerInfo for a held durable's lookup, from refusalReads.AddConsumer for the read
 // its create makes before it creates the durable, and from Client.CIConsumerInfo for the CI
 // durable's read, each stamped in its request's window (matchHeldLines), and no other 10014 line.
@@ -907,12 +916,17 @@ func (r *eventLinesRig) controls(t *testing.T) {
 		{"no line where the batch first holds a route as a row", without(func(i int, line keptLine) bool {
 			return isRoute(line, "row") && i < marks["row deleted"]
 		}), noLine("row")},
+		{"the line at a read of a forward that waits for its unnamed attempts", withAfter(marks["row held"]-1, lines[firstRoleSend(lines, routes["row"])]),
+			[]string{rowEarly}},
 		{"no line where the batch drops a route for its holder's own mention", without(func(_ int, line keptLine) bool {
 			return isRoute(line, "dropped")
 		}), noLine("dropped")},
 		{"the line on the outcome of the route's event", without(func(i int, line keptLine) bool {
 			return isRoute(line, "twin") && i < marks["twin waiting"]
 		}), noLine("twin")},
+		{"the line at a re-read of the route's event after its forward", edited(func(i int, line keptLine) bool {
+			return isRoute(line, "twin") && i < marks["twin waiting"]
+		}, marks["twin waiting"], &lines[firstRoleSend(lines, routes["twin"])]), []string{twinLate}},
 		{"the line only at a route's first forward or keep", without(func(i int, line keptLine) bool {
 			return isRoute(line, "echo", "invalid", "dropped") || (isRoute(line, "unresponsive") && i < marks["unresponsive back"])
 		}), append(noLine("echo", "invalid", "dropped"), unresponsiveLate)},
