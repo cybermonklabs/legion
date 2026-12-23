@@ -1642,12 +1642,12 @@ bun_script_test(
 
 visual_runtime(
     name = "e2e_visual_runtime",
+    testonly = True,
     image = "@ci_playwright_v1_64_1_noble_linux_amd64",
     target_compatible_with = [
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",
     ],
-    testonly = True,
 )
 
 # Compare both projects against the committed baselines with the renderer that drew them.
