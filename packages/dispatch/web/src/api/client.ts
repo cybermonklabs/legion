@@ -1630,12 +1630,14 @@ export class DispatchApiClient {
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: "activity" },
+      { signal }
     );
     if (!Array.isArray(answer)) return answer;
     if (whole === undefined) throw notOfferedYetError();
