@@ -51,7 +51,10 @@ exports_files(
 # (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
 exports_files(
     ["module-proxy.sh"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 # module-proxy.sh's check of the module files around the download, with a stand-in go: in
