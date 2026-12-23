@@ -117,14 +117,14 @@ private theorem liftRecurring (cut : Nat) (offered taken : Nat → Prop)
     exact ⟨m - cut, by omega, by rwa [Nat.add_comm, Nat.sub_add_cancel (by omega)]⟩)
   exact ⟨cut + m, by omega, selected⟩
 
-private theorem joinServices (p : Prefix rules cut) (tail : Runner rules) (uniform state sender)
-    {part : Part} {label : RuleRunner.Event → Prop} (fair : Services tail part label) :
-    Services (p.join tail uniform state sender) part label := by
+private theorem joinServicesAt (p : Prefix rules cut) (tail : Runner rules) (uniform state sender)
+    {part : Part} {label : RuleRunner.State → RuleRunner.Event → Prop} (fair : ServicesAt tail part label) :
+    ServicesAt (p.join tail uniform state sender) part label := by
   let r := p.join tail uniform state sender
   apply liftRecurring cut
-    (fun m => ∃ event next, label event ∧ RuleRunner.Step (r.policy m) (r.state m) part event next ∧
+    (fun m => ∃ event next, label (r.state m) event ∧ RuleRunner.Step (r.policy m) (r.state m) part event next ∧
       RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) event)
-    (fun m => r.owner m = part ∧ label (r.event m))
+    (fun m => r.owner m = part ∧ label (r.state m) (r.event m))
   intro n recurring
   obtain ⟨m, later, owned, selected⟩ := fair n (fun k after => by
     obtain ⟨m, past, offer⟩ := recurring k after
@@ -170,32 +170,40 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
   let r := p.join tail uniform state sender
   have beforeCut := p.joinBefore tail uniform state sender
   have liftNative {part label} (fair : Services tail part label) : Services r part label :=
-    joinServices p tail uniform state sender fair
+    joinServicesAt p tail uniform state sender (label := fun _ => label) fair
   have liftSender {part action} (fair : SenderService tail part action) : SenderService r part action :=
     joinSenderService p tail uniform state sender fair
   have liftDuty {duty attempt} (fair : DutyService tail duty attempt) : DutyService r duty attempt :=
     joinDutyService p tail uniform state sender fair
+  have attachment : (r.state 0).modeIssue = (tail.state 0).modeIssue := by
+    rw [(beforeCut.1 0 (Nat.zero_le _)).1, state, p.attachmentFixed cut (Nat.le_refl _)]
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · rcases daemon with ⟨handler, start, obsolete, retry, retrySender, expiry, due, exhausted, silent,
-      work, refusal, enqueue, parent, cancel, retire⟩
+      work, refusal, enqueue, parent, cancel, retire, ready, staleReady⟩
     exact ⟨fun e h => liftNative (handler e h), fun key => liftNative (start key),
       fun id => liftNative (obsolete id), fun id => liftNative (retry id), fun id => liftSender (retrySender id),
       fun id => liftNative (expiry id), fun id since => liftNative (due id since), fun id => liftNative (exhausted id),
       fun id attempt => liftNative (silent id attempt), fun id attempt => liftDuty (work id attempt),
       fun id attempt => liftDuty (refusal id attempt), fun duty => liftNative (enqueue duty),
       fun key attempt => liftDuty (parent key attempt), fun issue attempt => liftNative (cancel issue attempt),
-      fun attempt => liftNative (retire attempt)⟩
-  · rcases dispatch with ⟨handler, ask, session, worker, finalize, publish, boot, attached, choice, cancel⟩
+      fun attempt => liftNative (retire attempt), fun attempt => liftNative (ready attempt),
+      fun attempt => liftNative (staleReady attempt)⟩
+  · rcases dispatch with ⟨handler, ask, session, worker, finalize, publish, boot, attached, choice, cancel,
+      conclude, nativeDisposition, attachedDisposition⟩
     refine ⟨fun e h => liftNative (handler e h), fun id => liftNative (ask id),
       fun id sequence => liftNative (session id sequence), fun id since => liftNative (worker id since),
       fun key outcome => liftNative (finalize key outcome), fun key outcome => liftNative (publish key outcome),
       fun issue => liftNative (boot issue), ?_, fun key => liftNative (choice key),
-      fun issue attempt => liftNative (cancel issue attempt)⟩
-    intro issue fixed
-    rw [(beforeCut.1 0 (Nat.zero_le _)).1] at fixed
-    have tailFixed : (tail.state 0).modeIssue = some issue := by
-      rw [state, p.attachmentFixed cut (Nat.le_refl _), fixed]
-    exact liftNative (attached issue tailFixed)
+      fun issue attempt => liftNative (cancel issue attempt), ?_, ?_, ?_⟩
+    · intro issue fixed
+      exact liftNative (attached issue (attachment.symm.trans fixed))
+    · intro issue epoch
+      apply liftNative
+      simpa only [attachment] using conclude issue epoch
+    · intro issue epoch address source
+      exact joinServicesAt p tail uniform state sender (nativeDisposition issue epoch address source)
+    · intro issue epoch source
+      exact joinServicesAt p tail uniform state sender (attachedDisposition issue epoch source)
   · rcases envoy with ⟨receive, publish, reconnect, send⟩
     exact ⟨fun id => liftNative (receive id), fun id => liftNative (publish id), liftNative reconnect,
       fun req => ⟨liftSender (send req).1, liftSender (send req).2.1, liftSender (send req).2.2⟩⟩

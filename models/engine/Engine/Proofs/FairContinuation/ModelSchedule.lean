@@ -33,6 +33,8 @@ inductive NativeNeed : Part → (RuleRunner.Event → Prop) → Prop where
   | silent owed attempt : NativeNeed .daemon (· = .replaceSilent owed attempt)
   | cancel issue attempt : NativeNeed .daemon (· = .drain (.cancelStart issue attempt))
   | retire attempt : NativeNeed .daemon (· = .retireOlder attempt)
+  | recoverReady attempt : NativeNeed .daemon (· = .recoverReady attempt)
+  | retireReady attempt : NativeNeed .daemon (· = .retireReady attempt)
   | commitAsk id : NativeNeed .dispatch (fun label => timedEvent label = some (.base (.engine (.engine (.commitAsk id)))))
   | session attempt seq : NativeNeed .dispatch (fun label => ∃ owed, label = .duties (.session attempt seq owed))
   | workerSource attempt since : NativeNeed .dispatch (fun label => ∃ owed, label = .workerDueSource (.commit attempt since owed))
@@ -43,6 +45,17 @@ inductive NativeNeed : Part → (RuleRunner.Event → Prop) → Prop where
   | choice key : NativeNeed .dispatch (fun label => ∃ owed, label = .openChoice key owed)
   | authorizeCancel issue attempt : NativeNeed .dispatch (· = .drain (.authorizeStartCancellation issue attempt))
   | publishReply id : NativeNeed .dispatch (· = .request (.publish id))
+
+private def conclusionSelects (issue epoch : Nat) (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  (∃ target, event = .drain (.finishSwitch issue epoch target)) ∨
+  event = .drain (.abortSwitch issue epoch) ∨
+  (s.modeIssue = some issue ∧
+    ((∃ target, event = .mode (.finishSwitch epoch target)) ∨ event = .mode (.abortSwitch epoch)))
+
+inductive ScopedNeed : (RuleRunner.State → RuleRunner.Event → Prop) → Prop where
+  | conclusion issue epoch : ScopedNeed (conclusionSelects issue epoch)
+  | nativeDisposition issue epoch address source : ScopedNeed (NativeDispositionSelects issue epoch address source)
+  | attachedDisposition issue epoch source : ScopedNeed (AttachedDispositionSelects issue epoch source)
 
 inductive SenderNeed : Part → SenderAction → Prop where
   | offer req : SenderNeed .dispatch (.offer req)
@@ -78,6 +91,10 @@ structure Policy (rules : Rules) (Node Label : Type) where
   native : ∀ {part selects}, NativeNeed part selects →
     ∃ id, (∀ s, NativeOffer rules (view s) part selects → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = part ∧ selects (choice a).event)
+  scoped : ∀ {selects}, ScopedNeed selects →
+    ∃ id, (∀ s, (∃ e t, selects (view s).state e ∧ RuleRunner.Step rules (view s).state .dispatch e t ∧
+          RuleRunner.NativeUrgency.permits rules (view s).state e) → scheduler.Enabled s id) ∧
+      (∀ s a t, scheduler.serves id s a t → (choice a).owner = .dispatch ∧ selects (view s).state (choice a).event)
   sender : ∀ {part action}, SenderNeed part action →
     ∃ id, (∀ s, SenderOffer rules (view s) part action → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = part ∧ (choice a).senderEvent = some action)
@@ -100,8 +117,10 @@ structure Policy (rules : Rules) (Node Label : Type) where
 
 private theorem assembleTemporal {rules : Rules} {r : Runner rules}
     (native : ∀ {p selects}, NativeNeed p selects → Services r p selects)
+    (scoped : ∀ {selects}, ScopedNeed selects → ServicesAt r .dispatch selects)
     (sender : ∀ {p action}, SenderNeed p action → SenderService r p action)
     (duty : ∀ kind attempt, DutyService r kind attempt)
+    (attachment : ∀ n, (r.state n).modeIssue = (r.state 0).modeIssue)
     (clock : ClockRuns r) (release : ReleaseOperatorService r) : Temporal r := by
   refine ⟨?_, ?_, ?_, clock, release⟩
   · exact ⟨fun e h => native (.daemonTimed e h), fun key => native (.start key),
@@ -110,12 +129,17 @@ private theorem assembleTemporal {rules : Rules} {r : Runner rules}
       fun id => native (.workerExhaust id), fun owed attempt => native (.silent owed attempt),
       fun id attempt => duty (.work id) attempt, fun id attempt => duty (.refusal id) attempt,
       fun d => native (.enqueue d), fun key attempt => duty (.parent key) attempt,
-      fun issue attempt => native (.cancel issue attempt), fun id => native (.retire id)⟩
-  · exact ⟨fun e h => native (.dispatchTimed e h), fun id => native (.commitAsk id),
+      fun issue attempt => native (.cancel issue attempt), fun id => native (.retire id),
+      fun attempt => native (.recoverReady attempt), fun attempt => native (.retireReady attempt)⟩
+  · refine ⟨fun e h => native (.dispatchTimed e h), fun id => native (.commitAsk id),
       fun attempt seq => native (.session attempt seq), fun attempt since => native (.workerSource attempt since),
       fun key outcome => native (.finalized key outcome), fun key outcome => native (.publishFinal key outcome),
       fun i => native (.drainBoot i), fun _ _ => native .attachedBoot, fun key => native (.choice key),
-      fun i a => native (.authorizeCancel i a)⟩
+      fun i a => native (.authorizeCancel i a), ?_,
+      fun i ep addr effect => scoped (.nativeDisposition i ep addr effect),
+      fun i ep effect => scoped (.attachedDisposition i ep effect)⟩
+    intro issue epoch
+    simpa only [ServicesAt, Services, conclusionSelects, attachment] using scoped (.conclusion issue epoch)
   · exact ⟨fun id => native (.receive id), fun id => native (.publishReply id), native .reconnect,
       fun req => ⟨sender (.offer req), sender (.arrive req), sender (.receive req)⟩⟩
 
@@ -142,10 +166,28 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
     event := fun n => (policy.choice (actions n)).event
     senderEvent := fun n => (policy.choice (actions n)).senderEvent
     valid n := by simpa only [Nat.not_lt_zero, ite_false] using policy.sound _ _ _ (legal n) }
+  have attachment (n : Nat) : (r.state n).modeIssue = (r.state 0).modeIssue := by
+    induction n with
+    | zero => rfl
+    | succ n prior =>
+      have moved := r.valid n
+      have same : (r.state (n + 1)).modeIssue = (r.state n).modeIssue := by
+        cases tag : r.senderEvent n with
+        | none => rw [tag] at moved; exact moved.1.preservesModeAttachment.1
+        | some a =>
+          rw [tag] at moved
+          exact congrArg RuleRunner.State.modeIssue moved.2.1.1
+      exact same.trans prior
   refine ⟨r, ⟨rfl, fun n => ⟨rfl, rfl, rfl, rfl, rfl, legal n⟩⟩,
-    assembleTemporal ?_ ?_ ?_ ?_ ?_⟩
+    assembleTemporal ?_ ?_ ?_ ?_ attachment ?_ ?_⟩
   · intro part selects needed n recurrent
     obtain ⟨id, covers, selected⟩ := policy.native needed
+    obtain ⟨m, later, served⟩ := recurrence n id fun k after => by
+      obtain ⟨m, past, e, t, wanted, edge, urgent⟩ := recurrent k after
+      exact ⟨m, past, covers _ ⟨e, t, wanted, edge, urgent⟩⟩
+    exact ⟨m, later, selected _ _ _ served⟩
+  · intro selects needed n recurrent
+    obtain ⟨id, covers, selected⟩ := policy.scoped needed
     obtain ⟨m, later, served⟩ := recurrence n id fun k after => by
       obtain ⟨m, past, e, t, wanted, edge, urgent⟩ := recurrent k after
       exact ⟨m, past, covers _ ⟨e, t, wanted, edge, urgent⟩⟩
