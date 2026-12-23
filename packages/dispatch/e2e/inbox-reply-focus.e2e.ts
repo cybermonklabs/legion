@@ -102,16 +102,20 @@ async function openColumnOf(page: Page, listed: readonly string[], thread: strin
   await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toBeVisible();
 }
 
-/** Presses Enter on the focused Send of a Reply and holds the page's POST to `commentsPath` once
- *  the server has committed it: the route that answers the page, and the committed response. */
-async function sendHeldReply(
+/** Arms the POST hold before navigation, then lets the test press Enter on the focused Send.
+ *  Installing the hold just before Enter can let Chromium send and answer the reply unheld. */
+async function holdReply(
   page: Page,
-  commentsPath: string
-): Promise<{ committed: APIResponse; held: Route }> {
-  const post = await holdFirstRequest(page, new RegExp(`${commentsPath}$`), { method: "POST" });
-  await page.keyboard.press("Enter");
-  const held = await post.held;
-  return { committed: await held.fetch(), held };
+  issueKey: string
+): Promise<() => Promise<{ committed: APIResponse; held: Route }>> {
+  const post = await holdFirstRequest(page, new RegExp(`/api/v1/issues/${issueKey}/comments$`), {
+    method: "POST",
+  });
+  return async () => {
+    await page.keyboard.press("Enter");
+    const held = await post.held;
+    return { committed: await held.fetch(), held };
+  };
 }
 
 /** Reads that the server committed the Reply whose response is held and that its held button,
@@ -177,6 +181,7 @@ for (const { dismissWhilePending, title } of cases) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      const sendReply = await holdReply(page, issue.key);
       await openColumnOf(page, [thread, next], thread);
       const pane = inboxPane(page);
       const box = pane.getByRole("textbox", { name: "Reply" });
@@ -185,12 +190,7 @@ for (const { dismissWhilePending, title } of cases) {
       await page.keyboard.type(REPLY);
       const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
       await tab(send, "Tab reaches the reply box's Send");
-      const post = await holdFirstRequest(page, new RegExp(`${commentsPath}$`), {
-        method: "POST",
-      });
-      await page.keyboard.press("Enter");
-      const held = await post.held;
-      const committed = await held.fetch();
+      const { committed, held } = await sendReply();
       let released = false;
       try {
         expect(committed.ok(), "the server committed the Reply whose response is held").toBe(true);
@@ -370,6 +370,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await openColumnOf(page, [thread], thread);
     const pane = inboxPane(page);
     const box = pane.getByRole("textbox", { name: "Reply" });
@@ -378,7 +379,7 @@ test("another tab dismissing the Inbox's one thread while its Reply is pending l
     await page.keyboard.type(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tab(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -426,6 +427,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await page.setViewportSize({ height: 900, width: 1024 });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(1);
@@ -439,7 +441,7 @@ test("below 1280 px another tab dismissing the Inbox's one thread open in the re
     await box.fill(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tabWalk(page, 40)(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -496,6 +498,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
+    const sendReply = await holdReply(page, issue.key);
     await page.setViewportSize({ height: 900, width: 1440 });
     await page.goto("/");
     await expect(inboxList(page).locator("[data-inbox-row]")).toHaveCount(2);
@@ -520,7 +523,7 @@ test("after a step to the next thread and a pick back, another tab dismissing a 
     await page.keyboard.type(REPLY);
     const send = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tab(send, "Tab reaches the reply box's Send");
-    const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+    const { committed, held } = await sendReply();
     let released = false;
     try {
       await expectReplyHeld(send, committed);
@@ -587,6 +590,7 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      const sendReply = await holdReply(page, issue.key);
       const opened = async () => {
         if (layout === "reading column") {
           await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", replyRowId(ask.id));
@@ -615,7 +619,7 @@ for (const layout of ["reading column", "reading view below 1280 px"] as const) 
       await box.fill(REPLY);
       const reply = pane.getByRole("button", { name: /^(Reply|Replying…)$/ });
       await tabWalk(page, 40)(reply, "SETUP: Tab reaches the Reply under the ask's record");
-      const { committed, held } = await sendHeldReply(page, `/api/v1/issues/${issue.key}/comments`);
+      const { committed, held } = await sendReply();
       try {
         await expectReplyHeld(reply, committed, "Replying…");
         const focused = await reply.evaluateHandle((node) => node);
