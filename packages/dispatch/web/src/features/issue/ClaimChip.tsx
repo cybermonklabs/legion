@@ -49,11 +49,6 @@ export function claimHoldingFromRead(
   );
 }
 
-/**
- * The heartbeat an unresponsive holder was last seen at, as an RFC3339 stamp, or null when
- * nothing dates it: the issue read's own `last_seen` where it gave one, else the registry row's,
- * the order `claimTakeableAt` resolves the moment the claim comes free in.
- */
 function holderLastSeen(
   liveness: ClaimHolderLiveness,
   lastSeen: number | undefined
@@ -64,8 +59,6 @@ function holderLastSeen(
   return lastSeen === undefined ? null : new Date(lastSeen).toISOString();
 }
 
-// The authorized issue listing can confirm a holder is gone. Without it, only a
-// visible unresponsive holder whose grace period has passed is takeable.
 export function claimIsTakeable(
   claim: IssueClaim,
   registry: ClaimRegistry,
@@ -80,49 +73,6 @@ export function claimIsTakeable(
   );
 }
 
-/**
- * "Claimed by <holder> · <age>" wherever an issue is shown: the issue header's state row, a
- * List row, a Board card. The holder is drawn by `AgentName`, as every agent is: its current
- * registry title, else the title stamped on the claim, else `session:<8>…`, with its running
- * state and a link to its live conversation. The age keeps itself current through the shared
- * `Timestamp` tick, and the whole label with the absolute time is in the `title`, which also
- * says what a claim is: the chip sits among status, priority and assignee, and nothing else on
- * the page defines it. An unclaimed issue renders nothing at all, so a board of unclaimed work
- * stays quiet.
- *
- * The issue read can confirm a holder is gone. The registry alone cannot: a filtered list can
- * omit a running holder. An unresponsive holder keeps the claim until its grace period ends.
- * The chip shows the time from the issue read or derives it from the listed holder's heartbeat.
- *
- * Its groups, in this order: Holder ("Claimed by" and the holder) and Since (the age, then what
- * the liveness adds: not running, unresponsive). A session title can be any length, and no name
- * may widen the page: the chip caps itself at the row's width, and where Holder and Since do not
- * fit on one line, Since moves to the next line whole - a board card, a table's cell - and the
- * chip's corners follow (`usePillWrapped`). Holder stays on one line, where only the holder's
- * name ellipsizes, inside `TruncatedText`; the chip's own `title`, which opens with "Claimed by"
- * and the whole name, shows over it too. "Claimed by", the age and "not running" are never cut,
- * because a chip reading "Claimed…" would say nothing; a part of Since wider than the chip alone
- * wraps inside itself. The name is an inline link, so it keeps the chip's line box at a phone
- * width.
- *
- * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) the chip carries no
- * `title`, so everything a reader there acts on is drawn instead, in that page's words with
- * their marks: both instants after their ages (`Timestamp`'s `exact`), the moment the issue
- * comes free as "free for another agent from" and the date and time, and "· running state
- * unknown" if neither read can establish the holder's state. The holder's name wraps rather
- * than ellipsizes. There `author` names the holder as the page names an author (`AgentName`'s
- * `author`), and `inRow` draws the claim as the value of a row of Details, which draws the
- * label: one sentence in the ink, its parts divided by spaces, that wraps between words and cuts
- * no word, not a pill. Outside it, neither changes anything.
- *
- * `wraps` draws the pill in that page's shape and in this page's colours: no part is cut, the
- * holder's name wraps rather than ellipsizes, and the chip takes as many lines as its column's
- * width needs. A table that wraps its titles draws its claims so (`IssuesTable`'s
- * `wrapTitles`): the priorities page's fault lists and a priority's work table, where a
- * session's name runs as long as its writer made it and no column could hold every one on a
- * line. Every chip that is a pill, on one line, has the full radius, and on more than one 8 px
- * corners, read off the drawn chip (`usePillWrapped`), so its fill holds its words.
- */
 export function ClaimChip({
   author = false,
   claim,
@@ -143,23 +93,14 @@ export function ClaimChip({
   const page = usePageWords();
   const text = useAgentText(claim?.actor, inRow, author);
   const inDetails = page !== null && inRow;
-  // Inside `NoTooltips`, and where the host asks it to (`wraps`), nothing of the claim stops its
-  // line from wrapping, in a row of Details and in the pill alike, and the holder's name wraps:
-  // each part may shrink, and a long part breaks inside itself only where no break between words
-  // is left, since the holder's name and the instants are values, which wrap there. Elsewhere
-  // Holder holds its line and the holder's name ellipsizes, and the parts of Since move to the
-  // next line whole, as Since does.
   const wrapping = page !== null || wraps;
   const part = "min-w-0 [overflow-wrap:anywhere]";
-  // The groups' own boxes where Holder holds its line; elsewhere each part is the pill's own
-  // item, or a word of the sentence in a row of Details, with no box between.
   const holderGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap";
   const sinceGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
-  // Whether the pill takes more than one line, which its corners follow.
   const pill = usePillWrapped(claim !== null && !inDetails);
   if (claim === null) {
     return null;
@@ -173,12 +114,9 @@ export function ClaimChip({
   const lastSeen = registry.lastSeen(claim.actor.id);
   const heardAt = !unresponsive ? null : holderLastSeen(heard, lastSeen);
   const takeableAt = !unresponsive ? null : claimTakeableAt(heard, lastSeen);
-  // One moment decides the tone and the wording, and it is the server's: at it the take is still
-  // refused, after it granted, which is why `claimTakeableNow` compares strictly.
   const takeable = lapsed || (unresponsive && claimTakeableNow(heard, lastSeen));
   const unchecked =
     holding === "unknown" && (registry.known || registry.isError || liveness?.holder_state != null);
-  // What the chip's tooltip says, built only where a tooltip is drawn.
   const claimTitle = () => {
     const since = `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`;
     const explains =
@@ -205,25 +143,13 @@ export function ClaimChip({
     }
     return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
   };
-  // In a row of Details the parts are the words of one sentence, so a space stands between each
-  // two of them where the pill's gap stands, and a line breaks there as between any two words.
-  // The pill draws none, as on `main`.
   const space = inDetails ? " " : null;
   return (
     <span
       className={
         inDetails
-          ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
-            // a sentence does rather than moving whole to a line of its own. Below 1280 px the
-            // holder's name, an inline link, takes 6 px of padding above and below for a finger
-            // (`styles.css`'s `.dispatch-inline-link`), which moves no line: the 28 px line keeps
-            // that padded box off the letters of the lines above and below it, which text-sm's
-            // own 20 px line would let it reach into. From 1280 px the link has no padding, and
-            // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
-          : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
-            // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
-            `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+          ? `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-testid="issue-claim"
       ref={pill.ref}
@@ -294,10 +220,7 @@ export function ClaimChip({
                   ) : (
                     <>
                       {`, ${page.CONTROL_LABELS.takeable} `}
-                      {/* The moment itself, and no relative age: the words before it end in
-                        "from", and a `Timestamp` would finish the sentence with "in 3 minutes"
-                        or, inside the last minute of the wait, with "just now" - which reads as
-                        free while the server still refuses the take. */}
+                      {}
                       <time className={part} dateTime={takeableAt} {...page.authorText}>
                         {exactTimeLabel(new Date(takeableAt))}
                       </time>
@@ -308,9 +231,7 @@ export function ClaimChip({
             </span>
           </>
         ) : null}
-        {/* Where a tooltip carries it, the title's `uncheckedNote` says it; inside `NoTooltips` the
-          chip says it, because a claim nobody could judge is not a held one and a reader on a
-          phone or on the keyboard has no other way to that. */}
+        {}
         {unchecked && page !== null ? (
           <>
             {space}
@@ -328,8 +249,6 @@ export function ClaimChip({
   );
 }
 
-/** One of `ClaimChip`'s groups, Holder or Since: a box of its own where it has one (`box`), else
- *  its parts alone. */
 function ChipGroup({ box, children }: { box: string | undefined; children: ReactNode }): ReactNode {
   return box === undefined ? children : <span className={box}>{children}</span>;
 }

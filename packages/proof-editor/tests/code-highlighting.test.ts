@@ -79,7 +79,6 @@ test("a successful editor block draws before a slow block and a failed block can
       expect(slow.answered).toBe(false);
       expect(view.state.doc.toJSON()).toEqual(document);
 
-      // An unrelated edit revisits the same immutable failed node, not a replacement node.
       view.dispatch(view.state.tr.insertText("!", 1));
       expect(view.state.doc.child(1)).toBe(failedNode);
       const retry = currentRequest(requests, "failed");
@@ -167,12 +166,9 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
     async ({ view }) => {
       const start = codePosition(view) + 1;
       const lineOneEnd = start + "one".length;
-      // The browser reports a caret move a task later: a capturing listener holds each
-      // `selectionchange` back from ProseMirror's.
       window.addEventListener("selectionchange", (event) => event.stopImmediatePropagation(), true);
       view.focus();
       placeCaret(view, start);
-      // The browser moves the caret to the end of the first line, as End does.
       const { node, offset } = view.domAtPos(lineOneEnd);
       view.dom.ownerDocument.getSelection()?.collapse(node, offset);
       expect(view.state.selection.head, "ProseMirror has not read the move").toBe(start);
@@ -181,7 +177,6 @@ test("colours that arrive after a caret move ProseMirror has not read leave the 
       await Promise.resolve();
 
       expect(coloured(view)).toEqual(["one\ntwo"]);
-      // Without the read, the redraw writes ProseMirror's caret, the code's start, over the page's.
       const page = view.dom.ownerDocument.getSelection();
       expect(
         page?.focusNode ? view.posAtDOM(page.focusNode, page.focusOffset) : -1,

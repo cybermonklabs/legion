@@ -24,9 +24,6 @@ import (
 
 func init() { addTourSteps("misc", miscTourSteps) }
 
-// miscTourSteps are the route tour's steps of the other routes: each route, a search narrowed to
-// two kinds and one over several projects within a window beside the plain one, and a page of the
-// going actions beside the whole catalogue.
 func miscTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	asAlice := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
@@ -47,13 +44,10 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},
 		{
-			// The tour's listener lists no session, so the read names no pod and answers no item.
 			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient}}),
 		},
 		{
-			// The tour's recipient session by id and a role no session holds; the tour's listener
-			// lists no session, so the read answers no item.
 			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient}, "role": {"tour-role"}}),
 		},
@@ -78,7 +72,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// The tour's recipient session and one no record names, which is answered no row.
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient, "session-nobody-recorded"}}),
 		},
@@ -90,8 +83,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// One reference that names the toured issue and one that names nothing, which is
-			// answered gone rather than refused; the path names no stored object.
 			Method: http.MethodGet, Pattern: "/reference-targets", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := "dispatch://" + tour.issue(t).Key
@@ -124,8 +115,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// Alice's opened hit of her own search, the first hit it answered at rank 1, once the
-			// search's record is stored.
 			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				search, hit := tour.searchRecord(t)
@@ -138,8 +127,6 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
 		},
 		{
-			// The records of the last hour, alice's search of the toured issues among them, its first
-			// hit at rank 1 and its address, owner and title: she may see it.
 			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.searchRecord(t)
@@ -157,7 +144,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// One person's nodes: alice's comment on a toured issue is one of them.
 			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				tour.comment(t, tour.issue(t))
@@ -165,10 +151,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// The coverage route answers 503 SEARCH_COVERAGE_NOT_FILLED until a fill of its counts
-			// has ended, and no test server runs the counts loop: the step fills them once for the
-			// tour's database (fillCoverageCounts), as the read-class drive does, and the triggers
-			// of the writes after it keep them.
 			Method: http.MethodGet, Pattern: "/search-coverage", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				if _, err := embedqueue.Coverage(t.Context(), tour.database, ""); errors.Is(err, embedqueue.ErrCoverageNotFilled) {
@@ -275,9 +257,6 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(nil),
 		},
 		{
-			// A program of its own for each send, so each send records a deploy rather than naming
-			// another send's build again. GitHub answers no installation of the repository, so the
-			// commit is not proven absent and the deploy is recorded.
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{
@@ -298,8 +277,6 @@ func miscTourSteps() []tourStep {
 			Setup: asAlice(nil),
 		},
 		{
-			// The map the tour's asset store holds (tourSourceMap); a name no build stored is the
-			// object the path names, missing.
 			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
@@ -345,8 +322,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// A head of the repository the toured issue's project defaults to, which the tour's CI
-			// reader stamps (stampedCIStamps).
 			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)
@@ -366,8 +341,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// The broker token of an account entry that names no person and no project, one of the
-			// two credentials the route answers, reads a page holding a merged head's repository.
 			Method: http.MethodGet, Pattern: "/covered-repositories", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				seedExec(t, tour.database, "a merged head of the tour", `
@@ -382,8 +355,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// The service-account token of the reader the tour's server lists reads the repositories
-			// of a project of its own.
 			Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
@@ -409,9 +380,6 @@ func miscTourSteps() []tourStep {
 	}
 }
 
-// goingRequest asks a question as alice and answers its run's id once the run has stored its
-// ending: the tour's server configures no model, so the run stores its error frame at once, and a
-// stream of it reads that frame and closes.
 func (tour *routeTour) goingRequest(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/going/requests",
@@ -423,7 +391,6 @@ func (tour *routeTour) goingRequest(t *testing.T) string {
 	return decodeBody[goingRequest](t, created).ID
 }
 
-// The tour wraps its header identity. Use its actual personal token for the run grant.
 func (tour *routeTour) goingRun(t *testing.T) string {
 	t.Helper()
 	created := tour.send(t, tour.requireMounted(t, http.MethodPost, "/going-runs"), tourRequest{
@@ -436,7 +403,6 @@ func (tour *routeTour) goingRun(t *testing.T) string {
 	return decodeBody[struct{ ID string }](t, created).ID
 }
 
-// sessionGroup makes a Delivery session group of one session of its own, answering its id.
 func (tour *routeTour) sessionGroup(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/delivery/session-groups", map[string]any{
@@ -448,9 +414,6 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 	return decodeBody[delivery.SessionGroup](t, created).ID
 }
 
-// searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
-// record is stored: the record's id, which the answer carried as search_id, and the first hit the
-// search answered, the hit at rank 1.
 func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
 	tour.issue(t)
@@ -466,14 +429,10 @@ func (tour *routeTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	return answer.SearchID, answer.Items[0]
 }
 
-// tourDeployRun is the deploy-repository run deployRun records.
 const tourDeployRun = 7
 
-// tourDeployCommit is the build every deploy of the tour names.
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// deployRun configures the deployment's delivery settings and records one run of its deploy
-// repository with a job, answering the run's id.
 func (tour *routeTour) deployRun(t *testing.T) string {
 	t.Helper()
 	ctx := t.Context()
@@ -501,7 +460,6 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	return "7"
 }
 
-// searchedIssues is the keys of the issues a search answered, sorted.
 func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {

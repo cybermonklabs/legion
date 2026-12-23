@@ -118,8 +118,6 @@ func TestTheCensusCapSurvivesCancellationBetweenPasses(t *testing.T) {
 	})
 }
 
-// A write the pass never sends, and one the stream refused at its byte bound, stored nothing, so
-// neither keeps room that a later session needs.
 func TestAWriteThatStoredNothingReservesNoRoom(t *testing.T) {
 	for _, row := range []string{"cancelled before the send", "refused at the stream bound"} {
 		t.Run(row, func(t *testing.T) {
