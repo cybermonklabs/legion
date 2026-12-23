@@ -123,8 +123,6 @@ function decodeDirectiveAttribute(raw: string): string {
     decoded += raw.slice(at, amp);
     let i = 1;
     if (raw.charAt(amp + 1) === "#") {
-      // Go wraps the accumulator at 32 bits and leaves one-digit decimal references without a
-      // semicolon as text. The library follows the HTML standard instead.
       const hex = raw.charAt(amp + 2) === "x" || raw.charAt(amp + 2) === "X";
       let x = 0;
       i = hex ? 3 : 2;
@@ -148,8 +146,6 @@ function decodeDirectiveAttribute(raw: string): string {
       while (/^[A-Za-z0-9]$/.test(raw.charAt(amp + i))) i++;
       if (raw.charAt(amp + i) === ";") i++;
       const reference = raw.slice(amp, amp + i);
-      // Go leaves nLt and nGt as text:
-      // https://github.com/golang/go/blob/go1.27.3/src/html/entity.go
       decoded += reference === "&nLt;" || reference === "&nGt;" ? reference : decodeHTML(reference);
     }
     at = amp + i;
