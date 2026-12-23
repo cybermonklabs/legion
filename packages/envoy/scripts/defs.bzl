@@ -65,6 +65,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
+load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load("//packages/envoy/cmd/dispatch:checkout_builds.bzl", "checkout_builds_resources")
@@ -162,6 +163,8 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    if "env_inherit" in kwargs:
+        kwargs["env_inherit"] = go_program_inherit(name, kwargs["env_inherit"] or [])
     runner = _RUNNER
     if tools:
         declared = tool_attributes(tools)

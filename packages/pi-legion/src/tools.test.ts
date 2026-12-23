@@ -3146,30 +3146,30 @@ test("the controller reads the state without a grant and sets an issue's status 
     { grantId: "controller-grant-1", issue: "LEGION-208", status: "backlog", expectedSequence: 10 },
   ]);
 
-  await expect(
-    run({ op: "fresh_session", issue: "LEGION-209", role: "implementer" })
-  ).resolves.toEqual({
+  const implementerClaim = "legion-omp-legion-209-implementer";
+  await expect(run({ op: "fresh_session", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(notRestarted) }],
     details: notRestarted,
   });
   expect(minted).toEqual(["ses_controller", "ses_controller"]);
   expect(calls.at(-1)).toEqual([
     "freshSession",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
+    { grantId: "controller-grant-1", claim: implementerClaim },
   ]);
 
-  await expect(run({ op: "compact", issue: "LEGION-209", role: "implementer" })).resolves.toEqual({
+  await expect(run({ op: "compact", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: "{}" }],
     details: {},
   });
   expect(calls.at(-1)).toEqual([
     "compact",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer" },
+    { grantId: "controller-grant-1", claim: implementerClaim },
   ]);
-  await run({ op: "fresh_session", issue: "LEGION-209", role: "checker" });
+  const checkerClaim = "legion-omp-legion-209-checker";
+  await run({ op: "fresh_session", claim: checkerClaim });
   expect(calls.at(-1)).toEqual([
     "freshSession",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "checker" },
+    { grantId: "controller-grant-1", claim: checkerClaim },
   ]);
   const before = calls.length;
   const noSequence =
@@ -3182,15 +3182,12 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "set_status", status: "todo", sequence: 10 }, "set_status requires issue"],
     [{ op: "set_status", issue: "LEGION-208", status: "todo" }, noSequence],
     [{ op: "set_status", issue: "LEGION-208", status: "todo", sequence: 0 }, noSequence],
-    [{ op: "fresh_session", issue: "LEGION-209" }, "fresh_session requires role architect"],
+    [{ op: "fresh_session" }, "fresh_session requires claim"],
+    [{ op: "fresh_session", claim: "" }, "fresh_session requires claim"],
+    [{ op: "fresh_session", claim: 42 }, "fresh_session requires claim"],
     [
-      { op: "fresh_session", issue: "LEGION-209", role: "controller" },
-      "fresh_session requires role architect",
-    ],
-    [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
-    [
-      { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role, claim',
+      { op: "fresh_session", claim: implementerClaim, status: "todo" },
+      'fresh_session does not accept field "status"; it takes claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3352,29 +3349,12 @@ test("read_state omits retired claims under done and unrecorded issues", async (
   ]);
 });
 
-test("the controller can stop the claim named in read_state", async () => {
-  const claimToken = "legion-legion-legion-209-implementer-2";
-  const answer = { claim: claimToken, state: "retired" };
-  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
-  const result = await controllerTool(daemon, []).execute(
-    "",
-    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(result.details).toEqual(answer);
-  expect(calls.at(-1)).toEqual([
-    "stopAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
-  ]);
-});
-
 // If this test fails because it is brittle, delete it.
-test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
+test("the controller stops, retries, suspends and resumes an agent it names by claim", async () => {
   const minted: string[] = [];
+  const claim = "legion-omp-legion-209-tester";
   const answers = {
-    stopAgent: { state: "retired" },
+    stopAgent: { claim, state: "retired" },
     retryAgent: { state: "launching" },
     suspendAgent: { state: "suspended", suspendedBy: "controller" },
     resumeAgent: { state: "launching" },
@@ -3391,25 +3371,22 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     ["resume_agent", "resumeAgent"],
   ] as const) {
     const answer = answers[route];
-    await expect(run({ op, issue: "LEGION-209", role: "tester" })).resolves.toEqual({
+    await expect(run({ op, claim })).resolves.toEqual({
       content: [{ type: "text", text: JSON.stringify(answer) }],
       details: answer,
     });
-    expect(calls.at(-1)).toEqual([
-      route,
-      { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
-    ]);
+    expect(calls.at(-1)).toEqual([route, { grantId: "controller-grant-1", claim }]);
   }
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 
   const before = calls.length;
   for (const [parameters, message] of [
-    [{ op: "stop", issue: "LEGION-209" }, "stop requires role architect"],
-    [{ op: "retry", issue: "LEGION-209", role: "controller" }, "retry requires role architect"],
-    [{ op: "suspend", role: "tester" }, "suspend requires issue"],
+    [{ op: "stop" }, "stop requires claim"],
+    [{ op: "retry", claim: "" }, "retry requires claim"],
+    [{ op: "suspend", claim: 42 }, "suspend requires claim"],
     [
-      { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role, claim',
+      { op: "resume_agent", claim, reason: "why" },
+      'resume_agent does not accept field "reason"; it takes claim',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -3434,7 +3411,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")
@@ -3443,6 +3420,51 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   expect(refused.content).toEqual([
     { type: "text", text: expect.stringContaining("SUSPENDED_BY_OPERATOR") },
   ]);
+});
+
+test.each([
+  ["resume_agent", "/legion/v1/agents/resume", "agent-resume.json"],
+  ["stop", "/legion/v1/agents/stop", "agent-stop.json"],
+  ["retry", "/legion/v1/agents/retry", "agent-retry.json"],
+  ["suspend", "/legion/v1/agents/suspend", "agent-suspend.json"],
+  ["compact", "/legion/v1/claims/compact", "compact.json"],
+  ["fresh_session", "/legion/v1/claims/fresh-session", "fresh-session.json"],
+] as const)("%s targets an agent by claim alone", async (op, route, fixture) => {
+  const { posted, daemon } = goldenDaemon({ [route]: fixture });
+  const minted: string[] = [];
+  const tool = controllerTool(daemon, minted);
+  const run = (parameters: Record<string, unknown>) =>
+    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
+
+  const missing = await run({ op });
+  expect(missing.isError).toBe(true);
+  expect(missing.content).toEqual([
+    { type: "text", text: expect.stringContaining(`${op} requires claim`) },
+  ]);
+  expect(minted).toEqual([]);
+  expect(posted).toEqual([]);
+
+  const claim = "legion-legion-legion-209-implementer-2";
+  const parameters = { op, claim };
+  for (const [field, value] of [
+    ["issue", "LEGION-209"],
+    ["role", "implementer"],
+    ["planTask", "add-route"],
+  ] as const) {
+    const refused = await run({ ...parameters, [field]: value });
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toEqual([
+      { type: "text", text: expect.stringContaining(`${op} does not accept field "${field}"`) },
+    ]);
+  }
+  expect(minted).toEqual([]);
+  expect(posted).toEqual([]);
+
+  const result = await run(parameters);
+  expect(result.isError).toBeUndefined();
+  expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
+  expect(minted).toEqual(["ses_controller"]);
+  expect(posted).toEqual([[route, { grantId: "controller-grant-1", claim }]]);
 });
 
 test("the controller asks for the replacement of an issue's pod with its own grant", async () => {
@@ -3743,7 +3765,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       await expect(
         tool.execute(
           "",
-          { op, issue: "LEGION-209", role: "tester" },
+          { op, claim: "legion-omp-legion-209-tester" },
           undefined,
           undefined,
           context()
@@ -4082,23 +4104,21 @@ test("pause and resume are offered to no architect and no phase worker", async (
   expect(posted).toEqual([]);
 });
 
-test("resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume", async () => {
+test("resume_agent targets one claim, and the paused project's refusal names resume", async () => {
   const { calls, daemon } = recordingDaemon({ answers: { resumeAgent: { state: "launching" } } });
   const tool = controllerTool(daemon, []);
+  const claim = "legion-legion-legion-209-tester";
   await tool.execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")
   );
-  expect(calls.at(-1)).toEqual([
-    "resumeAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
-  ]);
+  expect(calls.at(-1)).toEqual(["resumeAgent", { grantId: "controller-grant-1", claim }]);
   const asProject = await tool.execute(
     "",
-    { op: "resume", issue: "LEGION-209", role: "tester" },
+    { op: "resume", claim },
     undefined,
     undefined,
     context("ses_controller")
@@ -4106,7 +4126,7 @@ test("resume_agent resumes an agent, resume names no issue, and a paused project
   expect(asProject.content).toEqual([
     {
       type: "text",
-      text: 'resume does not accept field "issue"; resume does not accept field "role"; it takes none',
+      text: 'resume does not accept field "claim"; it takes none',
     },
   ]);
 
@@ -4130,7 +4150,7 @@ test("resume_agent resumes an agent, resume names no issue, and a paused project
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "resume_agent", claim },
     undefined,
     undefined,
     context("ses_controller")

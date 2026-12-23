@@ -128,10 +128,13 @@ type workflowRuntime struct {
 	repositories                                                       *repositories
 	installs                                                           appauth.Installations
 	followMu                                                           sync.Mutex
+	flowReasonVersion                                                  atomic.Uint64
 	followRequested                                                    atomic.Uint64
 	followApplied                                                      atomic.Uint64
 	followEvery                                                        bool
 	followOwed                                                         map[string]bool
+	followReadingEvery                                                 bool
+	followReading                                                      map[string]bool
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
@@ -145,6 +148,7 @@ type workflowRuntime struct {
 	issueReconcileWake                                                 chan struct{}
 	issueReconcileMu                                                   sync.Mutex
 	issueReconcileOwed                                                 issueReconcileOwed
+	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
@@ -175,6 +179,7 @@ type workflowRuntime struct {
 	mergeStateMu                                                       sync.Mutex
 	mergeStateQueued                                                   map[pullRead]*record.PullRequest
 	mergeStateRunning                                                  map[pullRead]*mergeStateRun
+	headRechecks                                                       map[pullRead]*headRecheck
 	mergeStateRetry                                                    time.Duration
 	mergeStateClock                                                    legionclock.Clock
 	baseWake                                                           *wakeSet[string]
@@ -192,6 +197,10 @@ type workflowRuntime struct {
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
 	ownsTransport                                                      bool
+
+	watchedRunClock interface {
+		Sleep(context.Context, time.Duration) error
+	}
 }
 
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
