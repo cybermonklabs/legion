@@ -107,8 +107,9 @@ func workingCopyOffer(issue record.Issue, branch, name, revision, startRef strin
 			}
 		}
 		from = "<revision>"
-		resolve = " Before you run `working-copy`, run `git ls-remote --exit-code origin " + shellprefix.Word(startRef) +
-			"`. Replace `<revision>` with the commit ID in the first column."
+		resolve = " First run `git ls-remote --exit-code --heads origin " + shellprefix.Word("refs/heads/"+branch) +
+			"`. Exit 0: open the branch without `--from`. Exit 2: run `git ls-remote --exit-code origin " + shellprefix.Word(startRef) +
+			"`. Use the commit ID it returns as `<revision>`. If the start lookup returns no commit ID, or the branch check gives another exit code, tell the architect what the command printed and stop."
 	}
 	offer := "Run " + workingCopyCommand(branch) + " --from " + from +
 		"` to create the branch on origin if missing and prepare this working copy." + resolve
@@ -1048,13 +1049,16 @@ func startsFrom(needs []string, inputs, refs map[string]string) string {
 		}
 		ref := refs[id]
 		if ref == "" {
-			return " Read the recorded input commits for tasks " + strings.Join(needs, ", ") +
+			return " Ask the architect for the missing input commits for tasks " + strings.Join(needs, ", ") +
 				" before you prepare this branch."
 		}
 		fmt.Fprintf(&missing, " For task %s, read its input commit with `git ls-remote --exit-code origin %s`.", id, shellprefix.Word(ref))
 	}
+	if missing.Len() != 0 {
+		missing.WriteString(" Read each ref once. Use the same first input commit for `--from` and the merge.")
+	}
 	return inputRevisions(needs, inputs) + missing.String() +
-		" Fetch the input commits from origin. Merge every input commit that this branch does not contain. Resolve conflicts on this branch and push the result."
+		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
 }
 
 func inputRevisions(needs []string, inputs map[string]string) string {

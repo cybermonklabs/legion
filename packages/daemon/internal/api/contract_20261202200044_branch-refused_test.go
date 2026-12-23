@@ -21,6 +21,16 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  branchRefusedContract,
 		states: func(*testing.T) []State { return []State{branchRefusedState()} },
+		answers: func(*testing.T) map[AnswerID]answerFixture {
+			// The field census marshals bodies without shaping. Give it the historical
+			// wire bodies separately from the inputs the routes serve at every contract.
+			contract := entryNumber(branchRefusedContract)
+			historical := stateFor(branchRefusedState(), contract, contract, nil)
+			return map[AnswerID]answerFixture{
+				AnswerState:       {bodies: []any{historical}},
+				AnswerIssueRecord: {bodies: []any{historical.Issues["LEGION-208"]}},
+			}
+		},
 		carry: func(state State) State {
 			// The first issue of the golden, in key order, carries the refusal, so the band of this
 			// entry finds a branchRefused to take there.

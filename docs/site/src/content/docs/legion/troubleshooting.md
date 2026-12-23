@@ -24,11 +24,11 @@ A dependent tester or reviewer must attest the current input commit.
 If a test of combined work fails, only the inputs named by that failure return.
 The next run uses the corrected inputs.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
-Where that read finds an input missing, a task with an implementation step goes back to its last one. The brief names the input to merge.
+If an input is missing in a task with implementation, the task returns to its last implementation step. The brief names the input to merge.
 A task with no implementation step waits for the daemon to join its inputs again.
-A passed task or a merging task at its gate also reruns if its step has no run in the current
-generation. An implementing task goes back to its last implementation step. For a task with
-none, the daemon prepares the inputs again and restarts the step that reads them.
+Legion reruns work when the recorded pass has no corresponding run in the current generation.
+It returns an implementing task to its last implementation step. Otherwise it prepares the
+inputs again and restarts the step that reads them.
 A task whose own pull request merged into the issue's base is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a pull request the issue links is of other work: it sends a task that implements back to work that pull request, unless that task's own pull request merged into the issue's base: no step changes such a task except to close it, and the reviewer is told once that the failure is main's. A task with no implementation step fails its inputs, never itself, so where every input it fails is merged, a linked request for changes is the failure of main too.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.

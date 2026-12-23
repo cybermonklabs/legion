@@ -56,9 +56,10 @@ func refreshBranchPreparation(key string, at Standing, saved string) string {
 		}
 	}
 	if at.branchInputs == "" {
-		return line + at.offer + saved
+		return line + at.offer + "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief." + workingCopyEnd + saved
 	}
-	return line + at.offer + strings.TrimSpace(at.branchInputs) + workingCopyEnd + saved
+	return line + at.offer + strings.TrimSpace(at.branchInputs) + workingCopyEnd +
+		"Use these branch and input instructions in place of the ones in the saved brief below." + workingCopyEnd + saved
 }
 
 // keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation

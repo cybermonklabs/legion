@@ -579,11 +579,14 @@ func TestWorkingCopyDoesNotOverwriteAPushAfterItReadsTheBranch(t *testing.T) {
 	v.git(t, "--git-dir="+remote, "update-ref", ref, head)
 	v.commitAddingAFile(t, remote, head, "refs/heads/racing-push", "racing.txt", "work pushed meanwhile\n")
 	later := v.remoteCommit(t, "refs/heads/racing-push")
+	squash := v.remoteCommit(t, "refs/heads/main")
 	bin := t.TempDir()
+	witness := filepath.Join(t.TempDir(), "racing-head")
 	script := `#!/bin/sh
 set -eu
 if [ "$2" = push ]; then
 	"$WINIT_REAL_GIT" --git-dir="$WINIT_REMOTE" update-ref "$WINIT_RACE_REF" "$WINIT_RACE_HEAD"
+	printf '%s\n' "$WINIT_RACE_HEAD" > "$WINIT_RACE_WITNESS"
 fi
 GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL-}:file" exec "$WINIT_REAL_GIT" "$@"
 `
@@ -593,13 +596,22 @@ GIT_ALLOW_PROTOCOL="${GIT_ALLOW_PROTOCOL-}:file" exec "$WINIT_REAL_GIT" "$@"
 	v.env["PATH"] = bin + string(filepath.ListSeparator) + v.env["PATH"]
 	v.env["WINIT_RACE_REF"] = ref
 	v.env["WINIT_RACE_HEAD"] = later
+	v.env["WINIT_RACE_WITNESS"] = witness
 
 	code, stdout, stderr := v.workingCopy("--branch", branch, "--base", "main", "--merged-head", head)
-	if code != 1 || stdout != "" || !strings.Contains(stderr, "stale info") {
-		t.Fatalf("working-copy raced a push: exit %d, stdout %q, stderr %q; want a stale lease refusal", code, stdout, stderr)
+	injected, err := os.ReadFile(witness)
+	if err != nil || strings.TrimSpace(string(injected)) != later {
+		t.Fatalf("fixture did not push the racing head %s: witness %q, error %v", later, injected, err)
 	}
 	if got := v.remoteCommit(t, ref); got != later {
-		t.Errorf("origin %s = %s; want the push that raced the lease, %s", branch, got, later)
+		if got == squash {
+			t.Errorf("origin %s overwrote the racing push with the squash commit %s", branch, got)
+		} else {
+			t.Errorf("origin %s = %s; want the push that raced the lease, %s", branch, got, later)
+		}
+	}
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "stale info") {
+		t.Fatalf("working-copy raced a push: exit %d, stdout %q, stderr %q; want a stale lease refusal", code, stdout, stderr)
 	}
 	if got := v.commitAt(t, ws, "@-"); got != head {
 		t.Errorf("workspace parent = %s after the refused push; want %s", got, head)

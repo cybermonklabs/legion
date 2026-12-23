@@ -843,22 +843,26 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 // recorded versions once, while still applying each missing migration in its own transaction.
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
-	ctx := context.Background()
+	applied, err := store.pool.pg.Migrate(context.Background(), migrationsThrough(t, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applied
+}
+
+// migrationsThrough reads the embedded migrations up to and including version.
+func migrationsThrough(t *testing.T, version int) []migrations.Migration {
+	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for i, migration := range all {
 		if migration.Version > version {
-			all = all[:i]
-			break
+			return all[:i]
 		}
 	}
-	applied, err := store.pool.pg.Migrate(ctx, all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return applied
+	return all
 }
 
 // applyVersion applies the one embedded migration stamped version, out of stamp order when a

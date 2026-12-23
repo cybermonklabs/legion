@@ -685,6 +685,7 @@ func TestTheWorkflowTakesAVersionThatLeavesATaskNoStepAttestsAsItWas(t *testing.
 // retro stops nothing of the issue, since the version takes it back into its work.
 func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
 	const key, tree = "LEGION-209", "LEGION-208"
+	const passedHead = "head-a"
 	for _, tc := range []struct {
 		name     string
 		hasRetro bool
@@ -716,6 +717,11 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
 						return err
 					}
+					// Closing the child seeds a as done. Its implementation pass also records
+					// the revision that a later task can use.
+					if err := records.SetPassedHead(ctx, tx, key, 1, "a", passedHead); err != nil {
+						return err
+					}
 					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
 						return err
 					}
@@ -739,12 +745,16 @@ func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing
 			if answer.Code != http.StatusOK {
 				t.Fatalf("the closed child's plan version = %d %s, want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
 			}
-			var state string
-			if err := w.h.store.Pool().QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state); err != nil {
+			var state, input string
+			if err := w.h.store.Pool().QueryRow(ctx, `select state, coalesce(joined_inputs->>'a', '')
+				from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state, &input); err != nil {
 				t.Fatalf("read the new task after the plan: %v", err)
 			}
 			if state != string(record.TaskRunning) {
 				t.Fatalf("task b = %s, want running", state)
+			}
+			if tc.hasRetro && input != passedHead {
+				t.Fatalf("task b started with task a at %q, want %q", input, passedHead)
 			}
 			issue := recordedChild(t, w.h, key)
 			if issue.Phase != phase.Implementing {

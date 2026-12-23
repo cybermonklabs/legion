@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // requestAskerVersion is the version of the migration this file tests.
@@ -53,10 +51,7 @@ const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, pe
 func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
+	all := migrationsThrough(t, blockerMergeReadsVersion)
 	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
 		t.Helper()
 		for _, migration := range all {
@@ -79,7 +74,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, ownWriteAskersRows); err == nil || !strings.Contains(err.Error(), "own_write_askers") {
 		t.Fatalf("reading the askers of own status writes before the migration = %v, want the table unknown", err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
+	if _, err := store.migrate(ctx, all); err != nil {
 		t.Fatalf("migrate through the request-asker migration: %v", err)
 	}
 	if got := rowsAsText(t, store, requestAskerColumn); !reflect.DeepEqual(got, []string{""}) {
@@ -134,7 +129,7 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 
 	t.Run("its way back", func(t *testing.T) {
 		store := emptyStore(t)
-		if _, err := store.Migrate(t.Context()); err != nil {
+		if _, err := store.migrate(t.Context(), all); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		// A release rollback removes the fence, after the triggers that call it, before dropping

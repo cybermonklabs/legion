@@ -8,9 +8,9 @@
 -- without a branch write and starts them when their inputs and child holds permit.
 --
 -- Run the way back for the release that stops writing git for tasks with every daemon sharing
--- the database stopped. It recreates branch_refusals and close_comments empty, restores the
--- due index predicate and retags queued ancestry reads for the old decoder. The deleted
--- issue_branch, task_branch writes, task_pull_requests_close, task_copy_remove and unsent
+-- the database stopped. It recreates branch_refusals and close_comments empty with their tree
+-- fences, restores the due index predicate and retags queued ancestry reads for the old decoder.
+-- The deleted issue_branch, task_branch writes, task_pull_requests_close, task_copy_remove and unsent
 -- branch-refused, task-join-failed and base-merged notices do not return. An earlier daemon
 -- can create an issue branch again on the next admission or gate opening. It sees started
 -- tasks with no join wait and with the inputs recorded when the new release started them.
@@ -36,6 +36,14 @@
 --   posted_at timestamptz,
 --   comment_id bigint check (comment_id > 0));
 -- create index if not exists close_comments_issue on close_comments (issue);
+-- create or replace trigger branch_refusals_tree_fence after insert or update or delete on branch_refusals
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- create or replace trigger branch_refusals_truncate_fence before truncate on branch_refusals
+--   for each statement execute function legion_tree_fence();
+-- create or replace trigger close_comments_tree_fence after insert or update or delete on close_comments
+--   for each row execute function legion_tree_fence('issue', 'issue');
+-- create or replace trigger close_comments_truncate_fence before truncate on close_comments
+--   for each statement execute function legion_tree_fence();
 -- update outbox set kind = 'task_branch', payload = payload || '{"readAttestations":true}'::jsonb
 --   where kind = 'task_attestation_read';
 -- drop index if exists outbox_project_kind_due;

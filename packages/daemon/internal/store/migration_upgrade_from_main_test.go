@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"testing"
@@ -309,24 +310,26 @@ type releaseDatabase struct {
 	// it that its database never recorded.
 	newest int
 	lacks  []int
+	// through caps a historical upgrade; zero applies every embedded migration.
+	through int
 	// seed writes the rows the release left before the upgrade, and check, where it is set, reads
 	// them after it.
 	seed, check func(t *testing.T, store *Store)
 }
 
 // upgradeFrom builds the database release left from the embedded migrations numbered up to its
-// newest but those it lacks, has seed write the release's rows, runs Migrate over it, and has
-// check, where it is set, read the rows after it. It holds every upgrade to the same results, so a
-// caller states only its release: the upgrade applies what the database lacks and what is numbered
-// after its newest, records every embedded version once, and leaves the newest embedded the store's
-// version.
+// newest but those it lacks, has seed write the release's rows, runs the upgrade through the
+// requested version (or every embedded migration), and has check read the rows after it. The
+// upgrade applies what the database lacks and what is numbered after its newest through that
+// horizon, records each version in that set once, and leaves its newest as the store's version.
 func upgradeFrom(t *testing.T, release releaseDatabase) {
 	t.Helper()
 	ctx := context.Background()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+	through := release.through
+	if through == 0 {
+		through = math.MaxInt
 	}
+	all := migrationsThrough(t, through)
 	for _, version := range release.lacks {
 		if !slices.ContainsFunc(all, func(migration migrations.Migration) bool { return migration.Version == version }) {
 			t.Fatalf("the embedded set has no migration %d, so the database %s migrated cannot lack it", version, release.name)
@@ -353,7 +356,11 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 	}
 	release.seed(t, store)
 
-	applied, err := store.Migrate(ctx)
+	migrate := store.Migrate
+	if release.through != 0 {
+		migrate = func(ctx context.Context) (int, error) { return store.migrate(ctx, all) }
+	}
+	applied, err := migrate(ctx)
 	if err != nil {
 		t.Fatalf("upgrade the database %s migrated: %v", release.name, err)
 	}
@@ -367,7 +374,7 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		}
 	}
 	if version, err := store.SchemaVersion(ctx); err != nil || version != newest {
-		t.Errorf("after the upgrade the store reports version %d (%v), want the newest embedded, %d", version, err, newest)
+		t.Errorf("after the upgrade the store reports version %d (%v), want the newest migration in the upgrade, %d", version, err, newest)
 	}
 	if release.check != nil {
 		release.check(t, store)
@@ -697,8 +704,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 
 // The answer migrations can arrive before or after main drops outbox_kinds. The historical
 // baseline with the table lacks the answer records; the post-drop baseline also lacks the
-// lower-numbered agent-message migration. Both upgrades must apply every missing migration once,
-// keep the pending rows and accept agent_message without recreating the dropped table.
+// lower-numbered agent-message migration. Both upgrades apply the missing versions through the
+// drop, keep the pending rows and accept agent_message without recreating the table.
 func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range []struct {
@@ -717,9 +724,10 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 			}
 			var seeded []string
 			upgradeFrom(t, releaseDatabase{
-				name:   baseline.name,
-				newest: baseline.newest,
-				lacks:  lacks,
+				name:    baseline.name,
+				newest:  baseline.newest,
+				lacks:   lacks,
+				through: dropOutboxKindsVersion,
 				seed: func(t *testing.T, store *Store) {
 					if baseline.dropped {
 						if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {

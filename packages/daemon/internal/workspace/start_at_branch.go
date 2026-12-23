@@ -433,7 +433,7 @@ func startAtBranch(run func(args ...string) (string, error), jj, workspace, book
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, though %s is tracked at %s: the local bookmark was deleted. The working copy did not move. Restore it with %s, then start again.",
 			bookmark, workspace, originRow(bookmark), origin.added[0], wayOut(workspace, "bookmark", "set", jjString(bookmark), "-r", jjrevset.Origin(bookmark)))
 	case !local.present:
-		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name: the fetch found no branch to start at. The working copy did not move. Run legion working-copy to prepare the branch on origin, then start again.", bookmark, workspace)
+		return StartedAt{}, fmt.Errorf("Bookmark %s is not in %s, and origin has no branch of that name. The working copy did not move. Use your brief's working-copy command to prepare the branch, then start again.", bookmark, workspace)
 	case !origin.present:
 		return StartedAt{}, fmt.Errorf("Bookmark %s is not on origin: the fetch found no branch of that name, so origin does not hold %s, where the bookmark stands. "+
 			"The working copy of %s did not move. Push the bookmark, then start again.", bookmark, local.added[0], workspace)
