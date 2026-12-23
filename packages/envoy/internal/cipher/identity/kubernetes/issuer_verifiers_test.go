@@ -9,11 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const routingAudience = "example-broker-pod"
 
-// twoClusterProvider starts two cluster issuers and a provider naming them first and second.
+// twoClusterProvider starts two cluster issuers and a provider naming them first and second, whose
+// reads wait at t's give-up (testwait.BoundArm): no test of it measures their bounds.
 func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oidctest.Issuer, firstKey, secondKey *oidctest.Key) {
 	t.Helper()
 	first, second = oidctest.New(t), oidctest.New(t)
@@ -21,6 +23,7 @@ func twoClusterProvider(t *testing.T) (p *kubernetes.Provider, first, second *oi
 	var err error
 	p, err = kubernetes.New(kubernetes.Config{
 		Issuers: []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
+		WaitArm: testwait.BoundArm(t),
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)

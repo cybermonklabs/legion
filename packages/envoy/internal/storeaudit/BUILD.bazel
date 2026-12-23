@@ -7,7 +7,7 @@ _BINARIES = [
     {
         "binaries": [{
             "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/processhub:nats_server)",
+            "path": "$(rlocationpath //bazel/tools:nats_server_2_15_4)",
         }],
         "command": "nats-server",
     },
@@ -74,6 +74,7 @@ go_test(
         "stores_missing_test.go",
     ],
     data = [
+        "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy:go_tree",
         "//packages/envoy/cmd/dispatch:dispatch_audited",
         "//packages/envoy/cmd/dispatch:dispatch_storeaudit",
@@ -81,7 +82,6 @@ go_test(
         "//packages/envoy/cmd/listener:listener_storeaudit",
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
-        "//packages/envoy/internal/testnats/processhub:nats_server",
     ],  # keep
     env = {"ENVOY_TEST_BINARIES": json.encode(_BINARIES)},  # keep
     # Dispatch's runs take databases of the Postgres server the target's services start.
@@ -93,7 +93,7 @@ go_test(
     # test together), and a tenth over that passes CI's local memory (.bazelrc, build:ci
     # --local_resources=memory=9600), so each shard reserves the whole of it and runs alone in its leg.
     tags = ["resources:memory:9600"],  # keep
-    # The hub runs Linux release binaries of nats-server, so Bazel skips the test on any other host.
+    # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
         "//packages/envoy/consumernames",

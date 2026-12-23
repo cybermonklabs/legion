@@ -1,9 +1,10 @@
 // Package processhub starts a hub of three external nats-server processes, clustered on the
-// loopback, with the auth callout's calloutd beside them: the release binaries a deployed hub
-// runs, for a test that drives processes against such a hub (internal/topology/realhub,
-// internal/storeaudit). The caller gives the members' authorization and accounts block; the hub
-// gives ports, configurations, the members, the wait for a cluster that places three copies, the
-// one calloutd it runs at a time and reads of the members' monitoring endpoints.
+// loopback, with the auth callout's calloutd beside them: the server a deployed hub runs, built from
+// the nats-server module the repository pins, for a test that drives processes against such a hub
+// (internal/topology/realhub, internal/storeaudit). The caller gives the members' authorization
+// and accounts block; the hub gives ports, configurations, the members, the wait for a cluster that
+// places three copies, the one calloutd it runs at a time and reads of the members' monitoring
+// endpoints.
 package processhub
 
 import (

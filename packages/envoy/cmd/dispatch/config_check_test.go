@@ -110,6 +110,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DATABASE_URL":                                 {"postgres://user:bad" + configCheckAt + "secret" + configCheckAt + "host/db", nil},
 	"DISPATCH_CLICKHOUSE_URL":                      {"invalid-secret", map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_USER": "legion_schema"}},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":              {"invalid-secret", nil},
+	"DISPATCH_CLICKHOUSE_READ_USER":                {"invalid-secret", nil},
 	"DISPATCH_LARGE_FILE_STORAGE":                  {"invalid-secret \x1b[2J", nil},
 	"DISPATCH_FILE_STORE_BUCKET":                   {"gs://bucket/hidden-path", nil},
 	"DISPATCH_AGENT_TOKEN":                         {"duplicate duplicate", nil},
@@ -178,6 +179,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_OIDC_ISSUER":                         {"https://user:secret@issuer.example", map[string]string{"DISPATCH_OIDC_AUDIENCE": "agents"}},
 	"DISPATCH_OIDC_AUDIENCE":                       {"", map[string]string{"DISPATCH_OIDC_ISSUER": "https://issuer.example"}},
 	"DISPATCH_PROJECT_REPOSITORY_READERS":          {"invalid-secret=other", nil},
+	"DISPATCH_ACCESS_ACCOUNTS":                     {"invalid-secret=other", nil},
+	"DISPATCH_ADMINS":                              {"invalid-secret", nil},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                   {"https://example.com/invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":    {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
@@ -298,6 +301,7 @@ DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_N
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD
+DISPATCH_CLICKHOUSE_READ_PASSWORD
 DISPATCH_SIGNIN_WORKSPACE_DOMAINS DISPATCH_NATIVE_REMOVAL_STEP DISPATCH_PUSH_VAPID_KEY
 `)
 
@@ -383,11 +387,15 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"taken as any key by dev sign-in, and refused as set without it"},
 	"DISPATCH_PROJECT_REPOSITORY_READERS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
 		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
+	"DISPATCH_ACCESS_ACCOUNTS": {[]string{"DISPATCH_OIDC_ISSUER"}, map[string]string{"DISPATCH_OIDC_ISSUER": "other=https://issuer.example"},
+		"the issuer its entry names is judged against DISPATCH_OIDC_ISSUER's issuers alone, so a list naming that issuer takes it"},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": {[]string{"DISPATCH_AGENT_SECRETS_URL"}, map[string]string{"DISPATCH_AGENT_SECRETS_URL": ""},
 		"unset, it is needed only beside a broker URL"},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": {[]string{"DISPATCH_TEST_MODELS", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_TEST_MODELS": ""},
 		"unset, it is needed only by an anthropic model the list names beside no stand-in model"},
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
+		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
+	"DISPATCH_CLICKHOUSE_READ_USER": {[]string{"DISPATCH_CLICKHOUSE_URL"}, map[string]string{"DISPATCH_CLICKHOUSE_URL": "https://clickhouse.example"},
 		"refused only without a URL, which the URL's own case sets in the run, and taken as any user beside one"},
 	"NATS_URLS": {[]string{"ENVOY_ALLOW_REMOTE_NATS"}, map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"},
 		"a remote server is refused only without ENVOY_ALLOW_REMOTE_NATS=1, which the run holds as a companion of ENVOY_NATS_SOCKS5_PROXY's case"},
