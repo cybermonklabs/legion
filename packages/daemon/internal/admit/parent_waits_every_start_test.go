@@ -909,9 +909,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", verdict: "fail", pass: 1})
 	})
 
-	// R10's "every move into awaiting_children" over a merge forward of the parent's pull request:
-	// each of the 15 paths into awaiting_children (pwPaths), under each of the three states of the
-	// merge forward its record holds (pwForwards), 45 cases in all (pwDropsForward).
 	t.Run("every move into awaiting_children tells the implementer of a merge forward it drops", func(t *testing.T) {
 		paths := pwPaths(t)
 		if len(paths) != 14 {

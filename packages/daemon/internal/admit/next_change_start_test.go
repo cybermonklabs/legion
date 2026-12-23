@@ -333,7 +333,7 @@ func TestALaterEntryOfTheSameRoleStartsAtTheBranchToo(t *testing.T) {
 //   - the admission pass finds the worker in the middle of its phase, its task queued to its claim
 //     and held there, and retires that task (StopForChildren's retire_task);
 //   - the operator's retry of the stopped worker meets the open child, and the retry holds the
-//     phase for it (workflow's retryPhase).
+//     phase for it (workflow's restartPhase).
 //
 // Then the child closes, and the next pass takes the parent back to implementing, whose start it
 // writes on the entry after the one the wait stopped.

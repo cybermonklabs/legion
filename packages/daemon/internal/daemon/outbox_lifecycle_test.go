@@ -1113,7 +1113,6 @@ func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept sup
 	return machine
 }
 
-// retryHeldPhase is the start the architect's retry of the held phase writes for the implementer.
 func retryHeldPhase(t *testing.T, issue record.Issue) record.OutboxRow {
 	t.Helper()
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,

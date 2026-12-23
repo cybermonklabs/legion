@@ -462,8 +462,7 @@ func HeldFor(issue Issue, reason HoldReason) bool {
 	return HeldForOf(issue.Phase, issue.Hold, reason)
 }
 
-// HeldForOf is HeldFor over a standing, at with hold, read for no issue (StandsAtOf, RunningOf,
-// workflow's TaskScope.heldFor).
+// HeldForOf is HeldFor over a standing, at with hold, read for no issue.
 func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
 	return at == phase.Held && hold != nil && hold.Reason == reason
 }
