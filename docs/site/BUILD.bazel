@@ -26,7 +26,7 @@ bun_script_test(
     tags = ["x86_64"],
 )
 
-# The screenshots run the prebuilt Dispatch server against the job's PostgreSQL and Chromium.
+# The screenshots run the prebuilt Dispatch server and broker against the job's PostgreSQL and Chromium.
 # The site uses the same binaries as its CLI reference and takes the broker pages from refgen's
 # build action. The other data cover the site, dashboard build, and screenshot harness; they run
 # from the checkout to use the job's Bun install and leave dist/ and the screenshots for upload.
@@ -43,7 +43,8 @@ step_test(
         "install -D -m 0644 \"$$TEST_SRCDIR/$$DOCS_API_RUNFILE/$$doc\" \"$$doc\" || exit; done && " +
         "export DISPATCH_OPENAPI_PREBUILT=1 && " +
         "(cd packages/dispatch && bun run build:web) && " +
-        "DISPATCH_E2E_SERVER_BIN=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE/envoy-dispatch\" bun run docs:media && " +
+        "DISPATCH_E2E_SERVER_BIN=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE/envoy-dispatch\" " +
+        "DISPATCH_E2E_BROKER_BIN_DIR=\"$$TEST_SRCDIR/$$DOCS_BROKER_BIN_RUNFILE\" bun run docs:media && " +
         "DOCS_REFERENCE_BINARIES=\"$$TEST_SRCDIR/$$DOCS_BIN_RUNFILE\" " +
         "DOCS_BROKER_REFERENCE=\"$$TEST_SRCDIR/$$DOCS_REFERENCE_RUNFILE\" bun run docs:build && " +
         "ls -l docs/site/dist/THIRD_PARTY_NOTICES.txt",
@@ -64,6 +65,7 @@ step_test(
         API_GENERATED,
         "//packages/dispatch:build_inputs",
         "//packages/envoy-client:srcs",
+        "//packages/envoy:dispatch_e2e_binaries",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:held-port.py",
@@ -74,6 +76,7 @@ step_test(
     env = {
         "DOCS_API_RUNFILE": "$(rlocationpath %s)" % API_GENERATED,
         "DOCS_BIN_RUNFILE": "$(rlocationpath :reference_binaries)",
+        "DOCS_BROKER_BIN_RUNFILE": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "DOCS_REFERENCE_RUNFILE": "$(rlocationpath :broker_reference)",
     },
     env_inherit = [
