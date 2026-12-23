@@ -1,0 +1,84 @@
+/** @stack real checks the decoded responses and drawn turns of an issue seeded in PostgreSQL. */
+import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
+import { resetDatabase } from "./reset";
+import { expect, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
+
+let seed: LargeConversation;
+
+test.use({
+  // biome-ignore lint/correctness/noEmptyPattern: this suite seeds once before its row.
+  freshDatabase: async ({}, use) => {
+    await use(undefined);
+  },
+});
+
+test.beforeAll(async () => {
+  test.setTimeout(300_000);
+  await resetDatabase();
+  seed = await seedLargeConversation();
+});
+
+// SLOW(>=2s): waits for the first load's quiet window on the real stack.
+test("Conversation reads one page of each thread type before scrolling", async ({ browser }) => {
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const traffic = watchApiRequests(page);
+    let recording = false;
+    let socketBytes = 0;
+    page.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname !== "/ws/live") return;
+      socket.on("framereceived", ({ payload }) => {
+        if (recording) socketBytes += Buffer.byteLength(payload);
+      });
+    });
+    const reads: Promise<{ path: string; bytes: number }>[] = [];
+    page.on("response", (response) => {
+      if (!recording) return;
+      const { pathname, search } = new URL(response.url());
+      if (!pathname.startsWith("/api/") && !pathname.startsWith("/auth/")) return;
+      const path = pathname + search;
+      reads.push(
+        response.status() === 304 || (response.status() >= 300 && response.status() < 400)
+          ? Promise.resolve({ path, bytes: 0 })
+          : response.body().then((body) => ({ path, bytes: body.length }))
+      );
+    });
+    await page.goto(`/issues/${seed.key}`);
+    const tab = page.getByRole("tab", { name: "Conversation" });
+    await expectQueriesSettled(page, traffic, () => expect(tab).toBeVisible());
+    recording = true;
+    await tab.click();
+    const turns = page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li");
+    await expectQueriesSettled(page, traffic, () => expect(turns.first()).toBeVisible());
+    recording = false;
+    const answers = await Promise.all(reads);
+    const prefix = `/api/v1/issues/${encodeURIComponent(seed.key)}/`;
+    const threads = answers.filter(({ path }) => {
+      if (!path.startsWith(prefix)) return false;
+      const [route, query] = path.slice(prefix.length).split("?");
+      const params = new URLSearchParams(query);
+      return (
+        (route === "comments" && params.get("order") === "activity") ||
+        (route === "asks" && params.get("thread") === "1")
+      );
+    });
+    const json = answers.reduce((total, read) => total + read.bytes, 0);
+    const turnsDrawn = await turns.evaluateAll((cards) => cards.map((card) => card.getAttribute("data-turn")));
+    const drawnComments = turnsDrawn.filter((id) => id?.startsWith("comment:"));
+    console.log(
+      `page-reads view=Conversation trigger=press width=1440 total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} threads=${threads.length} thread_bytes=${threads.reduce((n, read) => n + read.bytes, 0)} cards=${turnsDrawn.length}`
+    );
+    console.log(JSON.stringify(threads));
+    expect(drawnComments.length).toBeGreaterThan(0);
+    expect(threads.map(({ path }) => {
+      const [route, query] = path.slice(prefix.length).split("?");
+      return [route, new URLSearchParams(query).get("limit")];
+    }).sort()).toEqual([["asks", "25"], ["comments", "25"]]);
+    expect(json + socketBytes).toBeLessThanOrEqual(2_000_000);
+  } finally {
+    await context.close();
+  }
+});
