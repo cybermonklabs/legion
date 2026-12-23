@@ -1315,6 +1315,20 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		recorded, found := rig.deps.known.Get(privIntruder)
+		if !found {
+			t.Fatal("the known-session copy has no record of the registration before the outage")
+		}
+		// Admission would clear this principal even though the token still names the same session.
+		recorded.Principal = "earlier@example.com"
+		recorded.Scope = session.NewKnownScope(recorded.Principal, []string{"INFRA"})
+		admission, err := rig.deps.known.AdmitRegistration(testwait.Context(t), privIntruder, recorded.Principal, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.deps.known.RecordRegistrationWithin(testwait.Context(t), admission, recorded, nil); err != nil {
+			t.Fatal(err)
+		}
 		interestBefore, err := interests.Get(privIntruder)
 		if err != nil {
 			t.Fatal(err)
@@ -1322,6 +1336,14 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		knownBefore, err := known.Get(privIntruder)
 		if err != nil {
 			t.Fatal(err)
+		}
+		var knownRecordBefore session.KnownSession
+		if err := json.Unmarshal(knownBefore.Value(), &knownRecordBefore); err != nil {
+			t.Fatal(err)
+		}
+		if !knownRecordBefore.PrincipalRecorded || knownRecordBefore.Principal != recorded.Principal {
+			t.Fatalf("the known-session record names principal %q, recorded %t; want %q recorded before the outage",
+				knownRecordBefore.Principal, knownRecordBefore.PrincipalRecorded, recorded.Principal)
 		}
 		consumerBefore, err := rig.consumers.Info(testwait.Context(t), privIntruder)
 		if err != nil {
@@ -1358,6 +1380,16 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			after, err := record.bucket.Get(privIntruder)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if record.name == "known-session" {
+				var knownRecordAfter session.KnownSession
+				if err := json.Unmarshal(after.Value(), &knownRecordAfter); err != nil {
+					t.Fatal(err)
+				}
+				if !knownRecordAfter.PrincipalRecorded || knownRecordAfter.Principal != knownRecordBefore.Principal {
+					t.Errorf("the start-outage 503 changed the recorded principal from %q to %q, recorded %t; want the prior principal preserved",
+						knownRecordBefore.Principal, knownRecordAfter.Principal, knownRecordAfter.PrincipalRecorded)
+				}
 			}
 			if after.Revision() != record.before.Revision() || string(after.Value()) != string(record.before.Value()) {
 				t.Errorf("the start-outage 503 changed the %s record from revision %d to %d; want no normal registration or admission write",

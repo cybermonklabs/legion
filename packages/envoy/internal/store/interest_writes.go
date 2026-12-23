@@ -612,13 +612,13 @@ func (r *Registry) roleClaimFromLeader(ctx context.Context, role string) (RoleCl
 	}
 	entry, answered, err := bus.BoundedOn(ctx, roles, func() (nats.KeyValueEntry, error) { return read(ctx, role) })
 	if !answered {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return RoleClaim{}, nil
 	}
 	if err != nil {
-		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", role, err)
+		return RoleClaim{}, fmt.Errorf("read role %s's claim from the bucket's stream leader: %w", DiagnosticName(role), err)
 	}
 	claim, err := DecodeRoleClaim(entry.Value())
 	if err != nil {

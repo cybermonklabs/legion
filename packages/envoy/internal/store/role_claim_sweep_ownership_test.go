@@ -413,4 +413,63 @@ func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
 			assertInterestTopicsForSession(t, reg, holder, "notifications.chat")
 		})
 	}
+	for _, row := range []struct {
+		name     string
+		keepLane bool
+	}{
+		{name: "scanned-and-stated/current"},
+		{name: "already-weighed/current", keepLane: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			claimRoleAs(t, reg, holder, "m1", hidden, roleClaimInstance)
+			if !row.keepLane {
+				if err := reg.removeInterestTopics(t.Context(), holder, []string{contracts.RoleTopicPrefix + hidden}, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reg.RoleViewErr(); err == nil {
+				t.Fatal("the role claim view can be served, so the deregistration would not use the fallback")
+			}
+			wantTopics := []string{"notifications.chat"}
+			if row.keepLane {
+				wantTopics = append(wantTopics, contracts.RoleTopicPrefix+hidden)
+			}
+			assertInterestTopicsForSession(t, reg, holder, wantTopics...)
+			claim := storedRoleClaim(t, reg, hidden)
+			if claim.HolderEpoch() == 0 {
+				t.Fatal("the own claim carries no epoch to state")
+			}
+			asked := map[string]int{}
+			judgedAgain := errors.New("the fallback judged the same claim key again")
+			removal, err := reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: claim.HolderEpoch()}, nil),
+				Rule: func(role string) (bool, error) {
+					if role != hidden {
+						t.Errorf("the rule was asked about %s, want %s", role, hidden)
+					}
+					asked[role]++
+					if asked[role] > 1 {
+						return false, judgedAgain
+					}
+					return true, nil
+				},
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(removal.Superseded) != 0 || len(removal.Removed) != 0 {
+				t.Errorf("the deregistration answered %+v, want no refusal or named removals", removal)
+			}
+			for _, role := range []string{before, hidden, after} {
+				assertClaimFreed(t, reg, role)
+			}
+			assertInterestMissing(t, reg, holder)
+			if asked[hidden] != 1 {
+				t.Errorf("the fallback judged %s %d times, want once", hidden, asked[hidden])
+			}
+		})
+	}
 }

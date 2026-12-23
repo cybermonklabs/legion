@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -105,6 +106,71 @@ func TestALaneHoldersReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *tes
 	again := testwait.Context(t)
 	if holders, err := registry.ReadLaneHolders(again, []string{lane}); err != nil || holders[role] != holder {
 		t.Fatalf("the read of %s's holder again after the reconnect = %v, %v; want %s holding %s", lane, holders, err, holder, role)
+	}
+}
+
+func TestALaneHoldersReadBoundsControllerRoleDiagnostics(t *testing.T) {
+	t.Parallel()
+	role := contracts.ControllerRoleToken(strings.Repeat("project", 100))
+	lane, ok := bus.ControllerNoticeLane(role)
+	if !ok {
+		t.Fatalf("%s names no controller notice lane", role)
+	}
+	for _, row := range []struct {
+		name  string
+		cause error
+		read  func(*testing.T, *Registry, string) error
+	}{
+		{
+			name:  "unanswered",
+			cause: context.Canceled,
+			read: func(t *testing.T, reg *Registry, lane string) error {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				entered := make(chan struct{})
+				counted := countRoleReads(t, reg)
+				counted.leader = func(ctx context.Context, _ string) (natsgo.KeyValueEntry, error) {
+					close(entered)
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				done := make(chan error, 1)
+				go func() {
+					_, err := reg.ReadLaneHolders(ctx, []string{lane})
+					done <- err
+				}()
+				testwait.Receive(t, "the controller claim's pending leader read", entered)
+				cancel()
+				return testwait.Receive(t, "the unanswered controller claim read", done)
+			},
+		},
+		{
+			name:  "failed",
+			cause: errClaimReadFailed,
+			read: func(t *testing.T, reg *Registry, lane string) error {
+				countRoleReads(t, reg).failGets.Store(true)
+				_, err := reg.ReadLaneHolders(t.Context(), []string{lane})
+				return err
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const holder, held = "ses_controller_diagnostic", "PUB.lead"
+			reg := releasableRoleClaim(t, held, holder, roleClaimInstance)
+			err := row.read(t, reg, lane)
+			if !errors.Is(err, row.cause) {
+				t.Fatalf("the controller diagnostic lost its read's cause: %v", err)
+			}
+			if text := err.Error(); len(text) > 256 || !strings.Contains(text, "legion-project") {
+				t.Errorf("the controller diagnostic has %d bytes and text %q, want bounded role context", len(text), text)
+			}
+			reg.RecordRenewalFailures(holder, err)
+			failure := requireRenewalFailure(t, reg, held, holder, reg.now(), row.cause)
+			if text := failure.Err.Error(); len(text) > 512 {
+				t.Errorf("the retained renewal diagnostic has %d bytes, want bounded shared context", len(text))
+			}
+		})
 	}
 }
 

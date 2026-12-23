@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"testing"
@@ -191,12 +192,19 @@ func TestAReleaseJudgesEachClaimKeyOnceAcrossRepeatedTopics(t *testing.T) {
 		{"duplicate", "PUB.lead", []string{"notifications.role.PUB.lead", "notifications.role.PUB.lead"}},
 		{"alias", "legion-infra-x-implementer", []string{"notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"}},
 	} {
-		for _, handBack := range []bool{false, true} {
-			name := form.name + "/named"
-			if handBack {
-				name = form.name + "/hand-back"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, outcome := range []struct {
+			name       string
+			handBack   bool
+			superseded bool
+			freed      bool
+			handedBack bool
+		}{
+			{name: "named/superseded", superseded: true},
+			{name: "hand-back/superseded", handBack: true, superseded: true},
+			{name: "named/current", freed: true},
+			{name: "hand-back/current", handBack: true, handedBack: true},
+		} {
+			t.Run(form.name+"/"+outcome.name, func(t *testing.T) {
 				t.Parallel()
 				reg := releasableRoleClaim(t, form.role, holder, roleClaimInstance)
 				if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, form.topics); err != nil {
@@ -208,34 +216,71 @@ func TestAReleaseJudgesEachClaimKeyOnceAcrossRepeatedTopics(t *testing.T) {
 					}
 				}
 				before := storedRoleClaim(t, reg, form.role)
-				calls := 0
+				epoch := before.HolderEpoch()
+				if epoch == 0 {
+					t.Fatal("the claim carries no epoch to state")
+				}
+				if outcome.superseded {
+					epoch--
+				}
+				calls := map[string]int{}
+				judgedAgain := errors.New("the release judged the same claim key again")
 				release := RoleReleaseAuthority{
-					Stated: NewHolderStatement(HolderEpochs{form.role: before.HolderEpoch() - 1}, nil),
+					Stated: NewHolderStatement(HolderEpochs{form.role: epoch}, nil),
 					Rule: func(role string) (bool, error) {
 						if role != form.role {
 							t.Errorf("the rule was asked about %s, want %s", role, form.role)
 						}
-						calls++
-						return calls == 1, nil
+						calls[role]++
+						if calls[role] == 1 {
+							return true, nil
+						}
+						// A refused role whose later spelling were judged again would drop the
+						// epoch and act; a successful one would fail the request.
+						if outcome.superseded {
+							return false, nil
+						}
+						return false, judgedAgain
 					},
 				}
-				if !handBack {
+				if !outcome.handBack {
 					release.ClientInstanceID = roleClaimInstance
 				}
 				removal, err := reg.Remove(t.Context(), holder, form.topics, release, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if calls != 1 || !slices.Equal(removal.Superseded, []string{form.role}) {
-					t.Errorf("the release judged %s %d times and refused %v, want once and [%s]", form.role, calls, removal.Superseded, form.role)
+				var wantSuperseded []string
+				if outcome.superseded {
+					wantSuperseded = []string{form.role}
 				}
-				after, err := reg.RoleClaim(t.Context(), form.role)
-				if err != nil || !reflect.DeepEqual(after, before) {
-					t.Errorf("the superseded claim is %+v with %v, want unchanged %+v", after, err, before)
+				if !slices.Equal(removal.Superseded, wantSuperseded) {
+					t.Errorf("the release refused %v, want %v", removal.Superseded, wantSuperseded)
 				}
-				wantTopics := slices.Compact(slices.Sorted(slices.Values(append([]string{releaseKeptTopic}, form.topics...))))
-				assertInterestTopicsForSession(t, reg, holder, wantTopics...)
-				assertRemovedTopics(t, removal.Removed)
+				if outcome.freed {
+					assertClaimFreed(t, reg, form.role)
+					assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)
+					assertRemovedTopics(t, removal.Removed, form.topics...)
+				} else {
+					after := storedRoleClaim(t, reg, form.role)
+					want := before
+					if outcome.handedBack {
+						want.HandedBack = true
+						want.Revision = after.Revision
+					}
+					if !reflect.DeepEqual(after, want) {
+						t.Errorf("the claim is %+v, want %+v", after, want)
+					}
+					if after.GrantID != before.GrantID || after.HolderEpoch() != before.HolderEpoch() {
+						t.Errorf("the release changed grant %q at epoch %d to %q at epoch %d", before.GrantID, before.HolderEpoch(), after.GrantID, after.HolderEpoch())
+					}
+					wantTopics := slices.Compact(slices.Sorted(slices.Values(append([]string{releaseKeptTopic}, form.topics...))))
+					assertInterestTopicsForSession(t, reg, holder, wantTopics...)
+					assertRemovedTopics(t, removal.Removed)
+				}
+				if calls[form.role] != 1 {
+					t.Errorf("the release judged %s %d times, want once", form.role, calls[form.role])
+				}
 			})
 		}
 	}
@@ -271,12 +316,28 @@ func TestRemovingOneRoleAliasRemovesOrKeepsBothForms(t *testing.T) {
 	t.Parallel()
 	const holder, role = "ses_alias_lane", "legion-infra-x-implementer"
 	topics := []string{"notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"}
-	for _, superseded := range []bool{false, true} {
-		name := "released"
-		if superseded {
-			name = "superseded"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name           string
+		superseded     bool
+		wantTopics     []string
+		wantRemoved    []string
+		wantSuperseded []string
+		wantFreed      bool
+	}{
+		{
+			name:        "released",
+			wantTopics:  []string{releaseKeptTopic},
+			wantRemoved: []string{"notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"},
+			wantFreed:   true,
+		},
+		{
+			name:           "superseded",
+			superseded:     true,
+			wantTopics:     []string{releaseKeptTopic, "notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"},
+			wantSuperseded: []string{role},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, topics); err != nil {
@@ -284,7 +345,7 @@ func TestRemovingOneRoleAliasRemovesOrKeepsBothForms(t *testing.T) {
 			}
 			before := storedRoleClaim(t, reg, role)
 			epoch := before.HolderEpoch()
-			if superseded {
+			if row.superseded {
 				epoch--
 			}
 			removal, err := reg.Remove(t.Context(), holder, topics[:1], RoleReleaseAuthority{
@@ -294,17 +355,16 @@ func TestRemovingOneRoleAliasRemovesOrKeepsBothForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if superseded {
-				if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
-					t.Errorf("the superseded alias claim is %+v, want unchanged %+v", after, before)
-				}
-				assertInterestTopicsForSession(t, reg, holder, append([]string{releaseKeptTopic}, topics...)...)
-				assertRemovedTopics(t, removal.Removed)
-				return
+			if !slices.Equal(removal.Superseded, row.wantSuperseded) {
+				t.Errorf("the alias release refused %v, want %v", removal.Superseded, row.wantSuperseded)
 			}
-			assertClaimFreed(t, reg, role)
-			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)
-			assertRemovedTopics(t, removal.Removed, topics...)
+			if row.wantFreed {
+				assertClaimFreed(t, reg, role)
+			} else if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
+				t.Errorf("the superseded alias claim is %+v, want unchanged %+v", after, before)
+			}
+			assertInterestTopicsForSession(t, reg, holder, row.wantTopics...)
+			assertRemovedTopics(t, removal.Removed, row.wantRemoved...)
 		})
 	}
 }

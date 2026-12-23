@@ -22,76 +22,99 @@ import (
 
 func TestPrivateListOutageDiagnosticsStayBoundedForEveryCachedRoleLane(t *testing.T) {
 	t.Parallel()
-	for _, producer := range []string{"stated role", "topic", "unjudged roles", "many unjudged roles"} {
-		t.Run(producer, func(t *testing.T) {
+	const inputBytes, unjudgedRoleCount = 4096, 256
+	beforeRequest := func(_ *privateRig, blind func()) { blind() }
+	beforeRenewal := func(rig *privateRig, blind func()) {
+		rig.deps.afterRegistrationUnlock = func(string) { blind() }
+	}
+	for _, row := range []struct {
+		name   string
+		setup  func(*listenerwire.SubscribeRequest) []string
+		outage func(*privateRig, func())
+	}{
+		{
+			name: "stated role",
+			setup: func(body *listenerwire.SubscribeRequest) []string {
+				body.HolderEpochs[" \tPUB."+strings.Repeat("x", inputBytes)+"\n "] = 1
+				return nil
+			},
+			outage: beforeRequest,
+		},
+		{
+			name: "topic",
+			setup: func(body *listenerwire.SubscribeRequest) []string {
+				body.Topics = []string{"notifications.dispatch.issue.PUB." + strings.Repeat("x", inputBytes)}
+				return nil
+			},
+			outage: beforeRequest,
+		},
+		{
+			name: "six long unjudged roles",
+			setup: func(body *listenerwire.SubscribeRequest) []string {
+				var topics []string
+				for i := range 6 {
+					role := fmt.Sprintf("PUB.%s-%d", strings.Repeat("x", inputBytes), i)
+					body.HolderEpochs[role] = 1
+					topics = append(topics, epochLane(role))
+				}
+				return topics
+			},
+			outage: beforeRenewal,
+		},
+		{
+			name: "256 unjudged roles",
+			setup: func(body *listenerwire.SubscribeRequest) []string {
+				var topics []string
+				for i := range unjudgedRoleCount {
+					role := fmt.Sprintf("PUB.unjudged-%03d", i)
+					body.HolderEpochs[role] = 1
+					topics = append(topics, epochLane(role))
+				}
+				return topics
+			},
+			outage: beforeRenewal,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			for _, padding := range []int{1024, 4096} {
-				t.Run(fmt.Sprintf("%d bytes", padding), func(t *testing.T) {
-					rig, blind, _ := newPrivateOutageRig(t)
-					cachedRoles := []string{"INFRA.outage-one", "INFRA.outage-two", "INFRA.outage-three"}
-					topics := lanes(false, cachedRoles...)
-					epochs := map[string]uint64{}
-					var requested []string
-					switch producer {
-					case "stated role":
-						epochs[strings.Repeat(" ", padding)+"PUB.lead"+strings.Repeat(" ", padding)] = 1
-					case "topic":
-						requested = []string{"notifications.dispatch.issue.PUB." + strings.Repeat("x", padding)}
-					case "unjudged roles":
-						for i := range 6 {
-							role := fmt.Sprintf("PUB.%s-%d", strings.Repeat("x", padding), i)
-							epochs[role] = 1
-							topics = append(topics, epochLane(role))
-						}
-						rig.deps.afterRegistrationUnlock = func(string) { blind() }
-					case "many unjudged roles":
-						for i := range padding / 16 {
-							role := fmt.Sprintf("PUB.unjudged-%03d", i)
-							epochs[role] = 1
-							topics = append(topics, epochLane(role))
-						}
-						rig.deps.afterRegistrationUnlock = func(string) { blind() }
-					}
-					slices.Sort(topics)
-					if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: privIntruder, MachineID: "test-machine"}, topics); err != nil {
-						t.Fatal(err)
-					}
-					testwait.Eventually(t, "the session's cached role lanes", func() bool {
-						row, ok := rig.deps.registry.Cached(privIntruder)
-						return ok && slices.Equal(row.Topics, topics)
-					})
-					if producer == "stated role" || producer == "topic" {
-						blind()
-					}
-					var body map[string]any
-					if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1", requested...)), &body); err != nil {
-						t.Fatal(err)
-					}
-					body["client_instance_id"] = holdingProcess
-					body["holder_epochs"] = epochs
-					encoded, err := json.Marshal(body)
-					if err != nil {
-						t.Fatal(err)
-					}
+			rig, blind, _ := newPrivateOutageRig(t)
+			var body listenerwire.SubscribeRequest
+			if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+				t.Fatal(err)
+			}
+			body.ClientInstanceID = holdingProcess
+			body.HolderEpochs = map[string]uint64{}
+			topics := append(lanes(false, "INFRA.outage-one", "INFRA.outage-two", "INFRA.outage-three"), row.setup(&body)...)
+			slices.Sort(topics)
+			if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: privIntruder, MachineID: "test-machine"}, topics); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the session's cached role lanes", func() bool {
+				cached, ok := rig.deps.registry.Cached(privIntruder)
+				return ok && slices.Equal(cached.Topics, topics)
+			})
+			row.outage(rig, blind)
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-					answer := rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/interests/subscribe", string(encoded))
+			answer := rig.call(t, http.MethodPost, rig.namedToken(privIntruder, "INFRA"), "/v1/interests/subscribe", string(encoded))
 
-					requirePrivateListOutage(t, answer, producer)
-					for _, topic := range topics {
-						role := strings.TrimPrefix(topic, "notifications.role.")
-						failure, ok := rig.deps.registry.RenewalFailedWithin(role, privIntruder, time.Hour)
-						if !ok || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
-							t.Fatalf("%s renewal failure = %+v, recorded %t; want the private-list outage", role, failure, ok)
-						}
-						length := len(failure.Err.Error())
-						// The 512-byte name list, its omitted count and fixed wrappers fit below
-						// 1024 bytes; the lane's own role/session identity is not shared context.
-						bound := len(role) + len(privIntruder) + 1024
-						if length > bound {
-							t.Errorf("role of %d bytes retained diagnostic has %d bytes with input size %d; want at most %d", len(role), length, padding, bound)
-						}
-					}
-				})
+			requirePrivateListOutage(t, answer, row.name)
+			for _, topic := range topics {
+				role := strings.TrimPrefix(topic, "notifications.role.")
+				failure, ok := rig.deps.registry.RenewalFailedWithin(role, privIntruder, time.Hour)
+				if !ok || !errors.Is(failure.Err, errPrivateProjectsUnknown) {
+					t.Fatalf("%s renewal failure = %+v, recorded %t; want the private-list outage", role, failure, ok)
+				}
+				length := len(failure.Err.Error())
+				// The 512-byte name list, its omitted count and fixed wrappers fit below
+				// 1024 bytes; the lane's own role/session identity is not shared context.
+				bound := len(role) + len(privIntruder) + 1024
+				if length > bound {
+					t.Errorf("role of %d bytes retained diagnostic has %d bytes; want at most %d", len(role), length, bound)
+				}
 			}
 		})
 	}

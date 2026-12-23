@@ -23,6 +23,9 @@ body: |-
   match, so removing `PRIV.lead` no longer removes a kept `PUB.lead` lane; genuine aliases of one
   claim are still removed together.
 
+  Registration renewal failures share bounded caller-derived diagnostic context across their
+  role lanes. A normalized session id does not retain the request's surrounding whitespace.
+
   A delete marker that carries a holder epoch answers a lost NATS connection at the loss instead
   of waiting out its send bound. The listener's envelope reader refuses a `holder_epoch` below 1,
   as the schema does, and ignores a key that differs from `holder_epoch` only in case, as the

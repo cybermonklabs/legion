@@ -449,15 +449,10 @@ func rolesOfTopics(topics []string) []string {
 	return slices.Compact(roles)
 }
 
-// roleOfTopic is the claim key of the role whose lane topic (contracts.RoleTopicPrefix) topic is,
-// and false for a topic that is not a role lane's. The lane is read in either form: the new form
-// names a project before the role (contracts.RoleSubject) and is keyed as a claim of that name is
-// (RoleClaimKeyOf), so a free-form role under a project key reads as that project's own claim;
-// its old form (contracts.LegacyTwin) is the role's lane as a record of the old form holds it,
-// which is also how a lane under every project (`*`) reads. A lane topic whose role is empty, or
-// holds a subscription wildcard (* or >), names no one role and answers false too. It is the one
-// reading of a topic's role, so a release of named topics (releaseRoleClaims) and a record's roles
-// (rolesOfTopics) read a topic the same way.
+// roleOfTopic identifies a single role lane by its full canonical claim key, not by the topic
+// forms used for message routing. True legacy/project aliases name one claim; free-form roles
+// under different project keys name distinct claims. A wildcard project reads through its
+// legacy form, but an empty role or a wildcard in the role names no single claim.
 func roleOfTopic(topic string) (string, bool) {
 	if lane, found := strings.CutPrefix(topic, contracts.RoleTopicPrefix); found && !strings.ContainsAny(lane, "*>") {
 		if _, _, legacy := contracts.CanonicalRole(lane); !legacy {
@@ -625,9 +620,9 @@ func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration)
 type RenewalFailure struct {
 	// At is when the failure was recorded, on the registry's clock (WithClock).
 	At time.Time
-	// Err is the failure, naming the role and the session: the renewal's own read or write
-	// (renewRoleClaim), or the registration's store work that failed before its renewal could
-	// run (RecordRenewalFailures).
+	// Err retains the failure's cause until cleared or pruned past the live window, so producers
+	// must bound caller-derived diagnostic context. Role and session identities remain exact.
+	// Registration failures share their cause without eagerly formatting it per lane.
 	Err error
 }
 
@@ -699,6 +694,10 @@ func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 // of the session's cached interest row (Cached), so a role the copy lost still gets its record
 // when the registration's own read of the interest record is what failed. It reads nothing from
 // either bucket, since the bus it would read is the one that just failed the registration.
+//
+// cause stays allocated until the failure is cleared or pruned past the live window, so its
+// producer must bound caller-derived diagnostic context before this call. Role and session
+// identities are kept exact; lane records share cause without eagerly formatting it per lane.
 func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	var topics []string
 	if row, ok := r.Cached(sessionID); ok {
@@ -711,7 +710,6 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	}
 }
 
-// The cause can hold request-sized text shared by every role's failure record.
 type registrationRenewalFailure struct {
 	role      string
 	sessionID string
