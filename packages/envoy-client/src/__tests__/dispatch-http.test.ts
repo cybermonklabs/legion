@@ -2577,26 +2577,32 @@ describe("DispatchClient waits out Retry-After", () => {
     ["a future HTTP date", 429, "OVERLOADED", "Thu, 01 Jan 1970 00:00:05 GMT", 4_500],
     ["zero seconds", 503, "DATABASE_BUSY", "0", 1_000],
     ["a past HTTP date", 503, "DATABASE_BUSY", "Thu, 01 Jan 1970 00:00:00 GMT", 1_000],
-  ] as const)("uses the expected Retry-After delay for %s", async (_, status, code, header, wait) => {
-    // The wall clock interprets the date; the pacing clock records the wait without sleeping.
-    setSystemTime(new Date(500));
-    try {
-      const issue = { key: "DSP-1", title: "Issue" };
-      const { fetchImpl, requests } = fakeFetch([refusal(status, code, header), jsonResponse(issue)]);
-      const { state, writeRetry } = fakeClock();
+  ] as const)(
+    "uses the expected Retry-After delay for %s",
+    async (_, status, code, header, wait) => {
+      // The wall clock interprets the date; the pacing clock records the wait without sleeping.
+      setSystemTime(new Date(500));
+      try {
+        const issue = { key: "DSP-1", title: "Issue" };
+        const { fetchImpl, requests } = fakeFetch([
+          refusal(status, code, header),
+          jsonResponse(issue),
+        ]);
+        const { state, writeRetry } = fakeClock();
 
-      await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
-        issue
-      );
+        await expect(retryClient(fetchImpl, writeRetry).getIssue("DSP-1")).resolves.toMatchObject(
+          issue
+        );
 
-      expect(requests).toHaveLength(2);
-      expect(state.waits).toHaveLength(1);
-      expect(state.waits[0]).toBeGreaterThanOrEqual(wait);
-      expect(state.waits[0]).toBeLessThanOrEqual(wait + 250);
-    } finally {
-      setSystemTime();
+        expect(requests).toHaveLength(2);
+        expect(state.waits).toHaveLength(1);
+        expect(state.waits[0]).toBeGreaterThanOrEqual(wait);
+        expect(state.waits[0]).toBeLessThanOrEqual(wait + 250);
+      } finally {
+        setSystemTime();
+      }
     }
-  });
+  );
 
   test.each([
     ["2", 2_000],
