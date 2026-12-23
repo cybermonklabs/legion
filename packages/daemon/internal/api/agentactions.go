@@ -163,8 +163,8 @@ func agentActionAnswer(c supervise.Claim, notRestarted string) AgentActionRespon
 // does: an older plugin's tool gives its agent the code and the reason of any 4xx as the result of
 // the call.
 func (s *server) removedSuspensionRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: no agent is suspended, resumed or "+
-		"made to forget its session on its own. To stop an issue's work, move the issue to backlog in Dispatch, and back to "+
-		"todo to start it again. To end one agent, stop it; to start an agent again, retry it, with a fresh session where "+
-		"it needs a new one.")
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed: Legion has no suspend, resume or forget-session "+
+		"action any more. To stop an issue's work, move the issue to backlog in Dispatch; move it back to todo to start it "+
+		"again. To end one agent, stop it. To start an agent again, retry it; to start it in a new session, ask for a fresh "+
+		"session.")
 }
