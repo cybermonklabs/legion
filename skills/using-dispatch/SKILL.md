@@ -1,32 +1,37 @@
 ---
 name: using-dispatch
-description: "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting results, keeping a wait visible or checking who a write notifies."
+description: "Use when searching Dispatch for existing work, recording accepted work, choosing a record, reporting a result, tracking a wait or checking who receives a write."
 ---
 
 # Using Dispatch
 
 Keep the request, decisions and outcome in the work's record, so another reader can continue from it.
 
-**Done when:** Each accepted item has an outcome, work in progress or a recorded wait.
+**Done when:** Every accepted item has an outcome, work in progress or a recorded wait.
 Each needed answer, approval or action from a person has an open ask.
 
 ## 1. Find the existing record
 
-1. **Search first.** Read relevant `dispatch search` matches, their parent issues, current status and recent events.
-   Read the related items Dispatch suggests after you write a record.
-   For an issue, use `dispatch read --issue KEY`.
-   If Dispatch could not search for related items, do not run the search it suggests now.
-   If Dispatch cannot complete the search, its result is unknown, not empty.
-   Continue without it. Do not retry or reword it now.
-2. **Reuse the issue that covers the work.** Create an issue only when none covers the deliverable.
+1. **Search first.**
+   Run `dispatch search` and read relevant matches, their parent issues, current status and recent events.
+   Open an issue with `dispatch read --issue KEY`.
+   Read related items Dispatch suggests after a write.
+   If Dispatch could not search for related items, skip its suggested search for now.
+   If Dispatch cannot complete the search, treat the result as unknown and continue without it.
+   Skip retries and rewording for now.
+
+2. **Reuse the issue that covers the work.**
+   Create an issue only when none covers the deliverable.
    If you ruled out related issues, link the nearest one from the new issue.
-3. **Fold duplicates into the issue with the spec.** Copy what only the duplicate holds, then close it with a link to the kept issue.
+
+3. **Fold duplicates into the issue with the spec.**
+   Copy what only the duplicate holds, then close it with a link to the kept issue.
    If someone else holds the duplicate's claim or a workflow manages it, report the duplication on that issue instead of closing it.
 
-Cite the answer on the ask that settled the question, the person's or their proxy's, not someone else's account of it.
-Ask again only when the facts that decided the answer change.
+Cite the person's or their proxy's answer on the ask that settled the question.
+Ask again only if the facts that decided it change.
 
-- Do not delay a fix just because an issue already exists or waits for admission. Fix it where your credentials, the person's approval and security boundaries permit.
+- Fix a defect where your credentials, the person's approval and security boundaries permit, even if an issue already exists or waits for admission.
 
 - Tell agents already changing the same files what you intend to change.
 
@@ -34,81 +39,79 @@ Ask again only when the facts that decided the answer change.
 
 | Record | When and why to use it |
 | --- | --- |
-| Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
-| Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
-| Plan task | Accepted work and its skills and guides. Keep decisions in the task's thread. For open and resolved threads, use `dispatch api --path /api/v1/issues/KEY/comments`. Match the task under `anchor.quote` and read its replies. |
-| Comment | A finding, evidence summary or discussion tied to an issue or document block. In the issue comments response, match `mentions[].target` to your role for comments addressed to you. |
-| Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
-| Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
+| Issue | One deliverable, its goal and current state. |
+| Document | The current spec or design and other text a person needs to understand or decide the work. |
+| Plan task | Accepted work and its skills and guides; keep decisions in the task's thread. |
+| Comment | A finding, evidence summary or discussion tied to an issue or document block. |
+| Message | An answer to a person or information they need now; link to the recorded decisions. |
+| Ask | A question, approval or act needed from a person; read `skill://asking-well` before sending. |
 | Result | The observed outcome of a check at the revision you examined. |
 
-Record accepted work in its plan before you start.
-If a new issue's creation reply suggests related issues, run `dispatch read --issue KEY` for each before creating the plan.
-Create a new plan with `dispatch artifact --issue KEY --name plan.md --path FILE`.
-To edit it, use `dispatch doc-edit` with `--artifact plan-md`.
-A phase handoff does not change the issue's plan.
-Attach architectural work to its components with `--components-json`.
-Attach the root issue before splitting the work.
-Follow the issue's workflow for claims and status changes.
-Treat a person's later request that changes the deliverable as a change to its spec. Create a separate issue only for work the person must see or decide on its own.
-Answer a status question with progress toward the goal, work left and each blocker's cause, not an unsolicited replan. If you repeat a line from your last update, say its cause or what changed.
-Keep results on the issue that owns the work.
-Use `dispatch result` for the requested check, not for completed prerequisites.
-Record a pass only after the named check finishes and passes at the revision you tested.
-When that check is still waiting, record the wait on its issue without calling `dispatch result`.
+**Read issue threads.**
+Use `dispatch api --path /api/v1/issues/KEY/comments` for open and resolved threads.
+For a plan task, match the task under `anchor.quote` and read its replies.
+For comments addressed to you, match `mentions[].target` to your role in the same response.
 
-Before ending a turn, check the plan, your issues and open asks.
+1. **Record the work.**
+   Record each accepted item in its plan before starting work on it.
+   If issue creation suggests related issues, read each with `dispatch read --issue KEY` before creating the plan.
+   To create a plan, run `dispatch artifact --issue KEY --name plan.md --path FILE`.
+   To edit the plan, run `dispatch doc-edit` with `--artifact plan-md`.
+   Leave the plan unchanged by a phase handoff.
+   Attach architectural work to its components with `--components-json`, and attach the root issue before splitting the work.
+   Follow the issue's workflow for claims and status changes.
+
+2. **Record changes to the work.**
+   Treat a person's later request that changes the deliverable as a change to the spec.
+   Open a separate issue only if the person needs to see or decide that work separately.
+
+3. **Answer status questions.**
+   Give progress toward the goal, work left and each blocker's cause.
+   Include a replan in the answer only if asked.
+   If you repeat a line from your last update, give its cause or say what changed.
+
+4. **Record check results.**
+   Put results on the issue that owns the work.
+   Use `dispatch result` for the requested check rather than its prerequisites.
+   Record a pass only after the named check finishes and passes at the revision you tested.
+   While it is pending, record the wait on that issue without calling `dispatch result`.
+
+5. **Check the record before ending a turn.**
+   Read the plan, your issues and open asks.
 
 ## 3. Check who receives the write
 
 Read the write's audience and delivery state.
-If the audience is missing or unknown, do not infer that nobody will be notified.
-A queued delivery is not a receipt.
+Treat a missing or unknown audience as unknown, and a queued delivery as pending rather than received.
 A link to an issue does not notify anyone by itself.
 
 ## 4. Keep waits visible
 
-- **A person's answer.** Check open asks before asking or reporting a wait.
-  If an open ask already requests the needed answer or action, link it from the work record.
-  Edit the ask to correct the same question, not to send a reminder.
-  Resolve it when it is no longer needed, unless the person asked you to keep it open.
+- **A person's answer.**
+  Check open asks before asking or reporting a wait.
+  If an open ask already requests the answer or action, link it from the work record.
+  Edit the existing ask to correct the same question; leave it alone if it needs only a reminder.
+  Resolve it when no longer needed unless the person asked to keep it open.
 
-- **A service or agent.** Use the tool that already tracks the CI, runtime, agent or broker wait.
-  Do not open a Dispatch ask for that wait.
+- **A service or agent.**
+  Use the tool that already tracks the CI, runtime, agent or broker wait.
+  Use Dispatch asks for people, not for that wait.
 
-- **An issue dependency.** Record it with `dispatch issue blocker add`.
-  Do not remove a blocker to end the wait.
-  When replacing a blocker, add the replacement before removing the original.
-  Use `dispatch issue blocker remove` to remove the old link. Neither command requires a list read first.
+- **An issue dependency.**
+  Record it with `dispatch issue blocker add` and retain it while the dependency holds.
+  When replacing it, add the replacement before running `dispatch issue blocker remove` on the old link.
+  Both commands work without a prior list read.
   For a code dependency, stack the branches instead only if the deployment permits it.
 
-- **A deploy dependency.** When the same workflows deploy both changes and only the deploy needs the other change, order the deploys by the resource dependency.
-  Add no blocker and no start, merge or acceptance hold.
-  For other deploy waits, use the same route as for the issue, the person or the service you wait on.
-  If one update orders both changes, use a resource input or `dependsOn` instead of a separate read.
-  For a read across programs, use the same reviewed read of the actual resource property in preview and update.
-  Preserve the credential scope, missing-value handling, secret marking and existing preview exceptions for credentials.
-  A separately reviewed stack reference within that scope is optional.
-  With a stack reference, require the actual resource output.
-  If that output is absent, leave it unknown in preview and refuse the update.
-  Do not use an output change as proof the producer applied successfully.
-  For a new stack reference, configure the deployment workflow to initialize the producer's empty stack before every allowed dependent preview, including stacked changes.
-  Use the producer's authorized identity and declared secrets provider in that step.
-  Declare every resource in the dependent preview without writing stack state.
-  If the property is stale, keep the preview read and refuse the update until the producer applies.
-  If preview fails because the resource is absent, keep the failed read.
-  Investigate and report the actual program or workflow defect.
-  Report missing stack initialization as a workflow defect.
-  Do the same if a change needs an earlier change to the same program to succeed in a separate update.
-  Do not skip the read, fake a value, broaden access or waive checks.
-  Close an absent-resource defect only when an authorized repair passes preview while the resource is still absent.
-  Use the dependent change's existing merge checks to decide whether it can merge.
-  Do not hold its acceptance for the defect's repair.
+- **Deploy waits and dependencies.**
+  Read `skill://using-dispatch/references/deploy-dependencies.md` for any deploy wait, for resource dependencies within or across updates, or for cross-program reads, stack references and dependent previews.
+  It also covers defect closure, merge and acceptance after a dependent preview fails.
 
 ## 5. Put each file where it belongs
 
-Keep code in its repository.
-Attach other cited files to the work's Dispatch record with `dispatch artifact`.
-Read `dispatch artifact --help` for upload limits by file type.
-Put text people must find through Dispatch search in a Dispatch document written in Markdown.
-If a file is larger than 25 MiB, put it in the storage your deployment names and link it from the work's record.
+1. Keep code in its repository.
+   Attach other cited files to the work's record with `dispatch artifact`; read `dispatch artifact --help` for the upload limit for the file type.
+
+2. Put text people must find through Dispatch search in a Dispatch Markdown document.
+
+3. For any file larger than 25 MiB, use the storage your deployment names and link it from the work's record.

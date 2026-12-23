@@ -1,12 +1,31 @@
 # What the exit status means
 
-After a grant the client writes `agent-secrets: <names> from <source>` to stderr, and the status is then the command's own, unless a line `agent-secrets: exec <command>: …` follows it: then the status is 1. Without the grant line the status is the client's:
+The grant line is `agent-secrets: <names> from <source>` on standard error.
+After that line, read the exit status as the command's own.
+If `agent-secrets: exec <command>: …` follows the grant line, the status is 1 instead.
 
-- **1**: a refusal or a failure that the message names.
-  `UNKNOWN_SECRET` is final: do not ask again, and do not try a name of your own.
-  `PENDING_VALUE` means its owner is storing the value now: ask again in a few minutes.
-  `REQUEST_PENDING` names a pending request of this session for an overlapping secret. It shows the request's session and reason. `agent-secrets request` stops on it; the use form waits for the decision and asks again.
-  `PENDING_REQUEST_LIMIT` means the enrollment has 16 pending requests for a requested secret. The command does not wait on any of them. Use `agent-secrets self` to see the requests. Ask again after one is decided.
-- **2**: a usage error: no `AGENT_SECRETS_URL`, no `--`, a `--target` refused, or a removed GitHub flag (it names its replacement); or a broker too old to confirm `--target`. Nothing ran.
-- **75**: the request, or the request already pending for one of its names that the command waits on, is still undecided when `--wait` runs out, and nothing ran. The message gives the command that reads it.
-- **77**: the request was denied; the message gives the broker's reason when it recorded one. Final: ask for none of it again, and try no name of your own. The exceptions: on a message that says `ask again with --reason`, ask again with `--reason`; on `requester-group-unread`, ask again later.
+Without the grant line, read the status as the client's:
+
+| Status | Meaning |
+|---|---|
+| 1 | The message names a refusal or failure. See [Status 1](#status-1) for named cases. |
+| 2 | Usage error: no `AGENT_SECRETS_URL`, missing `--`, refused `--target`, a removed GitHub flag (the message names its replacement), or a broker too old to confirm `--target`. Nothing ran. |
+| 75 | `--wait` ran out before a decision on this request or on an already pending request for one of its names that the command waits on. Nothing ran. The message gives the command that reads the decision. |
+| 77 | The broker denied the request. The message gives the reason if the broker recorded one. See [Status 77](#status-77) for when to ask again. |
+
+## Status 1
+
+| Message | Meaning and action |
+|---|---|
+| `UNKNOWN_SECRET` | Final. Do not ask again or try a name of your own. |
+| `PENDING_VALUE` | The owner is storing the value now. Ask again in a few minutes. |
+| `REQUEST_PENDING` | A pending request from this session overlaps a secret in this request. The message shows the pending request's session and reason. `agent-secrets request` stops. The use form waits for the decision, then asks again. |
+| `PENDING_REQUEST_LIMIT` | The enrollment has 16 pending requests for a requested secret. The command does not wait on any of them. Use `agent-secrets self` to see them. Ask again after one is decided. |
+
+## Status 77
+
+| Message | Action |
+|---|---|
+| `ask again with --reason` | Ask again with `--reason`. |
+| `requester-group-unread` | Ask again later. |
+| Any other denial | Final. Ask for none of the request's secrets again, and try no name of your own. |

@@ -1,53 +1,82 @@
 ---
 name: plain-words
-description: "Use when you are about to send or publish text a person reads (an ask, spec, comment, message, pull-request body, commit message, report or status update), answer a person's question, or hand a draft to a reviewer."
+description: "Use when sending or publishing an ask, spec, comment, message, pull-request body, commit message, report or status update, or other text a person reads; also when answering a person's question or handing a draft to a reviewer."
 ---
 
 # Write so a reader understands it on the first read
 
-Prose that a reader understands on the first read, with none of the patterns that the tests below and `references/patterns.md` name, and with every fact the source stated still there. Both goals hold at once: text that has none of those patterns but is still dense has failed, and text that is plain but changes how certain a claim is has failed.
+Write prose a reader understands on the first read.
+Keep every fact and its degree of certainty while removing the patterns named by the tests and catalog.
+Passing the pattern checks alone does not make dense text clear.
 
-**Done:** the mode's output is returned, every fact, number, name, quote, and citation in the input survives, and nothing was added that the source or the caller did not supply.
+**Done when:** The output matches the mode, every source fact, number, name, quote and citation survives, and nothing was added that the source or caller did not supply.
 
-**Boundaries:** never touch code blocks, quoted text, frontmatter, link targets, identifiers, or a token the caller's own contract requires, unless the user names that content as the thing to fix. Never say whether text was written by a model. Write a named file in place only when the request asks for that; otherwise return the text.
+**Boundaries:** Leave code blocks, quoted text, frontmatter, link targets, identifiers and tokens the caller's contract requires unchanged unless the user names that content as the thing to fix.
+Do not say whether the text you are working on was written by a model.
+Return the text unless the request asks you to write a named file in place.
 
 ## Mode
 
-Take a `mode:` token when one is given. Otherwise: no draft means **author**; an imperative on a draft means **edit**; a question about a draft means **detect**.
+Use the `mode:` token when given.
+Otherwise choose by request: no draft means **author**; an imperative on a draft means **edit**; a question about a draft means **detect**.
 
-- **author.** Hold the tests below while the caller writes; return nothing. When handed content and asked to write, draft it under the same tests.
-- **edit.** Rewrite only the sentences a test fails on, and return the text. A sentence that passes stays as written, so a second pass on the returned text changes nothing. Say what changed in one line only when the caller asks for it, and keep that line outside the rewritten text and out of any artifact.
-- **detect.** Name each pattern found, quote the line, give the fix in a few words. Do not rewrite.
+- **Author.** Apply the tests while the caller writes and return nothing.
+  When the caller gives you content and asks you to draft it, write the draft under the same tests.
 
-For edit and detect, and for an author passage the tests alone do not settle, read `skill://plain-words/references/patterns.md`. On text that is not English, apply the tests only. Note that the pattern catalog did not apply inside detect findings or inside a change line the caller asked for, and nowhere else.
+- **Edit.** Rewrite only the sentences that fail a test and return the text.
+  Keep passing sentences as written so a second pass changes nothing.
+  Give one line on what changed only when the caller asks for it.
+  Keep that line outside the rewrite and out of any artifact.
+
+- **Detect.** Name each pattern found, quote the line and give the fix in a few words.
+  Return findings, not a rewrite.
+
+For English text, read `skill://plain-words/references/patterns.md` in edit and detect modes, or when the tests alone do not settle an author passage.
+When using the catalog, read `skill://plain-words/references/presentation.md` for formatting and for chat artifacts such as stock phrases, report narration, knowledge disclaimers or check counts.
+When the catalog applies, read `skill://plain-words/references/editing.md` before rewriting an existing passage, including in author mode.
+Apply the catalog throughout its scope except inside detect findings and a change line the caller requested.
+For text that is not English, apply the tests only.
 
 ## Register
 
-Pick by who reads the result. The caller's own interaction contract wins over any line here.
+Choose the register by who reads the result.
+Follow the caller's interaction contract first.
 
-- **Agent talking to the user.** The reader is a teammate who knows the domain and did not watch the work. Write each sentence as you would say it to them.
-- **Repo or team artifact.** Neutral. Match the surrounding document's idiom. No first person, no opinion the artifact does not need. This is the default when no reader is named.
-- **The user's own writing.** Preserve voice; make the minimum effective edit. Understandability edits stop at sentence splits and actor restoration that keep the user's word choice.
+- **Agent talking to the user.** Write as you would speak to a teammate who knows the domain but did not watch the work.
+
+- **Repo or team artifact.** Use a neutral register and match the surrounding document's idiom.
+  Leave out first person.
+  Keep only the opinions the artifact needs.
+  Use this register when no reader is named.
+
+- **The user's own writing.** Preserve the user's voice and make the smallest effective edit.
+  Limit clarity edits to splitting sentences and restoring actors without changing the user's word choice.
 
 ## The tests
 
 Apply these to every sentence, in author mode as constraints and in edit or detect mode as checks.
 
-1. **Mechanism.** Does the sentence say what the thing does, or how it feels or what it is like? Replace the feeling or figure with the fact it displaced, or cut the sentence.
+1. **Mechanism.** Say what the thing does instead of how it feels or what it is like.
+   Replace a feeling or figure with the fact it displaced, or cut the sentence.
 2. **Portability.** Could the sentence move to another project unchanged? Then it carries no fact about this one.
-3. **Actor.** Who does the verb? Name them when the source says who. Keep the passive when the actor is unknown or naming it adds nothing.
+3. **Actor.** Name who does the verb when the source says who.
+   Keep the passive when the actor is unknown or naming it adds nothing.
 4. **One idea.** Would the reader have to reread or decode the sentence? Split it or spell it out. A sentence the reader gets on the first pass stays, however long.
 5. **Density.** One device proves nothing. Three or more distinct patterns in a passage, or one repeated across passages, is a finding.
 6. **Decision first.** Does the first sentence carry the outcome the reader needs?
-7. **Cold reader.** Can someone without your working context understand the text? Explain each label and unfamiliar term by what it means for them.
-8. **Links.** Does each pointer have a working link and words that describe its target? A bare ID or hash is not an explanation.
-9. **Causes.** What evidence establishes each claimed cause? Cite it. Distinguish an observed sequence from a cause, and label an inference as an inference.
+7. **Cold reader.** Check that someone without your working context can understand the text.
+   Explain each label and unfamiliar term by what it means for that reader.
+8. **Links.** Give each pointer a working link with words that describe its target.
+   A bare ID or hash is not an explanation.
+9. **Causes.** Cite evidence for each claimed cause.
+   Distinguish an observed sequence from a cause, and label an inference as an inference.
 
-Keep exact identifiers, paths, commands, and thresholds. For wording choices, read `skill://plain-words/references/terminology.md`.
+Keep exact identifiers, paths, commands and thresholds.
+For wording choices, read `skill://plain-words/references/terminology.md`.
 
 ## The phrases to stop
 
-| Never | What to write |
+| Replace | What to write |
 |---|---|
 | land the change, land the PR | merge it, release it, deploy it, apply it — whichever one it is |
 | unblock the work | X can start once Y merges |
