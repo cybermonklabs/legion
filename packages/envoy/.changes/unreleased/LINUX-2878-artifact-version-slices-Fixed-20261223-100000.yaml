@@ -2,14 +2,15 @@ kind: Fixed
 body: |-
   An issue's read (`GET /api/v1/issues/{key}`) and the artifact lists (`GET
   /api/v1/issues/{key}/artifacts`, a project's and an agent conversation's) read their documents'
-  versions in slices of 2,500 documents, each slice one statement in a read-only transaction of its
-  own whose begin sets a 4 s statement bound and turns sequential scans off, where one statement in
-  the read's batch read the versions of every document. On a copy of production's database, one
-  statement over the 30,430 documents of an issue 2.4 times production's largest took 0.97 s cold
-  by a scan of the whole table or 2.9 to 3.2 s by its index, and grew with the issue; a slice of
-  2,500 documents of 12.2 versions each took 1.73 to 1.89 s cold. The answer is the same versions
-  in the same order; each slice reads its own snapshot, and a read costs three round trips more for
-  each slice.
+  versions in slices of 2,500 documents, where one statement in the read's batch read the versions
+  of every document. On a copy of production's database, one statement over the 30,430 documents
+  of an issue 2.4 times production's largest took 0.97 s cold by a scan of the whole table or 2.9
+  to 3.2 s by its index, and grew with the issue; a slice of 2,500 documents of 12.2 versions each
+  took 1.73 to 1.89 s cold. Each slice is a batch of its own, one round trip: a 4 s statement bound
+  and sequential scans off, set local, then the statement, both sent by names each connection
+  prepares once, in a read-only transaction whose begin sets the same two, so the settings have run
+  before the statement is parsed or bound. The answer is the same versions in the same order; each
+  slice reads its own snapshot.
 time: 2026-12-23T10:00:00Z
 custom:
   Issue: LINUX-2878

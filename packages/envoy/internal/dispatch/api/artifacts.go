@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2855,29 +2856,85 @@ const (
 	artifactVersionsSliceDeadline = artifactVersionsSliceBound + 500*time.Millisecond
 )
 
-// artifactVersionsSliceBegin begins a slice's transaction at the present
-// (pgx.TxOptions.BeginQuery): read only, with its bound and sequential scans off, in the one
-// message pgx sends for a statement with no argument, so both are in force when PostgreSQL plans
-// the slice. The planner's own estimate turns a slice into a scan of the whole table as the slice
-// grows: on the copy, 5,000 artifacts' custom plan read all 29,808 of its pages, 1.56 to 1.59 s
-// cold, where their bitmap scan of the (artifact_id, number) index read 0.65 to 0.69 s. With
-// sequential scans off every slice reads that index, whatever the table's statistics say.
+// artifactVersionsSliceSettings is the first statement of a slice's batch: its statement_timeout
+// and sequential scans off, local to the batch's implicit transaction, so both have run before the
+// slice's statement binds, waits for artifact_versions' lock and is planned. The planner's own
+// estimate turns a slice into a scan of the whole table as the slice grows: on the copy, 5,000
+// artifacts' custom plan read all 29,808 of its pages, 1.56 to 1.59 s cold, where their bitmap scan
+// of the (artifact_id, number) index read 0.65 to 0.69 s. With sequential scans off every slice
+// reads that index, whatever the table's statistics say. A slice at a cut sends it by its text, as
+// the pool sends a batch's statements under a cut one at a time in a read-only transaction of its
+// own.
+const artifactVersionsSliceSettings = `select set_config('statement_timeout', $1, true), set_config('enable_seqscan', 'off', true)`
+
+// artifactVersionsSliceBegin begins prepareArtifactVersionsSlice's transaction
+// (pgx.TxOptions.BeginQuery): read only, with the slice's bound and sequential scans off, in the
+// one message pgx sends for a statement with no argument, so both are in force when PostgreSQL
+// parses the statements that transaction prepares, the parse of artifactVersionsStatement waiting
+// for artifact_versions' lock, and plans the slice.
 var artifactVersionsSliceBegin = "begin isolation level read committed read only; " +
 	store.StatementTimeoutSetting(artifactVersionsSliceBound) + "; set local enable_seqscan = off"
 
-// artifactVersionsSliceCutSettings is what a slice at a cut sends before its statement, in one
-// batch: its statement_timeout and sequential scans off, local to the batch's transaction. Under a
-// cut the pool refuses a begin query, and it sends a batch's statements one at a time in a
-// read-only transaction of its own, so both have run before the statement is planned.
-const artifactVersionsSliceCutSettings = `select set_config('statement_timeout', $1, true), set_config('enable_seqscan', 'off', true)`
+// artifactVersionsSliceStatement and artifactVersionsSliceSettingsStatement are the names
+// prepareArtifactVersionsSliceNames prepares artifactVersionsStatement and
+// artifactVersionsSliceSettings under, which its connection keeps for as long as it lives, and which
+// a slice's batch sends them by: pgx sends a name its connection has prepared as the statement it
+// names, with no parse. Under its own name the slice's statement keeps plans of its own, each made
+// with sequential scans off, apart from the plans of a read of one artifact.
+const (
+	artifactVersionsSliceStatement         = "api_artifact_versions_slice"
+	artifactVersionsSliceSettingsStatement = "api_artifact_versions_slice_settings"
+)
+
+// artifactVersionsSlicePrepared is each statement prepareArtifactVersionsSliceNames prepares, under
+// the name a slice's batch sends it by.
+var artifactVersionsSlicePrepared = [...]struct{ name, sql string }{
+	{artifactVersionsSliceStatement, artifactVersionsStatement},
+	{artifactVersionsSliceSettingsStatement, artifactVersionsSliceSettings},
+}
+
+// artifactVersionsSliceNamesKey is the key of a connection's mark (pgconn.PgConn.CustomData, a map
+// that lives and dies with the connection): artifactVersionsSliceNamesPrepared once
+// prepareArtifactVersionsSliceNames has prepared both names on it, artifactVersionsSliceNamesStale
+// where a batch found a name gone since, and no value where neither happened.
+const artifactVersionsSliceNamesKey = "api.artifactVersionsSliceNames"
+
+const (
+	artifactVersionsSliceNamesPrepared = "prepared"
+	// artifactVersionsSliceNamesStale is the mark of a connection whose batch PostgreSQL answered
+	// that a name does not exist (26000), or whose pgx forgot one (42601): pgx's own list may still
+	// name a statement the server dropped, which pgx would answer a prepare of from that list
+	// without a message, so the next prepare deallocates both first.
+	artifactVersionsSliceNamesStale = "stale"
+)
+
+// errArtifactVersionsSliceUnprepared is artifactVersionsSliceConn's refusal of a batch on a
+// connection that has not prepared the names, before pgx sends anything.
+var errArtifactVersionsSliceUnprepared = errors.New("the connection has not prepared the artifact versions slice's statements")
+
+// artifactVersionsSliceConn is the pgx.QueryRewriter a slice's batch queues its first statement
+// with: pgx calls it with the connection about to send the batch before it writes anything, so the
+// check of the connection's mark and the batch are on one connection. It keeps that connection,
+// which the batch holds until its results close.
+type artifactVersionsSliceConn struct {
+	conn *pgx.Conn
+}
+
+func (s *artifactVersionsSliceConn) RewriteQuery(_ context.Context, conn *pgx.Conn, sql string, args []any) (string, []any, error) {
+	s.conn = conn
+	if conn.PgConn().CustomData()[artifactVersionsSliceNamesKey] != artifactVersionsSliceNamesPrepared {
+		return "", nil, errArtifactVersionsSliceUnprepared
+	}
+	return sql, args, nil
+}
 
 // readArtifactVersions reads the versions of every one of artifacts, a list read on pool, keyed by
-// artifact id, artifactVersionsSlice artifacts at a time, each slice its statement alone in a
-// read-only transaction of its own under its bound (readArtifactVersionsSlice), so no transaction
-// reads more than one slice's versions however long the list. The ids are taken in the
-// statement's own order, so the slices answer, one after another, the rows one statement over
-// every id answers, in its order. Each slice reads its own snapshot: a version written while the
-// list is read is in a slice read after it, as a read a moment later answers it.
+// artifact id, artifactVersionsSlice artifacts at a time, each slice its statement alone, after its
+// settings, in a transaction of its own under its bound (readArtifactVersionsSlice), so no
+// transaction reads more than one slice's versions however long the list. The ids are taken in the
+// statement's own order, so the slices answer, one after another, the rows one statement over every
+// id answers, in its order. Each slice reads its own snapshot: a version written while the list is
+// read is in a slice read after it, as a read a moment later answers it.
 func readArtifactVersions(ctx context.Context, pool *store.Pool, artifacts []*model.Artifact) (map[string][]model.Version, error) {
 	ids := artifactIDs(artifacts)
 	slices.Sort(ids)
@@ -2892,33 +2949,116 @@ func readArtifactVersions(ctx context.Context, pool *store.Pool, artifacts []*mo
 	return versions, nil
 }
 
-// readArtifactVersionsSlice reads the versions of ids in one statement under its bound: at the
-// present in the transaction artifactVersionsSliceBegin opens, which costs the begin and the
-// rollback beside the statement, and at a cut after artifactVersionsSliceCutSettings. A run the
-// pool reads again after a failover starts from an empty answer.
+// readArtifactVersionsSlice reads the versions of ids in one statement under its bound and with
+// sequential scans off. At the present, on a connection marked prepared
+// (artifactVersionsSliceNamesKey), it sends the settings and the statement by name in one batch,
+// one round trip, their own implicit transaction; on any other it sends nothing and reads in
+// prepareArtifactVersionsSlice's transaction instead, which prepares the names and marks the
+// connection. So does a batch PostgreSQL answers that a name is gone, once, and a batch a failover
+// cut: the pool sends a batch again only where nothing of it was sent, since a name is no statement
+// it can read as a read, and prepareArtifactVersionsSlice's transaction runs again on a new
+// connection (store.Pool.RunReadOnly). At a cut it sends artifactVersionsSliceSettings and
+// artifactVersionsStatement themselves in the batch; under a cut the pool refuses a begin query.
 func readArtifactVersionsSlice(ctx context.Context, pool *store.Pool, ids []string) (map[string][]model.Version, error) {
 	ctx, cancel := context.WithTimeout(ctx, artifactVersionsSliceDeadline)
 	defer cancel()
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return sendArtifactVersionsSlice(ctx, pool, nil, artifactVersionsSliceSettings, artifactVersionsStatement, ids)
+	}
+	versions, err := sendArtifactVersionsSlice(ctx, pool, &artifactVersionsSliceConn{},
+		artifactVersionsSliceSettingsStatement, artifactVersionsSliceStatement, ids)
+	if _, cut := store.FailoverCut(err); cut || errors.Is(err, errArtifactVersionsSliceUnprepared) || artifactVersionsSliceNamesGone(err) {
+		return prepareArtifactVersionsSlice(ctx, pool, ids)
+	}
+	return versions, err
+}
+
+// sendArtifactVersionsSlice sends settings with artifactVersionsSliceBound and then statement over
+// ids in one batch, and answers statement's rows by artifact id. Where names is not nil, the
+// batch's first statement carries it, and a batch that finds a name gone marks its connection
+// stale before it gives the connection back.
+func sendArtifactVersionsSlice(ctx context.Context, pool *store.Pool, names *artifactVersionsSliceConn, settings, statement string, ids []string) (map[string][]model.Version, error) {
+	settingsArgs := []any{strconv.FormatInt(store.StatementTimeout(artifactVersionsSliceBound).Milliseconds(), 10)}
+	if names != nil {
+		settingsArgs = append([]any{names}, settingsArgs...)
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(settings, settingsArgs...)
+	batch.Queue(statement, ids)
+	versions := map[string][]model.Version{}
+	results := pool.SendBatch(ctx, batch)
+	_, err := results.Exec()
+	if err == nil {
+		var rows pgx.Rows
+		if rows, err = results.Query(); err == nil {
+			err = scanVersionsByArtifact(rows, versions)
+			rows.Close()
+		}
+	}
+	if names != nil && names.conn != nil && artifactVersionsSliceNamesGone(err) {
+		names.conn.PgConn().CustomData()[artifactVersionsSliceNamesKey] = artifactVersionsSliceNamesStale
+	}
+	if closed := results.Close(); err == nil {
+		err = closed
+	}
+	return versions, err
+}
+
+// artifactVersionsSliceNamesGone answers whether err is a slice's batch refused for a name its
+// connection was marked as holding: PostgreSQL holds no statement of that name (26000), or pgx no
+// longer names it and sent the name as a statement's text, which PostgreSQL cannot parse (42601).
+func artifactVersionsSliceNamesGone(err error) bool {
+	state := store.ReadSQLState(err)
+	if state.Is(pgerrcode.InvalidSQLStatementName) {
+		return true
+	}
+	var preprocessing pgx.ErrPreprocessingBatch
+	return state.Is(pgerrcode.SyntaxError) && errors.As(err, &preprocessing) &&
+		(preprocessing.SQL() == artifactVersionsSliceStatement || preprocessing.SQL() == artifactVersionsSliceSettingsStatement)
+}
+
+// prepareArtifactVersionsSlice reads as readArtifactVersionsSlice does, in a read-only transaction
+// whose BEGIN carries the bound and sequential scans off (artifactVersionsSliceBegin): on a
+// connection not marked prepared it prepares the names there first
+// (prepareArtifactVersionsSliceNames), so PostgreSQL parses artifactVersionsStatement under the
+// bound, and it reads by name. The connection keeps the names once the transaction ends, so its
+// next slice is one batch. A run the pool reads again after a failover starts from an empty answer.
+func prepareArtifactVersionsSlice(ctx context.Context, pool *store.Pool, ids []string) (map[string][]model.Version, error) {
 	var versions map[string][]model.Version
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		err := pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: artifactVersionsSliceBegin}, func(tx pgx.Tx) error {
-			versions = map[string][]model.Version{}
-			rows, err := tx.Query(ctx, artifactVersionsStatement, ids)
-			if err != nil {
+	err := pool.RunReadOnly(ctx, pgx.TxOptions{BeginQuery: artifactVersionsSliceBegin}, func(tx pgx.Tx) error {
+		if conn := tx.Conn(); conn.PgConn().CustomData()[artifactVersionsSliceNamesKey] != artifactVersionsSliceNamesPrepared {
+			if err := prepareArtifactVersionsSliceNames(ctx, conn); err != nil {
 				return err
 			}
-			defer rows.Close()
-			return scanVersionsByArtifact(rows, versions)
-		})
-		return versions, err
-	}
-	versions = map[string][]model.Version{}
-	batch := &pgx.Batch{}
-	batch.Queue(artifactVersionsSliceCutSettings, strconv.FormatInt(store.StatementTimeout(artifactVersionsSliceBound).Milliseconds(), 10))
-	batch.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+		}
+		versions = map[string][]model.Version{}
+		rows, err := tx.Query(ctx, artifactVersionsSliceStatement, ids)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
 		return scanVersionsByArtifact(rows, versions)
 	})
-	return versions, pool.SendBatch(ctx, batch).Close()
+	return versions, err
+}
+
+// prepareArtifactVersionsSliceNames prepares artifactVersionsSlicePrepared on conn and marks conn
+// prepared (artifactVersionsSliceNamesKey). On a connection marked stale it deallocates each name
+// first, which also drops it from pgx's list.
+func prepareArtifactVersionsSliceNames(ctx context.Context, conn *pgx.Conn) error {
+	stale := conn.PgConn().CustomData()[artifactVersionsSliceNamesKey] == artifactVersionsSliceNamesStale
+	for _, statement := range artifactVersionsSlicePrepared {
+		if stale {
+			if err := conn.Deallocate(ctx, statement.name); err != nil {
+				return err
+			}
+		}
+		if _, err := conn.Prepare(ctx, statement.name, statement.sql); err != nil {
+			return err
+		}
+	}
+	conn.PgConn().CustomData()[artifactVersionsSliceNamesKey] = artifactVersionsSliceNamesPrepared
+	return nil
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a

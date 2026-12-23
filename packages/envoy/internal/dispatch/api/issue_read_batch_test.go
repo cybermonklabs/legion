@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -502,12 +503,28 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // tracedIssueReadOptions are the options of a server whose statements counter counts, on a
-// database of its own, which it answers untraced for the work a test does outside the count.
+// database of its own, which it answers untraced for the work a test does outside the count. Every
+// connection of the traced pool prepares the slice of a list's versions as it connects
+// (prepareArtifactVersionsSliceNames), as a connection's first slice does: a slice on a connection
+// that has not prepared it costs the transaction that prepares it in place of its one batch, so a
+// read's count would turn on which connection it took.
 func tracedIssueReadOptions(t *testing.T, counter *roundTrips) (testServerOptions, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = counter
+		connected := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if connected != nil {
+				if err := connected(ctx, conn); err != nil {
+					return err
+				}
+			}
+			return prepareArtifactVersionsSliceNames(ctx, conn)
+		}
+	})
 	return testServerOptions{
-		store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
+		store: &store.Store{Pool: traced.Pool},
 		// The caller's identity is resolved on the untraced pool, so the count is the read's
 		// own statements and not the sign-in lookup every request makes, which runs on the
 		// request's own context and would otherwise be one of the statements it marks.
@@ -548,12 +565,13 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 	return bareKey
 }
 
-// The issue read costs two batches and, between them, the one transaction of its documents'
-// versions, a slice of them (readArtifactVersions): its begin, its one statement and its
-// rollback. The project steps are batched before the artifact details, in the first batch. An
+// The issue read costs three batches: the first; its documents' versions, one slice of them
+// (readArtifactVersions), the slice's settings and its statement in a batch of their own, so the
+// slice is a transaction that holds its statement alone; and the second, the approvals and the
+// asks' details. The project steps are batched before the artifact details, in the first batch. An
 // issue with nothing the second batch is for costs the first batch alone. Neither counts the
 // sight gate's resolve of the caller's viewer (withoutViewerResolve).
-func TestIssueReadCostsTwoBatchesAndOneSliceOfItsVersions(t *testing.T) {
+func TestIssueReadCostsThreeBatchesOneOfThemTheSliceOfItsVersions(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
 	options, database := tracedIssueReadOptions(t, counter)
@@ -566,14 +584,14 @@ func TestIssueReadCostsTwoBatchesAndOneSliceOfItsVersions(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if len(trips) != 5 || !strings.HasPrefix(trips[0], "batch of ") || trips[1] != artifactVersionsSliceBegin ||
-		trips[2] != artifactVersionsStatement || trips[3] != "rollback" || !strings.HasPrefix(trips[4], "batch of ") {
-		t.Fatalf("the read made %d round trips, want the first batch, the slice's begin, its statement and its rollback, and the second batch: %v",
-			len(trips), issueReadStatementNames(trips))
+	slice := slices.Index(batched, artifactVersionsSliceSettingsStatement)
+	if len(trips) != 3 || slice < 0 || slice+1 >= len(batched) || batched[slice+1] != artifactVersionsSliceStatement ||
+		trips[1] != "batch of 2 statements" {
+		t.Fatalf("the read made %d round trips (%v) of the statements %v; want the first batch, the slice's batch of its settings and its statement, and the second batch",
+			len(trips), trips, issueReadStatementNames(batched))
 	}
-	if slices.Contains(batched, artifactVersionsStatement) || !slices.Contains(batched, issueGatedStepsStatement) {
-		t.Errorf("the batches hold the versions' statement, which reads in its slice's own transaction, or no project steps: %v",
-			issueReadStatementNames(batched))
+	if steps := slices.Index(batched, issueGatedStepsStatement); steps < 0 || steps >= slice {
+		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)
