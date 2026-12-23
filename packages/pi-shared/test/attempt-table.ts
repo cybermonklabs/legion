@@ -481,18 +481,18 @@ const sourceRows = [
     "stop-withdrawals",
     "turn-state-write-fails",
     claude,
-    "one write for the Stop's withdrawals; a failed write takes each back, the Stop's answer leaves them out, and each gets an error reply; an unread row the mod withdrew whose write is recorded or confirmed is named all the same, since no frame can write it again",
-    ["user-turn-state.ts withdrawalWrite", "envoy-channel-server.ts finish"],
+    "one save for the Stop's withdrawals, covers and marks; a save that fails keeps each in memory and goes again until one lands, and the Stop's answer names each only then, with no error reply",
+    ["user-turn-state.ts stopRecordsSave", "envoy-channel-server.ts finish"],
     [
       {
         file: claudeStateTests,
         title:
-          "the withdrawals made before a write share it, and a write that fails takes each of them back",
+          "the withdrawals made before a save share it, and a save that fails keeps each of them and goes again until one lands",
       },
       {
         file: claudeStopTests,
         title:
-          "a Stop whose withdrawal record could not be written leaves the Send out of its answer and answers it with an error reply",
+          "a Stop whose save of its withdrawal of a waiting Send fails names the Send once a later save lands, with no error reply",
       },
     ],
   ],
@@ -1418,13 +1418,13 @@ const sourceRows = [
     "restored-withdrawal-due",
     "same-withdrawal-record-fails",
     claude,
-    "restore both the earlier reason and its original due state",
-    ["Claude userTurnState.withdraw, one withdrawal map"],
+    "keep the withdrawal as it was, its reason and its due state, while its save goes again until it lands",
+    ["Claude userTurnState.withdraw, stopRecordsSave"],
     [
       {
         file: claudeStateTests,
         title:
-          "a withdrawal read back from the file and made again with a write that fails is still owed its answer at once",
+          "a withdrawal read back from the file and made again with a save that fails is still owed its answer at once, also once the save lands",
       },
     ],
   ],
