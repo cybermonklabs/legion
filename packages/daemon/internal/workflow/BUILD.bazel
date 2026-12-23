@@ -47,7 +47,6 @@ go_library(
 go_test(
     name = "workflow_test",
     size = "medium",  # keep
-    timeout = "moderate",  # keep
     srcs = glob(["*_test.go"]),  # keep
     data = [
         "handoff_line_extract.txt",  # keep

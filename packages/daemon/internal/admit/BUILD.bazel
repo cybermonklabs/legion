@@ -47,7 +47,7 @@ go_library(
 
 go_test(
     name = "admit_test",
-    timeout = "eternal",  # keep
+    size = "medium",
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
@@ -61,7 +61,7 @@ go_test(
         "//packages/daemon/internal/record:all_files",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":admit"],
     # Its pool is the target's nats_jetstream service (testnats), and its Postgres the target's
     # postgres service, a server of its own (bazel/postgres/pg_server.sh), so it reads no server a

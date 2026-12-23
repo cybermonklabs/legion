@@ -178,7 +178,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",
+    size = "medium",
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -194,7 +194,7 @@ bun_script_test(
         "@codegraph_cli_deps//:package.json",
         "@codegraph_plugin_deps//:package.json",
     ] + glob(["docker/omp-plugins/patches/**"]),
-    deadline = 900,
+    deadline = 120,
     env = {
         "BUN": "$(rlocationpath @bun//:bun)",
         "CODEGRAPH_CLI_MANIFEST": "$(rlocationpath @codegraph_cli_deps//:package.json)",

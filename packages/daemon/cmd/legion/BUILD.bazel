@@ -153,7 +153,7 @@ LEGION_BUILDS_CENSUS = ["TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuar
 
 go_test(
     name = "legion_test",
-    size = "medium",  # keep
+    size = "medium",
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
@@ -180,7 +180,7 @@ go_test(
         ":git_host_fixture",  # keep
         ":legion_cli_fixture",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":legion_lib"],
     env = {
         "LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)",
@@ -191,7 +191,7 @@ go_test(
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
     services = ["postgres"],
-    shards = 10,  # keep
+    shards = 12,  # keep
     tags = [
         "cpu:2",
         "resources:memory:3000",

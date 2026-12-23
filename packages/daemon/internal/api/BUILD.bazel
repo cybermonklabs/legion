@@ -60,6 +60,7 @@ go_library(
 
 go_test(
     name = "api_test",
+    size = "medium",
     srcs = glob(["*_test.go"]),  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_daemon_api_all",  # keep
@@ -77,10 +78,10 @@ go_test(
         "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 8,  # keep
+    shards = 12,  # keep
     tags = [
         "x86_64",
     ],  # keep
