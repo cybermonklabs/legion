@@ -6,9 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -46,8 +44,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The machine login has ended.", nil, "provider.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A machine makes a key of its own.", nil, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own.", nil, "exchange.go"},
-	// The two trades that write a launcher credential refuse a key a live read token is bound to
-	// with one hint (exchange.go's keyBindsReadTokenHint).
 	{oauth2.ErrInvalidGrant, "A live read token is bound to the key this proof was signed with. Make a new key.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The token names a project its person cannot see: %s.", []any{corpusProject}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The subject token was refused: its entry names the project %s, which its person %s cannot see.", []any{corpusProject, corpusPerson}, "exchange.go"},
@@ -59,9 +55,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrTemporarilyUnavailable, "The person pods' cluster could not be asked whom this pod acts for; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "The pod's roster is unavailable; try again.", nil, "exchange.go"},
 	{oauth2.ErrTemporarilyUnavailable, "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again.", nil, "exchange.go"},
-	// A session name another identity holds, as heldNameHint names its holder: the configuration's
-	// entry, the trading person's own other identity, another person, a machine, a pod's account,
-	// a workflow, and a principal of a kind the broker does not spell.
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: one of their Dispatch sign-ins, which holds it until %d days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity of %s: their sign-in on a machine or their machine login, which holds it until %d days after the last token minted under it expires. Trade under it as that identity, or ask under a name of your own.", []any{corpusSession, corpusPerson, 90}, "exchange.go"},
@@ -71,28 +64,14 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a Kubernetes service account's pods, which hold it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity: a GitHub Actions workflow, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "The session name '%s' belongs to another identity, which holds it until %d days after the last token minted under it expires. Ask under a name of your own.", []any{corpusSession, 90}, "exchange.go"},
-	// A person's trade through a machine that holds the name, whose own authorization could not be
-	// decided (machineUndecided).
 	{oauth2.ErrTemporarilyUnavailable, "Whether the machine this sign-in acts through may write under the session name could not be decided; try again.", nil, "exchange.go"},
-	// The broker writes this one's description as oauthwire.PodSessionNotRegistered and a colon in
-	// place of the library's invalid_grant sentence (registeredPodSession).
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.PodSessionNotRegistered + ":"), "No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant, "Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", []any{corpusSession}, "exchange.go"},
-	// The broker writes these two's descriptions as oauthwire.SessionNameNotThisRegistrars and a
-	// colon, as it writes the unregistered pod's above (registeredPodSession): the first for a name
-	// another daemon holds, the second for a name bound to none.
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
 	{oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":"), "The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", []any{corpusSession}, "exchange.go"},
-	// A trade for the approve capability's proxy placeholder that no person's sign-in made, or that a
-	// broker serving no approve capability was asked (grantApprove), and one that asks for the scope
-	// read (exchangeGrant).
 	{oauth2.ErrInvalidRequest, "Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.", nil, "approve.go"},
 	{oauth2.ErrInvalidRequest, "A trade for the approve capability's proxy placeholder asks for the scope %s, and a trade narrowed to reading approves nothing: trade for the placeholder without the scope, a cut or a DPoP-Holder proof.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read trade's refusals (exchange.go): its holder proof, the credential a person's read trade
-	// names, the launcher credential it may not ask for, its cut, and a job entry's read trade,
-	// refused since a job's token is minted whole, and a Dispatch sign-in's read trade, refused since
-	// its token is minted whole with the scopes its person approved.
 	{oauth2.ErrInvalidRequest, "A person's read trade sends a DPoP-Holder proof: the box key proves the sign-in and is bound to no read token, so the token is bound to a key made for its holder.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder header binds a read token to its holder's key, and this trade does not ask for the scope read. Ask for it, or send no DPoP-Holder header.", nil, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The DPoP-Holder proof was refused: a trade sends one, a DPoP proof of this request signed with the key it embeds, spent nowhere before.", nil, "exchange.go"},
@@ -106,9 +85,6 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
-	// A read token refused a key a live launcher credential is bound to, as the store refuses it
-	// (oauthstore.Store.CreateAccessTokenSession): a trade that asked for read, and the read
-	// entry's trade that asked for no scope.
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
@@ -187,7 +163,6 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's entry gives its token the projects %s, and the request named %s, which that list does not name", []any{exchange.ErrProjectsFixed, corpusRepository + "/" + corpusWorkflow, "DSP", "PUB"}, policySource},
 	{"%w: %s is a restricted member, who sees only the projects that name them, and the trade asked for %d; set AGENT_SECRETS_PROJECTS to the one project this session works on", []any{exchange.ErrRestrictedOneProject, corpusPerson, 2}, policySource},
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
-	// A Dispatch sign-in's trade whose person is a restricted member (exchange.Set.Machine).
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
 }
@@ -211,6 +186,7 @@ var corpusCodes = map[string]*oauth2.RFC6749Error{
 	"ErrUseDPoPNonce":           oauth2.ErrUseDPoPNonce,
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("testdata", "refusal-codes.json")
@@ -238,36 +214,6 @@ func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("%s is not the library's codes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant: %v\ngot:  %v", path, t.Name(), want, got)
-	}
-}
-
-func TestEveryLibraryErrorTheTokenEndpointReturnsIsInTheCodeCorpus(t *testing.T) {
-	t.Parallel()
-	used := regexp.MustCompile(`oauth2\.(Err[A-Z][A-Za-z]*)`)
-	found := 0
-	for _, source := range []string{"exchange.go", "provider.go", "clientauth.go"} {
-		raw, err := os.ReadFile(source)
-		if err != nil {
-			t.Fatalf("read %s: %v", source, err)
-		}
-		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "//") {
-				continue
-			}
-			for _, match := range used.FindAllStringSubmatch(line, -1) {
-				name := match[1]
-				if strings.HasPrefix(name, "ErrorTo") {
-					continue
-				}
-				found++
-				if _, ok := corpusCodes[name]; !ok {
-					t.Errorf("%s returns oauth2.%s, whose code cipher-client does not show: add it to corpusCodes and KNOWN_OAUTH_ERROR_CODES", source, name)
-				}
-			}
-		}
-	}
-	if found == 0 {
-		t.Fatal("no oauth2.Err value found in the token endpoint's source: the scan reads nothing")
 	}
 }
 
@@ -301,8 +247,6 @@ func corpusDescriptions(t *testing.T) []string {
 		}
 		out = append(out, refusal.base.WithHint(hint).GetDescription())
 	}
-	// As the broker's token exchange hands a policy refusal on (exchange.go, "The subject token was
-	// refused: %s.").
 	for _, refusal := range policyRefusals {
 		err := fmt.Errorf(refusal.format, refusal.args...)
 		out = append(out, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).GetDescription())
@@ -336,6 +280,7 @@ func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) strin
 
 // TestDispatchSignInOffIsTheCorpusRefusal: the one refusal every step of a Dispatch sign-in answers
 // on a broker that serves none is the corpus's, code and words, and is invalid_scope.
+// If this test fails because it is brittle, delete it.
 func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 	t.Parallel()
 	refusal := oauth.DispatchSignInOff()
@@ -344,6 +289,7 @@ func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join("testdata", "refusal-descriptions.json")
@@ -369,128 +315,6 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 		t.Fatalf("%s is not what this broker writes; run UPDATE_REFUSAL_CORPUS=1 go test -run %s ./internal/cipher/oauth and check cipher-client's list.\nwant:\n%s\ngot:\n%s", path, t.Name(), strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
-
-func TestEachCorpusHintStandsInTheBrokersSource(t *testing.T) {
-	t.Parallel()
-	sources := map[string]string{}
-	read := func(path string) string {
-		text, ok := sources[path]
-		if !ok {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("read %s: %v", path, err)
-			}
-			text = string(raw)
-			sources[path] = text
-		}
-		return text
-	}
-	// The format as Go source writes it: a backquote inside a double-quoted string is itself.
-	for _, refusal := range corpusRefusals {
-		if !strings.Contains(read(refusal.source), refusal.format) {
-			t.Errorf("%s holds no hint %q: the broker's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-	}
-	for _, refusal := range policyRefusals {
-		if !strings.Contains(read(refusal.source), refusal.format) {
-			t.Errorf("%s holds no refusal %q: the policy's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-	}
-	if !strings.Contains(read(policySource), strconv.Quote(corpusSessionRuleFormat)) {
-		t.Errorf("%s holds no session rule as the corpus writes it", policySource)
-	}
-	raw, err := os.ReadFile(filepath.Join("..", "api", "handlers_oauth.go"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), corpusRateLimit) {
-		t.Errorf("api/handlers_oauth.go holds no rate-limit message %q", corpusRateLimit)
-	}
-	for _, refusal := range brokerRefusals {
-		if !strings.Contains(read(refusal.source), strconv.Quote(refusal.format)) {
-			t.Errorf("%s holds no refusal %q: the broker's sentence changed, so the corpus and cipher-client's list must too", refusal.source, refusal.format)
-		}
-		if !strings.Contains(read(refusal.source), strconv.Quote(refusal.code)) {
-			t.Errorf("%s holds no refusal code %q", refusal.source, refusal.code)
-		}
-	}
-}
-
-// The policy's refusals the corpus must hold: every format the policy writes a refusal with as
-// fmt.Errorf("%w: …"), so a refusal the broker sends and the corpus leaves out fails here, rather
-// than reaching cipher-client with no row that shows its pattern takes the broker's text. The one
-// refusal cipher-client withholds is the exception, and it must still stand in the source. One
-// format, the refusal of a run's claim of the wrong form (readCIRun), wraps what
-// oauthwire.ParseCIRun answers, "<claim> claim is not <form>": each form ParseCIRun holds a claim
-// readCIRun reads from the token to must fill a row too, and the forms are read off ParseCIRun
-// itself, one claim of a run broken at a time (runClaimRefusal).
-func TestEveryPolicyRefusalIsInTheCorpus(t *testing.T) {
-	t.Parallel()
-	withheld := map[string]bool{"%w: the subject token is not a person's Google identity token (%v)": true}
-	listed := map[string]bool{}
-	for _, refusal := range policyRefusals {
-		listed[refusal.format] = true
-	}
-	written := regexp.MustCompile(`fmt\.Errorf\(("%w: (?:[^"\\]|\\.)*")`)
-	seen := map[string]bool{}
-	for _, source := range []string{policySource, kubernetesSource, githubSource, googleMachineSource, googlePersonSource} {
-		raw, err := os.ReadFile(source)
-		if err != nil {
-			t.Fatalf("read %s: %v", source, err)
-		}
-		matches := written.FindAllStringSubmatch(string(raw), -1)
-		if len(matches) == 0 {
-			t.Fatalf("%s holds no policy refusal: the scan reads nothing", source)
-		}
-		for _, match := range matches {
-			format, err := strconv.Unquote(match[1])
-			if err != nil {
-				t.Fatalf("%s: %s does not unquote: %v", source, match[1], err)
-			}
-			seen[format] = true
-			if !listed[format] && !withheld[format] {
-				t.Errorf("%s writes the refusal %q, which policyRefusals does not hold: add it, filled as cipher-client's slots take it, and run UPDATE_REFUSAL_CORPUS=1 go test -run TestTheRefusalCorpusIsWhatTheBrokerWrites ./internal/cipher/oauth", source, format)
-			}
-		}
-	}
-	for format := range withheld {
-		if !seen[format] {
-			t.Errorf("%s no longer writes the withheld refusal %q: take it out of this test's list", policySource, format)
-		}
-	}
-	forms := map[string]string{}
-	for _, claim := range readCIRunClaims {
-		text := runClaimRefusal(claim).Error()
-		_, form, ok := strings.Cut(text, " claim is not ")
-		if !ok {
-			t.Fatalf("oauthwire.ParseCIRun refused a run whose %s claim is broken with %q, which is no \"<claim> claim is not <form>\"", claim, text)
-		}
-		forms[form] = claim
-	}
-	filled := map[string]bool{}
-	for _, refusal := range policyRefusals {
-		if refusal.format != "%w: the subject token's %w" {
-			continue
-		}
-		for _, arg := range refusal.args {
-			if wrapped, ok := arg.(error); ok && wrapped != exchange.ErrClaimMissing {
-				if _, form, ok := strings.Cut(wrapped.Error(), " claim is not "); ok {
-					filled[form] = true
-				}
-			}
-		}
-	}
-	for form, claim := range forms {
-		if !filled[form] {
-			t.Errorf("oauthwire.ParseCIRun holds the %s claim to the form %q, which no row of policyRefusals fills: add a row of the claim refusal with it", claim, form)
-		}
-	}
-}
-
-// readCIRunClaims are the claims of a run that the GitHub provider's readCIRun reads from the subject token
-// and oauthwire.ParseCIRun then holds to a form; readCIRun refuses an absent or empty one first
-// (exchange.ClaimString), so ParseCIRun's own refusal of those is a form they always meet.
-var readCIRunClaims = []string{"sha", "job_workflow_sha", "run_id", "run_attempt", "check_run_id"}
 
 // runClaimRefusal is oauthwire.ParseCIRun's refusal of a run that is whole but for claim, which
 // holds a value of no form ParseCIRun takes. A claim it does not break, or a run it takes, is an

@@ -112,6 +112,25 @@ declared files even if the build leaves them out. `//packages/envoy:code_rules_v
 findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those
 sets against the source build constraints.
 
+The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
+of the repository, whatever Go module holds it, by its syntax. Each Bazel package that holds a Go
+file, in its own directory or in a subdirectory with no BUILD file, has a Bazel test
+`:go_sleep_test` that judges the package's files against its lines of
+`internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
+judges the list itself. A sleep that stays is a line of the list with its reason; a change that
+removes one lowers or deletes its line. Run the list's test with
+`--repo_env=LEGION_BASE_SHA=<commit>` to compare the list with that commit's; without a base it
+judges the list against `seed.txt` alone. `sleeplist check -root <checkout>` makes both judgments
+over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census
+`seed.txt` is held to.
+
+When first widening the Dispatch-only list, `seed.txt` must equal the census of the exact
+base commit, and `sleeps.txt` must equal the merged tree's census.
+Recount after merging that base, keep existing reasons, and give each new or increased entry
+a reason grounded in its source; the test does not read the base's census, so compare
+`sleeplist census` over a checkout of that base with `seed.txt`.
+After the first expansion, both inventories keep their shrink-only rules.
+
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
 vet `infra/` too (`infra/README.md`, "Changing the module").

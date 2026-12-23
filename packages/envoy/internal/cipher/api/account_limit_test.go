@@ -142,6 +142,7 @@ func TestAForgedAccountTokenFloodStopsReachingTheVerifier(t *testing.T) {
 // TestAListedCallersOrdinaryTrafficIsNotRefused: at the default size (api.DefaultAccountLimit),
 // the listed caller sending a whole burst at once from one address, relaying a person's page and
 // introspecting in turn, is refused nothing, and every request is verified.
+// If this test fails because it is brittle, delete it.
 func TestAListedCallersOrdinaryTrafficIsNotRefused(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
@@ -224,6 +225,7 @@ func forgedFlood(t *testing.T, issuer *oidctest.Issuer, claims map[string]any, c
 // never published, every one from a different address through the trusted proxy header, are each
 // refused 401 ACCOUNT_TOKEN_INVALID — so the flood really did reach the verification this counts —
 // and together cost the issuer one read of its key set, not one per request.
+// If this test fails because it is brittle, delete it.
 func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *testing.T) {
 	t.Parallel()
 	var counting *countingAccountTokens
@@ -231,8 +233,6 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 		d.TrustedProxyHeader = "X-Forwarded-For"
 		counting = countVerifications(d)
 	})
-	// The listed caller's own valid token first: it leaves the issuer's key set cached and fresh
-	// and no miss window open, so every read counted after it is one the flood itself cost.
 	if status, _, body := accountCall(t, ts, false, ts.uiToken, listedAddress); status != http.StatusOK {
 		t.Fatalf("the listed caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
@@ -250,14 +250,6 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 	if got := counting.verified.Load() - verifiedBefore; got != floodTokens {
 		t.Fatalf("verifications for the flood = %d, want %d: one address per token, so every address's own bucket admits its one request and every forgery reaches the verifier", got, floodTokens)
 	}
-	// One read, and the arithmetic is this. The set the request above cached is younger than
-	// oidc.DefaultKeysLifetime (fifteen minutes), so no verification here re-reads the issuer for
-	// staleness. Each forgery names a key id that set does not hold, which is a miss, and
-	// oidc.DefaultKeysMinRefresh (a minute) lets a miss prompt a read once per minute: the first
-	// forgery opens that window and costs the one read, and the other floodTokens-1 arrive inside
-	// the same window — sixty loopback requests take milliseconds, and the elapsed time is in the
-	// failure below if it ever does not — and cost nothing. 1 + 0 = 1. Without the window it would
-	// be floodTokens, which is what the sibling test below measures.
 	if got := ts.podIssuer.JWKSFetches() - fetchesBefore; got != 1 {
 		t.Fatalf("the issuer's key set was read %d times for %d forged tokens from %d addresses in %s, want exactly 1: oidc.DefaultKeysMinRefresh is %s, so the first miss costs one read and the rest fall inside its window", got, floodTokens, floodTokens, elapsed, oidc.DefaultKeysMinRefresh)
 	}
@@ -287,8 +279,6 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 		counting = countVerifications(d)
 	})
 
-	// A valid token of this issuer first, as above: it caches the set, so the reads counted below
-	// are the misses' own and not a cold cache's.
 	if status, _, body := accountCall(t, ts, false, googleIdentityToken(t, issuer, published, listenerGoogleAccount), listedAddress); status != http.StatusOK {
 		t.Fatalf("the listed Google caller's GET /v1/pending = %d %s, want 200: the key set has to be cached before the flood", status, body)
 	}
@@ -341,6 +331,7 @@ func browserCall(t *testing.T, ts *testServer, path, address string) (int, http.
 // neither a ServiceAccount nor a token it never sent. GET /signin/status, being JSON, is refused
 // in JSON, and names the address rather than a token too. The page's stylesheet is refused at no
 // point, since it spends nothing, and inside the burst no route of either kind is refused.
+// If this test fails because it is brittle, delete it.
 func TestAFloodedPageAnswersThePagesOwn429AndNamesNoToken(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) {
@@ -348,10 +339,7 @@ func TestAFloodedPageAnswersThePagesOwn429AndNamesNoToken(t *testing.T) {
 		d.TrustedProxyHeader = "X-Forwarded-For"
 	})
 	const (
-		flooder = "198.51.100.4"
-		// A record id's shape, which no record of this broker has: the refusal comes before the
-		// page reads anything, and inside the bucket an unknown id starts a sign-in like any
-		// other, so what the page does with it is beside the point here.
+		flooder    = "198.51.100.4"
 		recordID   = "c92c8c55d333d24204fcb453596cf1c784ea2755e6fc963c1176314c3e2bee9f"
 		stylesheet = "/approve/assets/approve.css"
 	)

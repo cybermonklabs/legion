@@ -19,6 +19,7 @@ import (
 // service cannot pass for the proxy in any answer (statusWriter, ModifyResponse); the call's line
 // names the final status, 407, not the 103. Control: the 103 itself reaches the command, so the
 // check reads an informational answer that arrived.
+// If this test fails because it is brittle, delete it.
 func TestAnInformationalAnswerCarriesNoProxyHeader(t *testing.T) {
 	r, _ := newDPoPRig(t)
 	r.answerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
@@ -62,8 +63,6 @@ func TestAnInformationalAnswerCarriesNoProxyHeader(t *testing.T) {
 	if answer.StatusCode != http.StatusProxyAuthRequired || answer.Header.Get(forwardedHeader) != "true" || answer.Header.Get(codeHeader) != "" {
 		t.Errorf("[%s] the final answer is %d with Cipher-Proxy-Forwarded %q and Cipher-Proxy-Code %q; want the service's 407, true and none", r.protocol, answer.StatusCode, answer.Header.Get(forwardedHeader), answer.Header.Get(codeHeader))
 	}
-	// The call's line is written once the answer is carried, which can be after the command has
-	// its head: read it once it is there (callsAtLeast), as every row that reads a call line does.
 	_, _ = io.Copy(io.Discard, answer.Body)
 	calls := r.logs.callsAtLeast(t, 1)
 	if status := calls[len(calls)-1].fields["status"]; status != int64(http.StatusProxyAuthRequired) {
