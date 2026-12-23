@@ -35,3 +35,4 @@ import Engine.Proofs.R9A.StableArchitect
 import Engine.Proofs.R9A.CurrentRunFrame
 import Engine.Proofs.R9A.LaunchStampFrame
 import Engine.Proofs.R9A.StartProgressArchitect
+import Engine.Proofs.R9A.ComposedPendingExit
