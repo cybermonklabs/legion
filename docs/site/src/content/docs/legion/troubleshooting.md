@@ -3136,11 +3136,7 @@ tells nothing: that completion decides the issue.
   - Such a head waits for a webhook of the run that holds it: the listener's record takes the
     run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
     as it does when the run is re-run.
-  - Dispatch's own CI record does not wait on the listener's: the
-    [CI repair](/legion/dispatch/server/ci-repair/) reads from GitHub the one object that a later
-    event proves the record owes, and, at a head with no delivery for 10 minutes, one open object,
-    so Dispatch's check states and its merge window can read the run's end while the listener
-    still holds the head.
+  - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
   - The daemon writes one line for each checks settlement it drops before it applies it:
     `intake: a checks settlement was dropped: the decoder refused it` (a warning that names the

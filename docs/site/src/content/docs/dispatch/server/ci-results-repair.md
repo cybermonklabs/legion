@@ -5,7 +5,7 @@ title: CI-results repair
 Dispatch records the results of a completed push run of `.github/workflows/ci-results-push.yaml`, and of a completed scheduled run of `.github/workflows/ci-results.yaml` on `main`, of a project's default repository (`delivery.CIResults.Read`); `GET /api/v1/projects/{key}/results` answers each recorded read.
 It hears of such a run from GitHub's `workflow_run` event, which the listener relays whatever pull requests the run names (`contracts.GithubEnvelopes`) and the GitHub intake hands to that reader ([Background loops](/legion/dispatch/server/background-loops/)).
 The CI-results repair reads the runs no event brought: a run whose event was lost, and a run whose read the intake found pending or failed.
-It reads no check run, check suite or commit status of a pull request's head: the [CI intake](/legion/dispatch/server/ci-intake/) records those from GitHub's events, and the [CI repair](/legion/dispatch/server/ci-repair/) reads the one CI object that a later event proves the record owes.
+It reads no check run, check suite or commit status of a pull request's head. See [CI intake](/legion/dispatch/server/ci-intake/) for records built from events and [CI repair](/legion/dispatch/server/ci-repair/) for recovery of an expired copy.
 
 ## When it runs
 

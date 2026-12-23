@@ -19,18 +19,14 @@
 //   - record.go reads a head's record (Read): its runs, suites and the attempt each run is placed in,
 //     whether the record knows the head, and the gaps that keep a name from reading as passed
 //     (Head.Missing, Head.Touched), among them a suite short of its newest attempt's runs (Suite.Short).
-//   - repair.go is the repair step (RepairStep), which the delivery reconcile's pass runs: it reads
-//     the view ci_repair_needs, and for each object a later event proves owed and due by the
-//     intake's cutoff it reads the one object from GitHub and publishes the answer on the CI lane
-//     (internal/dispatch/lanerepair), where the intake applies it. It writes none of the record;
-//     its one write is the check-state mark of a head a need gave up at.
+//   - repair.go runs bounded receipt recovery in the delivery reconcile pass.
+//     It reads an object only when its unapplied copy is known lost, and publishes
+//     the answer for the intake to apply.
 //     repair_readers.go holds the reader of each object kind (Readers).
 //   - window.go is the merge window's view of a head's record (WindowView, WindowChecks): each
 //     required check judged as GitHub's required check judges it, every other name by the
 //     selection (cichecks.Select), and a name a gap touches unread.
 //
-// Every row keeps the facts the repair reads its due times from (first_stored_at, the delivery and
-// message times, the newest read's time, status and phase), and the stream position of the message
-// whose state it holds, as an (epoch, sequence) pair. A stub row holds those facts alone, of a read
-// about an object the record lacks.
+// Facts keep the stream position of the message whose state they hold, as an (epoch, sequence)
+// pair. A stub row holds the facts of a read about an object the record lacks.
 package cievents

@@ -2,13 +2,15 @@
 title: CI repair
 ---
 
-Dispatch repairs CI copies that the broker no longer retains. It reads only objects named by receipts for a proven lost prefix, and publishes GitHub's answers on the CI lane for the intake to apply.
+Dispatch repairs CI copies that the broker no longer retains. It uses a retained receipt to name each missed GitHub object, and publishes GitHub's answer on the CI lane for the intake to apply.
 
 ## What proves a loss
 
 Before advancing its committed checkpoint, the intake compares the next sequence with the notification stream's first retained sequence. A lower checkpoint proves a lost prefix only in the same stream incarnation. The stream also holds non-CI messages, so a lost sequence does not on its own name a CI object.
 
-The intake keeps one durable cursor for each proven range. Recovery waits until the receipt intake has caught up to the retained boundary. It reads only matching, unapplied receipts in that range. An unrelated-only prefix makes no GitHub call. Evidence of an interior gap, an identity change, or insufficient 24-hour receipt coverage is reported as unknown; none starts a guessed read.
+For a lost prefix, the intake stores a durable cursor before it advances its checkpoint. Recovery waits for the receipt intake to catch up to the retained boundary. An unrelated-only prefix makes no GitHub call.
+
+An unapplied receipt in the current stream can also prove loss inside the retained range: the stream leader must report the receipt's exact raw sequence missing. A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read. A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
 ## How it reads
 
@@ -22,6 +24,4 @@ The repository's App authorizes the read. Check runs, suites and workflow jobs a
 - A proven prefix with incomplete receipt coverage uses the existing `dispatch-ci-intake-gap` ERROR alarm, with reason `receipt_window_incomplete`. The durable cursor records that outcome before Dispatch emits the alarm.
 - `dispatch ci loss recovery: scan`: the proven range and the receipt rows scanned and processed in the pass. An empty scan is not proof that every sequence held a recoverable receipt.
 - `dispatch ci loss recovery: receipt remains unread`: a candidate could not produce a usable answer.
-- `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake. Prefix recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
-
-The frontier migration drops only derived scheduling rows, indexes and writer triggers. It keeps the CI facts, receipts and their claims. Do not roll back to a binary that requires the retired frontier schema after applying this migration.
+- `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake. Receipt recovery uses need `11` and the `envoy-dispatch-ci-repair` user agent.
