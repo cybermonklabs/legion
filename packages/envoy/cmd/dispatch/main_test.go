@@ -663,7 +663,7 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
 	embedErr := embedProblems.first()
 	chatProblems := settingProblems{firstOnly: true}
-	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), &chatProblems)
 	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {

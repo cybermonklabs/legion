@@ -324,12 +324,8 @@ func wantResultsAnswer(t *testing.T, handler http.Handler, issue, query, check, 
 	return response.Body.Bytes()
 }
 
-// fixtureUUID and fixtureTimestamp are the ids and the times a server makes, which a fixture writes as a
-// placeholder.
-var (
-	fixtureUUID      = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	fixtureTimestamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$`)
-)
+// fixtureUUID is the ids a server makes, which a fixture writes as a placeholder.
+var fixtureUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 // holdResultsFixture compares answer, with its ids and times written as placeholders, with the
 // fixture name, or writes it there under -update-results-fixtures.
@@ -367,15 +363,6 @@ func holdResultsFixture(t *testing.T, name string, answer []byte) {
 	if !bytes.Equal(held, written.Bytes()) {
 		t.Fatalf("%s is not this Dispatch's answer; run with -update-results-fixtures.\nheld:\n%s\nanswered:\n%s", path, held, written.Bytes())
 	}
-}
-
-// resultsFixtureTime is value as a time a server makes, and whether it is one.
-func resultsFixtureTime(value string) (time.Time, bool) {
-	if !fixtureTimestamp.MatchString(value) {
-		return time.Time{}, false
-	}
-	at, err := time.Parse(time.RFC3339Nano, value)
-	return at, err == nil
 }
 
 // collectFixtureTimes adds each time value holds to times.

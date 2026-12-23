@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/swaggest/jsonschema-go"
 )
 
 // openAPIVersions are the versions of the API a public document is emitted for (RenderOpenAPI).
