@@ -206,9 +206,18 @@ func (s *Service) rebuildAhead(ctx context.Context, artifactID string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
+	if s.afterRebuildAheadLoad != nil {
+		s.afterRebuildAheadLoad(artifactID)
+	}
 	seed, retired, err := s.storedSeed(artifactID, loaded)
 	if err != nil {
 		return "", nil, err
+	}
+	// A room load takes no room lock, so another process may have opened a room of the document
+	// during the lock wait or the read, whose browsers would keep the history this rebuild replaces:
+	// the other processes are asked again just before the transaction.
+	if cause, err := s.roomOpenForRebuild(ctx, conn, artifactID, s.roomHeld, true); cause != "" || err != nil {
+		return cause, nil, err
 	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {

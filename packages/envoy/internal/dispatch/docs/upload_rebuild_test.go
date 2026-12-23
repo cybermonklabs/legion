@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -145,6 +147,95 @@ func TestAnUploadsRebuildCountsAProcessOnTwoListenerConnectionsOnce(t *testing.T
 	registerProcess(t, service.store, service.buildCommit)
 	_, err := attemptRebuild(service, artifactID, capRebuildUpload, func() {})
 	rebuildRefused(t, service, artifactID, "a live process hidden by a stale listener connection", err, roomUnanswered, uploadAfterAnswer, history)
+}
+
+// A rebuild ahead asks the other processes whether they hold the document's room once more after
+// it holds the room's lock and has read the document, just before its transaction: a room another
+// process opens after the ask that readied the rebuild refuses it, and the stored history stays as
+// it was. Here task B opens its room while task A waits for the room's lock, which the test holds;
+// B's load is held at the start of its hook, and B answers that a loading room is one it holds.
+func TestARebuildAheadIsRefusedByARoomOpenedElsewhereWhileItWaitsForTheLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pair := newSeededProcessPair(t, "Text.\n")
+	pair.runRoomSync(t)
+	history := historyCountOf(t, pair.taskA, pair.artifactID)
+	holder, err := pair.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the room's lock: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, holder, pair.artifactID); err != nil {
+		t.Fatalf("hold the room's lock: %v", err)
+	}
+
+	answered := rebuildAheadOf(pair.taskA, pair.artifactID)
+	storetest.WaitForStatementBehind(t, pair.database, holder, store.RoomKey(pair.artifactID).Session)
+	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the room's lock go: %v", err)
+	}
+	rebuildAheadRefused(t, pair, "a room task B opened while task A waited for the room's lock", answered, history)
+	let()
+	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+}
+
+// As above, with task B opening its room once task A holds the room's lock and has read the
+// document, before A seeds the rebuild from it.
+func TestARebuildAheadIsRefusedByARoomOpenedElsewhereWhileItReadsTheDocument(t *testing.T) {
+	t.Parallel()
+	pair := newSeededProcessPair(t, "Text.\n")
+	pair.runRoomSync(t)
+	history := historyCountOf(t, pair.taskA, pair.artifactID)
+	read, opened := make(chan struct{}), make(chan struct{})
+	open := sync.OnceFunc(func() { close(opened) })
+	testcleanup.Add(t, open)
+	pair.taskA.afterRebuildAheadLoad = func(room string) {
+		if room == pair.artifactID {
+			close(read)
+			<-opened
+		}
+	}
+
+	answered := rebuildAheadOf(pair.taskA, pair.artifactID)
+	testwait.Receive(t, "task A's rebuild ahead to read the document under the room's lock", read)
+	let, loaded := holdRoomLoad(t, pair.taskB, pair.artifactID)
+	open()
+	rebuildAheadRefused(t, pair, "a room task B opened while task A read the document", answered, history)
+	let()
+	if err := testwait.Receive(t, "task B's load to return once its hook was let go", loaded); err != nil {
+		t.Fatalf("load task B's room: %v", err)
+	}
+}
+
+type rebuildAheadAnswer struct {
+	cause   string
+	rebuilt *RebuiltDocument
+	err     error
+}
+
+func rebuildAheadOf(service *Service, artifactID string) <-chan rebuildAheadAnswer {
+	answered := make(chan rebuildAheadAnswer, 1)
+	go func() {
+		var answer rebuildAheadAnswer
+		answer.cause, answer.rebuilt, answer.err = service.rebuildAhead(context.Background(), artifactID)
+		answered <- answer
+	}()
+	return answered
+}
+
+func rebuildAheadRefused(t *testing.T, pair processPair, name string, answered <-chan rebuildAheadAnswer, history historyCount) {
+	t.Helper()
+	answer := testwait.Receive(t, "task A's rebuild ahead to answer", answered)
+	if answer.cause != roomOpenElsewhere || answer.rebuilt != nil || answer.err != nil {
+		t.Fatalf("%s: the rebuild ahead answered cause %q, report %+v and error %v, want it refused as %q",
+			name, answer.cause, answer.rebuilt, answer.err, roomOpenElsewhere)
+	}
+	if after := historyCountOf(t, pair.taskA, pair.artifactID); after != history {
+		t.Fatalf("%s: the refused rebuild ahead left the stored history %+v, want it as it was, %+v", name, after, history)
+	}
 }
 
 func attemptRebuild(service *Service, artifactID string, kind capRebuildKind, meanwhile func()) (kept *lossCheck, err error) {

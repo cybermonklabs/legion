@@ -181,6 +181,7 @@ type Service struct {
 	afterCaptureAuthorsTake     func(room string)
 	afterCaptureFork            func(room string)
 	afterForkRead               func(room string)
+	afterRebuildAheadLoad       func(room string)
 	afterAnchorRefresh          func(artifactID string, refreshed int)
 	checkRendering              func(at string, write *liveWrite)
 	beforePublish               func(write *liveWrite)
