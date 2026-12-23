@@ -53,6 +53,8 @@ func assertGoingCancel(t *testing.T, reason, code string, tryOther bool) {
 		default:
 		}
 	}
+	wantStatus(t, "invalid cancellation reason", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath,
+		map[string]string{"reason": "pause"}, "alice"), http.StatusBadRequest)
 	response := wantStatus(t, "owner PUT cancellation", dispatchRequest(t, rig.handler, http.MethodPut, cancelPath, body, "alice"), http.StatusOK)
 	cancelled := decodeBody[goingCancellation](t, response)
 	if cancelled.ID != run.ID || cancelled.CancelledAt.IsZero() {

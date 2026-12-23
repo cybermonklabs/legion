@@ -36,7 +36,7 @@ test("a pause asks once and the stop button cancels the real server request", as
       request.model === "stand-in-command-bar").length).toBe(1);
     const card = bar.getByTestId("going-answer");
     const stopped = page.waitForResponse((response) =>
-      response.url().endsWith("/cancel") && response.request().method() === "POST");
+      response.url().endsWith("/cancellation") && response.request().method() === "PUT");
     await card.getByRole("button", { name: "Stop" }).click();
     // Removing the stop request leaves the held model call running and fails this assertion.
     expect((await stopped).status()).toBe(200);
