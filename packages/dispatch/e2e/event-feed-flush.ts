@@ -105,27 +105,6 @@ interface FlushWatcherState {
   lastDeliveredEventId: bigint | null;
   /** When the page last started an `/api/` fetch, by its own clock. */
   lastApiFetchAt: number | null;
-  /** The read mark's dwell timers (`READ_MARK_DWELL_MS`, set outside a flush) neither fired nor
-   *  cleared, and when the last of them fired. */
-  dwellTimers: Set<number>;
-  dwellFiredAt: number | null;
-  /** When the conversation's turns list last drew, gained, lost or replaced a turn. */
-  turnsChangedAt: number | null;
-  /** The page's last read-mark write since it loaded. */
-  readMark: ReadMarkWrite | null;
-}
-
-/** The read mark's write, `PUT /api/v1/me/issues/{key}/state` with `last_read_seq`
- *  (`web/src/features/conversation/ConversationTab.tsx`), and what it sets off, by the page's own
- *  clock. */
-interface ReadMarkWrite {
-  sentAt: number;
-  answeredAt: number | null;
-  /** When the first `/ws/live` event after the write arrived: the event the write appends. */
-  eventAt: number | null;
-  /** When a `GET /api/v1/me/state` sent after the write answered: the read the event's flush
-   *  sends. */
-  userStateAnsweredAt: number | null;
 }
 
 interface FlushWatcherWindow extends Window {
@@ -253,118 +232,20 @@ const AFTER_WINDOW_TRACE_MS = 150;
 /** How long `awaitPreparationQuiet` waits for the page's preparation to fall quiet. */
 const PREPARATION_QUIET_TIMEOUT_MS = 10_000;
 
-/** The read mark's dwell (`DWELL_MS`, `web/src/features/shell/useDwell.ts`): the conversation
- *  writes the issue's read mark once its newest turn has been on screen this long. */
-export const READ_MARK_DWELL_MS = 1_000;
-
-/** How long a dwell timer that fired may take to send its write: its callback sends it through a
- *  promise and a render (`useSendMarkOnce`), a few ms after the timer. */
-const READ_MARK_SEND_MS = 50;
-
-/** What the preparation's wait reads of the page's read mark, by the page's own clock. */
-export interface ReadMarkSnapshot {
-  readonly now: number;
-  readonly turnsChangedAt: number | null;
-  readonly dwellsPending: number;
-  readonly dwellFiredAt: number | null;
-  readonly mark: Readonly<ReadMarkWrite> | null;
-}
-
-/** What ended the wait for the read mark: the mark written and its event and user-state read
- *  answered, or no mark due (`readMarkSettled`). */
-export type ReadMarkEnd = "read-mark" | "bound";
-
-/**
- * Whether the page's read mark has settled, or null while it has not. A dwell timer still pending,
- * or one that fired within `sendMs` with no write since, holds it: the wait follows the timer to
- * the write. A write that covers the turns' last change settles once it, its event and the
- * user-state read after it have all answered. With none, it settles `dwellMs + sendMs` after the
- * turns last changed, by when any dwell the change started is pending, fired or written; a page
- * with no turns has none to start.
- */
-export function readMarkSettled(
-  snapshot: ReadMarkSnapshot,
-  dwellMs = READ_MARK_DWELL_MS,
-  sendMs = READ_MARK_SEND_MS
-): ReadMarkEnd | null {
-  const { dwellFiredAt, dwellsPending, mark, now, turnsChangedAt } = snapshot;
-  if (dwellsPending > 0) return null;
-  const writtenSinceFire = mark !== null && (dwellFiredAt === null || mark.sentAt >= dwellFiredAt);
-  if (dwellFiredAt !== null && !writtenSinceFire && now - dwellFiredAt < sendMs) return null;
-  if (mark !== null && (turnsChangedAt === null || mark.sentAt >= turnsChangedAt)) {
-    return mark.answeredAt !== null && mark.eventAt !== null && mark.userStateAnsweredAt !== null
-      ? "read-mark"
-      : null;
-  }
-  return turnsChangedAt === null || now - turnsChangedAt >= dwellMs + sendMs ? "bound" : null;
-}
-
-/** The read mark the preparation's wait settled on, by the page's own clock. */
-interface PreparationReadMark {
-  readonly ended_by: ReadMarkEnd | "timeout";
-  readonly turns_changed_at: number | null;
-  readonly dwell_fired_at: number | null;
-  readonly sent_at: number | null;
-  readonly answered_at: number | null;
-  readonly event_at: number | null;
-  readonly user_state_answered_at: number | null;
-}
-
-/** The preparation's last fetch and read mark before the click. */
+/** The preparation's last fetch before the click, as each run's line records it. */
 export interface PreparationQuiet {
   /** ms from the preparation's last `/api/` fetch to the moment the wait ended, or null where
    *  the page sent none since it loaded. */
   readonly last_fetch_to_click_ms: number | null;
-  /** Whether the read mark settled and the scheduler's interval passed with nothing in flight
-   *  within the bound. */
+  /** Whether the scheduler's interval passed with nothing in flight within the bound. */
   readonly reached: boolean;
-  readonly read_mark: PreparationReadMark;
-}
-
-/** `PreparationQuiet` as each run's line records it: the read mark's times in ms from the click
- *  (`clickPageNow`, the page's own clock), negative before it. */
-export interface PreparationQuietRecord {
-  readonly last_fetch_to_click_ms: number | null;
-  readonly reached: boolean;
-  readonly read_mark: {
-    readonly ended_by: ReadMarkEnd | "timeout";
-    readonly turns_changed_ms: number | null;
-    readonly dwell_fired_ms: number | null;
-    readonly sent_ms: number | null;
-    readonly answered_ms: number | null;
-    readonly event_ms: number | null;
-    readonly user_state_answered_ms: number | null;
-  };
-}
-
-export function preparationQuietFromClick(
-  quiet: PreparationQuiet,
-  clickPageNow: number
-): PreparationQuietRecord {
-  const fromClick = (at: number | null) => (at === null ? null : hundredths(at - clickPageNow));
-  const mark = quiet.read_mark;
-  return {
-    last_fetch_to_click_ms: quiet.last_fetch_to_click_ms,
-    reached: quiet.reached,
-    read_mark: {
-      answered_ms: fromClick(mark.answered_at),
-      dwell_fired_ms: fromClick(mark.dwell_fired_at),
-      ended_by: mark.ended_by,
-      event_ms: fromClick(mark.event_at),
-      sent_ms: fromClick(mark.sent_at),
-      turns_changed_ms: fromClick(mark.turns_changed_at),
-      user_state_answered_ms: fromClick(mark.user_state_answered_at),
-    },
-  };
 }
 
 /**
- * Waits until the page's read mark has settled (`readMarkSettled`) and, at the same look, at least
- * the scheduler's interval has passed since the page's last `/api/` fetch with none in flight.
- * Both servers' pages then reach the click with the conversation's read mark and what it sets off
- * behind them, and the refresh scheduler in the same state: no query the act's flush drives was
- * fetched within a second before it. Never throws: past `timeoutMs` it returns `reached: false`
- * with the gap it measured and the read mark as it stood.
+ * Waits until at least the scheduler's interval has passed since the page's last `/api/` fetch,
+ * with none in flight, so that both servers' pages reach the click in the same state of the
+ * refresh scheduler: no query the act's flush drives was fetched within a second before it. Never
+ * throws: past `timeoutMs` it returns `reached: false` with the gap it measured.
  */
 export async function awaitPreparationQuiet(
   page: Page,
@@ -373,45 +254,27 @@ export async function awaitPreparationQuiet(
 ): Promise<PreparationQuiet> {
   const deadline = performance.now() + timeoutMs;
   for (;;) {
-    // Polled inside the bounded loop: the page's own clock decides whether a second has passed
-    // since its last fetch and whether its read mark's dwell is done, and no settled state of the
-    // page carries either.
+    // Polled inside the bounded loop: the page's own last fetch time decides whether a second
+    // has passed, and no settled state of the page carries that time.
     const read = await page.evaluate(() => {
       const state = (window as FlushWatcherWindow).__dispatchEventFeedFlush;
       return {
-        dwellFiredAt: state?.dwellFiredAt ?? null,
-        dwellsPending: state?.dwellTimers.size ?? 0,
         inFlight: state?.inFlightApi ?? 0,
         last: state?.lastApiFetchAt ?? null,
-        mark: state?.readMark == null ? null : { ...state.readMark },
         now: performance.now(),
-        turnsChangedAt: state?.turnsChangedAt ?? null,
       };
     });
     const gap = read.last === null ? null : read.now - read.last;
-    const settled = readMarkSettled(read);
-    const quiet = read.inFlight === 0 && (gap === null || gap >= minMs);
-    const timedOut = !(settled !== null && quiet) && performance.now() >= deadline;
-    if ((settled !== null && quiet) || timedOut) {
-      return {
-        last_fetch_to_click_ms: gap === null ? null : hundredths(gap),
-        reached: !timedOut,
-        read_mark: {
-          answered_at: read.mark?.answeredAt ?? null,
-          dwell_fired_at: read.dwellFiredAt,
-          ended_by: timedOut ? "timeout" : (settled ?? "timeout"),
-          event_at: read.mark?.eventAt ?? null,
-          sent_at: read.mark?.sentAt ?? null,
-          turns_changed_at: read.turnsChangedAt,
-          user_state_answered_at: read.mark?.userStateAnsweredAt ?? null,
-        },
-      };
+    if (read.inFlight === 0 && (gap === null || gap >= minMs)) {
+      return { last_fetch_to_click_ms: gap === null ? null : hundredths(gap), reached: true };
     }
-    // Neither the page's last fetch nor its dwell has a Playwright event that marks its end: the
-    // wait sleeps out the rest of the interval since that fetch once the read mark has settled,
-    // and one poll while it has not or a read is in flight.
+    if (performance.now() >= deadline) {
+      return { last_fetch_to_click_ms: gap === null ? null : hundredths(gap), reached: false };
+    }
+    // The page's last fetch has no Playwright event that marks the interval's end, so the wait
+    // sleeps out the rest of the interval since that fetch, or one poll while a read is in flight.
     await sleep(
-      settled === null || gap === null || read.inFlight > 0
+      gap === null || read.inFlight > 0
         ? EVENT_FEED_FLUSH_POLL_MS
         : Math.max(EVENT_FEED_FLUSH_POLL_MS, minMs - gap)
     );
@@ -520,11 +383,10 @@ export function describeFlushTimeout(params: {
  * Installs the browser-side event-feed flush watcher on `page` via `page.addInitScript`.
  * Call once before the page loads any document so every load of `page` wraps
  * `WebSocket.prototype.addEventListener`, `window.setTimeout`/`window.clearTimeout`, and
- * `window.fetch` before the app bundle runs, and watches the conversation's turns list, so the
- * preparation's wait can tell when the read mark has settled (`awaitPreparationQuiet`).
+ * `window.fetch` before the app bundle runs.
  */
 export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
-  await page.addInitScript((dwellMs: number) => {
+  await page.addInitScript(() => {
     const w = window as FlushWatcherWindow;
     if (w.__dispatchEventFeedFlush !== undefined) return;
 
@@ -532,34 +394,13 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
 
     const state: FlushWatcherState = {
       completedBatches: [],
-      dwellFiredAt: null,
-      dwellTimers: new Set(),
       inFlightApi: 0,
       lastDeliveredEventId: null,
       missedEvents: [],
       lastApiFetchAt: null,
       pendingBatch: null,
-      readMark: null,
-      turnsChangedAt: null,
     };
     w.__dispatchEventFeedFlush = state;
-
-    if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
-      let seen: readonly (Element | number | null)[] = [null, 0, null, null];
-      new MutationObserver(() => {
-        const list = document.querySelector('[aria-label="Conversation turns"]');
-        const now = [
-          list,
-          list?.childElementCount ?? 0,
-          list?.firstElementChild ?? null,
-          list?.lastElementChild ?? null,
-        ];
-        if (now.some((part, index) => part !== seen[index])) {
-          seen = now;
-          if (list !== null) state.turnsChangedAt = performance.now();
-        }
-      }).observe(document, { childList: true, subtree: true });
-    }
 
     let seq = 0;
     let inLiveEventDispatch: bigint | null = null;
@@ -651,9 +492,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
           }
           if (state.lastDeliveredEventId === null || id > state.lastDeliveredEventId) {
             state.lastDeliveredEventId = id;
-          }
-          if (state.readMark !== null && state.readMark.eventAt === null) {
-            state.readMark.eventAt = performance.now();
           }
           if (state.pendingBatch !== null && id > state.pendingBatch.maxEventId) {
             state.pendingBatch.maxEventId = id;
@@ -810,17 +648,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         syncCompleted(owner);
         return ownedId;
       }
-      if (Number(delay) === dwellMs && typeof handler === "function") {
-        let dwellId = 0;
-        const dwell = (...cbArgs: unknown[]) => {
-          state.dwellTimers.delete(dwellId);
-          state.dwellFiredAt = performance.now();
-          handler(...cbArgs);
-        };
-        dwellId = Number(rawSetTimeout(dwell, delay, ...args));
-        state.dwellTimers.add(dwellId);
-        return dwellId;
-      }
       return Number(rawSetTimeout(handler, delay, ...args));
     }) as typeof window.setTimeout;
 
@@ -834,7 +661,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         ownedTimers.delete(Number(id));
         syncCompleted(owner);
       }
-      if (id !== undefined) state.dwellTimers.delete(Number(id));
       rawClearTimeout(id);
     }) as typeof window.clearTimeout;
 
@@ -855,22 +681,8 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
       if (pathname === null || !pathname.startsWith("/api/")) {
         return rawFetch(input, init);
       }
-      const startedAt = performance.now();
       state.inFlightApi += 1;
-      state.lastApiFetchAt = startedAt;
-      const method = (
-        init?.method ?? (input instanceof Request ? input.method : "GET")
-      ).toUpperCase();
-      const mark: ReadMarkWrite | null =
-        method === "PUT" &&
-        /^\/api\/v1\/me\/issues\/[^/]+\/state$/.test(pathname) &&
-        typeof init?.body === "string" &&
-        init.body.includes('"last_read_seq"')
-          ? { answeredAt: null, eventAt: null, sentAt: startedAt, userStateAnsweredAt: null }
-          : null;
-      if (mark !== null) state.readMark = mark;
-      const markBefore =
-        method === "GET" && pathname === "/api/v1/me/state" ? state.readMark : null;
+      state.lastApiFetchAt = performance.now();
       if (activeDrive !== null) {
         try {
           const url = new URL(
@@ -893,10 +705,6 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
           owner.lastAnswerAt = performance.now();
           syncCompleted(owner);
         }
-        if (mark !== null) mark.answeredAt = performance.now();
-        if (markBefore !== null && markBefore.userStateAnsweredAt === null) {
-          markBefore.userStateAnsweredAt = performance.now();
-        }
       };
       try {
         const promise = rawFetch(input, init);
@@ -915,7 +723,7 @@ export async function installEventFeedFlushWatcher(page: Page): Promise<void> {
         throw error;
       }
     }) as typeof window.fetch;
-  }, READ_MARK_DWELL_MS);
+  });
 }
 
 /** Reads the current watcher snapshot from `page`, optionally yielding one macrotask turn
