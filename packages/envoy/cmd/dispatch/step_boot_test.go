@@ -491,7 +491,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			p.WaitForOutput(t, p.listeningLine())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
-			releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			slowReleaseWait(t, db, env, 0, "")
 			migrateEmbeddedVersions(t, db)
 			output := p.Output.String()
 			listening := strings.Index(output, p.listeningLine())

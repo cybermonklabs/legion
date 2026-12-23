@@ -285,6 +285,36 @@ func TestMigrateExitsNonZeroWhenARequiredPassFails(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the database holds the first readiness read past the command's timeout.
+func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, `update document_search_backfill set done = false`)
+	slowReleaseWait(t, db, env, 1, "missing pass document-search-fill")
+}
+
+// slowReleaseWait delays the document-search read only on the wait command's connection.
+// Materializing the read keeps PostgreSQL from filtering out undone rows before the delay.
+func slowReleaseWait(t *testing.T, db *store.Store, env map[string]string, code int, want string) {
+	t.Helper()
+	const app = "slow-release-wait"
+	migrateSQL(t, db, fmt.Sprintf(`
+		alter table document_search_backfill rename to document_search_backfill_state;
+		create view document_search_backfill as
+		with delayed as materialized (
+			select state.done from pg_sleep(case when current_setting('application_name') = '%s'
+				then extract(epoch from interval '%s') else 0 end)
+			cross join document_search_backfill_state state
+		)
+		select done from delayed`, app, releaseTestTimeout))
+	defer migrateSQL(t, db, `drop view document_search_backfill;
+		alter table document_search_backfill_state rename to document_search_backfill`)
+	waitEnv := maps.Clone(env)
+	waitEnv["DATABASE_URL"] = releaseDSN(t, env["DATABASE_URL"], "application_name", app)
+	releaseResult(t, waitEnv, code, want, "migrate", "wait", "--timeout", releaseTestTimeout)
+}
+
 //nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must read readiness within those 1500 ms to name the missing assets, a wall-clock bound load could break: a wait that reads nothing in time names only the database.
 func TestMigrateExitsNonZeroWhenThePublishFails(t *testing.T) {
 	db := storetest.Open(t)
