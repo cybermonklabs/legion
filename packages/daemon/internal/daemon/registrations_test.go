@@ -21,14 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// podSessionRetention is how long the broker honours a registration past its last write
-// (oauthstore.PodSessionRetention), which the stub broker below holds registrations to.
 const podSessionRetention = 24 * time.Hour
 
-// expiringBroker is POST /v1/oauth/exchange/pod-sessions as the broker serves it, on the test's
-// clock: each write registers the pod its token names for the session until
-// podSessionRetention from that write, and an exchange is admitted only while a write of that pod
-// and session has not lapsed (oauthstore.PodSessionRegistered, `expires_at > now()`).
 type expiringBroker struct {
 	t     *testing.T
 	clock *waveClock
@@ -37,9 +31,6 @@ type expiringBroker struct {
 	writes []podSessionWrite
 }
 
-// podSessionWrite is one registration the broker took: the pod, the session, the moment on the
-// test's clock, the thumbprint it bound the registration to, and the bearer it was authenticated
-// with.
 type podSessionWrite struct {
 	pod, session, thumbprint, bearer string
 	at                               time.Time
@@ -72,8 +63,6 @@ func (b *expiringBroker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"pod_uid": pod, "session": body.Session, "thumbprint": body.Thumbprint, "expires_at": at.Add(podSessionRetention)})
 }
 
-// exchangeAdmitted is whether the broker's exchange, at the test clock's now, admits pod trading
-// under session: some write of them has not lapsed.
 func (b *expiringBroker) exchangeAdmitted(pod, session string) bool {
 	now := b.clock.Now()
 	b.mu.Lock()
@@ -92,7 +81,6 @@ func (b *expiringBroker) taken() []podSessionWrite {
 	return append([]podSessionWrite(nil), b.writes...)
 }
 
-// enrollsEveryPod is the broker's enrollment routes taking every enrollment.
 type enrollsEveryPod struct{}
 
 func (enrollsEveryPod) Enroll(_ context.Context, e supervise.PodEnrollment) (string, error) {

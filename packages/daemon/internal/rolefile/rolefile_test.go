@@ -416,20 +416,26 @@ func TestRemoveTreeAnswersTheUnlinkForAFileItCanNeitherUnlinkNorRead(t *testing.
 }
 
 // A chain of directories a role nests under a directory PID 1 removes is removed holding each
-// level's name, not its whole path: what the removal allocates grows with the chain's size. A walk
-// that joins each level's path allocates about the square of the depth, over 400 MB at this depth.
-// Every level reads its names into the walk's one buffer (walk): reading each through an os.File
-// allocated 46 MB at this depth under -race, whose sync.Pool drops one return of os's directory
-// buffer in four. The bound is on the heap bytes the removal allocates (TotalAlloc) plus the stack
-// its recursion grows (StackInuse), the most memory it can hold at once for a chain; the test reads
-// both from runtime.MemStats before and after the call. RemoveTree runs on the test's own
-// goroutine, so the stack it grew is still in use at the second read: a stack shrinks only at a GC.
+// level's name, not its whole path: what the removal allocates grows with the chain's size. The
+// chain is 3,000 deep: each level is two bytes of its path, so the deepest is about 6 KB below
+// TMPDIR, under the 8 KiB a path may reach on the build cluster's native nodes, whose AppArmor
+// refused a mkdirat past level 4,060 of a deeper chain ("file name too long"). At this depth a
+// walk that builds each level's whole path allocated 88 MB (a planted diagnosis copy, run
+// 20261222T121340Z-e1eb38ed801d-9167), and this walk 146 KB of heap and 1 MB of stack (run
+// 20261222T121241Z-50a821fd0022-e48a), so the 4 MB bound fails the first and passes the second.
+// Every level reads its names into the walk's one buffer (walk): reading each through an os.File,
+// whose sync.Pool a -race build drops one return of os's directory buffer in four to, allocated
+// 46 MB at the 20,000 levels this test used before. The bound is on the heap bytes the removal
+// allocates (TotalAlloc) plus the stack its recursion grows (StackInuse), the most memory it can
+// hold at once for a chain; the test reads both from runtime.MemStats before and after the call.
+// RemoveTree runs on the test's own goroutine, so the stack it grew is still in use at the second
+// read: a stack shrinks only at a GC.
 func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds and removes 20,000 directories: 12.5 s in an issue pod under gVisor")
+		t.Skip("builds and removes 3,000 directories")
 	}
-	const depth = 20000
-	const bound = 32 << 20
+	const depth = 3000
+	const bound = 4 << 20
 	root := t.TempDir()
 	chain := filepath.Join(root, "a")
 	// Each level is made under the descriptor of the one above, since the chain's path is far past

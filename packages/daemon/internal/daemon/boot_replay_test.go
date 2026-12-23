@@ -27,14 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// replayLimits are the deployment's budget limits as a runtime under test took them from its
-// supervisor (attach): every failure fact it applies carries them.
 var replayLimits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
 
-// terminalClaims is n claims of project, each its own issue's planner at generation 1, every
-// other one ready and the rest failed, as a boot reads them. A failed one carries the cause and
-// the counters its failure left on it, as the store kept them, so the fact its replay applies
-// carries them too.
 func terminalClaims(t *testing.T, project string, n int) []supervise.Claim {
 	t.Helper()
 	claims := make([]supervise.Claim, n)
@@ -80,8 +74,6 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A failed assertion below must not leave the lock held: the pool's close at cleanup waits for
-	// this connection.
 	defer func() { _ = live.Rollback(context.Background()) }()
 	if err := testpg.TakeExclusive(context.Background(), live); err != nil {
 		t.Fatalf("take the fact lock as a live fact does: %v", err)
@@ -99,9 +91,6 @@ func TestTheBootsReplayOfAppliedTerminalFactsWaitsBehindNoLiveFact(t *testing.T)
 		t.Fatal(err)
 	}
 
-	// The next boot's claims mix every state a boot reads: a working claim, a launch the boot left
-	// uncertain and the controller's ready, none of them a workflow fact, then the 300 applied, then
-	// one ready claim no daemon applied, which alone is applied.
 	project := "legion"
 	working, _ := claim.NewToken(project, "LEGION-901", claim.RoleImplementer)
 	uncertain, _ := claim.NewToken(project, "LEGION-902", claim.RoleTester)
@@ -175,8 +164,6 @@ func TestTheBootsReplayWaitingInThePoolsQueueIsNotCutForTheWait(t *testing.T) {
 	}
 }
 
-// slowFactHandler is a workflow handler each of whose facts takes delay to apply, as a handler's
-// reads and writes take time on a loaded database, and that counts the facts it applied.
 type slowFactHandler struct {
 	delay time.Duration
 	mu    sync.Mutex
@@ -272,9 +259,6 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	}
 }
 
-// bootReconcileHeld is the fake runtime holding the boot's orphan reconciliation, the step of
-// supervision.start before the terminal replay and the release of held hellos, until every shim
-// the test runs has sent its hello, so no hello arrives only after the boot has settled.
 type bootReconcileHeld struct {
 	*fake.Runtime
 	once  sync.Once
@@ -342,8 +326,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		events[i] = terminalEventID(c, c.State)
 	}
 
-	// The 200 shims count through a few connections of their own: a pool sized by the host's CPUs
-	// would open one per shim and can exhaust the test server's max_connections.
 	counting, err := pgxpool.ParseConfig(cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
@@ -365,14 +347,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		err     error
 	}
 	results := make(chan acked, n)
-	// The daemon builds its worker stream and answers each hello as its boot runs, which takes what
-	// the machine's load makes it take, so every wait here takes its bound from testwait. The
-	// bounds are read once, here on the test's goroutine before any goroutine of the test starts:
-	// answerBy, halfway to where testwait.Remaining says the test's waits give up, is where the
-	// shims stop waiting for the stream's address and for their hello's answer. The wait for the
-	// shims' answers (testwait.Receive) begins later, with the same span and a margin no larger, so
-	// it gives up no sooner than Remaining's end, after answerBy. So a hello the daemon never
-	// answers fails the test by the shim's own error, and the two bounds never end at one moment.
 	rem := testwait.Remaining(t)
 	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup
@@ -385,8 +359,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		var address string
 		for ; address == ""; time.Sleep(5 * time.Millisecond) {
 			if time.Now().After(answerBy) {
-				// The daemon never built its stream, so it never serves: startDaemonLogging fails the
-				// test, which never reaches the wait for the shims' answers.
 				return
 			}
 			record.mu.Lock()
@@ -428,9 +400,6 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}
 }
 
-// helloCountingApplied dials the worker stream at address as a shim does, says hello with
-// bootToken, marks said, and waits for the daemon's hello_ack until answerBy; then it counts how
-// many of events the store holds as applied at that moment.
 func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string, answerBy time.Time) (net.Conn, int, error) {
 	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
 	if err != nil {

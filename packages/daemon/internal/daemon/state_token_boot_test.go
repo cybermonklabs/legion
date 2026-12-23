@@ -37,7 +37,6 @@ func TestTheDaemonServesItsStateToTheReadOnlyBearerItBootedWith(t *testing.T) {
 			}
 		}
 	}
-	// The read-only bearer opens no operator route.
 	if status, body := d.requestAs(http.MethodGet, "/legion/v1/operator/claims", nil, reader); status != http.StatusForbidden {
 		t.Errorf("GET /legion/v1/operator/claims with the read-only bearer = %d, want 403; body %s", status, body)
 	}

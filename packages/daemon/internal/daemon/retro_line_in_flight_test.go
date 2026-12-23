@@ -25,26 +25,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Leave drop_outbox_kinds pending because the withheld cap_prompt migration
-// inserts into outbox_kinds during the upgrade. Leave migrations out by name, not by a version
-// cutoff: run_retro_beside_merge stands below 20261204000500_stacked_merge_snapshots, which the
-// seeded store holds. Leave task_attestations out too: no release before it writes the column, and
-// it gives each run row it finds the completion rules of the release before (false) while a row
-// written after it takes the task attestations (true), so seeded under it, the runs the release
-// before left would take rules none of them ran under.
 var retroLineLacks = []string{"_run_retro_beside_merge.up.sql", "_retro_end_causes.up.sql", "_cap_prompt.up.sql", "_drop_outbox_kinds.up.sql", "_plan_step_together.up.sql",
 	"_join_reports.up.sql", "_task_attestations.up.sql"}
 
-// retroLineTitles is the title of each issue of the run: the three the release before left, then
-// the one admitted after the boot. Dispatch refuses a title that is a near copy of an open one's
-// (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var retroLineTitles = []string{"Lessons drafted earlier", "Queued reflection pending", "Owner verdict awaited", "Fresh widget arrives"}
 
-// retroLineRig is the walk's rig on the store the release before the retro beside the merge leaves:
-// a, in its retro, which the release before delivered to its implementer; b, in its retro, whose
-// start that release queued and never delivered (queued, the outbox row of that start); and c, in
-// accepting. Each runs the default steps, with the plan rows that release wrote for them. specs is
-// the primary document of each issue of the run, by issue, which its gate opens on.
 type retroLineRig struct {
 	*inFlightRig
 	a, b, c *inFlightIssue
@@ -126,11 +111,6 @@ func TestARunOfTheReleaseBeforeKeepsTheRetroBeforeTheMerge(t *testing.T) {
 	}
 }
 
-// walkBesideTheMerge walks issue, which stands at its first step on a run of the retro beside the
-// merge, through the default steps to its sign-off, which moves it into merging, starts its merger
-// and gives its implementer the retro as a task of no phase (accept). The retro rates the plan with
-// rating and leaves the issue in merging, and the merge ends the walk at done. planned, when not
-// nil, runs once the planner's pass has moved the issue into implementing.
 func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating, planned func()) {
 	t := r.t
 	t.Helper()
@@ -211,12 +191,6 @@ func newRetroLineRig(t *testing.T) *retroLineRig {
 	return r
 }
 
-// seedDefaultRun writes, with plain SQL in the columns of the release before, what that release
-// holds of issue's run on the default steps beside what seedInFlight wrote: version 0 of the
-// default plan, its one task default running where the issue stands (its retro, or step 5, the
-// owner's acceptance) with the five default steps, the step the implementer's phases row ran, the
-// run's row of run_retros, its retro started where the issue stands in its retro, and the claims'
-// plugin contract, the owner's plan's.
 func (r *retroLineRig) seedDefaultRun(issue *inFlightIssue) {
 	r.t.Helper()
 	key := issue.key
@@ -241,10 +215,6 @@ func (r *retroLineRig) seedDefaultRun(issue *inFlightIssue) {
 	r.exec(`update claims set plugin_contract = $2 where issue = $1`, key, api.OwnerPlanContract)
 }
 
-// queueRetroStart writes, with plain SQL, the start of issue's retro that the release before queued
-// at the move into it and never ran: a start of the implementer on retro at the issue's generation,
-// carrying the entry the move raised on its phases row and that entry's task. It answers the row's
-// id.
 func (r *retroLineRig) queueRetroStart(issue *inFlightIssue) int64 {
 	t := r.t
 	t.Helper()
@@ -269,11 +239,6 @@ func (r *retroLineRig) queueRetroStart(issue *inFlightIssue) int64 {
 	return id
 }
 
-// admitted is an issue titled title that a person hands to Legion after the boot: created in
-// Dispatch with its spec approved, labelled and set todo (todoAgain), on pull request number, which
-// GitHub lists open. The daemon records it and starts its architect, whose register_gate of the
-// spec opens its gate (openGate), and the issue's run starts at planning. It answers the issue's
-// key, which the walk's steps act on from then on.
 func (r *retroLineRig) admitted(title string, number int) string {
 	r.t.Helper()
 	created, spec := r.approvedIssue(title)
@@ -287,14 +252,6 @@ func (r *retroLineRig) admitted(title string, number int) string {
 	return created.Key
 }
 
-// nextChange is a person's todo on issue, done after its merge, once its linger has closed its tree.
-// The request starts its one next change at generation 2 with its approved spec and version kept.
-// Admission promotes it straight to planning and resumes its architect in its session (comesBack).
-// The change walks the retro beside the merge without another register_gate.
-// It runs on pull request number, which GitHub lists open on the same branch after the change's
-// clear of the merged pull request of the run before.
-// It answers how many launches the implementer's claim had before the change, which the planner's
-// pass relaunches.
 func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 	t := r.t
 	t.Helper()
@@ -318,14 +275,10 @@ func (r *retroLineRig) nextChange(issue *inFlightIssue, number int) int {
 			r.issues[place].number = number
 		}
 	}
-	// GitHub dates an update to the second, and the change's clear is before now.
 	r.github.openAt("legion/"+issue.key, number, time.Now().Add(time.Second))
 	return implementers
 }
 
-// openGate is the architect of issue, a root at admitted, registering version 1 of its spec
-// (register_gate), which a person approved, and so opening its gate: the run then starts at
-// planning, the first of the default steps.
 func (r *retroLineRig) openGate(issue string) {
 	t := r.t
 	t.Helper()
@@ -337,10 +290,6 @@ func (r *retroLineRig) openGate(issue string) {
 	r.waitPhaseOf(issue, phase.Planning)
 }
 
-// comesBack is role's pane on issue coming up in the launch the daemon makes of its claim past the
-// first launched ones, in the session the claim kept: a claim the release before recorded resumes
-// the session it recorded (inFlightRig.resume), and one this release launched its own
-// (stepClaimant.relaunched). The pane of the launch before closes with its process.
 func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched int) {
 	t := r.t
 	t.Helper()
@@ -364,10 +313,6 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 	c.relaunched()
 }
 
-// runWalked says whether the record of issue's run generation (record.RunRetro) names the line the
-// run walked: the retro beside the merge (besideMerge), which a run's retro of no phase opened and
-// its report ended; or the line of the release before, on which no such retro opened. The error
-// names what the row holds instead.
 func (r *retroLineRig) runWalked(issue string, generation uint64, besideMerge bool) error {
 	r.t.Helper()
 	var beside, opened bool
@@ -383,9 +328,6 @@ func (r *retroLineRig) runWalked(issue string, generation uint64, besideMerge bo
 	return nil
 }
 
-// phaseWords is every answer of GET /legion/v1/state a watch read (watchPhaseWords): how many it
-// read, each phase word one named, an issue's phase or the phase it is held from, and each such
-// word phase.All does not hold, with its issue.
 type phaseWords struct {
 	t       *testing.T
 	mu      sync.Mutex
@@ -396,8 +338,6 @@ type phaseWords struct {
 	done    chan struct{}
 }
 
-// watchPhaseWords reads d's state every 100ms until the test ends or held reads what it watched. A
-// read that fails, as one does while d stops, is no answer and is not counted.
 func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	t.Helper()
 	watching, stop := context.WithCancel(context.Background())
@@ -416,7 +356,6 @@ func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	return w
 }
 
-// read is one read of d's state, with the operator's bearer, whose phase words it keeps.
 func (w *phaseWords) read(watching context.Context, d *daemon) {
 	replies, cancel := replyContext(w.t)
 	defer cancel()
@@ -446,14 +385,11 @@ func (w *phaseWords) read(watching context.Context, d *daemon) {
 	}
 }
 
-// end stops the watch and waits for its last read.
 func (w *phaseWords) end() {
 	w.stop()
 	testwait.Receive(w.t, "the phase-word watch to end", w.done)
 }
 
-// held ends the watch and says whether each answer it read named only phases of phase.All, and
-// it read the retro and merging among them. The error names the words outside phase.All.
 func (w *phaseWords) held() error {
 	w.end()
 	w.mu.Lock()

@@ -114,15 +114,12 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	ctx := context.Background()
 	r := newObservedRig(t)
 	seedHistory(t, r.pool, false)
-	// The records of a pod of LEGION-174 that no path could read, keyed on the claim token's
-	// spelling of the project, as the idle rule writes them.
 	const withRecords = "LEGION-174"
 	if err := r.claims.RecordPodHold(ctx, store.PodHold{
 		Project: "legion", Issue: withRecords, Reason: "background_work", Detail: "record fixture", At: observedAt,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Older migrations could leave multiple standing reasons at the same timestamp.
 	if _, err := r.pool.Exec(ctx, `insert into pod_holds (project, issue, reason, detail, first_at, at, passes)
 		values ('legion', $1, 'unpushed_work', 'newest id', $2, $2, 1)`, withRecords, observedAt); err != nil {
 		t.Fatal(err)
@@ -173,7 +170,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	if hold := whole.Issues[withRecords].PodHold; hold == nil || hold.Reason != "unpushed_work" {
 		t.Fatalf("the whole state's standing hold = %+v, want the newest id at the tied time", hold)
 	}
-	unrecorded := []string{"LEGION-7", "LEGION-8"} // The rig's claims on issues with no record.
+	unrecorded := []string{"LEGION-7", "LEGION-8"}
 	for _, key := range append(slices.Clone(r.keys), unrecorded...) {
 		inState, recorded := whole.Issues[key]
 		if !recorded {
@@ -287,13 +284,8 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		root, withRecords, whole.Issues[withRecords].RootRank, control.Issues[withRecords].RootRank)
 }
 
-// recordRouteKinds are the kinds of the claims statement inventory
-// (store/testdata/claims-statements.txt) whose reads the record route may send: a claim by its
-// token, one issue's or the named issues' claims, a session's, a tree's and the live claims. Every
-// other kind, shown among them (Store.ShownClaimsTx), reads claims across the project.
 var recordRouteKinds = []string{"token", "issue", "issue-probe", "issues", "issue-architects", "session", "tree", "tree-live", "live"}
 
-// omitRecordIssue removes a related issue from the projection's input as a negative control.
 type omitRecordIssue struct {
 	record.Store
 	key string
@@ -372,8 +364,6 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 	}
 }
 
-// historyKey is whether arg is an issue key of the history pgplan.HistoryFixture writes, LEGION-1000
-// to LEGION-2999, or a token of one.
 func historyKey(arg string) bool {
 	for _, prefix := range []string{"LEGION-", "legion-legion-legion-"} {
 		rest, ok := strings.CutPrefix(arg, prefix)

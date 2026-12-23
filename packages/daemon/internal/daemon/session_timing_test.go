@@ -10,16 +10,8 @@ import (
 	"github.com/sjawhar/envoy/sessiontiming"
 )
 
-// refreshesBeforeExpiry is how many refreshes the renewal window leaves room for: a registration
-// that keeps its session live only until the live window closes is renewed at under a third of
-// that window, so two whole refreshes may fail — a listener restart, a dropped connection, a pass
-// that held the plugin — and the third still renews the registration before the window closes.
 const refreshesBeforeExpiry = 3
 
-// sessionTiming is one set of the numbers the session-timing rule weighs: how often a pane
-// refreshes its listener registration (interval), how long the registration the listener accepted
-// keeps that session live (liveWindow), and the most one whole listener call costs (attempts of
-// timeout, with the longest retry wait, retryDelay, between them).
 type sessionTiming struct {
 	interval   time.Duration
 	liveWindow time.Duration
@@ -28,24 +20,14 @@ type sessionTiming struct {
 	retryDelay time.Duration
 }
 
-// callBudget is one whole listener call's round trip at its worst: every attempt's timeout, plus
-// the longest retry wait (retryDelay) between each two.
 func (s sessionTiming) callBudget() time.Duration {
 	return time.Duration(s.attempts)*s.timeout + time.Duration(s.attempts-1)*s.retryDelay
 }
 
-// renewalWindow is how long after an accepted registration the refresh that renews it has
-// finished, in the worst case the rule makes room for: refreshesBeforeExpiry intervals until that
-// refresh is posted, and one whole call for it to land.
 func (s sessionTiming) renewalWindow() time.Duration {
 	return refreshesBeforeExpiry*s.interval + s.callBudget()
 }
 
-// sessionTimingProblems is the session-timing rule itself: it returns one line for each part of
-// the rule s breaks, each naming both sides of its comparison with their numbers, and nothing at
-// all when s holds the rule. It lives in this test file because no part of the product weighs
-// these numbers against each other at runtime; a function only a test reads would be dead code in
-// the package it was declared in.
 func sessionTimingProblems(s sessionTiming) []string {
 	var problems []string
 	if renewal := s.renewalWindow(); renewal >= s.liveWindow {
@@ -57,8 +39,6 @@ func sessionTimingProblems(s sessionTiming) []string {
 	return problems
 }
 
-// millis renders d as whole milliseconds, grouped in threes: 280250 reads as "280,250 ms", the
-// way the rule's own numbers are written down.
 func millis(d time.Duration) string {
 	digits := strconv.FormatInt(int64(d/time.Millisecond), 10)
 	var grouped strings.Builder
@@ -119,10 +99,6 @@ func TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses(t *testing.T
 		t.Error(problem)
 	}
 
-	// The numbers this build weighed, logged only where the check above held, so no line here
-	// can read as "strictly inside" a live window the rule has just reported it outside of. They
-	// appear under `go test -v` alone, as in CI's test.log (each Go test runs with -test.v=test2json
-	// under --config=ci), and they change no result.
 	if t.Failed() {
 		return
 	}

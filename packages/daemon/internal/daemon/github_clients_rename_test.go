@@ -32,17 +32,11 @@ func TestEachGitHubClientOfATreeRecordedBeforeItsTransferAddressesTheRepositoryG
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
 	for _, site := range []struct {
-		name string
-		// app is the App whose installation token the call is made on.
-		app appauth.AppRole
-		// path is what the call asks for under the repository it addresses, "" for the read of
-		// the repository itself.
-		path string
-		// answer is GitHub's answer, given the `<owner>/<name>` the request addressed.
+		name   string
+		app    appauth.AppRole
+		path   string
 		answer func(addressed string) string
-		// call makes the one call over a runtime whose served repositories are the state's, and
-		// holds what it answered.
-		call func(t *testing.T, repos *repositories, api string)
+		call   func(t *testing.T, repos *repositories, api string)
 	}{
 		{
 			name: "the required-checks pass's read of a recorded pull request",

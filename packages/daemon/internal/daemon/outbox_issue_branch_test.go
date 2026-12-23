@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The commits of a next change's branch: the head of the merge the change starts from, the base's
-// head after the squash of that merge, a commit pushed on the branch after the merge, a commit
-// that holds the base's head, and the merge commit GitHub made of that merge.
 var (
 	nextMergedHead = strings.Repeat("1", 40)
 	nextBaseHead   = strings.Repeat("2", 40)
@@ -29,23 +26,11 @@ var (
 	nextMergeSHA   = strings.Repeat("5", 40)
 )
 
-// nextStartMerge is the merge LEGION-208's next change starts from: its pull request #41 of
-// acme/widgets, merged at nextMergedHead into main.
 var nextStartMerge = record.Merge{Number: 41, Head: nextMergedHead, SHA: nextMergeSHA, Base: "main", Repo: "acme/widgets",
 	MergedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 
-// nextBranch is the branch of the next change of LEGION-208.
 const nextBranch = "legion/LEGION-208"
 
-// nextBranchGitHub is acme/widgets's REST and GraphQL API as a next change's branch row calls it:
-// the repository and its node id, each branch of refs by its exact name, a create that adds a
-// branch GitHub does not have and refuses one it has, the GraphQL mutation updateRefs, the one move
-// it answers, which writes a ref only where it still points at the update's beforeOid as GitHub's
-// reference documents it, and a compare of two commits answered with the status compared names for
-// "base...head". pushAfterRead, where set, is a push of another process that lands on the branch
-// just after the first read of its ref is answered. Every create and move is recorded; any other
-// request, a REST move of a ref among them, fails the test. answer, where set, answers first: a
-// request it answers (ok) gets its status and body and nothing else, and is counted in answered.
 type nextBranchGitHub struct {
 	url           string
 	mu            sync.Mutex
@@ -58,7 +43,6 @@ type nextBranchGitHub struct {
 	answered      int
 }
 
-// nextRepositoryID is acme/widgets's GraphQL node id.
 const nextRepositoryID = "R_kgDOwidgets"
 
 func newNextBranchGitHub(t *testing.T, refs, compared map[string]string) *nextBranchGitHub {
@@ -117,10 +101,6 @@ func newNextBranchGitHub(t *testing.T, refs, compared map[string]string) *nextBr
 	return g
 }
 
-// updateRefs answers GitHub's GraphQL mutation updateRefs over the one ref update the move sends:
-// the ref moves only where it still points at beforeOid. Otherwise it changes nothing and answers
-// as GitHub answered a stale beforeOid when it was tried on a scratch branch: a 200 with no data
-// and one error, with no type and a generic message.
 func (g *nextBranchGitHub) updateRefs(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -148,15 +128,12 @@ func (g *nextBranchGitHub) updateRefs(t *testing.T, w http.ResponseWriter, r *ht
 	_, _ = w.Write([]byte(`{"data":{"updateRefs":{"clientMutationId":null}}}`))
 }
 
-// writes is every create and every move GitHub answered, and where the branch stands now.
 func (g *nextBranchGitHub) writes() (creates []map[string]string, moves []map[string]any, tip string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]map[string]string(nil), g.creates...), append([]map[string]any(nil), g.moves...), g.refs[nextBranch]
 }
 
-// nextBranchRig is an outbox over a fresh database that holds LEGION-208 at generation 2, a root
-// on acme/widgets whose recorded default branch is main, with GitHub answered by github.
 type nextBranchRig struct {
 	t      *testing.T
 	pool   *store.Pool
@@ -164,8 +141,6 @@ type nextBranchRig struct {
 	github *nextBranchGitHub
 }
 
-// newBranchRig is a nextBranchRig whose record holds issue and, where issue.Merge names one, its
-// merge snapshot (record.Issue.Merge), which PutStanding does not write.
 func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -184,18 +159,11 @@ func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]st
 		records: records, tokens: roleTokens{}, project: "legion", githubAPI: github.url, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
 }
 
-// branchRigIssue is LEGION-208 at generation 2, a root on acme/widgets whose recorded default
-// branch is main, in a generation that is no next change.
 func branchRigIssue() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted, Generation: 2, Status: "in_progress", Rank: "U"}
 }
 
-// newNextBranchRig is a branch rig whose record holds LEGION-208 as the start of its next change,
-// generation 2, leaves it (workflow's StartNextChange): the merge its branch starts from
-// (record.Issue.NextChangeStart) and the merge snapshot (record.Issue.Merge) are nextStartMerge,
-// the change follows that merge, and no pull request row stands, since the start's clear deleted
-// the one that merged.
 func newNextBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	issue := branchRigIssue()
@@ -204,14 +172,11 @@ func newNextBranchRig(t *testing.T, refs, compared map[string]string) *nextBranc
 	return newBranchRig(t, issue, refs, compared)
 }
 
-// newRunBranchRig is a branch rig whose record holds LEGION-208 at generation 2, a generation that
-// is no next change, with no merge and no pull request.
 func newRunBranchRig(t *testing.T, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	return newBranchRig(t, branchRigIssue(), refs, compared)
 }
 
-// run executes one branch row of generation 2.
 func (r *nextBranchRig) run(from *record.BranchFrom) {
 	r.t.Helper()
 	if err := r.runner.execute(context.Background(), mustOutboxRow(r.t, "LEGION-208", record.IssueBranch{Generation: 2, From: from}, time.Now())); err != nil {
@@ -219,7 +184,6 @@ func (r *nextBranchRig) run(from *record.BranchFrom) {
 	}
 }
 
-// told is the kind and the reason of every notice the rows queued for LEGION-208.
 func (r *nextBranchRig) told() [][2]string {
 	r.t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select payload->>'kind', payload->>'reason' from outbox where issue = $1 and kind = $2 order by id`,
@@ -239,14 +203,10 @@ func (r *nextBranchRig) told() [][2]string {
 	return notices
 }
 
-// noticeSentences splits a notice or task-note reason into its sentences, each the text between the
-// ". " boundaries, with the trailing "." removed.
 func noticeSentences(reason string) []string {
 	return strings.Split(strings.TrimSuffix(strings.TrimSpace(reason), "."), ". ")
 }
 
-// mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
-// into base.
 func mergedFrom(base string) *record.BranchFrom {
 	return &record.BranchFrom{Base: base, MergedHead: nextMergedHead}
 }
@@ -339,10 +299,8 @@ func TestOnlyAWriteGitHubTakesClearsTheBranchRefusal(t *testing.T) {
 		name     string
 		refs     map[string]string
 		compared map[string]string
-		// create is a row of a generation that is no next change, which creates the branch
-		// rather than move it.
-		create bool
-		clears bool
+		create   bool
+		clears   bool
 	}{
 		{name: "left as someone's work", refs: map[string]string{"main": nextBaseHead, nextBranch: nextLater},
 			compared: map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"}},
@@ -453,9 +411,7 @@ func TestARowOfARunWhoseOwnMergeIsRecordedMakesNoBranch(t *testing.T) {
 	inAnotherRepository := pullRequest(record.PullRequestMerged, "main")
 	inAnotherRepository.Repo = "acme/gadgets"
 	for _, tc := range []struct {
-		name string
-		// nextChange is a row of the next change of newNextBranchRig, else of a generation that
-		// is no next change (newRunBranchRig).
+		name       string
 		nextChange bool
 		pr         record.PullRequest
 		creates    bool

@@ -71,7 +71,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		}},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
-	// As in the entry tests, execute the stored row and finish it by id, leaving unrelated writes alone.
 	run := func(row record.OutboxRow) {
 		t.Helper()
 		if err := runner.execute(ctx, row); err != nil {
@@ -131,7 +130,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		replaced.Generation != issue.Generation || replaced.Hold != nil {
 		t.Fatalf("issue after plan v2 = %+v, want implementing in the same run with no hold", replaced)
 	}
-	// A phase worker's entry is its run's: its phases row holds none (record.Store.PutPhase).
 	role := rolePhaseRow(t, pool, issue.Key, claim.RoleImplementer)
 	raised := roleEntryRun(t, pool, issue.Key, claim.RoleImplementer)
 	starts = roleStartRows(t, pool, issue.Key, claim.RoleImplementer)
@@ -161,7 +159,6 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 		}
 		testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	}
-	// Neither queued row has run: readiness must exercise the delivery fence, not the stop's retirement.
 	oldConn := fake.NewConn()
 	ready(oldConn)
 	if prompts := oldConn.Prompts(); len(prompts) != 0 {

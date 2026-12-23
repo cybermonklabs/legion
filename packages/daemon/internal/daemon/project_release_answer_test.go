@@ -59,8 +59,6 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 					certified, rig.claimOf(worker).CompletedPhase, !answered, answered)
 			}
 
-			// The boot's start names the plan task of the run's step (startRequest), which the
-			// completion the outbox reads is matched on.
 			planTask := roleEntryRun(t, rig.pool, podUpdateIssue, worker).Ref.Task().String()
 			resume := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1, Phase: phase.Implementing,
 				PlanTask: planTask, Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true, RuleResume: true}
@@ -82,10 +80,6 @@ func TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot(t *testin
 	}
 }
 
-// askingReleaser is a project release that runs, over rig's machines, and has asked role's claim
-// token on the one pod line it holds, as takePod leaves a release once its ask reached the role:
-// what projectReleaser.Answer reads of a release that takes an answer. It records its result into a
-// releaseRecord, which keeps nothing.
 func askingReleaser(rig *podUpdateRig, token claim.Token, role claim.Role) *projectReleaser {
 	run := &releaseRun{id: 1, asked: map[claim.Token]releaseAsk{token: {line: 0, reached: true}},
 		result: api.ProjectReleaseResult{Sandboxes: []api.ReleasedSandbox{{Issue: podUpdateIssue,

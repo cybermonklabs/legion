@@ -80,43 +80,19 @@ import (
 )
 
 const (
-	// childAdoptionCap is the admission cap. It counts every issue the daemon has started, a
-	// child's first phase among them (INFRA-980), so a child that joins the live tree takes a slot
-	// of its own as a queued root does, and waits in the line while none is free. The live tree
-	// holds one slot and two other trees the others, so each queued root waits in the line. The
-	// live tree gives its slot back while a child of it is open (dispatch://INFRA-3320 R9, R11), so
-	// step 1's child takes that slot as it joins; step 2 frees the third tree's slot for its child;
-	// each child after takes the slot of the one before it, which T's architect moves to backlog in
-	// its step; step 4 moves step 1's child to backlog last, and T, with no child of it open, comes
-	// back on a slot (R12); and step 5 frees the second tree's slot, so steps 6 and 7 have two
-	// slots free for the children they start.
-	childAdoptionCap = 3
-	// childAdoptionLinger is how long a tree that left the workflow lingers: long enough for step
-	// 4 to release a root inside its linger, as INFRA-214's release came, and short enough for the
-	// step to wait the linger out.
-	childAdoptionLinger = 8 * time.Second
-	// childAdoptionOutboxPoll is the margin past a row's due time a step allows the outbox lane
-	// that wakes for it (outbox_lanes.go arms a timer at the row's next_at) to run it.
+	childAdoptionCap        = 3
+	childAdoptionLinger     = 8 * time.Second
 	childAdoptionOutboxPoll = 2 * time.Second
-	// childAdoptionGate is the live tree's approved design document.
-	childAdoptionGate = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
+	childAdoptionGate       = "5b7c9e1a-3d2f-4a6b-8c0e-1f3a5b7d9e2c"
 )
 
-// childAdoptionLive is one run of the proof: the booted daemon, the live tree it runs, and the
-// stand-ins the steps read the daemon's writes back from.
 type childAdoptionLive struct {
 	liveProof
-	rt    *fake.Runtime
-	built *built
-	// tree is the live tree's root, T, whose design gate is approved, so a todo child that joins
-	// it starts planning once it has a slot; T holds a slot while no child of it is open and none
-	// while one is (dispatch://INFRA-3320 R9, R11). filler, X, is a second tree holding a slot
-	// until step 5 parks it, and spare, Y, a third holding the last slot until step 2 parks it.
+	rt                  *fake.Runtime
+	built               *built
 	tree, filler, spare string
-	// architect is T's architect session, registered once over the daemon's own routes.
-	architect *childAdoptionArchitect
-	// seq is the Dispatch sequence the next envelope the driver publishes carries.
-	seq int64
+	architect           *childAdoptionArchitect
+	seq                 int64
 }
 
 // TestAQueuedRootUnderALiveTreeJoinsItLive drives the eleven steps of the proof against one booted
@@ -139,8 +115,6 @@ func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
 	r.step("release-refuses", r.releaseRefuses)
 }
 
-// newChildAdoptionLive boots the daemon over the script's broker with the live tree and the two
-// other slotted trees recorded, and registers the live tree's architect.
 func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/child-adoption.sh")
@@ -162,10 +136,6 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 	return r
 }
 
-// childAdoptionGitHub is GitHub as this proof's daemon reads it: every repository has default
-// branch main at one commit, each issue branch the workflow creates there is taken, and its GraphQL
-// root knows no pull request, so each disarm finishes with nothing armed. Nothing reaches
-// github.com.
 func childAdoptionGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -188,14 +158,6 @@ func childAdoptionGitHub(t *testing.T) string {
 	}})
 }
 
-// seedTrees records the three trees admission's cap holds as the daemon would hold them mid-run: T
-// in planning with its slot, which it gives back once step 1's child joins it, its approved design
-// gate, the version of that design its planner and its architect took (the baselines its planning
-// start and its gate's opening write, so T's return in step 4 owes neither of them news and asks
-// nothing of Dispatch's review history, which the stand-in does not serve), its lifecycle open
-// under the workflow and its architect claim as a launch a previous daemon began and never
-// recorded, which the boot relaunches; and X and Y, two more roots in planning holding the other
-// slots.
 func (r *childAdoptionLive) seedTrees() {
 	t := r.t
 	t.Helper()
@@ -245,16 +207,11 @@ func (r *childAdoptionLive) seedTrees() {
 	writePrompt(t, r.cfg, architect)
 }
 
-// childAdoptionArchitect is T's architect session as its agent holds it: the session its
-// registration named and the capability secret the registration returned, which buys its grants.
 type childAdoptionArchitect struct {
 	session string
 	secret  string
 }
 
-// registerArchitect brings T's relaunched architect claim to ready, as its pane's shim and its
-// agent do: it waits for the launch, dials the worker stream with the launch's boot token,
-// registers the session and reports it ready.
 func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
 	t := r.t
 	t.Helper()
@@ -282,8 +239,6 @@ func (r *childAdoptionLive) registerArchitect() *childAdoptionArchitect {
 	return &childAdoptionArchitect{session: session, secret: registered.Secret}
 }
 
-// grant is a capability grant minted for T's architect now, as its `legion` tool mints one per
-// operation.
 func (r *childAdoptionLive) grant() string {
 	t := r.t
 	t.Helper()
@@ -299,8 +254,6 @@ func (r *childAdoptionLive) grant() string {
 	return granted.GrantID
 }
 
-// release is T's architect's release_children of keys, as POST /legion/v1/waves/release: the
-// status and, for any answer but 200, the failure it names.
 func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: r.grant(), Issues: keys}, false)
@@ -313,10 +266,6 @@ func (r *childAdoptionLive) release(keys ...string) (int, api.Failure) {
 	return status, failure
 }
 
-// runsInTheArchitectsTree requires T's architect's rerun_child of key, a running issue, to answer
-// 409 CHILD_RUNNING: the route serves only an issue recorded in the architect's own tree (403
-// ISSUE_OUTSIDE_TREE otherwise), and it refuses a running child of that tree, so the 409 is the
-// route-visible proof that key is T's. A refusal writes nothing to Dispatch.
 func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
 	r.t.Helper()
 	writes := len(r.board.writes())
@@ -336,7 +285,6 @@ func (r *childAdoptionLive) runsInTheArchitectsTree(key string) {
 	r.note("drove POST /legion/v1/children/rerun of %s by %s's architect: %d %s — %s", key, r.tree, status, failure.Code, failure.Error)
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *childAdoptionLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -346,15 +294,12 @@ func (r *childAdoptionLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// launched says whether the fake runtime was asked to launch token's claim.
 func (r *childAdoptionLive) launched(token claim.Token) bool {
 	return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
 		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
 	})
 }
 
-// stopped is every call the fake runtime took that stops or ends one of issue's claims, or
-// cleans up a tree under issue's key.
 func (r *childAdoptionLive) stopped(issue string) []string {
 	tokens := map[claim.Token]bool{}
 	for _, role := range claim.Roles {
@@ -372,8 +317,6 @@ func (r *childAdoptionLive) stopped(issue string) []string {
 	return got
 }
 
-// write runs body in one transaction against the daemon's own database, failing the test with
-// what it was seeding on an error.
 func (r *childAdoptionLive) write(what string, body func(tx pgx.Tx) error) {
 	r.t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -384,7 +327,6 @@ func (r *childAdoptionLive) write(what string, body func(tx pgx.Tx) error) {
 	r.note("seeded: %s", what)
 }
 
-// recorded is the daemon's own record of key in its PostgreSQL, nil when it records none.
 func (r *childAdoptionLive) recorded(key string) *record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -398,7 +340,6 @@ func (r *childAdoptionLive) recorded(key string) *record.Issue {
 	return issue
 }
 
-// inTree requires the daemon's record of key to name tree as its tree, and returns the record.
 func (r *childAdoptionLive) inTree(key, tree string) record.Issue {
 	r.t.Helper()
 	issue := r.recorded(key)
@@ -411,20 +352,16 @@ func (r *childAdoptionLive) inTree(key, tree string) record.Issue {
 	return *issue
 }
 
-// state is GET /legion/v1/state now.
 func (r *childAdoptionLive) state() api.State {
 	r.t.Helper()
 	return r.d.state()
 }
 
-// waiting says whether key is in GET /legion/v1/state's admission.waiting now.
 func (r *childAdoptionLive) waiting(key string) bool {
 	r.t.Helper()
 	return slices.Contains(r.state().Admission.Waiting, key)
 }
 
-// waitFor polls the state until want is true of key; when the wait times out, it logs what the
-// state and the daemon's record last showed of key.
 func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool) api.Issue {
 	r.t.Helper()
 	var last api.State
@@ -443,7 +380,6 @@ func (r *childAdoptionLive) waitFor(what, key string, want func(api.Issue) bool)
 	return last.Issues[key]
 }
 
-// describe is key as state shows it, with the tree the daemon's record names.
 func (r *childAdoptionLive) describe(state api.State, key string) string {
 	issue, ok := state.Issues[key]
 	if !ok {
@@ -463,24 +399,17 @@ func (r *childAdoptionLive) describe(state api.State, key string) string {
 		issue.Phase, issue.Generation, issue.Status, slot, architect, slices.Sorted(maps.Keys(issue.Workers)), state.Admission.Waiting, tree)
 }
 
-// waitWaiting waits for key to be in admission.waiting.
 func (r *childAdoptionLive) waitWaiting(key string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, key+" in admission.waiting", func() bool { return r.waiting(key) })
 	r.note("read back: %s is in admission.waiting %v", key, r.state().Admission.Waiting)
 }
 
-// planning says whether issue is in planning with a planner claim.
 func planning(issue api.Issue) bool {
 	_, planner := issue.Workers[claim.RolePlanner]
 	return issue.Phase == phase.Planning && planner
 }
 
-// runsInTree requires key, as GET /legion/v1/state shows it, to be planning with its planner's
-// claim and its own architect's claim, which its first phase start starts beside the planner's
-// (workflow's Engine.StartFirstPhase), the fake runtime asked to launch that architect, key
-// holding a slot of its own, which a child's first phase takes as every started issue does, and
-// out of the admission line.
 func (r *childAdoptionLive) runsInTree(key string) api.Issue {
 	r.t.Helper()
 	got := r.waitFor(key+" planning on a slot of its own with its planner's claim and its own architect's", key, func(got api.Issue) bool {
@@ -496,9 +425,6 @@ func (r *childAdoptionLive) runsInTree(key string) api.Issue {
 	return got
 }
 
-// waitsForASlot requires key, as GET /legion/v1/state shows it now, to be a child that has joined
-// T and waits in admission.waiting for a slot of its own: admitted, holding no slot, with no
-// architect's claim and no launch of one, since its architect starts only with its first phase.
 func (r *childAdoptionLive) waitsForASlot(key string) {
 	r.t.Helper()
 	got := r.issue(key)
@@ -509,12 +435,6 @@ func (r *childAdoptionLive) waitsForASlot(key string) {
 	r.note("read back: %s is %s in admission.waiting %v, with no slot and no architect: every slot is held", key, got.Phase, r.state().Admission.Waiting)
 }
 
-// backlogAndFree is T's architect's own write of backlog on key, a child a step started that the
-// route shows running in T (runsInTheArchitectsTree). The driver delivers the write's event as
-// Dispatch would, with the architect's registered session as its actor. The daemon takes the
-// write of the architect that owns key as it takes a person's move, so key leaves the workflow and
-// the slot its first phase took is freed: the child waiting next in T takes it, or T itself once no
-// child of it is open (R12), or it stands free for the next step.
 func (r *childAdoptionLive) backlogAndFree(key string) {
 	r.t.Helper()
 	r.runsInTheArchitectsTree(key)
@@ -527,8 +447,6 @@ func (r *childAdoptionLive) backlogAndFree(key string) {
 	r.note("read back: %s is at %s in backlog and holds no slot, admission.active %v", key, phase.Done, r.state().Admission.Active)
 }
 
-// statusWrites is every status write the daemon made to the Dispatch stand-in after the first
-// since writes.
 func (r *childAdoptionLive) statusWrites(since int) []liveDispatchWrite {
 	var got []liveDispatchWrite
 	for _, write := range r.board.writes()[since:] {
@@ -539,7 +457,6 @@ func (r *childAdoptionLive) statusWrites(since int) []liveDispatchWrite {
 	return got
 }
 
-// outboxMark is the newest outbox row id now: a row queued later has a greater id.
 func (r *childAdoptionLive) outboxMark() int64 {
 	r.t.Helper()
 	var mark int64
@@ -549,7 +466,6 @@ func (r *childAdoptionLive) outboxMark() int64 {
 	return mark
 }
 
-// outboxRows counts key's outbox rows matching where, after mark.
 func (r *childAdoptionLive) outboxRows(key string, mark int64, where string) int {
 	r.t.Helper()
 	var n int
@@ -560,15 +476,8 @@ func (r *childAdoptionLive) outboxRows(key string, mark int64, where string) int
 	return n
 }
 
-// key is this run's issue n.
 func (r *childAdoptionLive) key(n int) string { return fmt.Sprintf("%s-%d", r.cfg.Project, n) }
 
-// Step 1 (AC1). C, a labelled todo root with no parent, queues in admission while every slot is
-// held. A person makes it a child of T, and Dispatch's event says so: C joins T, and T's architect
-// is told. T, in planning, now has an open child, so it moves to awaiting_children and gives its
-// slot back (dispatch://INFRA-3320 R9, R11): C takes that slot, while X and Y keep theirs, and
-// plans under T's open gate with its own architect, which its first phase start starts in T, and
-// keeps running there.
 func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	t := r.t
 	c := r.key(3)
@@ -612,16 +521,6 @@ func (r *childAdoptionLive) queuedRootLeavesTheLine() {
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, want)
 }
 
-// Step 2 (AC2, todo). D, a labelled todo root, queues while every slot is held. Dispatch shows it
-// as a child of T, but no event of the re-parent reaches the daemon. T's architect releases it: the
-// release adopts D before it answers, so D is in T, waiting in the line for a slot of its own, with
-// no further envelope, and the release wrote nothing to Dispatch. A person then moves Y to backlog,
-// which frees Y's slot: D takes it and plans, its architect beside it. C, step 1's child, keeps
-// running until step 4 ends, so T stays in awaiting_children through steps 2 to 4: the daemon's
-// copy of Dispatch never shows D or E, step 4's child, under T, since no event of their re-parent
-// reaches it and the stand-in answers the release's read at sequence 1, older than the event that
-// put each in the copy (record.Store.PutDispatchIssue keeps the newer reading). With C gone first,
-// T would come back and take the freed slot ahead of the child the step started (R12).
 func (r *childAdoptionLive) releaseAdoptsFromTodo() {
 	t := r.t
 	d := r.key(4)
@@ -650,12 +549,6 @@ func (r *childAdoptionLive) releaseAdoptsFromTodo() {
 	r.runsInTree(d)
 }
 
-// Step 3 (AC2, backlog). F, a labelled todo root, queues while every slot is held, then a person
-// moves it to backlog, which takes it out of the line and lingers it. Dispatch shows it re-parented
-// under T, still in backlog, with no event of that. T's architect releases it: before the release
-// answers, F is in T, parked at done, and the release wrote todo to Dispatch. That write's own
-// event puts F back in the line in T, waiting for a slot of its own; T's architect then moves D,
-// step 2's child, to backlog, and F takes D's slot and runs in T.
 func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	t := r.t
 	f := r.key(5)
@@ -700,14 +593,6 @@ func (r *childAdoptionLive) releaseAdoptsFromBacklog() {
 	r.inTree(f, r.tree)
 }
 
-// Step 4 (AC3). E reaches INFRA-214's state: a labelled todo root, moved to backlog (which lingers
-// it), its label taken off and moved back to todo, so admission readmits nothing. Dispatch shows it
-// under T with no event of that. T's architect releases it inside its linger: E is in T, waiting in
-// the line for a slot of its own until T's architect moves F, step 3's child, to backlog, and then
-// planning on F's slot; once its old linger's deadline passes, the linger's close stops none of it.
-// T's architect then moves E to backlog, and then C, step 1's child, so no child of T holds a slot
-// when step 5 begins: with no child of it open, T comes back to planning on a slot
-// (dispatch://INFRA-3320 R12), and T and X hold the only slots.
 func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	t := r.t
 	e := r.key(6)
@@ -779,11 +664,6 @@ func (r *childAdoptionLive) releaseAdoptsInfra214State() {
 	r.note("read back: with no child of it open, %s is back in %s on admission slot %d (dispatch://INFRA-3320 R12)", r.tree, back.Phase, back.Slot.Index)
 }
 
-// Step 5 (D2). P is a child of T on Dispatch alone, in backlog, never released and never recorded.
-// H, a labelled todo issue under P, is recorded as a root of its own, but waits in no line: T, a
-// live root, is on its Dispatch chain. X then leaves, freeing a second slot, and H still takes no
-// slot and no architect. T's architect releases H: it joins T and plans on a slot of its own, and
-// T's architect then moves it to backlog.
 func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	t := r.t
 	p, h := r.key(7), r.key(8)
@@ -831,16 +711,6 @@ func (r *childAdoptionLive) heldUnderAnUnreleasedChild() {
 	r.backlogAndFree(h)
 }
 
-// Step 6 (a held root's tree is live). P3 is a child of T on Dispatch alone, in backlog, never
-// released and never recorded. H3, a labelled todo issue under P3, is recorded as a root of its own
-// and held out of the line under T. K3, a labelled todo issue under H3, is recorded in H3's tree,
-// which is live while H3 is held, and waits with it: with two slots standing free, neither takes a
-// slot or an architect. T's architect's release of K3 alone is refused 409 CHILD_IN_OTHER_TREE,
-// naming K3 and H3, and changes nothing. T's architect then releases H3: H3 joins T, and K3 moves
-// with it. K3 plans on one of the two free slots, while H3, whose own child is open, waits out of
-// the line with no slot and no architect, as every parent waits for its open children (admit's
-// children first). Once T's architect moves K3 to backlog, H3 plans on a slot of its own, and T's
-// architect moves it to backlog too.
 func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 	t := r.t
 	p, h, k := r.key(13), r.key(14), r.key(15)
@@ -877,12 +747,6 @@ func (r *childAdoptionLive) childOfAnAncestryHeldRootWaitsWithIt() {
 	r.backlogAndFree(h)
 }
 
-// Step 7 (held past a parked root). Q6 is recorded as a root of its own, parked in backlog, and
-// Dispatch shows it in backlog under T. P6, on Dispatch alone, is in backlog under Q6, never
-// released and never recorded. R6, a labelled todo issue under P6, is held out of the line under T,
-// the live root its chain reaches past Q6, whose own tree is not live, while two slots stand free.
-// T's architect releases R6: it joins T and plans on a slot of its own, and T's architect then
-// moves it to backlog.
 func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	q, p, h := r.key(21), r.key(22), r.key(23)
 	ctx := context.Background()
@@ -916,12 +780,6 @@ func (r *childAdoptionLive) ancestryHeldPastAParkedRootOnItsChain() {
 	r.backlogAndFree(h)
 }
 
-// Step 8 (D2, the parent moved). P2 is a child of T on Dispatch alone, in backlog, never released
-// and never recorded. H2, a labelled todo issue under P2, is recorded as a root of its own and held
-// out of the line under T while two slots stand free. A person then moves P2 to no parent, and
-// Dispatch's event of P2 says so: P2 stays unrecorded, and H2, a labelled todo root under no live
-// tree, queues as its own root again and takes a free slot and an architect of its own, as any
-// promoted root does.
 func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 	t := r.t
 	p, h := r.key(9), r.key(10)
@@ -941,11 +799,6 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceItsParentLeaves() {
 	r.note("read back: the daemon records no %s", p)
 }
 
-// Step 9 (a root that ran). H2 moves to backlog, freeing its slot. R ran as a tree of its own: the
-// store holds a tree lifecycle under its key, as R's promotion would have opened. P4 is a child of
-// T on Dispatch alone, in backlog, never released and never recorded. R, labelled todo under P4, is
-// not held under T, which could never release it into its tree: it queues as its own root and
-// takes a free slot and an architect of its own.
 func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	p, root := r.key(16), r.key(17)
 	r.frees(r.key(10), r.key(9), "the root step 8 slotted")
@@ -960,12 +813,6 @@ func (r *childAdoptionLive) aRootThatRanKeepsQueueing() {
 	r.takesTheFreeSlot(root)
 }
 
-// Step 10 (a recorded ancestor moved). R moves to backlog, freeing its slot. Q is a member of T,
-// parked in backlog. P5, on Dispatch alone, is in backlog under Q, never released and never
-// recorded. H5, a labelled todo issue under P5, is held out of the line under T, the root its
-// chain reaches through Q, while two slots stand free. A person then moves Q to no parent, and
-// Dispatch's event of Q says so: though the daemon records Q, the event reads H5's chain again, and
-// H5 queues as its own root and takes a free slot and an architect of its own.
 func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() {
 	q, p, h := r.key(18), r.key(19), r.key(20)
 	r.frees(r.key(17), r.key(16), "the root step 9 slotted")
@@ -997,8 +844,6 @@ func (r *childAdoptionLive) ancestryHeldRootQueuesOnceARecordedAncestorLeaves() 
 	r.note("read back: the daemon records no %s", p)
 }
 
-// recordedAsAncestryHeld waits for the daemon's record of key and requires it a root of its own held under
-// T: its tree its own, T on the Dispatch chain it records (Ancestry).
 func (r *childAdoptionLive) recordedAsAncestryHeld(key string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon's record of "+key, func() bool { return r.recorded(key) != nil })
@@ -1009,9 +854,6 @@ func (r *childAdoptionLive) recordedAsAncestryHeld(key string) {
 	r.note("read back: the daemon records %s as a root of its own, its Dispatch chain %v", key, recorded.Ancestry)
 }
 
-// ancestryHeldWithASlotFree requires each of keys, over liveSettle, out of admission.waiting with
-// no slot, no architect and no launch of an architect of its own, while the cap's other slots
-// stand free: admission.active is T's slot alone.
 func (r *childAdoptionLive) ancestryHeldWithASlotFree(keys ...string) {
 	t := r.t
 	t.Helper()
@@ -1033,9 +875,6 @@ func (r *childAdoptionLive) ancestryHeldWithASlotFree(keys ...string) {
 		liveSettle, state.Admission.Active, state.Admission.Cap, state.Admission.Waiting, strings.Join(keys, ", "))
 }
 
-// takesTheFreeSlot requires key, within the bounded wait, to hold a free slot with its
-// architect's claim, the fake runtime asked to launch that architect, key in admission.active and
-// out of admission.waiting, and the daemon's record of it a root of its own, T on no chain it records.
 func (r *childAdoptionLive) takesTheFreeSlot(key string) {
 	t := r.t
 	t.Helper()
@@ -1057,8 +896,6 @@ func (r *childAdoptionLive) takesTheFreeSlot(key string) {
 	r.note("read back: the daemon records %s in its own tree, its Dispatch chain %v, which holds no %s", key, recorded.Ancestry, r.tree)
 }
 
-// frees moves key, the root which says a previous step slotted, to backlog under parent by
-// envelope, as a person's move from the Dispatch dashboard, and waits for its slot to be freed.
 func (r *childAdoptionLive) frees(key, parent, which string) {
 	r.t.Helper()
 	r.publishIssue(key, "backlog", parent, true, false)
@@ -1067,10 +904,6 @@ func (r *childAdoptionLive) frees(key, parent, which string) {
 	r.note("read back: %s holds no slot, admission.active %v", key, r.state().Admission.Active)
 }
 
-// Step 11 (AC4). H5 moves to backlog, freeing its slot. U is a second live tree, holding a free slot,
-// with G, a child parked in backlog. Dispatch shows G in backlog under T. T's architect's release
-// of G is refused 409 CHILD_IN_OTHER_TREE, naming G and U, and changes nothing: G's record is as it
-// was and nothing is written to Dispatch.
 func (r *childAdoptionLive) releaseRefuses() {
 	t := r.t
 	u, g := r.key(11), r.key(12)
@@ -1107,10 +940,6 @@ func (r *childAdoptionLive) releaseRefuses() {
 	r.refusedInOtherTree(g, u)
 }
 
-// refusedInOtherTree requires T's architect's release of key alone, which the daemon records in the
-// tree of other, to answer 409 CHILD_IN_OTHER_TREE naming key and other, and to change nothing:
-// key's record as it was (its tree, parent, phase, status, generation and sequence) and no status
-// write, a PATCH, taken by the Dispatch stand-in.
 func (r *childAdoptionLive) refusedInOtherTree(key, other string) {
 	t := r.t
 	t.Helper()
@@ -1139,9 +968,6 @@ func (r *childAdoptionLive) refusedInOtherTree(key, other string) {
 	r.note("read back: the Dispatch stand-in took no status write")
 }
 
-// publishIssue publishes Dispatch's issue.updated event of key at status under parent ("" for
-// none), labelled for Legion when handed, as a person's move from the Dispatch dashboard makes one
-// — or, when daemon, as the echo of the daemon's own write — on the next sequence (publishIssueBy).
 func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, daemon bool) {
 	r.t.Helper()
 	actor := map[string]string{"kind": "user", "id": "operator"}
@@ -1151,9 +977,6 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, dae
 	r.publishIssueBy(actor, key, status, parent, handed)
 }
 
-// publishIssueBy is publishIssue with the event's actor given: a session's own write carries
-// {"kind": "session", "id": <its session>}. The event stands for a write already on Dispatch's
-// board, so the board shows it first, and stores the event (publishDispatch).
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)

@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/resolver_test.go
-//
-// The test's resolver: a row owns the answer for each host name its requests look up, and for each
-// address it names where nothing must answer, so no row takes its result from the machine's
-// resolver or from what listens on the machine. useResolver sets it in this process, and
-// runResolved runs agent-secrets as a child process with it.
 package main
 
 import (

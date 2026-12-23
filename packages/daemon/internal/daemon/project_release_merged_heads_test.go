@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// mergedHeadsRelease releases, or dry-runs, the one pod of LEGION-208, in which no role process
-// runs, so its launcher reads its workspace (launcherRead), over a record whose merged heads are
-// heads or whose read of them fails with err.
 func mergedHeadsRelease(t *testing.T, pods *releasePods, heads []string, err error, dryRun bool) api.ReleasedSandbox {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -58,8 +55,7 @@ func TestProjectReleaseLauncherReadLeavesOutTheMergedHeadsTheRecordNames(t *test
 		err     error
 		outcome api.ReleaseOutcome
 		reason  string
-		// sent is the merged heads the one launcher read is sent; nil where no read is made.
-		sent [][]string
+		sent    [][]string
 	}{
 		{name: "the record names the heads of the merged pull request", heads: merged, outcome: api.ReleaseDeletedClean,
 			reason: releaseLauncherRead, sent: [][]string{merged}},

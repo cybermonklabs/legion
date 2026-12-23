@@ -1,11 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// Use commands that each find the machine cache empty at once, run as the built binary in a rig
-// of their own (chainRig) against chainBroker, as chain_test.go does. The test meets them at the
-// cache's lock, which it holds until each of them holds the lock file open; it reads that from
-// /proc/<pid>/fd, which only Linux has, once /proc/<pid>/stat names the process by the built
-// binary, and reads the stat file again where the descriptors refuse the test. The build
-// constraint is that of readProcStat (secret_prompt_linux.go), which makes that second read.
 package main
 
 import (

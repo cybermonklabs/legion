@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -37,42 +39,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The anchors are the live records the rig's project boots over, one on each repository the rig's
-// tests work: what the refresher's first job prepares (prepareAtStart), so both repositories are
-// recorded on before a test's first admission where GitHub answers for them, and what GitHub
-// intake hears from the boot (heardAtBoot). Each is a tree past its review, in merging, with its
-// lifecycle open under the workflow and no slot: a live tree (record.LiveRoots) whose root waits in
-// no line (record.Waiting) and holds none of the cap's slots, so admission neither takes it out of
-// the workflow as a root nothing will start (admit's unslotted) nor offers it a slot, and it moves
-// of its own nowhere in a test.
 const anchorWidgets, anchorTools = "LEGION-9001", "LEGION-9002"
 
-// anchorOn is the live record key, a tree on repo in merging that an earlier process recorded.
 func anchorOn(key, repo string) record.Issue {
 	return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "the tree the project boots over on " + repo, Phase: phase.Merging,
 		Generation: 1, Status: "in_progress", Rank: "A", Repo: repo, DefaultBranch: "main", GitHubRepo: repo}
 }
 
-// repositoryRig is a workflow runtime over a fresh database and NATS whose project boots over a
-// live record on acme/widgets and one on zeta/tools (the anchors), each App installed on each but
-// those missing names ("<role> <owner/name>"), with GitHub intake hearing what the records name and
-// the refresher running (refreshRepositories).
 func repositoryRig(t *testing.T, missing map[string]bool) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream) {
 	t.Helper()
 	return repositoryRigWith(t, &installations{missing: missing})
 }
 
-// repositoryRigWith is repositoryRig answering each installation read from installs, with each of
-// opts applied to the runtime after the anchors are recorded and before its boot reads the records.
 func repositoryRigWith(t *testing.T, installs *installations, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream) {
 	t.Helper()
 	w, client, installs, stream, _ := repositoryRigJS(t, installs, opts...)
 	return w, client, installs, stream
 }
 
-// repositoryRigJS is repositoryRigWith with the JetStream it opened, for a test that publishes on
-// it. It returns once the refresher's first job has kept GitHub's answer for both anchors'
-// repositories: recorded on, a role App answered not installed, or a read that did not answer.
 func repositoryRigJS(t *testing.T, installs *installations, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream, jetstream.JetStream) {
 	t.Helper()
 	w, client, installs, stream, js := bootingRepositoryRig(t, installs, opts...)
@@ -80,9 +64,6 @@ func repositoryRigJS(t *testing.T, installs *installations, opts ...func(*workfl
 	return w, client, installs, stream, js
 }
 
-// bootingRepositoryRig is repositoryRigJS before its refresher starts: the runtime as the boot
-// leaves it once the consumers are open, for a test that runs the boot's own steps first, as the
-// daemon runs its boot probes before workflow.run starts the refresher. startRefresher starts it.
 func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*workflowRuntime)) (*workflowRuntime, *repositoryDispatch, *installations, jetstream.Stream, jetstream.JetStream) {
 	t.Helper()
 	ctx := context.Background()
@@ -96,8 +77,6 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 		t.Fatal(err)
 	}
 	github := newNamedGitHub(t, map[string]string{"acme/widgets": "acme/widgets@main", "zeta/tools": "zeta/tools@main", "orbit/gadgets": "orbit/gadgets@main"})
-	// The consumers below prepare through w, so they reach this fake, and read each event back from
-	// it: it serves the event a test shelves before it publishes it, and fails t for any other.
 	client := &repositoryDispatch{outboxDispatch: outboxDispatch{t: t}}
 	if installs.missing == nil {
 		installs.missing = map[string]bool{}
@@ -106,18 +85,11 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), log: quietLogger(),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1), heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1),
 		followWake: make(chan struct{}, 1)}
-	// The records ask the refresher for a read of the live records at the commit of each write that
-	// can change them, as the daemon's do (projectRecords, refreshLive), so a repository a new
-	// record names is among the ones whose bad answers the refresher reads again. The anchors are
-	// written through the bare store, which asks for none: heardAtBoot reads them below, so such a
-	// read would find nothing the boot's did not.
 	records := projectRecords{Store: record.NewStore(), project: "LEGION", live: w.wakeLive}
 	w.records = records
 	engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, NoteUnread: w.noteUnread, HearRepository: w.hearRecorded,
 		FollowIssue: w.requestFollowOf, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	w.engine, w.admission = engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())
-	// The daemon's handlers, in its order (workflowRuntime's boot): the copy of Dispatch's issues
-	// first, so each event applied writes its row before the engine and admission read it.
 	w.handlers = []intake.Handler{blockers.NewMirror(w.records, "LEGION"), w.engine, w.admission}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, anchor := range []record.Issue{anchorOn(anchorWidgets, "acme/widgets"), anchorOn(anchorTools, "zeta/tools")} {
@@ -139,11 +111,6 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	if err != nil {
 		t.Fatal(err)
 	}
-	// AckWait is a hang guard, not the subject: the consumers' preparation reads the issue's record
-	// from the store (prepareRepository, recordOf), bounded by AckWait. At 1 s a read a loaded
-	// runner made slower was cut and its event naked and prepared again, so whether a row's event
-	// applied inside its wait was the machine's to decide. hangGuardAckWait is longer than the
-	// rows' waits.
 	if w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{Project: "LEGION", Repositories: heard, Logger: quietLogger(),
 		AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond, PrepareRepository: w.prepareRepository,
 		ReadDispatchEvent: w.dispatch.IssueEvent, ReadDispatchProjectEvent: w.dispatch.ProjectEvent}); err != nil {
@@ -152,36 +119,113 @@ func bootingRepositoryRig(t *testing.T, installs *installations, opts ...func(*w
 	return w, client, installs, stream, js
 }
 
-// startRefresher starts w's refresher (refreshRepositories) until the test ends, and returns once
-// its first job has kept GitHub's answer for both anchors' repositories.
 func startRefresher(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
 	running, stop := context.WithCancel(context.Background())
 	refreshed := make(chan struct{})
-	go func() { w.refreshRepositories(running); close(refreshed) }()
+	go func() {
+		if fake, ok := w.refreshClock.(*refresherFake); ok {
+			fake.started <- goroutineHeader()
+		}
+		w.refreshRepositories(running)
+		close(refreshed)
+	}()
 	t.Cleanup(func() { stop(); testwait.Receive(t, "the refresher to return after its stop", refreshed) })
 	testwait.Eventually(t, "the refresher's first job keeping GitHub's answer for acme/widgets and zeta/tools", func() bool {
 		return prepared(w, "acme/widgets") && prepared(w, "zeta/tools")
 	})
 }
 
-// prepared is whether a preparation of repo has kept GitHub's answer for it: recorded on, a role
-// App answered not installed, or why a read did not answer.
+var refresherEpoch = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+var refreshRepositoriesFrame = frameOf((*workflowRuntime).refreshRepositories)
+
+type refresherFake struct {
+	*clocktest.Fake
+	started chan string
+	header  string
+}
+
+func newRefresherFake() *refresherFake {
+	return &refresherFake{Fake: clocktest.New(refresherEpoch), started: make(chan string, 1)}
+}
+
+func (c *refresherFake) install(w *workflowRuntime) { w.refreshClock = c }
+
+func (c *refresherFake) settle(t *testing.T) []time.Time {
+	t.Helper()
+	if c.header == "" {
+		c.header = testwait.Receive(t, "the refresher's goroutine to start", c.started)
+	}
+	testwait.Eventually(t, "the refresher waiting on its wakes and its clock with no job running", func() bool {
+		status, frames, found := goroutineDump(c.header)
+		return found && strings.HasPrefix(status, "select") && strings.HasPrefix(frames, refreshRepositoriesFrame)
+	})
+	return c.Armed()
+}
+
+func (c *refresherFake) tick(t *testing.T) time.Duration {
+	t.Helper()
+	armed := c.settle(t)
+	if len(armed) != 1 {
+		t.Fatalf("the refresher's clock holds the waits %v at %s, want the one its next job of its own runs at", armed, c.Now())
+	}
+	wait := armed[0].Sub(c.Now())
+	c.Set(armed[0])
+	c.settle(t)
+	return wait
+}
+
+func (c *refresherFake) run(t *testing.T, span time.Duration) {
+	t.Helper()
+	end := c.Now().Add(span)
+	for armed := c.settle(t); len(armed) != 0 && !armed[0].After(end); armed = c.settle(t) {
+		c.Set(armed[0])
+	}
+	c.Set(end)
+}
+
+func (c *refresherFake) serveAndRecover(t *testing.T, w *workflowRuntime, installs *installations) {
+	t.Helper()
+	c.settle(t)
+	installs.setFailing(nil, "implement zeta/tools")
+	c.tick(t)
+	if !recordsOn(w, "zeta/tools") || len(w.unreadReasons()) != 0 || len(w.recoveringReasons()) != 0 {
+		t.Fatalf("after the refresher's next run of its own zeta/tools is recorded on %t, unread %q and to recover %q; want it recorded on and recovered",
+			recordsOn(w, "zeta/tools"), w.unreadReasons(), w.recoveringReasons())
+	}
+}
+
+func goroutineDump(header string) (status, frames string, found bool) {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	for dump := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+		if rest, ok := strings.CutPrefix(dump, header); ok {
+			status, frames, _ = strings.Cut(rest, "\n")
+			for strings.HasPrefix(frames, "runtime.") {
+				_, frames, _ = strings.Cut(frames, "\n")
+				_, frames, _ = strings.Cut(frames, "\n")
+			}
+			return status, frames, true
+		}
+	}
+	return "", "", false
+}
+
 func prepared(w *workflowRuntime, repo string) bool {
 	entry := w.repositories.entryOf(repo)
 	return recordsOn(w, repo) || entry.readError != "" || len(entry.missing()) != 0
 }
 
-// rigHandlers is the rig's engine and admission (of three slots), wired to the rig's runtime as the
-// boot wires the daemon's before the refresher starts, so w's own applies and recoveries run
-// through both.
 func rigHandlers(w *workflowRuntime) (*workflow.Engine, *admit.Admission) {
 	return w.engine, w.admission
 }
 
-// prepareAsDelivered prepares fact as the Dispatch consumer does, delivering it again after a
-// held-back preparation (intake.RetryLater) until it is prepared or fails.
 func prepareAsDelivered(t *testing.T, w *workflowRuntime, fact intake.DispatchIssue) (intake.DispatchIssue, error) {
 	t.Helper()
 	var prepared intake.DispatchIssue
@@ -243,8 +287,6 @@ func TestAClosedTreesRepositoryStaysHeardAcrossARepublicationAndARestart(t *test
 	if got, want := repositoryNames(heard), []string{"acme/widgets", "orbit/gadgets", "zeta/tools"}; !slices.Equal(got, want) {
 		t.Fatalf("a restart hears %v, want %v", got, want)
 	}
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17) is what lets the todo take today's re-admission.
 	confirmOutboxNeverMerged(t, w.pool, "LEGION-300")
 	reopened := intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Status: "todo", Title: "root", Rank: "A", HandedOver: true, ResolvedRepo: "orbit/gadgets"}
 	if reopened, err = w.prepareRepository(ctx, reopened); err != nil {
@@ -506,7 +548,6 @@ func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testin
 			atSix := dispatch.Issue{Key: "LEGION-308", Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets", LastSeq: 6}
 			var stale intake.DispatchIssue
 			if tc.releasedFirst {
-				// A session's backlog at sequence 7, whose own event the daemon has not yet read.
 				client.issue = dispatch.Issue{Key: "LEGION-308", Status: "backlog", Title: "new", Rank: "A", ResolvedRepo: "acme/widgets", LastSeq: 7}
 				handOver := intake.DispatchIssue{Key: "LEGION-308", Seq: 5, Status: "todo", Title: "new", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
 				var err error
@@ -544,10 +585,6 @@ func TestAViewPreparedBeforeTheIssueWasRecordedNeverAppliesToItsRecord(t *testin
 	}
 }
 
-// withReads is a rig option (repositoryRigWith's opts) giving the runtime its read bounds as they
-// stand (reads: the production ones, or those an earlier option gave) as change leaves them
-// (repositoryReadBounds), for its refresher and its reads alone. Options compose: each starts from
-// the bounds the one before it left.
 func withReads(change func(*repositoryReadBounds)) func(*workflowRuntime) {
 	return func(w *workflowRuntime) {
 		reads := w.reads()
@@ -556,21 +593,17 @@ func withReads(change func(*repositoryReadBounds)) func(*workflowRuntime) {
 	}
 }
 
-// quickInstallReads is a rig option: the refresher's retry at 20 ms doubling to 40 ms.
 func quickInstallReads(w *workflowRuntime) {
 	withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = 20*time.Millisecond, 40*time.Millisecond
 	})(w)
 }
 
-// recordsOn is whether w records an issue that resolves to repo on it now: a preparation found
-// both role Apps installed on it and GitHub naming it (repositories.lookup).
 func recordsOn(w *workflowRuntime, repo string) bool {
 	_, recorded := w.repositories.lookup(repo)
 	return recorded
 }
 
-// repositoryNotes is every repository note the daemon queued on key.
 func repositoryNotes(t *testing.T, w *workflowRuntime, key string) []string {
 	t.Helper()
 	rows, err := w.pool.Query(context.Background(), "select payload->>'body' from outbox where issue = $1 and kind = 'dispatch_message'", key)
@@ -600,14 +633,21 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	ctx := context.Background()
 	installs := &installations{}
 	installs.setFailing(errors.New("read whether the implement App is installed on zeta/tools failed (403)"), "implement zeta/tools")
-	w, client, installs, stream := repositoryRigWith(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, stream := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
 	if !recordsOn(w, "acme/widgets") {
 		t.Fatal("acme/widgets is not recorded on, want it recorded on beside the repository whose read failed")
 	}
 	if entry := w.repositories.entryOf("zeta/tools"); entry.answered() || !strings.Contains(entry.readError, "the implement App's installation on zeta/tools could not be read") {
 		t.Fatalf("zeta/tools' entry = %+v, want it unanswered for its failed read", entry)
 	}
-	testwait.Eventually(t, "zeta/tools' installation read again", func() bool { return installs.reads("implement zeta/tools") >= 3 })
+	for range 2 {
+		reads := installs.reads("implement zeta/tools")
+		refresher.tick(t)
+		if got := installs.reads("implement zeta/tools"); got <= reads {
+			t.Fatalf("zeta/tools' installation read %d times after a run of the refresher of its own, want more than the %d before it", got, reads)
+		}
+	}
 	if recordsOn(w, "zeta/tools") {
 		t.Fatal("zeta/tools recorded on while its read still fails")
 	}
@@ -632,9 +672,12 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 		t.Fatalf("notes on LEGION-301 = %q while it is held, want none", notes)
 	}
 
+	refresher.settle(t)
 	installs.setFailing(nil, "implement zeta/tools")
-	testwait.Eventually(t, "zeta/tools recorded on once GitHub answers", func() bool { return recordsOn(w, "zeta/tools") })
-	// A later preparation of acme/widgets, as a launch's (prepareLive), whose review App read fails.
+	refresher.tick(t)
+	if !recordsOn(w, "zeta/tools") {
+		t.Fatalf("zeta/tools not recorded on after the refresher's next run once GitHub answers (entry %+v)", w.repositories.entryOf("zeta/tools"))
+	}
 	installs.setFailing(errors.New("GitHub answered 502"), "review acme/widgets")
 	if _, err := w.prepareLive(ctx, ghrepo.MustParse("acme/widgets"), w.onceRecordedBranches(ctx)); err == nil {
 		t.Fatal("the preparation of acme/widgets whose review App read failed answered, want its failure")
@@ -648,18 +691,20 @@ func TestARepositoryWhoseInstallationReadFailedIsServedOnceARetryReadsIt(t *test
 	if filters := githubFilterSubjects(t, stream); !slices.Contains(filters, "notifications.github.zeta.tools.pr.>") || !slices.Contains(filters, "notifications.github.acme.widgets.pr.>") {
 		t.Fatalf("GitHub filters = %v, want acme/widgets and zeta/tools heard", filters)
 	}
-	testwait.Eventually(t, "LEGION-301 admitted on zeta/tools with no one moving it", func() bool {
-		got := recordedIssue(t, w, "LEGION-301")
-		return got != nil && got.Repo == "zeta/tools"
-	})
+	if got := recordedIssue(t, w, "LEGION-301"); got == nil || got.Repo != "zeta/tools" {
+		t.Fatalf("LEGION-301 = %+v, want it admitted on zeta/tools with no one moving it", got)
+	}
 	if notes := repositoryNotes(t, w, "LEGION-301"); len(notes) != 0 {
 		t.Fatalf("notes on LEGION-301 = %q, want none: it was left, then recovered", notes)
 	}
 
 	installs.setFailing(nil, "review acme/widgets")
-	testwait.Eventually(t, "acme/widgets read again", func() bool { return len(w.badAnswers()) == 0 })
+	refresher.tick(t)
+	if bad := w.badAnswers(); len(bad) != 0 {
+		t.Fatalf("bad answers after the refresher read acme/widgets again = %q, want none", bad)
+	}
 	reads := installs.reads("review acme/widgets")
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := installs.reads("review acme/widgets"); got != reads {
 		t.Fatalf("acme/widgets read %d times more once GitHub answered, want the reads again to stop", got-reads)
 	}
@@ -758,8 +803,6 @@ func TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed(t
 	}
 }
 
-// within is whether condition holds within bound, polled every 10 ms: a bounded wait for a test
-// whose old behaviour never meets the condition.
 func within(bound time.Duration, condition func() bool) bool {
 	return testwait.Holds(bound, testwait.Poll, condition)
 }
@@ -908,8 +951,6 @@ func TestASlowButAnsweringGitHubIsServedOnARefresh(t *testing.T) {
 	}
 }
 
-// show makes Dispatch show each of issues as it is, in its row of the issue and in the project's
-// listing, in place of what it showed of the same key.
 func (d *repositoryDispatch) show(issues ...dispatch.Issue) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -925,15 +966,11 @@ func (d *repositoryDispatch) show(issues ...dispatch.Issue) {
 	}
 }
 
-// deliver shows issue in Dispatch and delivers its event, at its sequence, as the Dispatch consumer
-// prepares and applies one through w's handlers.
 func deliver(t *testing.T, w *workflowRuntime, client *repositoryDispatch, issue dispatch.Issue) {
 	t.Helper()
 	applyEvent(t, w, issue, prepareEvent(t, w, client, issue))
 }
 
-// prepareEvent shows issue in Dispatch and prepares its event, at its sequence, as the Dispatch
-// consumer does, for applyEvent to apply.
 func prepareEvent(t *testing.T, w *workflowRuntime, client *repositoryDispatch, issue dispatch.Issue) intake.DispatchIssue {
 	t.Helper()
 	client.show(issue)
@@ -946,7 +983,6 @@ func prepareEvent(t *testing.T, w *workflowRuntime, client *repositoryDispatch, 
 	return prepared
 }
 
-// applyEvent applies prepared, the event of issue prepareEvent prepared, through w's handlers.
 func applyEvent(t *testing.T, w *workflowRuntime, issue dispatch.Issue, prepared intake.DispatchIssue) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), w.pool, "test", fmt.Sprintf("%s-%s-%d", issue.Key, issue.Status, issue.LastSeq), prepared, w.handlers...); err != nil {
@@ -955,8 +991,6 @@ func applyEvent(t *testing.T, w *workflowRuntime, issue dispatch.Issue, prepared
 	settleOwedPasses(t, w.pool, w.handlers...)
 }
 
-// issue is a Dispatch issue key on repo in status, labelled for Legion when handed, under parent
-// ("" for none), at sequence seq.
 func issue(key, repo, status string, handed bool, parent string, seq int64) dispatch.Issue {
 	shown := dispatch.Issue{Key: key, ResolvedRepo: repo, Title: key, Status: status, Rank: "A" + key, HandedOver: handed, LastSeq: seq}
 	if parent != "" {
@@ -965,7 +999,6 @@ func issue(key, repo, status string, handed bool, parent string, seq int64) disp
 	return shown
 }
 
-// liveRoot admits key as a labelled todo root on acme/widgets, recorded on, so its tree is live.
 func liveRoot(t *testing.T, w *workflowRuntime, client *repositoryDispatch, key string) {
 	t.Helper()
 	deliver(t, w, client, issue(key, "acme/widgets", "todo", true, "", 1))
@@ -974,7 +1007,6 @@ func liveRoot(t *testing.T, w *workflowRuntime, client *repositoryDispatch, key 
 	}
 }
 
-// rowCount is the number of rows query counts in w's database.
 func rowCount(t *testing.T, w *workflowRuntime, query string) int {
 	t.Helper()
 	var n int
@@ -984,8 +1016,6 @@ func rowCount(t *testing.T, w *workflowRuntime, query string) int {
 	return n
 }
 
-// serveAndRecover lets GitHub answer zeta/tools' implement App read again and waits until the
-// daemon records on zeta/tools and has nothing left unread or to recover.
 func serveAndRecover(t *testing.T, w *workflowRuntime, installs *installations) {
 	t.Helper()
 	installs.setFailing(nil, "implement zeta/tools")
@@ -994,13 +1024,6 @@ func serveAndRecover(t *testing.T, w *workflowRuntime, installs *installations) 
 	})
 }
 
-// listedAgain waits for a project listing of client asked after this call. While a repository
-// is unread the refresher's recovery lists Dispatch on its backoff, so a pass can have listed
-// before the test's last change of what Dispatch shows and be waiting on its read of GitHub:
-// served then, that pass records each issue as its listing showed it, before the change. The
-// passes run one after another (refreshRepositories), so a listing counted after the change is
-// made by a pass that began once that one ended, and a test that lets GitHub answer only after it
-// has every recovery read Dispatch as the test last showed it.
 func listedAgain(t *testing.T, client *repositoryDispatch) {
 	t.Helper()
 	listed := client.listingCount()
@@ -1020,7 +1043,8 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	ctx := context.Background()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
 	rigHandlers(w)
 	w.bootID = "recovery-boot"
 	const tree, root, child, grandchild, epic, sub = "LEGION-1000", "LEGION-1001", "LEGION-1002", "LEGION-1003", "LEGION-1004", "LEGION-1005"
@@ -1045,7 +1069,7 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	}
 	notices := rowCount(t, w, "select count(*) from outbox where kind = 'controller_notice'")
 
-	serveAndRecover(t, w, installs)
+	refresher.serveAndRecover(t, w, installs)
 	if recordedIssue(t, w, root) == nil {
 		t.Fatalf("%s, a labelled root on zeta/tools, not admitted once zeta/tools is served", root)
 	}
@@ -1061,7 +1085,7 @@ func TestARepositoryUnreadAtBootIsRecoveredOnceServed(t *testing.T) {
 	}
 	listings, reads := client.listingCount(), installs.reads("implement zeta/tools")
 	facts := rowCount(t, w, "select count(*) from processed_events")
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := client.listingCount(); got != listings {
 		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
 	}
@@ -1097,14 +1121,6 @@ func TestEventsDuringAnOutageEndWhereTheyWouldHaveServed(t *testing.T) {
 	if !strings.Contains(prepared.RepositoryRefusal, "the review App is not installed on zeta/tools") {
 		t.Fatalf("%s's prepared refusal = %q, want the review App zeta/tools lacks", z.Key, prepared.RepositoryRefusal)
 	}
-	// GitHub serves zeta/tools at no moment before serveAndRecover. The refresher reads zeta/tools
-	// again on its backoff while its review App is missing (badLive), asking for the implement App
-	// before the review App (readInstallations), and a read made across the two changes below would
-	// record on zeta/tools, its implement App answered before the outage and its review App after
-	// the install, or, having met the review App missing, drop the unread mark the delivery leaves
-	// (readAnswered). So the outage begins while the review App is still missing, and the App is
-	// installed only once a refresher read has met the outage: the refresher's reads of one
-	// repository run one after another, so every read begun before the outage has ended by then.
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
 	testwait.Eventually(t, "a refresher read of zeta/tools meeting the outage", func() bool {
 		return strings.Contains(w.repositories.entryOf("zeta/tools").readError, "the implement App's installation on zeta/tools could not be read")
@@ -1182,25 +1198,38 @@ func TestARecoveryWhoseListingFailsIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
 	rigHandlers(w)
 	const key = "LEGION-1300"
+	refresher.tick(t)
 	deliver(t, w, client, issue(key, "zeta/tools", "todo", true, "", 1))
+	refresher.tick(t)
 	client.mu.Lock()
 	client.listFailures = 1
 	client.mu.Unlock()
-	serveAndRecover(t, w, installs)
-	if recordedIssue(t, w, key) == nil {
-		t.Fatalf("%s not admitted by the listing after the failed one", key)
-	}
+	installs.setFailing(nil, "implement zeta/tools")
+	refresher.tick(t)
 	client.mu.Lock()
 	left := client.listFailures
 	client.mu.Unlock()
 	if left != 0 {
 		t.Fatal("the listing that fails was never read, want it read and then read again")
 	}
+	if got := recordedIssue(t, w, key); got != nil || len(w.unreadReasons())+len(w.recoveringReasons()) == 0 {
+		t.Fatalf("%s recorded as %+v, unread %q and to recover %q after the failed listing, want it unrecorded and zeta/tools still to recover",
+			key, got, w.unreadReasons(), w.recoveringReasons())
+	}
 	listings := client.listingCount()
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.tick(t)
+	if client.listingCount() == listings || recordedIssue(t, w, key) == nil {
+		t.Fatalf("%s not admitted by the listing the refresher's backoff read after the failed one", key)
+	}
+	if unread, recovering := w.unreadReasons(), w.recoveringReasons(); len(unread)+len(recovering) != 0 {
+		t.Fatalf("unread %q and to recover %q once %s is admitted, want nothing", unread, recovering, key)
+	}
+	listings = client.listingCount()
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := client.listingCount(); got != listings {
 		t.Fatalf("Dispatch listed %d times more once recovered, want none", got-listings)
 	}
@@ -1225,7 +1254,6 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 		client.events.shelve(t, retainedIssueEnvelope(t, unrelated, 1499, 1, "backlog", map[string]string{"kind": "user", "id": "a-person"}, &repo))); err != nil {
 		t.Fatal(err)
 	}
-	// The root's own event, applied while GitHub fails zeta/tools, leaves zeta/tools unread.
 	deliver(t, w, client, issue(first, "zeta/tools", "todo", true, "", 1))
 	serveAndRecover(t, w, installs)
 	if !admission.Held() || recordedIssue(t, w, first) != nil {
@@ -1248,8 +1276,6 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 		t.Fatalf("%s holds %d slots, want one", first, n)
 	}
 
-	// A second outage in the same boot, on a repository no record names yet, now that the consumer
-	// has caught up with the stream: its recovery admits at once.
 	installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 	deliver(t, w, client, issue(second, "orbit/gadgets", "todo", true, "", 1))
 	if got := recordedIssue(t, w, second); got != nil {
@@ -1265,124 +1291,98 @@ func TestARecoveryWhileTheConsumerIsBehindAdmitsOnceItCatchesUp(t *testing.T) {
 // recoverRepositories) on its retry's backoff (repositoryReadBounds.retry), the initial wait doubling to its cap, and
 // no more; once nothing is unread it reads nothing of its own, and the next repository left
 // unread starts again at the initial wait. The backoff runs here at 10 ms doubling to 80 ms.
-//
-// The schedule is read from the job's own runs (recoveryRuns): each logs the wait it waited.
-// The clock is no reading of it, since the refresher asks the clock (recheckAfter) for a wait at
-// every turn, whichever job or wake began it: a wake that comes while the job waits makes it ask
-// for the rest of the wait, and a wake whose run ends past the job's due time makes it ask for
-// none, the job being due at once. Counted from the clock's asks, this test failed on main when a
-// wake's run ended past the due time (daemon-go-race job 138963236285, `waits = [10ms 0s 20ms 40ms
-// 80ms 80ms]`): TestARecoveryWokenPastItsDueTimeKeepsItsBackoff forces that order every run.
 func TestTheUnreadRepositoryBackoffDoublesToItsCapAndResets(t *testing.T) {
 	t.Parallel()
-	var mu sync.Mutex
-	var waits []time.Duration
 	logs := &syncBuffer{}
+	refresher := newRefresherFake()
 	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = 10*time.Millisecond, 80*time.Millisecond
-	}), func(w *workflowRuntime) {
+	}), refresher.install, func(w *workflowRuntime) {
 		w.log = slog.New(slog.NewJSONHandler(logs, nil))
-		w.recheckAfter = func(d time.Duration) <-chan time.Time {
-			mu.Lock()
-			waits = append(waits, d)
-			mu.Unlock()
-			return time.After(d)
-		}
 	})
 	rigHandlers(w)
-	asked := func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(waits)
-	}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 	deliver(t, w, client, issue("LEGION-1450", "orbit/gadgets", "todo", true, "", 1))
-	testwait.Eventually(t, "six runs of the recovery of its own", func() bool { return len(recoveryRuns(t, logs)) >= 6 })
 	want := []time.Duration{10 * time.Millisecond, 20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 80 * time.Millisecond, 80 * time.Millisecond}
-	if got := recoveryRuns(t, logs)[:6]; !slices.Equal(got, want) {
+	for i, wait := range want {
+		if got := refresher.tick(t); got != wait {
+			t.Fatalf("the recovery's run %d of its own came %s after the one before it, want %s", i+1, got, wait)
+		}
+	}
+	if got := recoveryRuns(t, logs); !slices.Equal(got, want) {
 		t.Fatalf("the recovery's runs of its own waited %v, want %v", got, want)
 	}
 
 	installs.setFailing(nil, "implement orbit/gadgets")
-	testwait.Eventually(t, "orbit/gadgets recorded on and recovered", func() bool {
-		return recordsOn(w, "orbit/gadgets") && len(w.unreadReasons()) == 0 && len(w.recoveringReasons()) == 0
-	})
-	time.Sleep(100 * time.Millisecond)
-	idle, ran := asked(), len(recoveryRuns(t, logs))
-	time.Sleep(100 * time.Millisecond)
-	if got := asked(); got != idle {
-		t.Fatalf("the refresher asked for %d more waits with nothing unread, want none", got-idle)
+	refresher.tick(t)
+	if !recordsOn(w, "orbit/gadgets") || len(w.unreadReasons()) != 0 || len(w.recoveringReasons()) != 0 {
+		t.Fatalf("orbit/gadgets recorded on %t, unread %q and to recover %q after the recovery's run once GitHub answers, want it recorded on and recovered",
+			recordsOn(w, "orbit/gadgets"), w.unreadReasons(), w.recoveringReasons())
+	}
+	ran := len(recoveryRuns(t, logs))
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed the waits %v with nothing unread, want none", armed)
+	}
+	refresher.run(t, 10*w.reads().retry.Max)
+	if got := len(recoveryRuns(t, logs)); got != ran {
+		t.Fatalf("the recovery ran %d more times of its own with nothing unread, want none", got-ran)
 	}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/tools")
 	deliver(t, w, client, issue("LEGION-1451", "orbit/tools", "todo", true, "", 1))
-	testwait.Eventually(t, "a run of the recovery after orbit/tools is left unread", func() bool { return len(recoveryRuns(t, logs)) > ran })
-	if got := recoveryRuns(t, logs)[ran]; got != w.reads().retry.Initial {
-		t.Fatalf("the first run of the recovery after orbit/tools was left unread waited %s, want %s", got, w.reads().retry.Initial)
+	if got := refresher.tick(t); got != w.reads().retry.Initial {
+		t.Fatalf("the first run of the recovery after orbit/tools was left unread came %s after it, want %s", got, w.reads().retry.Initial)
+	}
+	if got := recoveryRuns(t, logs); len(got) != ran+1 || got[ran] != w.reads().retry.Initial {
+		t.Fatalf("the recovery's runs of its own after orbit/tools was left unread waited %v, want one of %s", got[ran:], w.reads().retry.Initial)
 	}
 }
 
 // A wake of the recovery whose run ends past the job's due time leaves the backoff as it was: the
-// job runs at once, its wait doubles, and the waits after it are its own. Here no timer fires until
-// the test has let the first wait's due time pass (every wait asked before then never fires), and
-// the test then wakes the recovery, so the wake's run always ends past the due time, the order
-// daemon-go-race job 138963236285 met by chance. A wake that comes meanwhile, a read of the live
-// records, runs its job and no recovery of the recovery's own, since only a timer runs that. The
-// job's own runs then wait 10 ms, 20 ms, 40 ms, 80 ms; the clock's asks read [10ms … 0s 20ms
-// 40ms …], the 0s being the turn after the wake's run, at which the job was due already.
+// job runs at once, its wait doubles, and the waits after it are its own. Here the woken
+// recovery's listing is held while the refresher's clock passes the first wait's due time, so the
+// wake's run always ends past it, the order daemon-go-race job 138963236285 met by chance. The
+// job's own runs then wait 10 ms, 20 ms, 40 ms, 80 ms.
 func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Parallel()
 	const initial = 10 * time.Millisecond
-	var mu sync.Mutex
-	var asked []time.Duration
-	released := false
 	logs := &syncBuffer{}
+	refresher := newRefresherFake()
 	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
 		reads.retry.Initial, reads.retry.Max = initial, 80*time.Millisecond
-	}), func(w *workflowRuntime) {
+	}), refresher.install, func(w *workflowRuntime) {
 		w.log = slog.New(slog.NewJSONHandler(logs, nil))
-		w.recheckAfter = func(d time.Duration) <-chan time.Time {
-			mu.Lock()
-			defer mu.Unlock()
-			asked = append(asked, d)
-			if !released {
-				return nil
-			}
-			return time.After(d)
-		}
 	})
 	rigHandlers(w)
 	installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 	deliver(t, w, client, issue("LEGION-1452", "orbit/gadgets", "todo", true, "", 1))
-	testwait.Eventually(t, "orbit/gadgets left unread and the recovery's first wait asked for", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(w.unreadReasons()) != 0 && len(asked) != 0
-	})
-	time.Sleep(5 * initial)
-	if runs := recoveryRuns(t, logs); len(runs) != 0 {
-		t.Fatalf("the recovery ran of its own (%v) while no timer could fire, so the wake below would not come past its due time", runs)
+	armed := refresher.settle(t)
+	if len(w.unreadReasons()) == 0 || len(armed) != 1 {
+		t.Fatalf("unread %q with the waits %v armed, want orbit/gadgets left unread and the recovery's first wait armed", w.unreadReasons(), armed)
 	}
-	mu.Lock()
-	released = true
-	mu.Unlock()
+	release := client.holdListing()
+	t.Cleanup(release)
 	wake(w.recoverWake)
-	testwait.Eventually(t, "four runs of the recovery of its own", func() bool { return len(recoveryRuns(t, logs)) >= 4 })
+	testwait.Eventually(t, "the woken recovery's listing held", func() bool { return client.heldListingCount() == 1 })
+	refresher.Set(armed[0].Add(time.Millisecond))
+	if runs := recoveryRuns(t, logs); len(runs) != 0 {
+		t.Fatalf("the recovery ran of its own (%v) before the woken run ended, so that run would not end past its due time", runs)
+	}
+	release()
+	refresher.settle(t)
+	if runs := recoveryRuns(t, logs); !slices.Equal(runs, []time.Duration{initial}) {
+		t.Fatalf("the recovery's runs of its own once the woken run ended past their due time = %v, want the one then due, at once, having waited %s", runs, initial)
+	}
+	for range 3 {
+		refresher.tick(t)
+	}
 	want := []time.Duration{initial, 2 * initial, 4 * initial, 8 * initial}
-	if got := recoveryRuns(t, logs)[:4]; !slices.Equal(got, want) {
-		mu.Lock()
-		defer mu.Unlock()
-		t.Fatalf("the recovery's runs of its own waited %v, want %v (the clock was asked for %v)", got, want, asked)
+	if got := recoveryRuns(t, logs); !slices.Equal(got, want) {
+		t.Fatalf("the recovery's runs of its own waited %v, want %v", got, want)
 	}
 }
 
-// recoverAgainLine is the line the refresher logs as its recovery runs of its own: its "waited" is
-// the wait the job waited before the run, a step of its backoff. The package's tests read a wait
-// from its log line where no other seam carries it, as the boot's rate-limit tests read theirs
-// (loggedDuration on "waited").
 const recoverAgainLine = "workflow: recovering again the issues of the repositories GitHub did not answer for"
 
-// recoveryRuns is the wait each run of the recovery of its own waited, in the order they ran, read
-// from the lines the refresher logged.
 func recoveryRuns(t *testing.T, logs *syncBuffer) []time.Duration {
 	t.Helper()
 	var waited []time.Duration
@@ -1421,7 +1421,6 @@ func TestAZeroRetryingWaitsTheRetryItIsGiven(t *testing.T) {
 	}
 }
 
-// treeNotices is the payload, as JSON text, of every notice queued on tree, in queue order.
 func treeNotices(t *testing.T, w *workflowRuntime, tree string) []string {
 	t.Helper()
 	rows, err := w.pool.Query(context.Background(), "select payload::text from outbox where issue = $1 and kind = 'notice' order by id", tree)
@@ -1440,10 +1439,6 @@ func treeNotices(t *testing.T, w *workflowRuntime, tree string) []string {
 	return notices
 }
 
-// leftForRecovery has release_children's preparation of child, a todo child in Dispatch on a
-// repository GitHub fails for, leave that repository unread (prepareObserved, leaveUnread), and the
-// release leave child to the repository's recovery (awaitRecovery), as the route does for a child
-// whose apply recorded nothing.
 func leftForRecovery(t *testing.T, w *workflowRuntime, child dispatch.Issue, tree, parent string) {
 	t.Helper()
 	if _, err := w.prepareObserved(context.Background(), intake.ObservedIssue(child)); err != nil {
@@ -1480,8 +1475,6 @@ func TestAnIssueSilentForAnUnreadRepositoryIsRecoveredWhereverItResolvesThen(t *
 		t.Fatalf("%s recorded while zeta/tools' read fails", key)
 	}
 	refresher.park(t, w)
-	// The project's default moves to acme/widgets: Dispatch resolves the issue there now, and sends
-	// no event of it. Then GitHub answers for zeta/tools.
 	client.show(issue(key, "acme/widgets", "todo", true, "", 1))
 	installs.setFailing(nil, "implement zeta/tools")
 	refresher.release(t, w)
@@ -1521,8 +1514,6 @@ func TestARecoveryListedBeforeGitHubAnswersRecordsTheIssueWhereItResolvesAfter(t
 	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatalf("no recovery listed %s on zeta/tools while GitHub failed for it", key)
 	}
-	// The project's default moves to acme/widgets, and GitHub answers for zeta/tools, both after
-	// the held pass read its listing and before its preparation reads GitHub.
 	client.show(issue(key, "acme/widgets", "todo", true, "", 1))
 	installs.setFailing(nil, "implement zeta/tools")
 	release()
@@ -1539,11 +1530,6 @@ func TestARecoveryListedBeforeGitHubAnswersRecordsTheIssueWhereItResolvesAfter(t
 	})
 }
 
-// heldListing is the rig's Dispatch with one project listing held: once armed, the next listing
-// that shows key resolved to repo is read, held is closed, and the listing is handed to the
-// recovery that asked for it only once release is closed (or that recovery's attempt ends). Every
-// other listing passes as the rig's own does, and only a test that wraps the rig's Dispatch in one
-// holds any.
 type heldListing struct {
 	*repositoryDispatch
 	key, repo     string
@@ -1580,8 +1566,6 @@ func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testi
 	t.Parallel()
 	ctx := context.Background()
 	const key, from, to = "LEGION-1530", "legacy/widgets", "acme/widgets"
-	// The transfer has happened: neither role App is installed on the name the repository moved
-	// away from.
 	installs := &installations{missing: map[string]bool{"implement " + from: true, "review " + from: true}}
 	w, client, _, _, _ := bootingRepositoryRig(t, installs, quickInstallReads, func(w *workflowRuntime) {
 		w.repositories = newRepositories("LEGION", ghrepo.MustRenames(ghrepo.MustRename(from, to)))
@@ -1597,8 +1581,6 @@ func TestARecoveryRecordsAnIssueOnAPairsFromThatItsRecordedToAnswersFor(t *testi
 	if !w.repositoryUnread(from) {
 		t.Fatalf("%s is not left unread by the boot's listing (unread %q), want it left for the recovery", from, w.unreadReasons())
 	}
-	// The boot is over: the refresher starts, and its first job records the `to`, which a record
-	// names, before its recovery runs.
 	startRefresher(t, w)
 	if !recordsOn(w, from) {
 		t.Fatalf("no entry answers for %s once %s is recorded on, want the pair's `to` to answer for its `from`", from, to)
@@ -1672,24 +1654,15 @@ func TestARecoveryRecordsAnIssueOnTheNameAnotherReadsRedirectRecorded(t *testing
 	}
 }
 
-// heldRefresher holds a rig's refresher clock (recheckAfter): its timer never fires until release,
-// so the refresher runs a job only when one of its wakes asks for one. Once park asks, the first
-// turn the refresher begins with no wake waiting stops it inside the hook, where it runs nothing
-// and takes no wake, until release. The hook sees only the turns that arm a timer:
-// refreshRepositories calls recheckAfter only while a job of its own is due, which in this rig is
-// every turn while a repository is unread or its answer bad. After release the timer fires at
-// once and then waits as the daemon's does, and on that first turn every job whose wait has passed
-// is due, the second job (reading GitHub again for the bad answers) running before the recovery.
 type heldRefresher struct {
 	mu       sync.Mutex
-	gate     chan struct{} // closed by open
+	gate     chan struct{}
 	opened   sync.Once
 	armed    bool
 	parked   bool
 	released bool
 }
 
-// hold is the rig option that installs the held clock on w.
 func (h *heldRefresher) hold(w *workflowRuntime) {
 	w.recheckAfter = func(d time.Duration) <-chan time.Time {
 		h.mu.Lock()
@@ -1708,17 +1681,10 @@ func (h *heldRefresher) hold(w *workflowRuntime) {
 	}
 }
 
-// wakesWaiting is how many of w's refresher wakes are waiting to be taken.
 func wakesWaiting(w *workflowRuntime) int {
 	return len(w.recoverWake) + len(w.rereadWake) + len(w.liveWake) + len(w.heardWake) + len(w.heldWake) + len(w.followWake)
 }
 
-// park waits until the refresher is stopped in the hook with no wake waiting: every job it was
-// asked for has ended. The wake it sends runs no job (it only arms the second job's clock), so
-// the refresher begins a turn even when nothing else wakes it. It sends that wake under the lock
-// that arms the hold, so the hook, which reads the wakes under the same lock, never parks before
-// the wake is waiting, and the refresher takes it before it parks. A test that ends before
-// release still lets the refresher go, ahead of the rig's own cleanup, which waits for it to stop.
 func (h *heldRefresher) park(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	t.Cleanup(h.open)
@@ -1733,10 +1699,6 @@ func (h *heldRefresher) park(t *testing.T, w *workflowRuntime) {
 	})
 }
 
-// release lets the refresher go and its clock run from now on. It fails the test if a wake came
-// while the refresher was parked: its job would run before or beside the timer's turn, so the turn
-// the test means to read would not be the first the refresher runs. A parked refresher takes no
-// wake, so the count is exact.
 func (h *heldRefresher) release(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	h.mu.Lock()
@@ -1749,7 +1711,6 @@ func (h *heldRefresher) release(t *testing.T, w *workflowRuntime) {
 	}
 }
 
-// open lets a parked refresher go, once.
 func (h *heldRefresher) open() { h.opened.Do(func() { close(h.gate) }) }
 
 // A repository's recovery tells the architect that owns each child's parent, else the tree root's
@@ -1761,14 +1722,15 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
 	const tree, p, c, e = "LEGION-1600", "LEGION-1601", "LEGION-1602", "LEGION-1603"
 	liveRoot(t, w, client, tree)
 	client.show(issue(p, "zeta/tools", "backlog", false, tree, 1), issue(c, "zeta/tools", "todo", false, p, 1), issue(e, "zeta/tools", "todo", false, tree, 1))
 	leftForRecovery(t, w, issue(c, "zeta/tools", "todo", false, p, 1), tree, p)
 	leftForRecovery(t, w, issue(e, "zeta/tools", "todo", false, tree, 1), tree, tree)
 	before := len(treeNotices(t, w, tree))
-	serveAndRecover(t, w, installs)
+	refresher.serveAndRecover(t, w, installs)
 	if got := recordedIssue(t, w, e); got == nil || got.Tree != tree {
 		t.Fatalf("%s = %+v, want the recovery to record it in %s's tree", e, got, tree)
 	}
@@ -1780,7 +1742,7 @@ func TestARecoveryTellsTheArchitectOfTheChildrenItDidNotRecord(t *testing.T) {
 		!strings.Contains(notices[0], c+" (its parent "+p+" is not recorded: release "+p+" first, then "+c+")") || strings.Contains(notices[0], e) {
 		t.Fatalf("notices to %s's architect after the recovery = %q, want one naming %s and %s, not %s", tree, notices, c, p, e)
 	}
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 1 {
 		t.Fatalf("notices after the recovery = %d, want the one only", len(got))
 	}
@@ -1794,28 +1756,26 @@ func TestARecoveryTellsNothingOnceAChildUnderALaggingTodoParentIsRecorded(t *tes
 	t.Parallel()
 	installs := &installations{}
 	installs.setFailing(errors.New("GitHub answered 502"), "implement zeta/tools")
-	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
+	refresher := newRefresherFake()
+	w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads, refresher.install)
 	const tree, parent, child = "LEGION-1700", "LEGION-1701", "LEGION-1702"
 	liveRoot(t, w, client, tree)
 	client.show(issue(child, "zeta/tools", "todo", false, parent, 1), issue(parent, "acme/widgets", "todo", false, tree, 1))
 	leftForRecovery(t, w, issue(child, "zeta/tools", "todo", false, parent, 1), tree, parent)
 	deliver(t, w, client, issue(parent, "acme/widgets", "todo", false, tree, 1))
 	before := len(treeNotices(t, w, tree))
-	serveAndRecover(t, w, installs)
+	refresher.serveAndRecover(t, w, installs)
 	for _, key := range []string{parent, child} {
 		if got := recordedIssue(t, w, key); got == nil || got.Tree != tree {
 			t.Fatalf("%s = %+v once zeta/tools is recovered, want it recorded in %s's tree", key, got, tree)
 		}
 	}
-	time.Sleep(10 * w.reads().retry.Max)
+	refresher.run(t, 10*w.reads().retry.Max)
 	if got := treeNotices(t, w, tree)[before:]; len(got) != 0 {
 		t.Fatalf("notices after the recovery = %q, want none: nothing is left unrecorded", got)
 	}
 }
 
-// childEnvelope is Dispatch's todo event id of key, a child of parent on repo, at seq, as the
-// Dispatch consumer reads it off the stream, under the event id dispatch-<id>. A test shelves it
-// in its fake Dispatch before it publishes it.
 func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte {
 	t.Helper()
 	issue := map[string]any{"key": key, "status": "todo", "title": key, "rank": "A", "parent": parent, "labels": []string{}, "resolved_repo": repo}
@@ -1840,28 +1800,47 @@ func childEnvelope(t *testing.T, key, parent, repo string, id, seq int64) []byte
 // the hold lasted the child was neither recorded nor named.
 func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 	t.Parallel()
-	h := newHeldRecovery(t, 40*time.Millisecond, 300*time.Millisecond)
+	refresher := newRefresherFake()
+	h := newHeldRecoveryWith(t, 40*time.Millisecond, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	bound := h.w.reads().holdBound
 	before := h.notices(t)
 	h.behind(t, heldParent)
 	h.serve()
-	testwait.Eventually(t, "the recovery's listing held", func() bool { return recordsOn(h.w, "zeta/tools") && h.admission.Held() })
-	testwait.Eventually(t, "the release wait told past the bound", func() bool { return h.notices(t) > before })
+	refresher.settle(t)
+	if !recordsOn(h.w, "zeta/tools") || !h.admission.Held() {
+		t.Fatalf("zeta/tools recorded on %t with the admission held %t once GitHub answered, want the recovery's listing held", recordsOn(h.w, "zeta/tools"), h.admission.Held())
+	}
+	since := h.heldSince()
+	if since.IsZero() {
+		t.Fatal("no run of the recovery found its listing held with release waits to tell, want the hold's clock started")
+	}
+	for refresher.Now().Before(since.Add(bound)) {
+		if n := h.notices(t) - before; n != 0 {
+			t.Fatalf("%d notices %s into the hold, want none before its %s bound", n, refresher.Now().Sub(since), bound)
+		}
+		refresher.tick(t)
+	}
 	notices := treeNotices(t, h.w, heldTree)[before:]
 	if len(notices) != 1 || !strings.Contains(notices[0], heldChild+" (its parent "+heldParent+" is not recorded: release "+heldParent+" first, then "+heldChild+")") {
 		t.Fatalf("notices once the hold outlasted its bound = %q, want one naming %s and %s", notices, heldChild, heldParent)
 	}
-	time.Sleep(4 * h.w.reads().holdBound)
+	refresher.run(t, 4*bound)
 	if n := h.notices(t) - before; n != 1 || !h.admission.Held() {
 		t.Fatalf("notices = %d with the hold still %t, want the one only while the hold lasts", n, h.admission.Held())
 	}
 
 	h.consume()
-	testwait.Eventually(t, "parent and child recorded once the consumer catches up", func() bool {
-		p, c := recordedIssue(t, h.w, heldParent), recordedIssue(t, h.w, heldChild)
-		return p != nil && p.Tree == heldTree && c != nil && c.Tree == heldTree
+	testwait.Eventually(t, "the parent recorded and the hold released once the consumer catches up", func() bool {
+		p := recordedIssue(t, h.w, heldParent)
+		return p != nil && p.Tree == heldTree && !h.admission.Held()
 	})
-	testwait.Eventually(t, "nothing left to recover", func() bool { return len(h.w.recoveringReasons()) == 0 })
-	time.Sleep(4 * h.w.reads().holdBound)
+	refresher.run(t, 4*bound)
+	if c := recordedIssue(t, h.w, heldChild); c == nil || c.Tree != heldTree {
+		t.Fatalf("%s = %+v once the consumer caught up, want it recorded in %s's tree", heldChild, c, heldTree)
+	}
+	if reasons := h.w.recoveringReasons(); len(reasons) != 0 {
+		t.Fatalf("still to recover once the consumer caught up: %q, want nothing", reasons)
+	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices after the hold released = %d, want the one only", n)
 	}
@@ -1874,16 +1853,13 @@ func TestARecoveryHeldPastItsBoundTellsItsReleaseWaitsOnce(t *testing.T) {
 // again on the backoff, for the life of the daemon.
 func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	t.Parallel()
-	h := newHeldRecovery(t, 40*time.Millisecond, 300*time.Millisecond)
+	refresher := newRefresherFake()
+	h := newHeldRecoveryWith(t, 40*time.Millisecond, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	bound := h.w.reads().holdBound
 	const let, stranger = "LEGION-1903", "stranger/tools"
 	before := h.notices(t)
-	// The paused consumer falls behind the stream, so a recovery's listing holds a key it shows
-	// behind: LEGION-1903, below.
 	h.behind(t, heldParent)
 	h.client.show(issue(let, stranger, "backlog", false, heldTree, 1))
-	// What a preparation GitHub failed for and a release that left LEGION-1903 to the recovery
-	// leave, written in one step so that no pass lets the repository go between the two: no
-	// record names stranger/tools and no todo issue is left on it, so a pass lets it go.
 	h.w.recoveringMu.Lock()
 	if h.w.unread == nil {
 		h.w.unread = map[string]string{}
@@ -1894,7 +1870,6 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	}
 	h.w.releaseWaits[stranger] = map[string]releaseWait{let: {tree: heldTree, parent: heldTree}}
 	h.w.recoveringMu.Unlock()
-	started := time.Now()
 	wake(h.w.recoverWake)
 
 	letGo := func() []string {
@@ -1906,16 +1881,26 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 		}
 		return told
 	}
-	if !within(10*time.Second, func() bool { return len(letGo()) != 0 }) {
-		t.Fatalf("%s's architect was not told of %s while the hold stood (held %t, unread %q), want it told once the hold outlasted %s",
-			heldTree, let, h.admission.Held(), h.w.unreadReasons(), h.w.reads().holdBound)
+	refresher.settle(t)
+	since := h.heldSince()
+	if since.IsZero() {
+		t.Fatalf("no run of the recovery found its listing held (held %t) with %s to let go, want the hold's clock started", h.admission.Held(), stranger)
 	}
-	waited := time.Since(started)
+	for refresher.Now().Before(since.Add(bound)) {
+		if told := letGo(); len(told) != 0 {
+			t.Fatalf("the let-go was told %s into the hold, want it put back while the hold lasted less than %s", refresher.Now().Sub(since), bound)
+		}
+		refresher.tick(t)
+	}
+	if len(letGo()) == 0 {
+		t.Fatalf("%s's architect was not told of %s while the hold stood (held %t, unread %q), want it told once the hold outlasted %s",
+			heldTree, let, h.admission.Held(), h.w.unreadReasons(), bound)
+	}
+	if took := refresher.Now().Sub(since); took > 10*time.Second {
+		t.Fatalf("the let-go was told %s into the hold, want it within 10 s", took)
+	}
 	if !h.admission.Held() {
 		t.Fatal("the hold released before the let-go was told, want it told while the hold stands")
-	}
-	if waited < h.w.reads().holdBound {
-		t.Fatalf("the let-go was told after %s, want it put back while the hold lasted less than %s", waited, h.w.reads().holdBound)
 	}
 	if notices := letGo(); len(notices) != 1 || !strings.Contains(notices[0], let+" (backlog in Dispatch now: release it again once it is todo)") {
 		t.Fatalf("let-go notices = %q, want one naming %s", notices, let)
@@ -1929,13 +1914,6 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 	}
 }
 
-// heldRecovery is a rig whose unread zeta/tools left the child C, under P (todo on acme/widgets,
-// never recorded, its event never sent), of the live tree T to the recovery. The boot's hold
-// poller runs throughout; the Dispatch consumer runs only between consume and pause, so an event
-// published while it is paused keeps it behind the stream and holds the recovery's listing, and
-// its run catches it up and releases the hold. (An apply that fails naks its event, and between
-// redeliveries the consumer reads as idle, which would release the hold at random; one that
-// blocks would hold the fact lock the recovery's listing takes.)
 type heldRecovery struct {
 	w          *workflowRuntime
 	client     *repositoryDispatch
@@ -1948,8 +1926,6 @@ type heldRecovery struct {
 	failNotice atomic.Bool
 }
 
-// noticeFailingStore is the rig's record store, its Enqueue failing for a notice while fail is set:
-// the write of a recovery's notice fails, as a database refusing it would.
 type noticeFailingStore struct {
 	record.Store
 	fail *atomic.Bool
@@ -1964,16 +1940,6 @@ func (s noticeFailingStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.O
 
 const heldTree, heldParent, heldChild = "LEGION-1900", "LEGION-1901", "LEGION-1902"
 
-// newHeldRecovery opens the rig with the refresher's retry at backoff (initial and cap) and the
-// recovery's hold bound at bound (repositoryReadBounds), the consumer paused. The hold poller reads
-// the consumer's position, or reader's when one is given.
-func newHeldRecovery(t *testing.T, backoff, bound time.Duration, reader ...positionReader) *heldRecovery {
-	t.Helper()
-	return newHeldRecoveryWith(t, backoff, bound, nil, reader...)
-}
-
-// newHeldRecoveryWith is newHeldRecovery with opts applied to the runtime as repositoryRigWith
-// applies them, after its read bounds and before its refresher starts.
 func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func(*workflowRuntime), reader ...positionReader) *heldRecovery {
 	t.Helper()
 	h := &heldRecovery{installs: &installations{}}
@@ -2004,7 +1970,6 @@ func newHeldRecoveryWith(t *testing.T, backoff, bound time.Duration, opts []func
 	return h
 }
 
-// behind publishes a todo event of key, a child of T on acme/widgets, for the paused consumer.
 func (h *heldRecovery) behind(t *testing.T, key string) {
 	t.Helper()
 	h.seq++
@@ -2015,7 +1980,6 @@ func (h *heldRecovery) behind(t *testing.T, key string) {
 	}
 }
 
-// consume runs the Dispatch consumer until pause.
 func (h *heldRecovery) consume() {
 	run, cancel := context.WithCancel(context.Background())
 	h.cancel, h.done = cancel, make(chan error, 1)
@@ -2031,7 +1995,6 @@ func (h *heldRecovery) pause(t *testing.T) {
 	}
 }
 
-// serve lets GitHub answer zeta/tools and wakes the refresher's recovery at once.
 func (h *heldRecovery) serve() {
 	h.installs.setFailing(nil, "implement zeta/tools")
 	wake(h.w.recoverWake)
@@ -2042,20 +2005,38 @@ func (h *heldRecovery) notices(t *testing.T) int {
 	return len(treeNotices(t, h.w, heldTree))
 }
 
+func (h *heldRecovery) heldSince() time.Time {
+	h.w.recoveringMu.Lock()
+	defer h.w.recoveringMu.Unlock()
+	return h.w.recoveryHeldSince
+}
+
 // A recovery held with release waits is told at its bound, not at the refresher's next backoff:
 // with the backoff's cap at 2 s and the bound at 500 ms, the notice comes about 500 ms after the
 // hold begins. The refresher cut its wait to the time left to the bound; before, the bound was
 // checked only when the backoff next fired, up to its cap later.
 func TestARecoveryHeldWithReleaseWaitsIsToldAtItsBoundNotItsBackoff(t *testing.T) {
 	t.Parallel()
-	h := newHeldRecovery(t, 2*time.Second, 500*time.Millisecond)
+	refresher := newRefresherFake()
+	h := newHeldRecoveryWith(t, 2*time.Second, 500*time.Millisecond, []func(*workflowRuntime){refresher.install})
+	bound, backoff := h.w.reads().holdBound, h.w.reads().retry.Max
 	before := h.notices(t)
 	h.behind(t, "LEGION-1950")
 	h.serve()
-	testwait.Eventually(t, "the recovery's listing held", func() bool { return recordsOn(h.w, "zeta/tools") && h.admission.Held() })
-	start := time.Now()
-	if !within(1500*time.Millisecond, func() bool { return h.notices(t) > before }) {
-		t.Fatalf("no notice %s after the hold began, want one at about the 500ms bound, before the 2s backoff", time.Since(start))
+	refresher.settle(t)
+	if !recordsOn(h.w, "zeta/tools") || !h.admission.Held() {
+		t.Fatalf("zeta/tools recorded on %t with the admission held %t once GitHub answered, want the recovery's listing held", recordsOn(h.w, "zeta/tools"), h.admission.Held())
+	}
+	since := h.heldSince()
+	if since.IsZero() {
+		t.Fatal("no run of the recovery found its listing held with release waits to tell, want the hold's clock started")
+	}
+	if n := h.notices(t) - before; n != 0 {
+		t.Fatalf("notices as the hold began = %d, want none", n)
+	}
+	refresher.tick(t)
+	if at := refresher.Now().Sub(since); at != bound {
+		t.Fatalf("the refresher's next run came %s after the hold began, want it at the %s bound, before the %s backoff", at, bound, backoff)
 	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
@@ -2158,9 +2139,6 @@ func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T)
 	mu.Unlock()
 	h.behind(t, "LEGION-1952")
 	h.serve()
-	// The fault starts once a run has found the listing held (recoveryHeldSince), which starts the
-	// bound's clock; a fault set before that run kept every run from finding it held, and the
-	// bound never started.
 	heldSince := func() time.Time {
 		h.w.recoveringMu.Lock()
 		defer h.w.recoveringMu.Unlock()
@@ -2177,8 +2155,6 @@ func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T)
 	passed, before := true, h.client.listingCount()
 	mu.Unlock()
 	wake(h.w.liveWake)
-	// The first wait asked once a listing has come after before is the one the loop asks as it
-	// comes back from the due run, whose listing failed.
 	afterTheDueRun := func() (asked, bool) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -2203,51 +2179,80 @@ func TestARecoveryRunDueAtTheBoundWhoseListingFailsWaitsTheBackoff(t *testing.T)
 func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	t.Parallel()
 	caughtUp := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 1 << 40, Idle: true}}
-	h := newHeldRecovery(t, 100*time.Millisecond, time.Second, caughtUp)
+	refresher := newRefresherFake()
+	h := newHeldRecoveryWith(t, 100*time.Millisecond, time.Second, []func(*workflowRuntime){refresher.install}, caughtUp)
+	bound := h.w.reads().holdBound
 	before := h.notices(t)
 	h.behind(t, "LEGION-1960")
 	h.serve()
-	testwait.Eventually(t, "zeta/tools served", func() bool { return recordsOn(h.w, "zeta/tools") })
-	start := time.Now()
-	// Each run's hold is released at the next poll, so the flap is seen as Held turning false
-	// between runs that keep listing.
-	listings := h.client.listingCount()
-	testwait.Eventually(t, "the recovery's listing held and released at several runs", func() bool { return h.client.listingCount() >= listings+3 })
-	if !within(3*time.Second, func() bool { return h.notices(t) > before }) {
-		t.Fatalf("no notice %s after the flapping hold began, want one at about the 1s bound", time.Since(start))
+	refresher.settle(t)
+	if !recordsOn(h.w, "zeta/tools") {
+		t.Fatal("zeta/tools not recorded on once GitHub answered and the recovery ran")
 	}
-	time.Sleep(500 * time.Millisecond)
+	since := h.heldSince()
+	if since.IsZero() {
+		t.Fatal("no run of the recovery found its listing held with release waits to tell, want the hold's clock started")
+	}
+	cycles := 0
+	for refresher.Now().Before(since.Add(bound)) {
+		testwait.Eventually(t, "the recovery's hold released by the poller before the next run", func() bool { return !h.admission.Held() })
+		if n := h.notices(t) - before; n != 0 {
+			t.Fatalf("%d notices %s into the flapping hold, want none before its %s bound", n, refresher.Now().Sub(since), bound)
+		}
+		listings := h.client.listingCount()
+		refresher.tick(t)
+		if h.client.listingCount() == listings {
+			t.Fatalf("the refresher's run %s into the flapping hold listed nothing, want the recovery's listing read again", refresher.Now().Sub(since))
+		}
+		cycles++
+	}
+	if cycles < 3 {
+		t.Fatalf("the recovery's hold was taken and released %d times before its %s bound, want at least three", cycles, bound)
+	}
+	if got := refresher.Now().Sub(since); got != bound {
+		t.Fatalf("the flapping hold's notice came %s into the hold, want it at its %s bound", got, bound)
+	}
+	if n := h.notices(t) - before; n != 1 {
+		t.Fatalf("notices once the flapping hold reached its %s bound = %d, want one", bound, n)
+	}
+	refresher.run(t, 500*time.Millisecond)
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
 	}
 }
 
-// failPastTheBound holds the recovery's listing, lets the bound pass with fault set, and then
-// checks the refresher waits its backoff (1 s here) between runs, not a busy loop: in 2 s, fewer
-// than five Dispatch listings and five installation reads of zeta/tools. It then clears the fault
-// with clear, and the notice comes once.
 func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	t.Helper()
-	h := newHeldRecovery(t, time.Second, 300*time.Millisecond)
+	refresher := newRefresherFake()
+	h := newHeldRecoveryWith(t, time.Second, 300*time.Millisecond, []func(*workflowRuntime){refresher.install})
 	before := h.notices(t)
 	h.behind(t, "LEGION-1970")
 	h.serve()
-	testwait.Eventually(t, "the recovery's listing held", func() bool { return recordsOn(h.w, "zeta/tools") && h.admission.Held() })
+	refresher.settle(t)
+	if !recordsOn(h.w, "zeta/tools") || !h.admission.Held() || h.heldSince().IsZero() {
+		t.Fatalf("zeta/tools recorded on %t with the admission held %t and the hold's clock started %t once GitHub answered, want the recovery's listing held",
+			recordsOn(h.w, "zeta/tools"), h.admission.Held(), !h.heldSince().IsZero())
+	}
 	fault(h)
-	time.Sleep(2 * h.w.reads().holdBound)
+	refresher.run(t, 2*h.w.reads().holdBound)
 	listings, reads := h.client.listingCount(), h.installs.reads("implement zeta/tools")
-	time.Sleep(2 * time.Second)
+	refresher.run(t, 2*time.Second)
 	if got, read := h.client.listingCount()-listings, h.installs.reads("implement zeta/tools")-reads; got >= 5 || read >= 5 {
 		t.Fatalf("in 2 s past the bound: %d Dispatch listings and %d installation reads of zeta/tools, want fewer than 5 each at a 1 s backoff", got, read)
 	}
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)
 	}
+	cleared := refresher.Now()
 	clear(h)
-	if !within(4*time.Second, func() bool { return h.notices(t) > before }) {
+	refresher.tick(t)
+	if h.notices(t) == before {
 		t.Fatal("no notice once the fault cleared")
 	}
-	time.Sleep(500 * time.Millisecond)
+	if took := refresher.Now().Sub(cleared); took > 4*time.Second {
+		t.Fatalf("the notice came %s after the fault cleared, want it within 4 s", took)
+	}
+	refresher.run(t, 500*time.Millisecond)
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices = %d, want one", n)
 	}
@@ -2326,8 +2331,6 @@ func TestTheBootHearsTheRecordsRepositoriesAndCachesTheLiveOnes(t *testing.T) {
 func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 	t.Parallel()
 	t.Run("job 1 prepares the repositories the records name as the refresher starts", func(t *testing.T) {
-		// prepareAtStart: with no admission, launch or other read, each anchor's repository has
-		// both role Apps read once, is recorded on, and has Dispatch's webhook App checked.
 		installs := &installations{}
 		w, client, _, _ := repositoryRigWith(t, installs)
 		for _, repo := range []string{"acme/widgets", "zeta/tools"} {
@@ -2345,8 +2348,6 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		}
 	})
 	t.Run("job 2 checks again the webhook App of a repository only a record names", func(t *testing.T) {
-		// rereadBadAnswers: zeta/tools is a repository no issue's preparation reads, and the
-		// webhook App gap the first job kept for it is a bad answer read again on reads().retry.
 		w, client, _, _ := repositoryRigWith(t, &installations{}, quickInstallReads, func(w *workflowRuntime) {
 			w.dispatch.(*repositoryDispatch).webhookMissing = map[string]bool{"zeta/tools": true}
 		})
@@ -2361,8 +2362,6 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		})
 	})
 	t.Run("job 3 reads an unread repository again and recovers its issue", func(t *testing.T) {
-		// recoverRepositories: orbit/gadgets is a repository no record names, so the second job
-		// never reads it, and the issue its read left is admitted once GitHub answers.
 		installs := &installations{}
 		installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
 		w, client, installs, _ := repositoryRigWith(t, installs, quickInstallReads)
@@ -2377,8 +2376,6 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		})
 	})
 	t.Run("job 4 publishes the heard set again after JetStream refused an update", func(t *testing.T) {
-		// republishHeard: the consumer update a recording on orbit/gadgets asks for is refused
-		// once, and nothing but the fourth job asks for orbit/gadgets again.
 		var refused atomic.Bool
 		w, client, _, stream := repositoryRigWith(t, &installations{}, func(w *workflowRuntime) {
 			w.setRepositories = func(ctx context.Context, repositories []ghrepo.Repository) error {
@@ -2397,8 +2394,6 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		})
 	})
 	t.Run("job 5 reads a default branch held through a rate limit again after the limit", func(t *testing.T) {
-		// rereadHeldBranches: the first job's read of zeta/tools is refused for a spent limit and
-		// served on the branch its anchor holds, so nothing else reads zeta/tools again.
 		var reset atomic.Int64
 		github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 2*time.Second, &reset))
 		w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, &syncBuffer{}))
@@ -2415,8 +2410,6 @@ func TestEachRefresherJobRunsOnItsOwnCause(t *testing.T) {
 		}
 	})
 	t.Run("job 6 reads the live records again at the commit of a tree's close", func(t *testing.T) {
-		// refreshLive: the close of zeta/tools' tree takes the repository out of the cache set at
-		// its commit, so the sweep stamps its cache and retires it after retain_hours.
 		w, _, _, _ := repositoryRigWith(t, &installations{})
 		if got := repositoryNames(w.cacheRepositories()); !slices.Equal(got, []string{"acme/widgets", "zeta/tools"}) {
 			t.Fatalf("the cache set at boot = %v, want both anchors' repositories", got)

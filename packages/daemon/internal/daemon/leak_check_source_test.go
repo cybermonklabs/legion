@@ -27,36 +27,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// leakCheckTag is the tag these tests read the check at, spelled as the worker image pins one.
 const leakCheckTag = "leak-check-v15"
 
-// leakCheckLease is the token the stand-in GitHub mints for the check's repository, and the bearer
-// its tarball route requires.
 const leakCheckLease = "ghs_leak_check_lease"
 
-// leakCheckSetting is the deployment's shared leak check these tests read, as config's leak_check
-// settles it: a stand-in repository, whose owner's installation the read lease is minted on, and
-// a stand-in checker.
 var leakCheckSetting = leakguard.Setting{Repository: ghrepo.MustParse("example-org/deployment"), ManifestSHA256: strings.Repeat("5e", 32)}
 
-// leakCheckTarballRoute is the path GitHub serves the check's repository's tarball under, a tag
-// after it.
 var leakCheckTarballRoute = "/repos/" + leakCheckSetting.Repository.String() + "/tarball/"
 
-// leakCheckReadSet is what a read token asks for of an installation granted leakCheckGrant: the
-// read lease's set cut to that grant, which holds no issues and no attestations, so contents,
-// pull requests, Actions, metadata, checks and commit statuses, each at read.
 var leakCheckReadSet = map[string]string{"contents": "read", "pull_requests": "read", "actions": "read",
 	"metadata": "read", "checks": "read", "statuses": "read"}
 
-// leakCheckGrant is wider than the implement App's write set in statuses, less issues, security
-// events and attestations. A read mint asks for its reading half.
 var leakCheckGrant = map[string]string{"actions": "write", "checks": "read", "contents": "write",
 	"metadata": "read", "pull_requests": "write", "statuses": "write", "workflows": "write"}
 
-// leakCheckTarball is a GitHub tarball of the check's repository: every member under one
-// `<owner>-<repo>-<sha>` directory, the check's launcher (leakguardtest.AnswersHelp) and every
-// other file its manifest covers under its leak-check directory.
 func leakCheckTarball(t *testing.T) []byte {
 	t.Helper()
 	return leakguardtest.GitHubTarball(t, map[string]leakguardtest.Member{
@@ -67,8 +51,6 @@ func leakCheckTarball(t *testing.T) []byte {
 	})
 }
 
-// leakCheckRepo is a stand-in for the check's repository: GitHub's tarball route at any tag,
-// answered to the bearer leakCheckLease, with a count of every request made of it.
 type leakCheckRepo struct {
 	url   string
 	asked atomic.Int32
@@ -227,8 +209,7 @@ func TestAMintGitHubRefusesIsRefusedWithTheMintSentence(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		installations []provisioningInstallation
-		// is, when set, is what the token function's own error carries.
-		is error
+		is            error
 	}{
 		{"an App with no installation on the check's owner", []provisioningInstallation{
 			{id: "74", owner: "acme", granted: leakCheckGrant,
@@ -278,11 +259,6 @@ func TestAMintGitHubRefusesIsRefusedWithTheMintSentence(t *testing.T) {
 	}
 }
 
-// leakCheckBroker is a token_command of this test's own, in the shape of the secrets broker
-// (appauth's tokencommand_test.go newFakeBroker, which is appauth's own): every run appends its
-// LEGION_GITHUB_OWNER and LEGION_GITHUB_READ_ONLY to calls, and then either
-// refuses the narrowing as the broker refuses one GitHub answered 422, or releases a token of the
-// owner it was asked for.
 type leakCheckBroker struct {
 	command string
 	calls   string
@@ -305,7 +281,6 @@ func newLeakCheckBroker(t *testing.T, refuse bool) leakCheckBroker {
 	return leakCheckBroker{command: command, calls: calls}
 }
 
-// runs is each run's owner and read-only flag, in order.
 func (b leakCheckBroker) runs(t *testing.T) []string {
 	t.Helper()
 	data, err := os.ReadFile(b.calls)
@@ -334,8 +309,6 @@ func TestTheLeakCheckTokenInTokenModeIsTheCommandsReadOnlyRelease(t *testing.T) 
 			broker := newLeakCheckBroker(t, tc.refuse)
 			var tarballs atomic.Int32
 			raw := leakCheckTarball(t)
-			// GitHub as token mode reads it — the token's App, by the GraphQL viewer and the
-			// App's own route, and its bot user — and the check's tarball route.
 			github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case r.Method == http.MethodPost && r.URL.Path == "/graphql":
@@ -448,7 +421,6 @@ func TestTheBootSaysOnceWhichLeakCheckIsConfigured(t *testing.T) {
 	}
 }
 
-// dropTime leaves a record's time out, so a line reads the same at every run.
 func dropTime(groups []string, attr slog.Attr) slog.Attr {
 	if len(groups) == 0 && attr.Key == slog.TimeKey {
 		return slog.Attr{}

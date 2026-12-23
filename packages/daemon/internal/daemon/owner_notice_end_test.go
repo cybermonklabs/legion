@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// sweep is the real silence sweep (tellSilentPhaseWorkers) at the moment at over the owner's
-// claim, idle and silent since stepped, with the open runs the workflow reads (openRuns), each fact
-// it mints applied through the engine at at.
 func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	r.t.Helper()
 	engine := ownerEngine(r.t, r.st, r.records, at)
@@ -37,8 +34,6 @@ func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	})
 }
 
-// minted is the facts the real sweep at the moment at mints over the owner's claim, idle and
-// silent since stepped, applied to nothing: a fact the intake applies later than the sweep.
 func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 	r.t.Helper()
 	var minted []sweptFact
@@ -49,9 +44,6 @@ func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 	return minted
 }
 
-// sweepWith is the real sweep at the moment at over the owner's claim, idle and silent since
-// stepped, handing what it mints to apply. The supervisor's store answers the sweep's read of the
-// issues waiting on another issue (issuesReleasedForWait) from the rig's own store.
 func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) error) {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records}
@@ -62,8 +54,6 @@ func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Cont
 	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})
 }
 
-// deliver runs the outbox once at the moment at over the rig's due rows, as the daemon's executor
-// does, with publisher answering each publish and the owner's claim supervised idle in its session.
 func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 	r.t.Helper()
 	if err := r.runner(&heldClock{at: at}, publisher).RunOnce(r.ctx); err != nil {
@@ -71,8 +61,6 @@ func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 	}
 }
 
-// runner is the daemon's executor on clock, with publisher answering each publish and the owner's
-// claim supervised idle in its session.
 func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbox {
 	r.t.Helper()
 	sup, _ := newOutboxSupervisor(r.t, "legion", r.t.TempDir())
@@ -83,9 +71,6 @@ func (r *acceptanceRig) runner(clock *heldClock, publisher outboxNotices) *outbo
 	return ownerRunner(r.pool, r.records, publisher, sup, clock.Now)
 }
 
-// laterFinish is the record store with each finish of an outbox row moved by later: clock moves on
-// by by as the finish begins, so a row told (and its told mark written) at one moment is deleted
-// at a later one.
 type laterFinish struct {
 	record.Store
 	clock *heldClock
@@ -102,7 +87,6 @@ func (s laterFinish) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64
 	return s.Store.FinishLeasedOutbox(ctx, tx, id, leaseToken)
 }
 
-// noticeEndedOf is owner_notice_ended_at of run starts of key's step 5, zero for none.
 func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) time.Time {
 	t.Helper()
 	var at *time.Time
@@ -116,8 +100,6 @@ func noticeEndedOf(t *testing.T, pool *store.Pool, key string, starts int64) tim
 	return at.UTC()
 }
 
-// ownerStepOf is the owner-step of run starts of key's acceptance, step 5 of task, as a start
-// queues it, with resends copies spent before it.
 func ownerStepOf(task string, starts int64, resends int) record.Notice {
 	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.RoleArchitect, Phase: phase.Accepting, Reason: "Accept the widget.",
 		OwnerStep: &record.NoticeStep{Task: task, Kind: "step", Place: 5, Starts: starts}, Resends: resends}
@@ -154,8 +136,6 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		}
 		return r
 	}
-	// toldOnceAfter holds the passes after a notice that ended at ended: none within the bound, one
-	// past it, with no start, and none more while that one is queued.
 	toldOnceAfter := func(t *testing.T, r *acceptanceRig, ended time.Time) {
 		t.Helper()
 		if got := noticeEndedOf(t, r.pool, r.issue.Key, 1); !got.Equal(ended) {
@@ -350,27 +330,16 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 	}
 }
 
-// endShape is where the owner-step of an end case stands (newEndCase).
 type endShape int
 
 const (
-	// endAtOwn is LEGION-208, a root of its own, at its acceptance.
 	endAtOwn endShape = iota
-	// endAtLingering is LEGION-209 at its acceptance under LEGION-208, a root that lingers, whose
-	// own architect holds no role: an architect stopped with its finished tree.
 	endAtLingering
-	// endAtHeld is LEGION-208 held from its acceptance while the run stays open: a step that no
-	// longer runs.
 	endAtHeld
-	// endAtUnroutable is LEGION-209 at its acceptance under LEGION-900, which is not recorded: an
-	// issue with no architect.
 	endAtUnroutable
-	// endAtChild is LEGION-209 at its acceptance under LEGION-208, a root that implements.
 	endAtChild
 )
 
-// endCase is one owner-step of the open run of an acceptance and the outbox that ends it: at is
-// the case's start, and clock the outbox's, held at at until a row moves it.
 type endCase struct {
 	ownerBase
 	sup       *supervisor
@@ -379,8 +348,6 @@ type endCase struct {
 	clock     *heldClock
 }
 
-// newEndCase records the issues of shape, the first acceptance run from the issue's seed (or runs 1 and
-// 2 for starts 2), and, where state is set, that issue's own architect's claim supervised in state.
 func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts int64) *endCase {
 	t.Helper()
 	root, child := ownerRoot(phase.Accepting, "needs_review"), ownerChild()
@@ -390,8 +357,6 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	case endAtOwn:
 		issues = []record.Issue{root}
 	case endAtHeld:
-		// An escalated hold retains the open run, so this control exercises the held-phase
-		// refusal rather than passing at the earlier refusal of an ended run.
 		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}
 		issues = []record.Issue{root}
 	case endAtLingering:
@@ -424,8 +389,6 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-// deliver queues notice, an owner-step of run 1, and runs the outbox once over it, which finishes
-// its row and queues no copy.
 func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
@@ -437,9 +400,6 @@ func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	}
 }
 
-// rehold is an earlier listener's report of a failed forward of the owner-step of run 1 (row 1),
-// which comes after that row finished, answered as the outbox answers it (reholdNotice): no copy
-// is queued.
 func (c *endCase) rehold() {
 	c.t.Helper()
 	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
@@ -473,8 +433,6 @@ func (c *endCase) rehold() {
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
-	// endsAt delivers run 1's owner-step with publisher answering it, and answers the case's start,
-	// the moment the row finishes.
 	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
 		return func(c *endCase) time.Time {
 			c.deliver(ownerStepOf("default", 1, 0), publisher)
@@ -621,10 +579,6 @@ func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
 	}
 }
 
-// upgradeRig is a store the release before this one wrote: LEGION-208 a root in implementing, and
-// LEGION-209 its child at the default acceptance:owner, with the open run 1 of that acceptance,
-// whose stored agent is agent, and its own architect's claim in state. The daemon's runtime boots
-// on it (workflowRuntime with the engine and the pod tables), at the moment at.
 type upgradeRig struct {
 	ownerBase
 	st    *store.Store
@@ -645,8 +599,6 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 		agent = r.above
 	}
 	place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 5}
-	// The earlier writer named the architect on agent, not claim, and kept only the latest run.
-	// Keep its start record too: the repair must end that record, not rewrite its actor in place.
 	if _, err := r.pool.Exec(r.ctx, `insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
 		values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object(
 			'id', $4::text, 'task', 'default', 'step', 5, 'kind', 'step', 'role', 'architect',
@@ -662,8 +614,6 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 	return r
 }
 
-// boot is the repair of the owners' acceptances at a boot of the daemon at at, as runBooted
-// applies it after that boot's fact (repairOwnersAcceptances).
 func (r *upgradeRig) boot(at time.Time) {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, dispatchProject: "LEGION", log: quietLogger(), handlers: []intake.Handler{ownerEngine(r.t, r.st, r.records, at)}}
@@ -672,8 +622,6 @@ func (r *upgradeRig) boot(at time.Time) {
 	}
 }
 
-// repairsApplied is how many applications of the owners' acceptance repair processed_events
-// holds: one for every boot that ran it.
 func (r *upgradeRig) repairsApplied() int {
 	r.t.Helper()
 	var applied int
@@ -684,7 +632,6 @@ func (r *upgradeRig) repairsApplied() int {
 	return applied
 }
 
-// ownerSteps is each owner-step of the child the outbox holds, in order.
 func (r *upgradeRig) ownerSteps() []record.Notice {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'owner-step' order by id`, upgradeChild)
@@ -704,8 +651,6 @@ func (r *upgradeRig) ownerSteps() []record.Notice {
 	return notices
 }
 
-// stepRecords is the last write the outbox holds of each step record of the child's acceptance,
-// by its id, as Dispatch keeps it: the end of a run over its start.
 func (r *upgradeRig) stepRecords() map[string]record.StepRecord {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where issue = $1 and kind = 'step_record' order by id`, upgradeChild)

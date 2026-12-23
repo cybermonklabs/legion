@@ -102,7 +102,6 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 	}
 	kubernetesDaemon := kubernetesConfig(t, "https://127.0.0.1:1")
 	kubernetesDaemon.DispatchURL, kubernetesDaemon.DispatchTokenFile = "https://127.0.0.1:1", writeSecret(t, "dispatch-token", "shared-agent-token")
-	// What a kubernetes boot reads before the Dispatch credential (TestTheDaemonNeverSendsTheTransitionToken).
 	kubernetesDaemon.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
 	kubernetesDaemon.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 	for name, cfg := range map[string]config.Config{"runtime tmux": tmuxDaemon(t), "runtime kubernetes": kubernetesDaemon} {

@@ -40,8 +40,6 @@ func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 	}
 }
 
-// coreSourceTime is the source time the workflow core's runner stored with key on issue
-// (core_events.source_at).
 func coreSourceTime(t *testing.T, pool *store.Pool, issue, key string) core.Time {
 	t.Helper()
 	var at core.Time

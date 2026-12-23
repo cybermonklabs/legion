@@ -18,6 +18,7 @@ import (
 // workflow holds to the worker's phases row under the fact's lock: 0 for a claim that took no task
 // of an entry, and 2 for the checker that took entry 2's task; the owner's move carries none.
 func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	one, two, zero := 1, 2, 0
 	t.Run("the checker's move", func(t *testing.T) {
@@ -66,8 +67,6 @@ func TestTheBackwardRouteTakesADeploymentRoleAndReturnTo(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Fatalf("the owner's move = %d %s, want 200", answer.Code, answer.Body)
 		}
-		// The architect's move carries its request: its claim, the issue's generation and the open
-		// run of accepting its read found, which the workflow judges again under the lock.
 		want := []intake.Fact{intake.BackwardMove{Issue: key, Requester: claim.RoleArchitect, To: phase.Step, Reason: "the check missed a case", ReturnTo: 2,
 			By: architect.token, Generation: 1, Entry: openStepOf(t.Context(), t, h, key)}}
 		if got := facts.recorded(); !reflect.DeepEqual(got, want) {

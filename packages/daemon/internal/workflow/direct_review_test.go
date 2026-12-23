@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedLinkedPullRequests links each of numbers to own's issue, each an open pull request at own's
-// head on a branch of its own.
 func seedLinkedPullRequests(t *testing.T, pool *pgxpool.Pool, own record.PullRequest, numbers ...int) {
 	t.Helper()
 	links := make([]record.PullRequestLink, 0, len(numbers))
@@ -31,8 +29,6 @@ func seedLinkedPullRequests(t *testing.T, pool *pgxpool.Pool, own record.PullReq
 	})
 }
 
-// writerReview is base as a review of pull request number at head, with id, submitted offset after
-// base, by an author with write access.
 func writerReview(base intake.PullRequestReview, number int, id int64, head string, offset time.Duration) intake.PullRequestReview {
 	base.Number, base.ID, base.HeadSHA, base.CommitID = number, id, head, head
 	base.SubmittedAt = base.SubmittedAt.Add(offset)
@@ -40,13 +36,11 @@ func writerReview(base intake.PullRequestReview, number int, id int64, head stri
 	return base
 }
 
-// dismissalOf is GitHub's dismissal of review.
 func dismissalOf(review intake.PullRequestReview) intake.PullRequestReview {
 	review.State = "dismissed"
 	return review
 }
 
-// decisionWords is d as state/review id@head, "none" for no decision.
 func decisionWords(d *record.ReviewDecision) string {
 	if d == nil || d.State == "" {
 		return "none"
@@ -54,7 +48,6 @@ func decisionWords(d *record.ReviewDecision) string {
 	return fmt.Sprintf("%s/%d@%s", d.State, d.ReviewID, d.Head)
 }
 
-// synchronizeTo applies GitHub's synchronize of own from before to after, at when, under key.
 func synchronizeTo(t *testing.T, apply func(string, intake.Fact) intake.Result, own record.PullRequest, key, before, after string, when time.Time) {
 	t.Helper()
 	mustTake(t, key, apply(key, intake.PullRequestSynchronized{Repo: own.Repo, Number: own.Number,

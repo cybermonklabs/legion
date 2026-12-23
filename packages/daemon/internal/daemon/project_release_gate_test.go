@@ -1,16 +1,5 @@
 package daemon
 
-// The released daemon starts nothing. Each gate the project release's
-// mark is read by is driven here twice, the mark held and the mark clear, over the same act: the
-// launch check every machine launch makes, the runtime refusal a launch that raced the mark meets,
-// the task a turn's end would hand, the periodic work, and the outbox. The mark is set directly:
-// the release that sets it is projectrelease.go's, which project_release_rig_test.go runs.
-//
-// The delivery, the notice and the backstop that come due during the release are held here at the
-// unit level: each waits in the database while the mark holds and acts in a daemon whose mark is
-// clear, which is the next process. That the next boot's starts come before them is the rig's to
-// show, with a whole boot (project_move_test.go).
-
 import (
 	"context"
 	"errors"
@@ -495,8 +484,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		if round := release.askRound(); round != ownRound {
 			t.Fatalf("the round once release 7 is recorded = %q, want %q", round, ownRound)
 		}
-		// Once the release finished, its own asks still run, where they meet the claim-round
-		// read, and no ask is published without that read.
 		release.finish()
 		if ask, own := release.askRound(), release.ownRound(); ask != "" || own != ownRound || !release.held() {
 			t.Fatalf("once release 7 finished the ask round is %q and its own %q, held %t; want none, %q and the mark held",
