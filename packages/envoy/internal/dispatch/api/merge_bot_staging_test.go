@@ -348,12 +348,16 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, issue},
 		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
-		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&repo=cybermonklabs%2Fother"},
+		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&by=ended"},
 		{http.MethodPost, issue + "/comments"},
 	} {
 		res := rig.serve(caller.presenting(t, tc.method, tc.path, token, nil))
 		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "only Legion merge-bot staging records") {
 			t.Errorf("publisher %s %s = %d %s, want the staging-only refusal", tc.method, tc.path, res.Code, res.Body.String())
 		}
+	}
+	res := rig.serve(caller.presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion&repo=cybermonklabs%2Fother", token, nil))
+	if res.Code != http.StatusBadRequest || !strings.Contains(res.Body.String(), "repo is given 2 times") {
+		t.Fatalf("publisher duplicate repo = %d %s, want the typed query refusal", res.Code, res.Body.String())
 	}
 }
