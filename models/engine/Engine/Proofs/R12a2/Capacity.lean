@@ -1,5 +1,7 @@
 import Engine.Contracts
 import Engine.NativeDrainControls
+import Engine.Proofs.R12a2.ReleaseSample
+import Engine.Proofs.FairContinuation.Prefix
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -426,5 +428,135 @@ theorem configuredLastSlotGrantFork (merge : OpaqueMerge.State) :
   exact ⟨good.1, first.1, second.1, good.2.2, good.2.1, second.2.2, rfl, second.2.1⟩
 
 #print axioms configuredLastSlotGrantFork
+
+/-- The actual second reservation already refutes the capacity conjunct.
+The subsequent grant answers establish the separate exact outcome of the control. -/
+theorem lastSlotSampleRefutesGrantProgress (merge : OpaqueMerge.State)
+    (r : Runner twoSlots) (b : Boundary) (n : Nat) (atBoth : r.state n = bothHeld merge) :
+    ¬ GrantProgress r b := by
+  intro holds
+  have bounded := holds.2.2.1 n
+  rw [atBoth] at bounded
+  exact (Nat.not_succ_le_self 1) bounded
+
+#print axioms lastSlotSampleRefutesGrantProgress
+
+private def lastSlotPolicy (bad : Bool) : Rules := if bad then twoSlots else Original
+
+private theorem sameContentionFleet {s t : RuleRunner.State} {p e}
+    (step : RuleRunner.Step Original s p (.fleet e) t) :
+    RuleRunner.Step twoSlots s p (.fleet e) t := by
+  cases step with
+  | fleet move mode gap permit parent native drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent native drain
+  | admission move mode gap permit parent native drain =>
+    exact .admission _ move mode gap permit parent native drain
+  | parent move mode gap permit native drain =>
+    exact .parent _ move mode gap permit native drain
+
+private theorem sameContentionVerdict {s t : RuleRunner.State} {v : EligibilityVerdict}
+    (step : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
+    RuleRunner.Step twoSlots s .dispatch (.eligibility v) t := by
+  cases step
+  exact .eligibility _ _ (by assumption) (.native (Audit.originalStep (by assumption)))
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private def lastSlotState (merge : OpaqueMerge.State) (bad : Bool) : Nat → RuleRunner.State
+  | 0 => grantLaunchState merge 0
+  | 1 => grantLaunchState merge 1
+  | 2 => grantLaunchState merge 2
+  | 3 => addSecond merge
+  | 4 => twoEligible merge
+  | 5 => firstOnly merge
+  | 6 => if bad then bothHeld merge else firstOnly merge
+  | 7 => if bad then badGrantOne merge else goodGrant merge
+  | _ => if bad then badGrantBoth merge else goodGrant merge
+
+private def lastSlotEvent (bad : Bool) : Nat → RuleRunner.Event
+  | 0 => grantLaunchEvent 0
+  | 1 => grantLaunchEvent 1
+  | 2 => .fleet createSecond
+  | 3 => .eligibility verdictSecond
+  | 4 => .fleet (.base (.admission (.reserve 3)))
+  | 5 => if bad then .fleet (.base (.admission (.reserve 4))) else .fleet releaseSample
+  | 6 => .fleet (grantAnswerEvent firstHold)
+  | _ => if bad then .fleet (grantAnswerEvent secondHold) else .fleet releaseSample
+
+private def lastSlotOwner (bad : Bool) : Nat → Part
+  | 4 | 5 => .daemon
+  | 7 => if bad then .dispatch else .daemon
+  | _ => .dispatch
+
+private theorem lastSlotStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 8) :
+    RuleRunner.Step (lastSlotPolicy bad) (lastSlotState merge bad n) (lastSlotOwner bad n)
+      (lastSlotEvent bad n) (lastSlotState merge bad (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  · cases bad
+    · exact grantLaunchStep merge 0 (by decide)
+    · exact sameContentionFleet (grantLaunchStep merge 0 (by decide))
+  · cases bad
+    · exact grantLaunchStep merge 1 (by decide)
+    · exact sameContentionVerdict (grantLaunchStep merge 1 (by decide))
+  · cases bad
+    · exact createSecondEdge merge
+    · exact sameContentionFleet (createSecondEdge merge)
+  · cases bad
+    · exact secondVerdictEdge merge
+    · exact sameContentionVerdict (secondVerdictEdge merge)
+  · cases bad
+    · exact reserveFirstSlot merge
+    · exact sameContentionFleet (reserveFirstSlot merge)
+  · cases bad
+    · exact releaseSampleStep rfl rfl rfl rfl
+    · exact reserveSecondSlot merge
+  · cases bad
+    · exact (configuredLastSlotGrantFork merge).1
+    · exact (configuredLastSlotGrantFork merge).2.1
+  · cases bad
+    · exact releaseSampleStep rfl rfl rfl rfl
+    · exact (configuredLastSlotGrantFork merge).2.2.1
+  · omega
+
+private def lastSlotPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (lastSlotPolicy bad) 8 where
+  state := lastSlotState merge bad
+  sender _ := {}
+  owner := lastSlotOwner bad
+  event := lastSlotEvent bad
+  senderEvent _ := none
+  valid n before := by
+    refine ⟨lastSlotStep merge bad n before, rfl, .inr (.inl ?_)⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+      first | omega | (cases bad <;> trivial)
+
+#print axioms lastSlotPrefix
+
+private theorem lastSlotProbeFacts (merge : OpaqueMerge.State) (bad : Bool) :
+    let p := lastSlotPrefix merge bad
+    (fleet (p.state 4)).engine.capacity = 1 ∧ firstHold.id ≠ secondHold.id ∧
+      firstHold.key.issue ≠ secondHold.key.issue ∧ (fleet (p.state 4)).occupied = [] ∧
+      firstHold.route = .needsGrant ∧ secondHold.route = .needsGrant := by
+  exact ⟨rfl, by decide, by decide, rfl, rfl, rfl⟩
+
+private theorem lastSlotReservedGood (merge : OpaqueMerge.State) :
+    let s := (lastSlotPrefix merge false).state 8
+    firstHold ∈ (fleet s).occupied ∧
+      (∃ g, (fleet s).grantReplies firstHold.id = some (.committed g)) ∧
+      secondHold ∉ (fleet s).occupied := by
+  have fork := (configuredLastSlotGrantFork merge).2.2.2
+  exact ⟨List.mem_cons_self .., _, fork.2.1, by intro present; cases List.mem_singleton.mp present⟩
+
+private theorem lastSlotReservedBad (merge : OpaqueMerge.State) :
+    let s := (lastSlotPrefix merge true).state 8
+    firstHold ∈ (fleet s).occupied ∧ secondHold ∈ (fleet s).occupied ∧
+      ∀ res ∈ [firstHold, secondHold], ∃ g, (fleet s).grantReplies res.id = some (.committed g) := by
+  refine ⟨List.mem_cons_of_mem _ (List.mem_cons_self ..), List.mem_cons_self .., ?_⟩
+  intro r member
+  simp only [List.mem_cons, List.mem_singleton] at member
+  rcases member with rfl | rfl <;> exact ⟨⟨0, 2⟩, rfl⟩
+
+#print axioms lastSlotProbeFacts
+#print axioms lastSlotReservedGood
+#print axioms lastSlotReservedBad
 
 end Engine.V7.Contracts.Proofs.R12a2

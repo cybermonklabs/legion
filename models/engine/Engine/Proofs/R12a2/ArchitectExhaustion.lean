@@ -146,4 +146,25 @@ theorem configuredExhaustionFork (merge : OpaqueMerge.State) :
 
 #print axioms configuredExhaustionFork
 
+theorem configuredExhaustionTrigger {rules : Rules} (merge : OpaqueMerge.State) (r : Runner rules)
+    (b : Boundary) (n : Nat) (atCut : r.state n = retryDue merge) :
+    OfferedStart r b n key ∧ (fleet (r.state n)).engine.failures 3 ≠ none ∧
+      (world (r.state n)).daemon.attempts 3 = some ⟨key, .architect, .ended⟩ := by
+  have c := cut merge
+  have owed := (configuredExhaustionFork merge).2.2.2.2.1
+  unfold OfferedStart
+  rw [atCut]
+  refine ⟨⟨owed, c.openRelease, c.due, row, c.issue, rfl, ?_⟩,
+    (by intro impossible; cases impossible), rfl⟩
+  intro id a found _ notEnded _
+  change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some ⟨key, .architect, .pending⟩))
+    3 (some ⟨key, .architect, .ended⟩) id = some a at found
+  by_cases old : id = 3
+  · subst id
+    have phase : AttemptPhase.ended = a.phase := congrArg Attempt.phase (Option.some.inj found)
+    exact (notEnded phase.symm).elim
+  · simp [put, old] at found
+
+#print axioms configuredExhaustionTrigger
+
 end Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion
