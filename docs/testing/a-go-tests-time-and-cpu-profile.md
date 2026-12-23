@@ -42,7 +42,7 @@ Read `ordinary/`: a leg's artifact also holds `fresh/`, its run from nothing, wh
 
 Run one package by hand, on a development machine or another runner, and select the test to diagnose.
 Run it in the package's Go module, such as `packages/daemon` or `packages/envoy`, and start each service the test needs.
-In `packages/envoy`, pass `-tags testhooks` too, the tag Bazel builds that module's tests with (`packages/envoy/README.md`).
+In `packages/envoy`, pass `-tags testhooks` too, the tag Bazel builds that module's tests with (`packages/envoy/README.md`), unless the test is in a `//go:build !testhooks` file, which only the untagged build compiles.
 In CI, a test target that names `services = ["postgres"]` gets one server through `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` (`bazel/go/services.bzl`), so set all three to one server.
 [The server `LEGION_TEST_PG_DSN` names](the-server-legion_test_pg_dsn-names.md) says how to start that server on a development machine.
 
