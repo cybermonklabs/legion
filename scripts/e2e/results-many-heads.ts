@@ -875,12 +875,12 @@ async function seed(stack: Stack): Promise<void> {
     key: project,
     name: "Ten heads in three repositories",
   });
-  await asSession("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
   await asPerson("POST", "/api/v1/projects", {
     key: historyProject,
     name: "Histories longer than GitHub lists",
   });
-  await asSession("PUT", `/api/v1/projects/${historyProject}/default-repository`, {
+  await asPerson("PUT", `/api/v1/projects/${historyProject}/default-repository`, {
     repo: historyRepo,
   });
   await awaitDeliveryIntake(nats, 60_000, 250);

@@ -866,15 +866,15 @@ func (h *quotaTestHold) SharedWait(ctx context.Context, scope string) (time.Dura
 	return h.Wait(ctx, scope)
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) error {
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	h.scope, h.wait = scope, wait
-	return nil
+	return ratelimit.Limit{}, nil
 }
 
-func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) error {
-	return h.Record(ctx, scope, wait)
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
 }
 
-func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
 }
