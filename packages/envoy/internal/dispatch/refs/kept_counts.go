@@ -146,17 +146,17 @@ var keptAskCountDefinition = sync.OnceValue(func() string {
 	return hex.EncodeToString(sum.Sum(nil))
 })
 
-// keptReaderCount is the stored count of the row c for the reader bound at backlinkSeen: the
+// keptReaderCount is the stored count of row for the reader bound at param: the
 // first part, plus the part of the reader's author key and that of its credential key, each 0
 // where the row holds none. A reader that proves no author binds null, whose author key is an
 // object of two nulls and whose credential key is null, so it takes the first part alone.
-func keptReaderCount(row string) string {
+func keptReaderCount(row, param string) string {
 	part := func(key string) string {
 		return `coalesce(` + row + `.deltas[array_position(` + row + `.keys, ` + key + `)], 0)`
 	}
 	return row + `.count + ` +
-		part(`'a' || (`+graphstore.BoundAuthorKeySQL(backlinkSeen)+`)::text`) + ` + ` +
-		part(`'c' || (`+graphstore.BoundCredentialKeySQL(backlinkSeen)+`)::text`)
+		part(`'a' || (`+graphstore.BoundAuthorKeySQL(param)+`)::text`) + ` +
+		part(`'c' || (`+graphstore.BoundCredentialKeySQL(param)+`)::text`)
 }
 
 // keptAskCountStatement is the one statement every reader of the ask's count sends: the stored
@@ -210,6 +210,24 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		gate = `not exists (select 1 from stored s where s.id = live.to_id)
 			and cardinality((select missing.ids from missing)) > 0`
 	}
+	checks := keptExactChecks(keyed, skip)
+	if !skip.noPendingCheck {
+		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
+			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
+			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
+	}
+	return `with ` + keptPendingRead + `, stored as materialized (
+		select c.target_id as id, ` + keptReaderCount("c", backlinkSeen) + ` as count
+		from backlink_counts c
+		where ` + strings.Join(checks, "\n\t\t\tand ") + `
+	)` + missing + `
+	select s.id, s.count::int from stored s where s.count <> 0
+	union all
+	select live.to_id, live.count from (` + live + `) live (to_id, count)
+	where ` + gate, args, nil
+}
+
+func keptExactChecks(keyed string, skip keptChecks) []string {
 	checks := []string{`c.target_kind = 'ask'`, keyed}
 	if !skip.noDefinitionCheck {
 		checks = append(checks, `c.definition = '`+keptAskCountDefinition()+`'`)
@@ -220,21 +238,27 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 	if !skip.noMarkCheck {
 		checks = append(checks, `not exists (select 1 from backlink_marks m where m.target_kind = 'ask' and m.target_id = c.target_id)`)
 	}
-	if !skip.noPendingCheck {
-		checks = append(checks, `(select count(*) from pending_rows) <= `+strconv.Itoa(keptPendingReadLimit),
-			`not exists (select 1 from pending_rows p where p.kind = 'everything')`,
-			`not exists (select 1 from pending_reached r where r.ask = c.target_id)`)
-	}
-	return `with ` + keptPendingRead + `, stored as materialized (
-		select c.target_id as id, ` + keptReaderCount("c") + ` as count
-		from backlink_counts c
-		where ` + strings.Join(checks, "\n\t\t\tand ") + `
-	)` + missing + `
-	select s.id, s.count::int from stored s where s.count <> 0
-	union all
-	select live.to_id, live.count from (` + live + `) live (to_id, count)
-	where ` + gate, args, nil
+	return checks
 }
+
+// KeptAskCountProof is the issue feed's cache check. Bind its distinct page ask IDs at $1 and
+// VisibilityArg(reader) at $2. It returns each exact count beside its public part. Missing or
+// marked rows prove nothing. Pending work may reach any of the asks; skip the cache rather than
+// expand that work on a cache check. The feed can then use its ordinary live count path.
+func KeptAskCountProof(ctx context.Context) string {
+	if _, rewritten := ctx.Value(countStatementKey{}).(CountStatement); rewritten {
+		return ""
+	}
+	return keptAskCountProofSQL()
+}
+
+var keptAskCountProofSQL = sync.OnceValue(func() string {
+	checks := keptExactChecks(`c.target_id = any($1::text[])`, keptChecks{})
+	return `select c.target_id, (` + keptReaderCount("c", "$2") + `)::int, c.count
+		from backlink_counts c where ` + strings.Join(checks, "\n\t\tand ") + `
+		and not exists (select 1 from backlink_pending)
+		order by c.target_id collate "C"`
+})
 
 // QueueAskBacklinkCounts queues the counts for reads. Stored counts are safe only for a
 // viewer that sees every row. Other viewers count live so they never reuse hidden edges

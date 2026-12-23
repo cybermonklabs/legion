@@ -496,13 +496,9 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 	requireBothSelectedEmpty("live replay", replayed.Payload)
 }
 
-// TestAnEventFeedsValidatorNamesWhatItsCountReads (TQ10407b's B1, R10407f's change 2): the ask
-// counts of an event page leave out an edge whose source belongs to no project for a reader that
-// does not see every row - a restricted member, and a full member once the deployment holds a
-// private project (refs.CountKey) - so two readers who see the same projects and differ in that
-// alone get different validators for the same page of both feeds, and the second sending the
-// first's validator is answered the page, not 304. The control: a reader's own validator matches
-// itself, and is answered 304.
+// The event page's metadata separates an open reader from a project-filtered reader even
+// when they see the same project keys. A matching tag passes the HTTP conditional check;
+// the mounted event feeds also check the actual reader's ask counts before reusing a page.
 func TestAnEventFeedsValidatorNamesWhatItsCountReads(t *testing.T) {
 	t.Parallel()
 	served := directServer(Deps{})

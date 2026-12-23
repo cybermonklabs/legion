@@ -118,8 +118,8 @@ func (t backlinkTarget) hiddenProject(alias string) string {
 		` else not ` + access.ProjectClause(alias+`.project_key`, t.hides) + ` end)`
 }
 
-// CountKey distinguishes the viewer scopes for event-page metadata validators. A feed cannot
-// reuse a metadata validator if session access can change its answer independently of the key.
+// CountKey names the project scope for an event-page validator. It does not name the acting
+// credential or file access that can change a count within that project scope.
 func CountKey(viewer model.Viewer) string {
 	return fmt.Sprintf("all=%t open=%t private=%t sees=%s", viewer.All, viewer.Open, viewer.AnyPrivate, strings.Join(viewer.Sees, ","))
 }

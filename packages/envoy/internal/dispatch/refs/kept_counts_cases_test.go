@@ -828,7 +828,7 @@ func (w *keptWorld) keptGoKeyed(who model.Actor, ids []string) map[string]int {
 	kind, id := store.QuoteLiteral(who.Kind)+`::text`, store.QuoteLiteral(who.ID)+`::text`
 	author := `'a' || jsonb_build_object('kind', ` + kind + `, 'id', ` + id + `)::text`
 	credential := `'c' || jsonb_build_object('kind', ` + kind + `, 'id', ` + id + `, 'owner', ` + name(who.Owner) + `, 'service', ` + name(who.Service) + `)::text`
-	keyed := strings.Replace(statement, keptReaderCount("c"), `c.count + `+part(author)+` + `+part(credential), 1)
+	keyed := strings.Replace(statement, keptReaderCount("c", backlinkSeen), `c.count + `+part(author)+` + `+part(credential), 1)
 	if keyed == statement {
 		w.t.Fatal("the kept read holds no reader count (keptReaderCount) to build in Go")
 	}

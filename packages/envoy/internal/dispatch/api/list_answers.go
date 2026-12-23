@@ -81,11 +81,12 @@ const (
 // holds it (listAnswerEntrySize) and an answer for an owner no row holds is never kept at all
 // (writeKeptListAnswer).
 type listAnswerKey struct {
-	route string
-	owner string
-	etag  string
-	sight string
-	gzip  bool
+	route      string
+	owner      string
+	etag       string
+	sight      string
+	gzip       bool
+	eventBasis bool // the value is the page's ask IDs, not response bytes
 }
 
 // listAnswerBytes is one answer exactly as it goes on the wire, under the coding its key names.
@@ -108,7 +109,7 @@ func newListAnswerCache(bound int64) *listAnswerCache {
 // takes a nil cache, which is a server a test built directly (directServer) rather than one
 // register mounted: such a server keeps nothing and makes every answer the long way.
 func (c *listAnswerCache) answer(w http.ResponseWriter, key listAnswerKey) bool {
-	if c == nil {
+	if c == nil || key.eventBasis {
 		return false
 	}
 	kept, held := c.Get(key)
@@ -261,11 +262,9 @@ func listAnswerKeyFor(r *http.Request, route, owner, etag string) listAnswerKey 
 	}
 }
 
-// listAnswerSight is the part of a kept list answer's key that names whose answer it is: empty for
-// a viewer that sees every row (viewerSeesEveryRow), whose answer is every such viewer's, and
-// otherwise a hash of the projects the viewer sees, sorted as access.Resolve answers them, so two
-// viewers share an answer only when they see the same projects. A request that carries no viewer
-// (viewerFrom) keys its answer apart from every viewer's.
+// listAnswerSight is the project scope of a kept answer: empty for a viewer that sees every row
+// (viewerSeesEveryRow), otherwise a hash of the viewer's projects. An issue event page's ETag
+// holds any additional actor scope. A request that carries no viewer keys its answer separately.
 func listAnswerSight(ctx context.Context) string {
 	viewer, held := viewerFrom(ctx)
 	switch {

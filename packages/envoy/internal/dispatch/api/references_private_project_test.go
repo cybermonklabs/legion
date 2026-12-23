@@ -614,8 +614,8 @@ func TestAWritesEventNamesAPrivateProjectsIssueAsAMissingOne(t *testing.T) {
 // TestAnEventFeedsKeptPageCountsForItsReaderOnceAProjectGoesPrivate: a full member reads the public
 // issue's feed while a project whose issue's comment mentions the public issue's ask is public, and
 // counts that comment; once the project is private and the member is off its list, the same feed
-// read (whose page the server kept for the first) counts as the member's own read of the ask does,
-// without the comment. The live stream's replay and the relay read the log for every subscriber
+// read counts as the member's own read of the ask does, without the comment.
+// The live stream's replay and the relay read the log for every subscriber
 // (withSharedAskPayloads): the ask's payload there carries no count, where the same read for the
 // server's own reader carries one, the control that the read reaches the count; and the same read
 // for a reader that carries no projects, outside that mark, is refused rather than answered

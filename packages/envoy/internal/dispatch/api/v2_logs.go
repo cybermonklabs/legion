@@ -355,10 +355,8 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 // /api/v1's feed (eventFeedRoute), whose bodies for the same issue and query differ.
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-// eventFeedV2ETag is eventFeedETag for the /api/v2 feed: the issue, its newest event sequence, the
-// query that pages it, read as read names it, and the projects its asks are counted for
-// (countedProjects), under a line naming the version, so no validator one version gave matches the
-// other's answer.
+// eventFeedV2ETag is eventFeedETag for the /api/v2 page shape and paging query. The version
+// keeps the metadata basis distinct from /api/v1.
 func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool, counted string) string {
 	position := func(value *int64) string {
 		if value == nil {
@@ -399,17 +397,14 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	fresh := needsFreshEventCounts(who)
-	var kept listAnswerKey
-	if !fresh {
+	var cached issueEventPage
+	if canKeepIssueEventPage(who) {
 		etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees, countedProjects(who))
-		if answerNotModified(w, r, etag) {
+		cached = newIssueEventPage(r, eventFeedV2Route, etag, lastSeq, createdAt)
+		if s.answerKeptIssueEventPage(w, r, who, cached.key) {
 			return
 		}
-		kept = listAnswerKeyFor(r, eventFeedV2Route, key, etag)
-		if s.listAnswers.answer(w, kept) {
-			return
-		}
+		r = cached.collectCounts(r)
 	}
 	events, err := s.readOwnerEventsV2(r.Context(), who, issueOwner(key), read)
 	if err != nil {
@@ -424,11 +419,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if fresh {
-		s.writeFreshEventPage(w, r, eventFeedV2Route, encoded, trees)
-		return
-	}
-	s.writeListAnswer(w, kept, encoded, true)
+	s.writeIssueEventPage(w, r, who, eventFeedV2Route, encoded, trees, cached)
 }
 
 // listArtifactEventsV2 answers GET /api/v2/artifacts/{id}/events: one page of a project document's

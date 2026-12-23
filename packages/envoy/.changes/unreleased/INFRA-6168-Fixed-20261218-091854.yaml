@@ -6,9 +6,10 @@ body: |-
   against the same file access rule, including citations from item blocks. A full member can
   still see records of no project that do not belong to an unreadable file.
 
-  Request-specific event feeds and the event log compute ask backlink counts for the reader;
-  shared live and replay payloads omit the count. A new `references_changed` event can name
-  targets in the event's own project and public projects, not other private projects. It can
+  Event pages and logs show ask backlink counts for the reader. Both issue event feeds keep a
+  page with a reader-only count under that actor's validator. Shared live and replay payloads
+  omit the count. A new `references_changed` event can name targets in the event's own project
+  and public projects, not other private projects. It can
   name projectless targets while all projects are public. This is a write-time filter, not a
   per-subscriber read check. Lens reads by `on` or `chain` report nodes in unreadable projects
   as missing.

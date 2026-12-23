@@ -124,6 +124,11 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 		}
 	}
 
+	aliceTags := map[string]string{}
+	var lastSeq int
+	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, scopedIssue).Scan(&lastSeq); err != nil {
+		t.Fatal(err)
+	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			feed := func(issue string) string { return "/api/" + version + "/issues/" + issue + "/events" }
@@ -156,11 +161,15 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 			path := feed(scopedIssue)
 			first := get(t, alice, path, "")
 			etag := requireAskEventPageCount(t, version, path, scopedAsk, first, 2)
+			aliceTags[version] = etag
 			if !t.Run("same-reader", func(t *testing.T) {
 				hits := served.listAnswers.answered()
 				plain := get(t, alice, path, "")
 				if got := requireAskEventPageCount(t, version, path, scopedAsk, plain, 2); got != etag {
 					t.Fatalf("Alice's unchanged plain read reused no validator: got %s, want %s", got, etag)
+				}
+				if got := served.listAnswers.answered() - hits; got != 1 {
+					t.Fatalf("Alice's unchanged page cache hits=%d, want 1", got)
 				}
 				conditional := get(t, alice, path, etag)
 				if conditional.Code != http.StatusNotModified || conditional.Body.Len() != 0 || conditional.Header().Get("ETag") != etag {
@@ -190,6 +199,42 @@ func TestKeptIssueEventPagesDoNotShareAuthorOnlyAskCounts(t *testing.T) {
 					t.Fatalf("Bob's different page reused Alice's ETag %s", etag)
 				}
 			})
+			t.Run("bob-primes", func(t *testing.T) {
+				// The limit gives this read its own cache key while still including the ask.
+				path := path + "?limit=199"
+				bobTag := requireAskEventPageCount(t, version, path, scopedAsk, get(t, bob, path, ""), 1)
+				if got := requireAskEventPageCount(t, version, path, scopedAsk, get(t, alice, path, bobTag), 2); got == bobTag {
+					t.Fatalf("Alice's different page reused Bob's ETag %s", bobTag)
+				}
+			})
+		})
+	}
+
+	// Drop the counted mention without appending to the target's event feed or filling the
+	// marked count. Even Alice's own prior tag must not validate the old kept count.
+	removed, err := database.Pool.Exec(t.Context(), `
+		delete from refs where from_kind = 'comment' and from_id = $1 and kind = 'mentions' and to_kind = 'ask' and to_id = $2
+	`, comment, scopedAsk)
+	if err != nil || removed.RowsAffected() != 1 {
+		t.Fatalf("remove the author-only mention: %v (%d rows)", err, removed.RowsAffected())
+	}
+	var afterSeq int
+	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, scopedIssue).Scan(&afterSeq); err != nil || afterSeq != lastSeq {
+		t.Fatalf("target issue's last_seq after the citing write=%d, want %d: %v", afterSeq, lastSeq, err)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version+"-marked-count", func(t *testing.T) {
+			path := "/api/" + version + "/issues/" + scopedIssue + "/events"
+			hits := served.listAnswers.answered()
+			plain := request(t, alice, http.MethodGet, path, nil, "")
+			etag := requireAskEventPageCount(t, version, path, scopedAsk, plain, 1)
+			conditional := request(t, alice, http.MethodGet, path, nil, aliceTags[version])
+			if got := requireAskEventPageCount(t, version, path, scopedAsk, conditional, 1); got != etag || got == aliceTags[version] {
+				t.Fatalf("Alice's validator after the citing write: conditional=%s plain=%s old=%s", got, etag, aliceTags[version])
+			}
+			if got := served.listAnswers.answered() - hits; got != 0 {
+				t.Fatalf("page cache hits while the count is marked=%d, want 0", got)
+			}
 		})
 	}
 }

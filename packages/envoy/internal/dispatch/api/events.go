@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -42,29 +43,19 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
-// listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
-// to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
-// the issue row this is the feed of, that column, the paging query that chooses the page and the
-// variant lines both lists' ETags carry are the whole of what decides the page. The feed's
-// validator is therefore read before the page is: a reader holding the ETag is answered 304 for
-// one short statement, and one that is not is answered from the kept bytes when the cache holds
-// them, having built, encoded and compressed nothing (list_answers.go).
+// listIssueEvents reads a page of an issue's activity feed. For current reads that see every
+// project, the issue and page metadata name the selected ask IDs in the list cache. Both the
+// conditional response and the byte lookup use a validator that checks those asks' current
+// counts for this reader. The validator is shared only if all those counts match their public
+// parts. A project-filtered read or one with unproven counts builds the page for the reader
+// before checking a validator over its bytes, and keeps no response bytes.
 //
-// What the validator does not cover is the handful of fields an ask event's payload is given at
-// read time from rows elsewhere (attachAskEventFields). The validator decides both answers this
-// route gives: the 304 a reader holding the ETag is answered, and the kept bytes
-// (listAnswers.answer) a reader who sends no validator at all is written, which is a fresh page
-// load. So what follows is what either reader can be shown after it moved, and before this
-// change a fresh load always read all of it current.
+// The metadata validator does not cover every field added elsewhere at read time.
 //
 // Each field, and what moves it:
 //
-//   - referenced_by_count, the edges that point at the ask. An inbound backlink is counted on
-//     the write that makes it, which is another issue's comment, message or document, and that
-//     write moves that issue's sequence and no sequence of this one. It can be stale. The count
-//     excludes sources the reader cannot see by project or file. A session's credential can
-//     change the count without moving this issue's sequence or the reader's grants. For a
-//     filtered viewer, read and count the page before comparing a validator over its bytes.
+//   - referenced_by_count follows the reading actor and its view of projects and files. A
+//     write on another issue can change it without advancing this feed's event sequence.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -82,9 +73,6 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     which is this issue only when the ask names a document of its own. An ask that anchors a
 //     document on another issue can be stale.
 //   - opened_event_id is the id of the ask.opened event itself, written once and never moved.
-//
-// For readers that see every row, the next event of this issue moves last_seq and invalidates
-// the kept page. The Inbox, ask and issue reads instead count without reusing a kept page.
 //
 // A page at a cut is read whole every time. It reads no validator of metadata, since the issue's
 // sequence at the cut does not move for a post deleted after the cut, which the page then reads
@@ -104,24 +92,21 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
-	fresh := needsFreshEventCounts(who)
-	var key listAnswerKey
-	issueHeld := false
-	if !atCut && !fresh {
+	var cached issueEventPage
+	if !atCut && canKeepIssueEventPage(who) {
 		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), r.PathValue("key"))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees, countedProjects(who))
-		if answerNotModified(w, r, etag) {
-			return
+		if held {
+			etag := s.eventFeedETag(lastSeq, createdAt, options, trees, countedProjects(who))
+			cached = newIssueEventPage(r, eventFeedRoute, etag, lastSeq, createdAt)
+			if s.answerKeptIssueEventPage(w, r, who, cached.key) {
+				return
+			}
+			r = cached.collectCounts(r)
 		}
-		key = listAnswerKeyFor(r, eventFeedRoute, r.PathValue("key"), etag)
-		if s.listAnswers.answer(w, key) {
-			return
-		}
-		issueHeld = held
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
@@ -146,22 +131,135 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	if fresh {
-		s.writeFreshEventPage(w, r, eventFeedRoute, encoded, trees)
-		return
+	s.writeIssueEventPage(w, r, who, eventFeedRoute, encoded, trees, cached)
+}
+
+func canKeepIssueEventPage(who model.Actor) bool {
+	return who.Viewer != nil && viewerSeesEveryRow(*who.Viewer)
+}
+
+type issueEventPage struct {
+	key       listAnswerKey
+	lastSeq   int
+	createdAt time.Time
+	counts    map[string]int
+}
+
+func newIssueEventPage(r *http.Request, route, etag string, lastSeq int, createdAt time.Time) issueEventPage {
+	return issueEventPage{
+		key: listAnswerKeyFor(r, route, r.PathValue("key"), etag), lastSeq: lastSeq, createdAt: createdAt,
 	}
-	s.writeListAnswer(w, key, encoded, issueHeld)
 }
 
-func needsFreshEventCounts(who model.Actor) bool {
-	return who.Viewer != nil && !viewerSeesEveryRow(*who.Viewer)
+type eventPageCountsKey struct{}
+
+func (p *issueEventPage) collectCounts(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), eventPageCountsKey{}, p))
 }
 
-// A filtered reader's counts can change without any event on the counted issue. Never look up
-// or keep such a page in the metadata cache; an unchanged body can still answer 304.
-func (s *server) writeFreshEventPage(w http.ResponseWriter, r *http.Request, route string, encoded listAnswerBytes, trees bool) {
+func eventPageBasis(key listAnswerKey) listAnswerKey {
+	key.eventBasis = true
+	key.gzip = false
+	return key
+}
+
+// The basis entry holds only the selected ask IDs, never a reader's counts. Recheck the counts
+// before either shortcut; the response ETag also keys the bytes served to an unconditional GET.
+func (s *server) answerKeptIssueEventPage(w http.ResponseWriter, r *http.Request, who model.Actor, key listAnswerKey) bool {
+	if s.listAnswers == nil {
+		return false
+	}
+	encoded, held := s.listAnswers.Get(eventPageBasis(key))
+	if !held {
+		return false
+	}
+	var ids []string
+	if len(encoded) > 0 {
+		ids = strings.Split(string(encoded), "\x00")
+	}
+	key.etag = s.issueEventCountETag(r.Context(), who, key.etag, ids, nil)
+	if key.etag == "" {
+		return false
+	}
+	if answerNotModified(w, r, key.etag) || s.listAnswers.answer(w, key) {
+		return true
+	}
+	w.Header().Del("ETag")
+	return false
+}
+
+// A cold page may be published under the count proof only if it selected the same feed and
+// rendered the proved counts. A commit between the page read and the proof cannot put different
+// bytes under the proof's ETag.
+func (s *server) writeIssueEventPage(w http.ResponseWriter, r *http.Request, who model.Actor, route string, encoded listAnswerBytes, trees bool, page issueEventPage) {
+	if page.key.etag != "" {
+		lastSeq, createdAt, held, err := s.issueEventSequence(r.Context(), page.key.owner)
+		if err == nil && held && lastSeq == page.lastSeq && createdAt.Equal(page.createdAt) {
+			ids := slices.Sorted(maps.Keys(page.counts))
+			etag := s.issueEventCountETag(r.Context(), who, page.key.etag, ids, page.counts)
+			if etag != "" {
+				// IDs come from Postgres jsonb payloads, which cannot hold a NUL.
+				s.listAnswers.keep(eventPageBasis(page.key), listAnswerBytes(strings.Join(ids, "\x00")))
+				if !answerNotModified(w, r, etag) {
+					page.key.etag = etag
+					s.writeListAnswer(w, page.key, encoded, true)
+				}
+				return
+			}
+		}
+	}
+	s.writeFreshEventPage(w, r, who, route, encoded, trees)
+}
+
+// issueEventCountETag hashes the exact counts of the page's asks, and also the count's bound
+// actor where any count differs from its public part. On a cold read, rendered holds the counts
+// already in the response. An empty tag means the proof failed or did not cover the whole page.
+func (s *server) issueEventCountETag(ctx context.Context, who model.Actor, basis string, ids []string, rendered map[string]int) string {
+	if len(ids) == 0 {
+		return basis
+	}
+	statement := refs.KeptAskCountProof(ctx)
+	if statement == "" {
+		return ""
+	}
+	actor := refs.VisibilityArg(who)
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, ids, actor)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
 	hash := sha256.New()
-	_, _ = fmt.Fprintln(hash, route, "current body")
+	_, _ = fmt.Fprintf(hash, "issue event counts %s\n", basis)
+	personalized, seen := false, 0
+	for rows.Next() {
+		var id string
+		var count int
+		var public int64
+		if err := rows.Scan(&id, &count, &public); err != nil || rendered != nil && rendered[id] != count {
+			return ""
+		}
+		_, _ = fmt.Fprintf(hash, "%q=%d\n", id, count)
+		personalized = personalized || int64(count) != public
+		seen++
+	}
+	if rows.Err() != nil || seen != len(ids) {
+		return ""
+	}
+	if personalized {
+		bound, ok := actor.([]byte)
+		if !ok {
+			return ""
+		}
+		_, _ = fmt.Fprintf(hash, "actor=%q\n", bound)
+	}
+	return fmt.Sprintf(`"%x"`, hash.Sum(nil))
+}
+
+// A page without a count proof is validated from its freshly rendered bytes and reader scope.
+func (s *server) writeFreshEventPage(w http.ResponseWriter, r *http.Request, who model.Actor, route string, encoded listAnswerBytes, trees bool) {
+	hash := sha256.New()
+	bound, _ := refs.VisibilityArg(who).([]byte)
+	_, _ = fmt.Fprintf(hash, "%s current body\ncounted=%s\nactor=%q\n", route, countedProjects(who), bound)
 	_, _ = hash.Write(encoded)
 	etag := s.listETag(hash, trees)
 	if !answerNotModified(w, r, etag) {
@@ -169,11 +267,10 @@ func (s *server) writeFreshEventPage(w http.ResponseWriter, r *http.Request, rou
 	}
 }
 
-// eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence, the query that pages it and the projects its asks are
-// counted for (countedProjects), closed with the lines both lists' ETags carry (listETag): one line
-// per part, then the hash of them. It names no issue key: a validator is compared against the one
-// URL that gave it.
+// eventFeedETag hashes the metadata of one issue activity page: the issue, its newest sequence,
+// the paging query and the scope of projects its asks are counted for (countedProjects).
+// This is the response validator for a page without asks and the basis of the count proof for
+// a page with asks. The validator is compared against the URL that gave it.
 //
 // The issue is named by its created_at rather than its key, because the key is the one part of it
 // that comes back. last_seq is a counter of the row, so a key taken by a new issue stands at
@@ -200,9 +297,8 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	return s.listETag(hash, trees)
 }
 
-// countedProjects is what of who's viewer the ask counts of an event page are read for
-// (queueAskCountsAndParts), as a line of the page's validator: refs.CountKey, the line of
-// everything the count reads of the viewer, or none for a reader that carries no projects.
+// countedProjects names the project scope of an event page's ask counts. The count's acting
+// author or credential is separate (issueEventCountETag).
 func countedProjects(who model.Actor) string {
 	if who.Viewer == nil {
 		return "none"
@@ -210,13 +306,8 @@ func countedProjects(who model.Actor) string {
 	return refs.CountKey(*who.Viewer)
 }
 
-// issueEventSequence is the newest event sequence of the issue key names and the created_at that
-// tells that issue from the next one to take its key, with whether any issue holds that key at
-// all. A key no issue holds reads zero for both, and its feed is the empty page readEvents
-// answers rather than a refusal; the server keeps that page under no key, since the key is the
-// path the caller spelled (writeListAnswer). Every append to the issue advances the column in
-// the append's own transaction (events/broker.go), and nothing moves the stamp, so this one
-// statement is the whole of what the feed's validator reads.
+// issueEventSequence reads the issue's last event sequence and the creation time that separates
+// issues that take the same key. An append advances the sequence in its own transaction.
 func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.Time, bool, error) {
 	var lastSeq int
 	var createdAt time.Time
@@ -683,12 +774,19 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 	if err := loadAskDetails(ctx, s.deps.Store.Pool, who, askPointers); err != nil {
 		return err
 	}
+	page, _ := ctx.Value(eventPageCountsKey{}).(*issueEventPage)
 	for index := range payloads {
 		payloads[index].payload["opened_event_id"] = *asks[index].OpenedEventID
 		// A payload many readers share (withSharedAskPayloads), and a read at a cut, reads no
 		// count (queueAskCountsAndParts, queueAskDetails): the payload then carries none.
 		if count := asks[index].ReferencedByCount; count != nil {
 			payloads[index].payload[model.ReferencedByCountKey] = *count
+			if page != nil {
+				if page.counts == nil {
+					page.counts = make(map[string]int)
+				}
+				page.counts[asks[index].ID] = *count
+			}
 		}
 		attachAskEventPartIDs(payloads[index].payload, asks[index])
 	}
