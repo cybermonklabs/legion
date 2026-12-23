@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -7814,9 +7815,14 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if !hasSpecMarks {
 		return nil
 	}
+	left, err := identifierSpecVectorLeftOf(s.Input)
+	if err != nil {
+		return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, err)
+	}
+	owedQuery := identifierSpecVectorsOwedQuery(left)
 	waited, err := identifierAwaitSpecVectors(ctx, func(ctx context.Context) (int, error) {
 		var owed int
-		err := s.Pool.QueryRow(ctx, identifierSpecVectorsOwedQuery).Scan(&owed)
+		err := s.Pool.QueryRow(ctx, owedQuery).Scan(&owed)
 		return owed, err
 	}, identifierSpecVectorBound, 25*time.Millisecond)
 	if waits != nil && waited > 0 {
@@ -8877,25 +8883,187 @@ func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool)
 // :96 at B 222d669e and H).
 const identifierLegionFactsBound = time.Minute
 
-// identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword
-// table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
-// issue, the pass's own candidates (textversions/specvectors.go sweepCandidatesSQL), less a row
-// whose spec version holds markdown and no vector, which the pass leaves unmarked for a later sweep
-// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B 222d669e and
-// H, at :158-174, :138 and :202-209 at W and one line later at B and H. The keyword fill's holder
-// runs the pass after each fill pass that caught up (textversions/run.go:157-170 and :368 at W,
-// :156-164 and :379 at B and H), so the fill's cursor at the newest event says nothing of the
-// marks, and every row the condition holds is one the pass marks next. Each term is an EXISTS or a
-// comparison of columns no row holds null, so it is never null.
-const identifierSpecVectorOwedSQL = `k.kind = 'issue'
+// identifierSpecVectorLeft is one build's own predicate of a spec version the keyword spec vector
+// pass leaves unmarked for a later sweep (its specVectorLeftSQL): SQL over artifact_versions
+// aliased av, and Forms, whether a version whose form row records a text form is a document version
+// there, as identifierSpecVectorLeft.holds reads a snapshot. Build names the build in a refusal.
+type identifierSpecVectorLeft struct {
+	Build string
+	SQL   string
+	Forms bool
+}
+
+// identifierSpecVectorLeftW is W's: a version that holds markdown and no vector
+// (textversions/specvectors.go:138 at W 6cece6d2).
+var identifierSpecVectorLeftW = identifierSpecVectorLeft{Build: "W 6cece6d2", SQL: `av.markdown is not null and av.search is null`}
+
+// identifierSpecVectorLeftB is B's: a document version, whole or delta, with no vector
+// (specVectorLeftSQL, versions.IsDocument("av") and versions.SearchOf("av") is null,
+// textversions/specvectors.go:141 at B ccd91893; versions/versions.go:256-260 and :238-241 there),
+// written out, so a delta version, whose text its form row records (artifact_version_forms), and
+// which holds no markdown, counts too.
+var identifierSpecVectorLeftB = identifierSpecVectorLeft{Build: "B ccd91893", Forms: true,
+	SQL: `(av.markdown is not null or exists (select from public.artifact_version_forms version_form where version_form.version_id = av.id and version_form.text_form is not null)) and artifact_version_search(av.search) is null`}
+
+// identifierSpecVectorLeftH is H's, composed of H's own versions package as its
+// textversions/specvectors.go:141 composes it.
+var identifierSpecVectorLeftH = identifierSpecVectorLeft{Build: "H", Forms: true,
+	SQL: dispatchversions.IsDocument("av") + ` and ` + dispatchversions.SearchOf("av") + ` is null`}
+
+// identifierSpecVectorBuilds are the commits whose own spec vector left predicate the harness
+// cites: W, the warning release, and B, main at ccd91893.
+var identifierSpecVectorBuilds = map[string]identifierSpecVectorLeft{
+	"6cece6d2631cdcae657df24b08c873a9acc6e08d": identifierSpecVectorLeftW,
+	"ccd91893fa34555c182f7d76a900ce083359971d": identifierSpecVectorLeftB,
+}
+
+// identifierStoreTestBuild is the build a test stack on a storetest database names, whose schema is
+// the head's: B at ccd91893, whose spec vector left predicate is the head's
+// (TestIdentifierSpecVectorOwedCountIsEachBuildsOwn).
+const identifierStoreTestBuild = "ccd91893fa34555c182f7d76a900ce083359971d"
+
+// identifierSpecVectorLeftOf is the spec vector left predicate of the build input runs: W's or B's
+// by its commit (identifierSpecVectorBuilds), or H's for the head under test (idRefDispatchCommitEnv).
+// A build of any other commit has no cited predicate and is refused naming it.
+func identifierSpecVectorLeftOf(input identifierRoleInput) (identifierSpecVectorLeft, error) {
+	if left, ok := identifierSpecVectorBuilds[input.DispatchCommit]; ok {
+		return left, nil
+	}
+	if head := strings.TrimSpace(os.Getenv(idRefDispatchCommitEnv)); input.DispatchCommit != "" && input.DispatchCommit == head {
+		return identifierSpecVectorLeftH, nil
+	}
+	return identifierSpecVectorLeft{}, fmt.Errorf("role %s runs build %q, for which the harness cites no keyword spec vector left predicate (W 6cece6d2, B ccd91893, or the head %s)",
+		input.Role, input.DispatchCommit, idRefDispatchCommitEnv)
+}
+
+// identifierSpecVectorOwedSQL is whether the keyword spec vector pass of the build whose left
+// predicate is left has yet to mark the keyword table's row k: an issue row with no mark in
+// search_text_versions_spec and a later row of the same issue, the pass's own candidates
+// (textversions/specvectors.go sweepCandidatesSQL), less a row whose spec version the build's pass
+// leaves unmarked for a later sweep (specVectorLeftSQL in sweepKeysQuery). Those statements are at
+// :158-174, :138 and :202-209 at W 6cece6d2, and at :161-177, :141 and :205-212 at B ccd91893 and
+// H; only the left predicate differs. The keyword fill's holder runs the pass after each fill pass
+// that caught up (textversions/run.go:161-168 and :368 at W, :162-165 and :382 at B and H), so the
+// fill's cursor at the newest event says nothing of the marks, and every row the condition holds
+// is one the pass marks next. Each term is an EXISTS or a comparison of columns no row holds null,
+// so it is never null.
+func identifierSpecVectorOwedSQL(left identifierSpecVectorLeft) string {
+	return `k.kind = 'issue'
 	  AND NOT EXISTS (SELECT FROM search_text_versions_spec s WHERE s.id = k.id AND s.event_seq = k.event_seq)
 	  AND EXISTS (SELECT FROM search_text_versions l WHERE l.kind = 'issue' AND l.id = k.id AND l.event_seq > k.event_seq)
 	  AND NOT EXISTS (SELECT FROM artifact_versions av
-		WHERE av.artifact_id = k.spec_artifact_id AND av.number = k.spec_version AND av.markdown IS NOT NULL AND av.search IS NULL)`
+		WHERE av.artifact_id = k.spec_artifact_id AND av.number = k.spec_version AND ` + left.SQL + `)`
+}
 
-// identifierSpecVectorsOwedQuery counts the replaced issue versions the keyword spec vector pass
-// has yet to mark (identifierSpecVectorOwedSQL).
-const identifierSpecVectorsOwedQuery = `SELECT count(*) FROM search_text_versions k WHERE ` + identifierSpecVectorOwedSQL
+// identifierSpecVectorsOwedQuery counts the replaced issue versions the keyword spec vector pass of
+// left's build has yet to mark (identifierSpecVectorOwedSQL).
+func identifierSpecVectorsOwedQuery(left identifierSpecVectorLeft) string {
+	return `SELECT count(*) FROM search_text_versions k WHERE ` + identifierSpecVectorOwedSQL(left)
+}
+
+// TestIdentifierSpecVectorOwedCountIsEachBuildsOwn holds the keyword spec vector owed count to the
+// left predicate of the build a stack runs (identifierSpecVectorLeftOf), on tables of B's and H's
+// shape: a replaced, unmarked issue version whose spec version is a delta version (no markdown, its
+// text form in artifact_version_forms) with no vector is left for a later sweep, so B's and H's
+// count leaves it out and counts the owed issue alone, as the R4 image check does; W's predicate,
+// which knows no form row, reads it owed. W's commit chooses W's predicate, B's commit B's, the
+// head's commit H's, and any other commit is refused naming it. B's written-out predicate is the
+// one the head's versions package composes, as textversions/specvectors.go:141 does at B ccd91893
+// and H. (W's database is read with W's predicate in
+// TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict.)
+func TestIdentifierSpecVectorOwedCountIsEachBuildsOwn(t *testing.T) {
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	t.Setenv(idRefDispatchCommitEnv, head)
+	for _, c := range []struct {
+		commit string
+		want   identifierSpecVectorLeft
+	}{
+		{"6cece6d2631cdcae657df24b08c873a9acc6e08d", identifierSpecVectorLeftW},
+		{"ccd91893fa34555c182f7d76a900ce083359971d", identifierSpecVectorLeftB},
+		{head, identifierSpecVectorLeftH},
+	} {
+		if got, err := identifierSpecVectorLeftOf(identifierRoleInput{Role: "R", DispatchCommit: c.commit}); err != nil || got != c.want {
+			t.Fatalf("build %s must read %s's predicate: %+v, %v", c.commit, c.want.Build, got, err)
+		}
+	}
+	for _, commit := range []string{"222d669e29aab70d1db101aacab7ceabe60deaa2", ""} {
+		_, err := identifierSpecVectorLeftOf(identifierRoleInput{Role: "R", DispatchCommit: commit})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("role R runs build %q", commit)) {
+			t.Fatalf("build %q must be refused naming it: %v", commit, err)
+		}
+		t.Logf("must-fail control build %q: %v", commit, err)
+	}
+	if identifierSpecVectorLeftB.SQL != identifierSpecVectorLeftH.SQL {
+		t.Fatalf("B's written-out predicate must be the one the head's versions package composes:\nB %s\nH %s", identifierSpecVectorLeftB.SQL, identifierSpecVectorLeftH.SQL)
+	}
+
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the count's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	const owedSpec, deltaSpec = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+	for _, statement := range []string{
+		`create table search_text_versions (kind text not null, id text not null, event_seq integer not null,
+			spec_artifact_id uuid, spec_version integer, primary key (kind, id, event_seq))`,
+		`create table search_text_versions_spec (id text not null, event_seq integer not null, spec_vector text not null,
+			primary key (id, event_seq))`,
+		`create table artifact_versions (id uuid primary key default gen_random_uuid(), artifact_id uuid not null, number integer not null,
+			markdown text, search tsvector, unique (artifact_id, number))`,
+		`create table artifact_version_forms (version_id uuid primary key references artifact_versions (id), text_form smallint)`,
+		`create function artifact_version_search(p_search tsvector) returns tsvector language sql immutable parallel safe as $$ select $1 $$`,
+		`insert into artifact_versions (artifact_id, number, markdown, search) values
+			('` + owedSpec + `', 1, '# alpha', 'alpha'), ('` + owedSpec + `', 2, '# beta', 'beta'),
+			('` + deltaSpec + `', 1, null, null), ('` + deltaSpec + `', 2, '# delta', 'delta')`,
+		`insert into artifact_version_forms select id, 2 from artifact_versions where artifact_id = '` + deltaSpec + `' and number = 1`,
+		`insert into search_text_versions values
+			('issue', 'SPO-1', 1, '` + owedSpec + `', 1), ('issue', 'SPO-1', 2, '` + owedSpec + `', 2),
+			('issue', 'SPD-1', 1, '` + deltaSpec + `', 1), ('issue', 'SPD-1', 2, '` + deltaSpec + `', 2)`,
+	} {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	count := func(left identifierSpecVectorLeft) int {
+		var owed int
+		if err := pool.QueryRow(ctx, identifierSpecVectorsOwedQuery(left)).Scan(&owed); err != nil {
+			t.Fatalf("count with %s's predicate: %v", left.Build, err)
+		}
+		return owed
+	}
+	for _, left := range []identifierSpecVectorLeft{identifierSpecVectorLeftB, identifierSpecVectorLeftH} {
+		if got := count(left); got != 1 {
+			t.Fatalf("%s's count must leave the delta version for a later sweep and count the owed issue alone: %d", left.Build, got)
+		}
+	}
+	if got := count(identifierSpecVectorLeftW); got != 2 {
+		t.Fatalf("W's predicate on B's tables must read the delta version owed, or this controls nothing: %d", got)
+	}
+	t.Logf("must-fail control W's predicate on B's tables counts %d owed, B's 1", count(identifierSpecVectorLeftW))
+
+	snap, err := captureSchemaRows(ctx, pool)
+	if err != nil {
+		t.Fatalf("snapshot the count's tables: %v", err)
+	}
+	newest := func(issue string) map[string]any {
+		return map[string]any{"kind": "issue", "id": issue, "event_seq": json.Number("2")}
+	}
+	for _, c := range []struct {
+		issue string
+		left  identifierSpecVectorLeft
+		owes  bool
+	}{
+		{"SPO-1", identifierSpecVectorLeftB, true},
+		{"SPD-1", identifierSpecVectorLeftB, false},
+		{"SPD-1", identifierSpecVectorLeftH, false},
+		{"SPD-1", identifierSpecVectorLeftW, true},
+	} {
+		if got := r4SpecVectorOwes(newest(c.issue), snap, c.left); got != c.owes {
+			t.Fatalf("the image check with %s's predicate must read %s owed=%t: %t", c.left.Build, c.issue, c.owes, got)
+		}
+	}
+}
 
 // identifierSpecVectorsBusy is the settle's reading of the keyword spec vector pass: busy while
 // owed (identifierSpecVectorsOwedQuery) replaced issue versions lack their mark.

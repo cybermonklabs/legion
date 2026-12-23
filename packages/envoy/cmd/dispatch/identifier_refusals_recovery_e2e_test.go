@@ -6862,7 +6862,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		wProc := recoveryStartLocalDispatch(t, dbURL, in.WarningBin, in, false)
 		defer recoveryStopLocalDispatch(t, wProc, "W")
 		dbStack.servingOutput, dbStack.servingAPI = recoveryProcessLines(wProc), identifierServingAPI{URL: wProc.url(""), AgentToken: in.AgentToken}
-		defer func() { dbStack.servingOutput, dbStack.servingAPI = nil, identifierServingAPI{} }()
+		dbStack.Input = identifierRoleInput{Role: "W", DispatchCommit: in.WarningSHA}
+		defer func() {
+			dbStack.servingOutput, dbStack.servingAPI, dbStack.Input = nil, identifierServingAPI{}, identifierRoleInput{}
+		}()
 		wHealth := verifyDispatchProcessHealth(t, "W", wProc, in.WarningSHA)
 		t.Logf("W ready: commit=%s schema_version=%d", wHealth.Commit, wHealth.SchemaVersion)
 
@@ -7091,7 +7094,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hProc := recoveryStartLocalDispatch(t, dbURL, in.HeadBin, in, false)
 		defer recoveryStopLocalDispatch(t, hProc, "H")
 		dbStack.servingOutput, dbStack.servingAPI = recoveryProcessLines(hProc), identifierServingAPI{URL: hProc.url(""), AgentToken: in.AgentToken}
-		defer func() { dbStack.servingOutput, dbStack.servingAPI = nil, identifierServingAPI{} }()
+		dbStack.Input = identifierRoleInput{Role: "H", DispatchCommit: in.HeadSHA}
+		defer func() {
+			dbStack.servingOutput, dbStack.servingAPI, dbStack.Input = nil, identifierServingAPI{}, identifierRoleInput{}
+		}()
 		hHealth := verifyDispatchProcessHealth(t, "H", hProc, in.HeadSHA)
 		t.Logf("H ready: commit=%s schema_version=%d", hHealth.Commit, hHealth.SchemaVersion)
 
@@ -7464,6 +7470,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	recording.target(in.targetLabel(), "recovery")
 	rLogPath := filepath.Join(in.CoordDir, "recovery-dispatch.log")
 	dbStack.servingOutput, dbStack.servingAPI = recoveryLogFileLines(rLogPath), identifierServingAPI{URL: in.URL, AgentToken: in.AgentToken}
+	dbStack.Input = identifierRoleInput{Role: in.targetLabel(), DispatchCommit: in.Commit}
 	versionsRC, versionsOut, health, starts := recoveryStartSidecarAndCheckVersions(t, dbURL, in, client)
 	report.VersionsExitCode = versionsRC
 	report.VersionsOutputSHA256 = recoverySHA256Bytes([]byte(versionsOut))

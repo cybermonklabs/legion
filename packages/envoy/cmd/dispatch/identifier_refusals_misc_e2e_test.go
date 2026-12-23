@@ -982,7 +982,7 @@ func TestFamMiscDeferredWindowWaitsMarksAndNames(t *testing.T) {
 		t.Fatalf("seed the related checks: %v", err)
 	}
 	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
-	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: database, servingOutput: func(text string) (string, error) {
+	stack := &identifierRoleStack{Role: "B", Input: identifierRoleInput{Role: "B", DispatchCommit: identifierStoreTestBuild}, Pool: pool, DatabaseURL: database, servingOutput: func(text string) (string, error) {
 		if strings.Contains(registration, text) {
 			return registration, nil
 		}
@@ -1064,7 +1064,7 @@ func TestFamMiscWriterLogWaitsAndNamesThroughTheCapturesMark(t *testing.T) {
 	}
 	identifierDrainKeptCounts(ctx, t, database)
 	registration := `time=` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: registered this server process" instance=control` + "\n"
-	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: url, servingOutput: func(text string) (string, error) {
+	stack := &identifierRoleStack{Role: "B", Input: identifierRoleInput{Role: "B", DispatchCommit: identifierStoreTestBuild}, Pool: pool, DatabaseURL: url, servingOutput: func(text string) (string, error) {
 		if strings.Contains(registration, text) {
 			return registration, nil
 		}

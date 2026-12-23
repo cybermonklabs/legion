@@ -431,7 +431,11 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 			}
 		}
 		if exists("search_text_versions_spec") {
-			if reason, owed := identifierSpecVectorsBusy(count(identifierSpecVectorsOwedQuery)); owed {
+			left, err := identifierSpecVectorLeftOf(s.Input)
+			if err != nil {
+				t.Fatalf("%s R4 window: %v", label, err)
+			}
+			if reason, owed := identifierSpecVectorsBusy(count(identifierSpecVectorsOwedQuery(left))); owed {
 				busy = append(busy, reason)
 			}
 		}
@@ -1831,13 +1835,16 @@ func r4HeldOf(pool *pgxpool.Pool) r4Held {
 // r4SettleRule is how a row a worker carries on settles: unsettled reads the row as the window
 // left it, beside the rest of the window's last snapshot (after), and settled is the SQL condition,
 // on that row as it stands, of its settled state; a row the worker deletes as it settles it (gone)
-// settles once it is gone. worker names the worker in a wait's name.
+// settles once it is gone. A rule of the keyword spec vector pass (specLeft) takes both from the
+// left predicate of the build serving the window's database (r4SpecVectorOwes,
+// r4SpecVectorSettledSQL). worker names the worker in a wait's name.
 type r4SettleRule struct {
 	worker    string
 	held      r4Held
 	unsettled func(row map[string]any, after identifierEffectSnapshot) bool
 	settled   string
 	gone      bool
+	specLeft  bool
 }
 
 // r4SettleRules are the request effects a worker carries on after the request answers, by the
@@ -1868,7 +1875,7 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"comment_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
 	"search_items_queue":     {{worker: "search index", gone: true}},
 	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
-	"search_text_versions":   {{worker: "keyword spec vector pass", unsettled: r4SpecVectorOwes, settled: r4SpecVectorSettledSQL}},
+	"search_text_versions":   {{worker: "keyword spec vector pass", specLeft: true}},
 	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
 		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
 	"check_states_owed": {{worker: "check states settler", unsettled: r4CheckStateMarkDue, settled: "due_at > now()"}},
@@ -2000,7 +2007,14 @@ func (w *identifierR4Window) openTermStats(ctx context.Context) error {
 // refresh is an error naming it.
 func (w *identifierR4Window) settleWaits(t *testing.T, delta *identifierRequestEffectDelta, after identifierEffectSnapshot, began time.Time, deadline *time.Time) ([]r4SettleWait, []string, bool, error) {
 	t.Helper()
-	waits := r4UnsettledRows(delta, after, r4HeldOf(w.pool))
+	var specLeft func() (identifierSpecVectorLeft, error)
+	if w.serving != nil {
+		specLeft = func() (identifierSpecVectorLeft, error) { return identifierSpecVectorLeftOf(w.serving.Input) }
+	}
+	waits, err := r4UnsettledRows(delta, after, r4HeldOf(w.pool), specLeft)
+	if err != nil {
+		return nil, nil, false, err
+	}
 	if w.termTotals == nil {
 		return waits, nil, false, nil
 	}
@@ -2060,23 +2074,26 @@ func r4CheckStateMarkDue(row map[string]any, after identifierEffectSnapshot) boo
 }
 
 // r4SpecVectorSettledSQL is the settled condition of a keyword row (r4SpecVectorOwes): no version
-// of the row's issue is one the keyword spec vector pass owes a mark (identifierSpecVectorOwedSQL),
-// and a row of another kind is settled. The wait reads it from the table unaliased
-// (r4UnsettledRows), so search_text_versions inside the subquery, whose own read of the table is
-// aliased k, names the waited row. It is never null, so the wait's coalesce reads no row settled
-// that the pass still owes.
-const r4SpecVectorSettledSQL = `search_text_versions.kind <> 'issue' or not exists (select from search_text_versions k
-	where k.id = search_text_versions.id and ` + identifierSpecVectorOwedSQL + `)`
+// of the row's issue is one the keyword spec vector pass of left's build owes a mark
+// (identifierSpecVectorOwedSQL), and a row of another kind is settled. The wait reads it from the
+// table unaliased (r4UnsettledRows), so search_text_versions inside the subquery, whose own read of
+// the table is aliased k, names the waited row. It is never null, so the wait's coalesce reads no
+// row settled that the pass still owes.
+func r4SpecVectorSettledSQL(left identifierSpecVectorLeft) string {
+	return `search_text_versions.kind <> 'issue' or not exists (select from search_text_versions k
+	where k.id = search_text_versions.id and ` + identifierSpecVectorOwedSQL(left) + `)`
+}
 
 // r4SpecVectorOwes is whether, as after holds the keyword table, its marks and the spec versions,
-// the keyword spec vector pass owes a mark to a version of the issue whose keyword row this is
-// (identifierSpecVectorOwedSQL), as r4SpecVectorSettledSQL reads the tables as they stand. The row
-// a window's write adds is its issue's newest version, and the version the pass owes is the one
-// that row replaced, which the window's delta holds only where the pass narrows it, in the
-// statement that writes its mark (textversions' sweepNarrowQuery); so the rule reads the issue's
+// the keyword spec vector pass of left's build owes a mark to a version of the issue whose keyword
+// row this is (identifierSpecVectorOwedSQL), as r4SpecVectorSettledSQL reads the tables as they
+// stand. The row a window's write adds is its issue's newest version, and the version the pass owes
+// is the one that row replaced, which the window's delta holds only where the pass narrows it, in
+// the statement that writes its mark (textversions' sweepNarrowQuery); so the rule reads the issue's
 // versions, not the row alone. A mark that lands after a window's closing snapshot falls outside
-// every window. Of a spec version it reads only whether markdown and the vector are null.
-func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot) bool {
+// every window. A spec version the build's pass leaves for a later sweep is owed nothing
+// (identifierSpecVectorLeft.holds).
+func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot, left identifierSpecVectorLeft) bool {
 	if kind, _ := identifierLeafText(row["kind"]); kind != "issue" {
 		return false
 	}
@@ -2116,14 +2133,14 @@ func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot) bool {
 		}
 		return false
 	}
-	left := func(v version) bool {
+	leftFor := func(v version) bool {
 		if !v.named {
 			return false
 		}
 		for _, spec := range after.Rows["artifact_versions"].Rows {
 			artifact, _ := r4SnapshotLeaf(spec, "artifact_id")
 			number, _ := r4SnapshotLeaf(spec, "number")
-			if artifact == v.artifact && number == v.number && !r4SnapshotNull(spec, "markdown") && r4SnapshotNull(spec, "search") {
+			if artifact == v.artifact && number == v.number && left.holds(spec, after) {
 				return true
 			}
 		}
@@ -2131,7 +2148,30 @@ func r4SpecVectorOwes(row map[string]any, after identifierEffectSnapshot) bool {
 	}
 	for _, v := range versions {
 		replaced := slices.ContainsFunc(versions, func(later version) bool { return later.seq > v.seq })
-		if replaced && !marked(v) && !left(v) {
+		if replaced && !marked(v) && !leftFor(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// holds is whether spec, a snapshot's artifact_versions row, is a version l's build leaves for a
+// later sweep: one with no vector that holds markdown or, where the build counts a form row's text
+// form (Forms), whose artifact_version_forms row in after records one. It reads the same columns
+// l.SQL reads.
+func (l identifierSpecVectorLeft) holds(spec map[string]json.RawMessage, after identifierEffectSnapshot) bool {
+	if !r4SnapshotNull(spec, "search") {
+		return false
+	}
+	if !r4SnapshotNull(spec, "markdown") {
+		return true
+	}
+	id, ok := r4SnapshotLeaf(spec, "id")
+	if !l.Forms || !ok {
+		return false
+	}
+	for _, form := range after.Rows["artifact_version_forms"].Rows {
+		if version, _ := r4SnapshotLeaf(form, "version_id"); version == id && !r4SnapshotNull(form, "text_form") {
 			return true
 		}
 	}
@@ -2256,8 +2296,10 @@ func (wait r4SettleWait) settled(t *testing.T, pool *pgxpool.Pool) bool {
 }
 
 // r4UnsettledRows is each row of delta, as after holds it, that a worker has yet to carry on, of
-// an effect the stack does not hold.
-func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
+// an effect the stack does not hold. specLeft answers the keyword spec vector pass's left predicate
+// of the build serving the window's database, which a spec vector rule reads (r4SettleRule.specLeft);
+// a row such a rule must read where specLeft is nil, or answers an error, fails naming it.
+func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held, specLeft func() (identifierSpecVectorLeft, error)) ([]r4SettleWait, error) {
 	var waits []r4SettleWait
 	for _, table := range slices.Sorted(maps.Keys(delta.Tables)) {
 		pk := after.Rows[table].PrimaryKey
@@ -2268,9 +2310,23 @@ func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffect
 			if held&rule.held != 0 {
 				continue
 			}
+			unsettled, settled := rule.unsettled, rule.settled
+			if rule.specLeft {
+				if specLeft == nil {
+					return nil, fmt.Errorf("%s changed rows the %s may owe a mark, and no build serving the window's database names its predicate", table, rule.worker)
+				}
+				left, err := specLeft()
+				if err != nil {
+					return nil, fmt.Errorf("%s changed rows the %s may owe a mark: %w", table, rule.worker, err)
+				}
+				unsettled = func(row map[string]any, after identifierEffectSnapshot) bool {
+					return r4SpecVectorOwes(row, after, left)
+				}
+				settled = r4SpecVectorSettledSQL(left)
+			}
 			for _, row := range delta.Tables[table] {
 				image, _ := row.Columns["after"].(map[string]any)
-				if image == nil || (!rule.gone && !rule.unsettled(image, after)) {
+				if image == nil || (!rule.gone && !unsettled(image, after)) {
 					continue
 				}
 				var where []string
@@ -2286,11 +2342,21 @@ func r4UnsettledRows(delta *identifierRequestEffectDelta, after identifierEffect
 				from := pgx.Identifier{"public", table}.Sanitize() + " where " + strings.Join(where, " and ")
 				query := "select not exists (select 1 from " + from + ")"
 				if !rule.gone {
-					query = "select coalesce((select " + rule.settled + " from " + from + "), true)"
+					query = "select coalesce((select " + settled + " from " + from + "), true)"
 				}
 				waits = append(waits, r4SettleWait{name: fmt.Sprintf("%s row #%s (%s)", table, sha256HexString(row.Key)[:12], rule.worker), query: query, values: values})
 			}
 		}
+	}
+	return waits, nil
+}
+
+// r4UnsettledRowsOf is r4UnsettledRows of a delta no spec vector rule reads, failing t on its error.
+func r4UnsettledRowsOf(t testing.TB, delta *identifierRequestEffectDelta, after identifierEffectSnapshot, held r4Held) []r4SettleWait {
+	t.Helper()
+	waits, err := r4UnsettledRows(delta, after, held, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return waits
 }
@@ -6100,7 +6166,7 @@ func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
 	}
 	names := func(snap identifierEffectSnapshot) []string {
 		var out []string
-		for _, wait := range r4UnsettledRows(delta, snap, 0) {
+		for _, wait := range r4UnsettledRowsOf(t, delta, snap, 0) {
 			out = append(out, wait.name)
 		}
 		return out
@@ -6120,7 +6186,7 @@ func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
 	if got := names(after(`null`, "5")); len(got) != 1 || !strings.HasSuffix(got[0], "(keyword fill)") {
 		t.Fatalf("a cursor whose position cannot be read must be waited for: %v", got)
 	}
-	for _, wait := range r4UnsettledRows(delta, after("4", "4"), 0) {
+	for _, wait := range r4UnsettledRowsOf(t, delta, after("4", "4"), 0) {
 		if !strings.Contains(wait.query, ">= events.id") || len(wait.values) != 1 || wait.values[0] != "5" {
 			t.Fatalf("each wait must read the cursor against the event's own id: %s %v", wait.query, wait.values)
 		}
@@ -6354,7 +6420,7 @@ func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
 	pending := func(age time.Duration) map[string]any {
 		return map[string]any{"artifact_id": "0195d1a0-3242-7000-8000-0000000000d1", "marked_at": at.Add(-age).Format(time.RFC3339Nano)}
 	}
-	waits := r4UnsettledRows(row("added", pending(time.Second)), after, 0)
+	waits := r4UnsettledRowsOf(t, row("added", pending(time.Second)), after, 0)
 	if len(waits) != 1 || !strings.HasSuffix(waits[0].name, "(document settlement)") {
 		t.Fatalf("a pending row younger than %s must be waited for: %+v", r4SettlementArmedFor, waits)
 	}
@@ -6366,7 +6432,7 @@ func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
 		"a pending row the settlement deleted":        row("deleted", nil),
 		"no pending row":                              {Tables: map[string][]r4TableRow{}},
 	} {
-		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
+		if got := r4UnsettledRowsOf(t, delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settlement: %+v", name, got)
 		}
 	}
@@ -6395,7 +6461,7 @@ func TestR4SettleWaitsForEachCheckStateMarkDue(t *testing.T) {
 		"a mark due as the window ended":     at.Format(time.RFC3339Nano),
 		"a mark whose due_at is no time":     "soon",
 	} {
-		waits := r4UnsettledRows(row("added", mark(dueAt)), after, 0)
+		waits := r4UnsettledRowsOf(t, row("added", mark(dueAt)), after, 0)
 		if len(waits) != 1 || !strings.HasSuffix(waits[0].name, "(check states settler)") {
 			t.Fatalf("%s must be waited for: %+v", name, waits)
 		}
@@ -6408,7 +6474,7 @@ func TestR4SettleWaitsForEachCheckStateMarkDue(t *testing.T) {
 		"a mark the settler deleted":     row("deleted", nil),
 		"no mark":                        {Tables: map[string][]r4TableRow{}},
 	} {
-		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
+		if got := r4UnsettledRowsOf(t, delta, after, 0); len(got) != 0 {
 			t.Errorf("%s owes no settle: %+v", name, got)
 		}
 	}
@@ -6494,7 +6560,7 @@ func TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict(t *testing.T) {
 			changed = append(changed, r4TableRow{Key: "id=" + id, Columns: map[string]any{"operation": "added", "after": image(id)}})
 		}
 		out := map[string]r4SettleWait{}
-		for _, wait := range r4UnsettledRows(&identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"events": changed}}, after, 0) {
+		for _, wait := range r4UnsettledRowsOf(t, &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"events": changed}}, after, 0) {
 			if !strings.HasSuffix(wait.name, "(outbox)") || len(wait.values) != 1 || !strings.Contains(wait.query, rule.settled) {
 				t.Fatalf("a wait that is not the outbox rule's own: %s %s %v", wait.name, wait.query, wait.values)
 			}
@@ -6545,24 +6611,28 @@ func TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict(t *testing.T) {
 
 // TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict holds the keyword spec vector
 // pass's rule (r4SpecVectorOwes, r4SpecVectorSettledSQL) to one definition on real keyword, mark
-// and spec version tables, as TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict does the
-// outbox rule. A window's delta holds the keyword row its write added, its issue's newest version,
-// and not the version that row replaced, the one the pass marks. An issue whose replaced version is
-// marked, an issue of one version, an issue whose replaced version's spec version holds markdown
-// and no vector (left for a later sweep) and a comment are settled; an issue whose replaced
-// version has no mark is not. The image check reads the snapshot a window's end reads
-// (captureSchemaRows), and the wait reads the tables as they stand through the rule's settled SQL
-// in r4UnsettledRows' coalesce. Once the mark lands, the window's end opens no wait and the owed
-// issue's wait reads settled. Two controls must fail: a settled SQL with no mark check reads the
-// marked issue owed, and one that applies the condition to the delta's row alone reads the owed
-// issue settled, since that row has no later version.
+// and spec version tables of W's shape, read with W's left predicate (identifierSpecVectorLeftW),
+// as TestR4SettleOutboxSQLAndImageCheckGiveEachEventOneVerdict does the outbox rule. A window's
+// delta holds the keyword row its write added, its issue's newest version, and not the version that
+// row replaced, the one the pass marks. An issue whose replaced version is marked, an issue of one
+// version, an issue whose replaced version's spec version holds markdown and no vector (left for a
+// later sweep) and a comment are settled; an issue whose replaced version has no mark is not. The
+// image check reads the snapshot a window's end reads (captureSchemaRows), and the wait reads the
+// tables as they stand through the rule's settled SQL in r4UnsettledRows' coalesce. Once the mark
+// lands, the window's end opens no wait and the owed issue's wait reads settled. Two controls must
+// fail: a settled SQL with no mark check reads the marked issue owed, and one that applies the
+// condition to the delta's row alone reads the owed issue settled, since that row has no later
+// version. B's predicate cannot read W's database at all, which names no form table, and a window
+// whose database no build is named for fails naming the rule.
 func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T) {
 	t.Parallel()
 	rules := r4SettleRules["search_text_versions"]
-	if len(rules) != 1 || rules[0].settled == "" || rules[0].unsettled == nil {
+	if len(rules) != 1 || !rules[0].specLeft {
 		t.Fatalf("the keyword table must have the spec vector pass's settle rule alone: %d rules", len(rules))
 	}
 	rule := rules[0]
+	rule.settled = r4SpecVectorSettledSQL(identifierSpecVectorLeftW)
+	onW := func() (identifierSpecVectorLeft, error) { return identifierSpecVectorLeftW, nil }
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, storetest.Empty(t))
 	if err != nil {
@@ -6634,7 +6704,11 @@ func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T)
 	waits := func(t *testing.T, delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]r4SettleWait {
 		t.Helper()
 		out := map[string]r4SettleWait{}
-		for _, wait := range r4UnsettledRows(delta, after, 0) {
+		opened, err := r4UnsettledRows(delta, after, 0, onW)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, wait := range opened {
 			if !strings.HasSuffix(wait.name, "("+rule.worker+")") || len(wait.values) != 3 || !strings.Contains(wait.query, rule.settled) {
 				t.Fatalf("a wait that is not the spec vector rule's own: %s %s %v", wait.name, wait.query, wait.values)
 			}
@@ -6714,6 +6788,16 @@ func TestR4SettleSpecVectorSQLAndImageCheckGiveEachIssueOneVerdict(t *testing.T)
 	}
 	if !inFlight["SPO-1"].settled(t, pool) {
 		t.Fatal("the owed issue's wait must read settled once its replaced version holds its mark")
+	}
+	if err := pool.QueryRow(ctx, identifierSpecVectorsOwedQuery(identifierSpecVectorLeftB)).Scan(new(int)); err == nil || !strings.Contains(err.Error(), "artifact_version_forms") {
+		t.Fatalf("B's predicate must not read W's database, which has no form table: %v", err)
+	} else {
+		t.Logf("must-fail control B's predicate on W's database: %v", err)
+	}
+	if _, err := r4UnsettledRows(delta, after, 0, nil); err == nil || !strings.Contains(err.Error(), "no build serving the window's database names its predicate") {
+		t.Fatalf("a window with no serving build must fail naming the rule: %v", err)
+	} else {
+		t.Logf("must-fail control a window with no serving build: %v", err)
 	}
 }
 
@@ -7663,7 +7747,7 @@ func TestIdentifierClosingSettleWaitsForAKeptCountsMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	stack := &identifierRoleStack{Role: "H", Pool: pool}
+	stack := &identifierRoleStack{Role: "H", Input: identifierRoleInput{Role: "H", DispatchCommit: identifierStoreTestBuild}, Pool: pool}
 	settle := func() (identifierSettleWaits, *identifierKeptCountsSettle, error) {
 		closing, kept := identifierSettleWaits{}, &identifierKeptCountsSettle{}
 		err := stack.quiesceResult(ctx, "inventory after request", true, 0, closing, kept, true, nil)
@@ -7726,7 +7810,7 @@ func TestIdentifierClosingSettleWaitsForTheNodeBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	stack := &identifierRoleStack{Role: "B", Pool: pool}
+	stack := &identifierRoleStack{Role: "B", Input: identifierRoleInput{Role: "B", DispatchCommit: identifierStoreTestBuild}, Pool: pool}
 	if _, err := pool.Exec(ctx, `insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'commit-b', $1), (gen_random_uuid(), 'commit-h', $1)`, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)
 	}
@@ -7872,7 +7956,7 @@ func TestIdentifierClosingSettleWaitsForARequestsTermStatsRefresh(t *testing.T) 
 	earlier := failedAt(time.Now().Add(-time.Hour))
 	var servedMu sync.Mutex
 	served := earlier
-	stack := &identifierRoleStack{Role: "B", Pool: pool, DatabaseURL: database.Pool.Config().ConnString(), servingOutput: func(text string) (string, error) {
+	stack := &identifierRoleStack{Role: "B", Input: identifierRoleInput{Role: "B", DispatchCommit: identifierStoreTestBuild}, Pool: pool, DatabaseURL: database.Pool.Config().ConnString(), servingOutput: func(text string) (string, error) {
 		servedMu.Lock()
 		defer servedMu.Unlock()
 		var out strings.Builder
