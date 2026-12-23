@@ -79,7 +79,7 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
   | none =>
     have parentTick : rules.parent.keeps .tick := by
       right
-      cases rules.parent <;> decide
+      cases rules.parent <;> first | exact fun impossible => impossible | exact True.intro
     have keptTick : s.keepsMode (afterTick s.fleet) := coherent
     cases tracked : s.gap with
     | none =>
