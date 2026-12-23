@@ -77,6 +77,7 @@ func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Tim
 // again while a run held it, which resets its attempts and its last error, clears it too. The
 // control is RetryOutbox leaving the column as it stands on a try that ended another way.
 func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -135,6 +136,7 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 // read dating each wait by its row's created_at in place of its awaits_pod_since, and the read
 // listing the roles from the newest row to the oldest.
 func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -181,6 +183,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 // row's later wait; and the claim rule: an unnamed queued start still uses the role's own claim,
 // not the second agent's claim on the current run.
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

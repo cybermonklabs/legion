@@ -25,6 +25,7 @@ import (
 // a branch that is not another issue's, or a query whose state is a parameter the partial index's
 // predicate cannot be proved from.
 func TestTheStackedMergesOfABaseAreOneIndexedRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

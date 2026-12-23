@@ -14,6 +14,7 @@ import (
 // role: a step its steps do not hold, and no act at all. The fault is a role read from the phase
 // alone (lineRole, the role of a phase of today's line), which names no role at step.
 func TestRunningNamesTheRoleOfEachRunningActAndRefusesAPlaceNoRoleWorks(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "reviewer"}}
 	checked := []PlanStep{{Task: "a", Position: 1, Role: "implementer"}, {Task: "a", Position: 2, Role: "checker"}}
 	at := func(place TaskPlace, steps []PlanStep) *StoredPlan {

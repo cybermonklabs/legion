@@ -12,6 +12,7 @@ import (
 // daemon wrote before the close. A newer todo is no such echo
 // (TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt).
 func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-720", "LEGION-721"
 	for _, tree := range []string{parent, child} {
 		for _, tc := range []struct {
@@ -55,6 +56,7 @@ func TestACommittedChildCloseCountsBeforeItsDispatchEcho(t *testing.T) {
 // which the record alone would close as no newer status (closedByRecord). A child that is a tree
 // of its own is read by its own record, and a todo at or below the record's sequence holds nothing.
 func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-770", "LEGION-771"
 	for _, tc := range []struct {
 		name, tree, applied string
@@ -90,6 +92,7 @@ func TestANewerTodoOfAClosedMemberHoldsItsParentUntilItsRecordTakesIt(t *testing
 // that is a tree of its own is read by its own record instead
 // (TestAClosedChildReadsTheSameBeforeAndAfterAMoveReachesItsRecord).
 func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-750", "LEGION-751"
 	for _, tc := range []struct {
 		name   string
@@ -120,6 +123,7 @@ func TestANewerMirrorReopenAfterTheCloseEchoHoldsItsParent(t *testing.T) {
 // committed close, so the sequenced mirror's close-echo judgement does not apply: ordinary members
 // keep the status rules, and roots keep their own record's authority.
 func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-760", "LEGION-761"
 	for _, tc := range []struct {
 		name, tree, handedOver string
@@ -144,6 +148,7 @@ func TestAnUnsequencedChildReadKeepsTheStatusAndTreeRules(t *testing.T) {
 }
 
 func TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-730", "LEGION-731"
 	for _, tree := range []string{parent, child} {
 		t.Run(tree, func(t *testing.T) {
@@ -158,6 +163,7 @@ func TestAReopenedChildHoldsItsParentAfterTheRecordAppliesIt(t *testing.T) {
 }
 
 func TestAnUnrecordedChildStillHoldsItsParentBeforeRelease(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "triage", "todo", "testing", "future_status", "done", "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			row := DispatchIssueRow{Key: "LEGION-741", Status: status, Seq: 42}

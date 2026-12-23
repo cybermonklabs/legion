@@ -9,6 +9,7 @@ import (
 
 // A hold before retro for the parent's children is not acceptance of the parent's head.
 func TestAParentHeldForItsChildrenIsNotAccepted(t *testing.T) {
+	t.Parallel()
 	parentKey := "LEGION-208"
 	child := Issue{Key: "LEGION-209", Tree: parentKey, Parent: &parentKey, Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
 	for _, tc := range []struct {

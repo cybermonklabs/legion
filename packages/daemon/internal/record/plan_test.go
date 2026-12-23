@@ -47,6 +47,7 @@ func removedTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task 
 // plan.Supported refuses, which the record stores as it stores any step: it judges no plan. Plan
 // and PlansOf each read that mark back.
 func TestPlanRowsRoundTrip(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -90,6 +91,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 // later version leaves out is gone. The same version given twice is refused, and so is a step of a
 // task the version does not give, whose steps the write would otherwise leave beside the task.
 func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v1, tasks1, steps1 := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
@@ -126,6 +128,7 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 // Its control is PutPlan without the refusal, which stores the version and fails the first
 // assertion.
 func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
@@ -150,6 +153,7 @@ func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 // writes for an issue with plan rows (record.PhaseRow.StepTask and StepPlace). A row written with
 // neither, which is the row of every issue with no plan rows, reads no task and place 0.
 func TestAPhaseRowCarriesItsStep(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
@@ -178,6 +182,7 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 // empties that entry's task there (RunEntry.Task). The row reads its step before the clear, which
 // is the control: a store that never kept the step would read none after it too.
 func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -235,6 +240,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 // as they were. The count of starts of each place is not the plan's: it lives in step_starts alone
 // (record.StepPlace), which the copy does not touch.
 func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -274,6 +280,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 // issue that ran before the release has no plan rows, and the carry writes none for it: it goes on
 // as today.
 func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -311,6 +318,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 // tree, and neither is a plan of the default steps, which nobody gave. An issue of a tree whose
 // architects gave none has none.
 func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
@@ -357,6 +365,7 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 // held to. The architect of another tree is not, nor the architect of an issue that stood in the
 // tree and now stands in a tree of its own, nor a claim that is no architect's.
 func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	member, moved, issue := issueFixture("LEGION-209"), issueFixture("LEGION-210"), issueFixture("LEGION-211")
@@ -389,6 +398,7 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 // a tree of its own, each of those owners' plans is an earlier owner's. (A first step in a group
 // that takes no plan passes its owner's plans over too, which workflow's passOverOwners reads.)
 func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const key = "LEGION-210"
@@ -427,6 +437,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 // DeletePlan deletes one plan, every row of its generation in each of its four tables, and leaves
 // the plan of each other generation as it was.
 func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	gone, goneTasks, goneSteps := ownersPlan(planIssue, 0, 2, otherOwner, planGivenAt)
@@ -469,6 +480,7 @@ func planRole(issue string, generation uint64, version int, name string) PlanRol
 // a role the plan defines is found with its model and its prompt, and one it does not define is no
 // error. A role of another issue, generation or version is refused before anything is written.
 func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -550,6 +562,7 @@ func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
 // DeleteTasks deletes each task it names with its steps, the act of a later version that removes a
 // waiting or a stopped task, and leaves the plan's version and every other task as they were.
 func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -575,6 +588,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 // other task's carry, no carry that names no task (a next change's, a check's), and no carry of
 // another generation.
 func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -653,6 +667,7 @@ func TestDeleteTasksGivesBackOnlyTheCarriesOfTheTasksItRemoves(t *testing.T) {
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -728,6 +743,7 @@ func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
 // same move of the task while it still runs are written: that is the control, which shows each
 // refusal is the state's and not a write the task could not take.
 func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
@@ -783,6 +799,7 @@ func TestATaskThatLeftTheWorkflowIsNeverStartedAgain(t *testing.T) {
 // the reason is the only record of why it was not done. The control is the same leave of a task
 // that still runs, which had no reason and is left with none.
 func TestAStoppedTaskThatLeavesTheWorkflowKeepsWhyItWasStopped(t *testing.T) {
+	t.Parallel()
 	const why = "task a of LEGION-208 was stopped by its owner"
 	step2 := TaskPlace{Kind: PlaceStep, Position: 2}
 	for _, tc := range []struct {
@@ -842,6 +859,7 @@ func (tx *queryCountingTx) Exec(ctx context.Context, sql string, args ...any) (p
 // empty list, in that one query too. The control is the issue whose rows are of its own
 // generation, which is read whole.
 func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -886,6 +904,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 // its place is the row of step_starts that the end of that run reads, and the plan keeps no count of
 // its own.
 func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		place TaskPlace
 		want  StepPlace
@@ -906,6 +925,7 @@ func TestATaskPlaceNamesThePlaceItsStartsAreCountedAt(t *testing.T) {
 // same place, and the write leaves every other column of that place as it was. A task the plan of
 // an issue with plan rows does not hold is refused.
 func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -958,6 +978,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 // A tree return preserves native defaults even when their rows match converted defaults.
 // Converted started members reset on every return, but pass, roots, history and other trees do not.
 func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx, records := context.Background(), NewStore()
 	const native, converted, noPlan, outside = "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"
@@ -1034,6 +1055,7 @@ func TestTreeReturnsResetOnlyConvertedPhasesOwnedCounters(t *testing.T) {
 // Both a new default and a plan carried from its start begin with zero counts.
 // Their accrued counters follow the native rule on a later tree return.
 func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
+	t.Parallel()
 	ctx, records := context.Background(), NewStore()
 	for _, clear := range []struct {
 		name string
@@ -1111,6 +1133,7 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 // before its retro for the issues beneath it. Each is written and read back as any reason of a
 // hold is, each issue seeded with its task stopped or held at its retro for that reason (seedAt).
 func TestAHoldKeepsEachNewReason(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {

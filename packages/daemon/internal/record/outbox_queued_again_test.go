@@ -24,6 +24,7 @@ import (
 // mark the two packages write is held to one by what record's renewal, finish and retry do over a
 // row each queued again.
 func TestARowQueuedAgainWhileARunHoldsItIsFreedByThatRunsEndAndNoOther(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

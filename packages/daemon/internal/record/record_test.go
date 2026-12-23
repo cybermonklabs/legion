@@ -10,6 +10,7 @@ import (
 // binds none. So it changes nothing of a check bound to a generation, while a check of the release
 // before still takes it as it took it. An identity names its own check and no other.
 func TestAZeroIdentityNamesOnlyAnUnboundCheck(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	unbound := ProductionCheck{Issue: "ACME-1", OpenedAt: opened}
 	bound := ProductionCheck{Issue: "ACME-1", OpenedAt: opened, Generation: 3}
@@ -37,6 +38,7 @@ func TestAZeroIdentityNamesOnlyAnUnboundCheck(t *testing.T) {
 // fence's conclusion: only the word skipped says the run did nothing. A neutral run, a legacy
 // run with no word and a run the settlement's lists name failed or cancelled still decide.
 func TestACheckRunSaysNothingOnlyWhenGitHubSkippedIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  AttemptRun

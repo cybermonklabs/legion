@@ -78,6 +78,7 @@ func (r *startMidRead) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.Tra
 // This test commits both halves behind the read's own first statement, which is the moment that
 // made the pair reachable, and reads that the pair is not what comes back.
 func TestRoleRunsNeverReportsARetiredClaimBesideAStartItsOwnRunHasTakenAway(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn := testpg.Clone(t, "legion_record_test")
 	st, err := testpg.OpenStore(ctx, dsn)

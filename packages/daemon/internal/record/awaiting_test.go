@@ -15,6 +15,7 @@ import (
 // sequences the decision rests on are StartHandout's, Declare's and ClearDeclared's alone: an
 // issue written from a copy read before any of them keeps what the record holds.
 func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -130,6 +131,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 // answer's, and that answer reads as one with no document rather than with the review before it.
 // An answer that is of no document records none.
 func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -172,6 +174,7 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 
 // A hand-back with no sequence cannot be placed, and is refused rather than recorded.
 func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -186,6 +189,7 @@ func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
 // The waiting line puts every root a person answered ahead of every root that never ran, oldest
 // answer first, and leaves out a root still waiting on a person, whatever Dispatch shows it as.
 func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
+	t.Parallel()
 	early := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
 	waiting := func(key, rank string, answered *time.Time, awaiting bool) Issue {
@@ -223,6 +227,7 @@ func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 // its tree stays live (TreeLive), so LiveRoots names it: a todo root whose Dispatch chain reaches
 // it stays held under that tree's unreleased child (the ancestry hold) rather than taking a slot.
 func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
+	t.Parallel()
 	awaiting := Issue{Key: "LEGION-4", Tree: "LEGION-4", Project: "LEGION", Title: "LEGION-4", Phase: phase.AwaitingPerson, Generation: 1,
 		Status: "in_progress", Rank: "A", HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}}
 	parent := "LEGION-5"

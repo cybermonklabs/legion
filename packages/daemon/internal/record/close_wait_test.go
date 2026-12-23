@@ -202,6 +202,7 @@ func cwApproval(approved, current []dispatch.DocumentBlock) *CheckApproval {
 // client's types decode it, and stored as the close read keeps it. The close is done exactly where
 // the wait lists nothing.
 func TestCloseWaitOfEachCase(t *testing.T) {
+	t.Parallel()
 	read := func(answer CheckReadAnswer) *CheckRead {
 		t.Helper()
 		encoded, err := json.Marshal(answer)
@@ -744,6 +745,7 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 // Its text, other attributes and each mark held at approval must stay unchanged. No approval names
 // a check added after it. With no approved version, nothing is named.
 func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
+	t.Parallel()
 	reworded := cwBlock("c-reworded", nil)
 	reworded.Text = "The widget closes when its checks pass and its post is up.\n"
 	marked := map[string]string{"subject": dispatch.CheckSubjectProduction, "program": "dispatch"}
@@ -818,6 +820,7 @@ var cwFixtures = filepath.Join("..", "..", "..", "contracts", "fixtures", "dispa
 // final head. The fail there is a fail with its deciding result and that head, the one state that
 // starts the next change.
 func TestCloseCheckOfReadsOnlyDispatchsState(t *testing.T) {
+	t.Parallel()
 	resultsOf := func(t *testing.T, fixture string) (dispatch.IssueResults, []byte) {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join(cwFixtures, fixture+".json"))

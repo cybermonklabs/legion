@@ -47,6 +47,7 @@ var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kin
 // repository, and the one-time rename pass writes a pair's new name beside it
 // (RenameIssueRepository).
 func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -110,6 +111,7 @@ func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T)
 // a GitHub spelling of another repository as FillIssueRepository does, since the record's two
 // repository columns must name one repository whoever writes them.
 func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -173,6 +175,7 @@ func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueL
 // daemon asks for no such correction, so the statement is driven here by hand over a record
 // emptied as the migration that added the repository columns left every earlier row.
 func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -203,6 +206,7 @@ func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing
 // and the corrected repository stands with the marks of its correction. A refusal of this write
 // would keep a repository a person corrected in Dispatch from ever reaching a running tree.
 func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -239,6 +243,7 @@ func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding
 // one the issue still runs on until a correction moves it — and nil clears it, which is how a
 // pass that finds the change gone says so.
 func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -267,6 +272,7 @@ func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T
 // still noted beside a record already on that repository would be read by the next pass as work
 // to do, and it would correct nothing for ever.
 func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -294,6 +300,7 @@ func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
 // whatever their parent: not a root whose chain holds another key, an unlabelled one, one in
 // another status, nor a child in a tree. A root's Ancestry reads back as it was written.
 func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -344,6 +351,7 @@ func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testi
 // it (daemon's backfillRepositories): UnfilledIssues lists one project's unfilled records, and
 // FillIssueRepository fills one, once, with GitHub's spelling beside the record's own.
 func TestUnfilledIssuesAndFillIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -390,6 +398,7 @@ func TestUnfilledIssuesAndFillIssueRepository(t *testing.T) {
 // spelling of the record's own repository alone, refusing another repository as
 // FillIssueRepository does.
 func TestUnnamedIssuesAndNameIssueRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -432,6 +441,7 @@ func TestUnnamedIssuesAndNameIssueRepository(t *testing.T) {
 // What the daemon last said on a Dispatch issue about its repository is kept per issue, so a
 // repeated event says nothing again.
 func TestRepoNoteRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -459,6 +469,7 @@ func TestRepoNoteRoundTrips(t *testing.T) {
 // the pull request of its repository and number, so one number in one repository is one pull
 // request, of one issue.
 func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	records := NewStore()
@@ -568,6 +579,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 }
 
 func TestStoreRoundTripsEveryRecord(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -809,6 +821,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 // pushed, with no repeats, and steps that name no move, so the next push of each move's two heads
 // is taken as its own and no arrival takes a repeat (classify.arrivalPushes), as before.
 func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -842,6 +855,7 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 // head and conclusion alone, a skipped run written as succeeded, and a step's runs as their name
 // and id: it reads back with no word and no run skipped, as it did.
 func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -898,6 +912,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 // whatever the record says, both ways — the workflow never clears the mark, but a record written
 // without it, as every issue that never ran is, must read back without it.
 func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -934,6 +949,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 // and every release of children (workflow's RanAsRoot), so PutStanding stores it and every read
 // behind issueColumns gives it back.
 func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -962,6 +978,7 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 // itself: a mark or a reason is written only with its version, and a row an older daemon left with
 // a version cleared and its mark still set reads back with no mark.
 func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1028,6 +1045,7 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 // entry reads to tell another agent's session from its own). An unknown token answers "", "" and
 // no error.
 func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1062,6 +1080,7 @@ func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 // the session it names now, so a caller tells a left session from a current one. SessionClaimsTree
 // reads claims.session alone, so it finds the current session of the asked tree and no left one.
 func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1133,6 +1152,7 @@ func TestSessionClaimsSeparateTheAskedTreeFromAnotherAndFromNoClaimAtAll(t *test
 }
 
 func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1179,6 +1199,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 // names no hold_reason, so ending a hold and holding the issue again there would otherwise leave
 // the old escalation on a hold nobody escalated.
 func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1246,6 +1267,7 @@ func samePullRequest(got, want PullRequest) bool {
 // so a second write of the same check replaces the first. The open lists leave a closed check out,
 // OpenProductionChecksOfTree those of other trees too, and both order by the open.
 func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1552,6 +1574,7 @@ func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 // told no commit. The issue keeps no decision, so the forget each clear is required to be handed
 // (KeptForget) is run over nothing.
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const reviewed = "aaa111"
 	history := map[claim.Token]ReviewRead{
@@ -1665,6 +1688,7 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 }
 
 func TestMarkProcessedIsIdempotent(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 
@@ -1713,6 +1737,7 @@ func claimEachDue(t *testing.T, records *Postgres, tx pgx.Tx, project string, no
 // token neither finishes nor retries it. Once the lease lapses the row is due again and claimable
 // under a new token; once finished it is claimable by nobody.
 func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1796,6 +1821,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 }
 
 func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1890,6 +1916,7 @@ func TestHoldOutboxPutsARowBackWithoutCountingAnAttempt(t *testing.T) {
 // rule holds behind an older issue_branch row of its issue is refused though due and unleased, and
 // claimable once the branch row finishes.
 func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1931,6 +1958,7 @@ func TestClaimRowReEvaluatesTheOrderingRulesAtTheClaim(t *testing.T) {
 // A lease is renewed only by its holder: the right token moves lease_until, a wrong one moves
 // nothing and finds the row still there, and a finished row has no lease to renew and is gone.
 func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -1979,6 +2007,7 @@ func TestRenewOutboxLeaseRenewsOnlyUnderItsToken(t *testing.T) {
 // never listed, the held rows come by next_at then id with their own next_at, and an issue given
 // narrows them to its own.
 func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2061,6 +2090,7 @@ func TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne(t *testing.T) {
 // an issue with a status write, a start and a hook prompt has all three lanes, one with two
 // board rows has the board lane once, and a project with no rows has none.
 func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2098,6 +2128,7 @@ func TestUnfinishedLanesNamesEachLaneWithARowLeft(t *testing.T) {
 // among the issue's rows of its kinds that no live lease holds. A row due already is not it, nor one
 // under a live lease, nor another issue's or another lane's row; a lapsed lease does not hide a row.
 func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2138,6 +2169,7 @@ func TestNextDueIsTheEarliestLaterMomentAnUnleasedRowComesDue(t *testing.T) {
 
 // Migration 0046 indexes the outbox by issue, then id, for the reads each issue's lanes make.
 func TestRecordMigrationCreatesTheOutboxIssueIndex(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		var definition string
@@ -2153,6 +2185,7 @@ func TestRecordMigrationCreatesTheOutboxIssueIndex(t *testing.T) {
 // and the pending status writes list none of them. A project whose key another begins with is
 // another.
 func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2188,6 +2221,7 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 // while an older issue_branch row of its issue exists, and a kinds or issue filter narrows the list
 // to those kinds or that issue.
 func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2239,6 +2273,7 @@ func TestDueRowsListsOnlyTheRowsALaneMayRunNow(t *testing.T) {
 // before the done. A status write older than the publish, the publish itself and another issue's
 // status write run as they come due, and the done runs once the publish finished.
 func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2296,6 +2331,7 @@ func TestAStatusWriteWaitsBehindItsIssuesOlderCloseWaitPublish(t *testing.T) {
 // ClaimRow refuses it, while a due board row of the same issue and another issue's lifecycle row
 // are listed and run. Once the leased row finishes, the row is listed and claimable.
 func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2371,6 +2407,7 @@ func TestADueLifecycleRowWaitsWhileItsIssuesLifecycleRowRuns(t *testing.T) {
 // leased once both have committed: the second claim must see the first's lease, or wait for it,
 // rather than read a snapshot from before it and lease a second row beside it.
 func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2462,6 +2499,7 @@ func TestTwoDaemonsClaimingDifferentLifecycleRowsOfOneIssueAtOnceLeaseOnlyOne(t 
 // waiting on it. Board rows are not under the lane rule, and an issue's board lane never waits on
 // its lifecycle claim.
 func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2559,6 +2597,7 @@ func TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce
 // one advisory lock, keyed by the issue: a claim a moment from committing is waited for and seen,
 // and a claim taken after the lock waits for the drop and claims nothing when its row is gone.
 func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2637,6 +2676,7 @@ func TestDroppingCatchUpsLeavesTheRowALaneIsLeasing(t *testing.T) {
 // Postgres would abort one of the two as a deadlock. The drop takes an advisory lock and no row, so
 // both commit.
 func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2720,6 +2760,7 @@ func TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting(t *testing.T) {
 // naming the decisions the deletion released: told twice. The claim takes the drop's advisory lock,
 // so it waits for the drop and claims nothing of a row the drop took.
 func TestDroppingCatchUpsWaitsForTheClaimOfACopyAReholdQueued(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -2892,6 +2933,7 @@ func (r *catchUpDrop) told(id int64) {
 // taken an hour before the drop, with a lease of a minute, so the drop meets each claim with its
 // lease lapsed by the clock of the daemon and of the database alike.
 func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	ref := "dispatch://LEGION-1/ask/ask-1"
 	for _, tc := range []struct {
@@ -2970,6 +3012,7 @@ func TestDroppingCatchUpsKeepsATellingWhileARowOfItHoldsAClaim(t *testing.T) {
 // role starts before its branch exists on GitHub. Nothing else waits on it: a suspend of the same
 // issue, a start queued before the row, and another issue's start are each due.
 func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3023,6 +3066,7 @@ func TestAStartWaitsForItsIssuesBranch(t *testing.T) {
 // `release`), a suspend of the same issue, a row of another kind and another issue's start are
 // each due.
 func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3076,6 +3120,7 @@ func TestAStartWaitsForItsIssuesReleaseTeardown(t *testing.T) {
 // runs oldest first, the order an issue's statuses run in, so a newer write queued behind a
 // backing-off one is listed after it rather than ahead of it as a due write.
 func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3141,6 +3186,7 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 // Waiting gathers the eligible todo roots and orphans. Their keys give a deterministic order
 // until Dispatch places them. A root in todo without the label waits for nothing.
 func TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder(t *testing.T) {
+	t.Parallel()
 	issues := []Issue{
 		{Key: "LEGION-210", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-210", Phase: phase.Done, Status: "done", Rank: "00000", HandedOver: true},
 		{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-211", Phase: phase.Admitted, Status: "backlog", Rank: "00001", HandedOver: true},
@@ -3158,6 +3204,7 @@ func TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder(t *t
 }
 
 func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -3203,6 +3250,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 // request, so a database the daemon ran on before it keeps ordering the reviews it has seen, and
 // the round's decision keeps what it decided without the id it no longer carries.
 func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -3270,6 +3318,7 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 // 0028 then keeps a checked head only where a verdict was recorded, since a checked head now means
 // a settlement stands: a row 0024 gave its own head with nothing settled has none.
 func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -3332,6 +3381,7 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 // issue still needs. Every other supervise row stays queued and decodes: a close's suspend, a start
 // and a tree close.
 func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
 	all, err := migrations.All()
@@ -3391,6 +3441,7 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 // of the same issue — what the state route's report does for every candidate — skips it before
 // decoding, so one bad row fails only its own role, never the state of the whole issue.
 func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3424,6 +3475,7 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 // supervise row that names no claim is the role's own claim's, and one that names the keyed claim
 // is that claim's alone.
 func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3462,6 +3514,7 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 // starts that name it on two roles included: a keyed agent's claim takes the role of each step
 // it runs.
 func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
@@ -3561,6 +3614,7 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 // whose round prompts it, whose agent is still moving, or whose own process will prompt it,
 // from one nothing will prompt (workflow.SilentPhaseWorker).
 func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3635,6 +3689,7 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 // next start to name, with the document and the version it was kept with, none where it was kept
 // with none.
 func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3707,6 +3762,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 // newest kept replacing an older one. The start reads it and leaves it; the forget of what the
 // delivered start named deletes exactly that pair, and leaves a pair a later re-admission kept.
 func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3754,6 +3810,7 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 // say — names the same repository in another case. A name that is another repository still finds
 // nothing.
 func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3806,6 +3863,7 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 // tree's — and after a whole new record of the issue, as a re-entry writes one. A snapshot of an
 // older merge changes nothing, and a later one replaces it.
 func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3892,6 +3950,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 // the repository and number identify its row, so a pull request with that number in another
 // repository cannot supply the evidence that lets the snapshot be replaced.
 func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -3932,6 +3991,7 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 // another number, already names a head, or does not stand, it writes nothing, answers false and
 // names no issue. An empty head or a number below 1 is refused before anything is written.
 func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -4084,6 +4144,7 @@ func TestPutNextChangeStartReplacesTheStartMergeWhole(t *testing.T) {
 // never-merged confirmation, as PutMergeSnapshot does, and a call that writes nothing leaves it
 // standing.
 func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -4224,6 +4285,7 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 // issue's own pull request and its known merge. Either way the issue derives ANSWERED. A cleared
 // row that never merged saves no snapshot, and its kept clock derives PARTIAL.
 func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -4332,6 +4394,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 // case that answered false read a flag the write took, not a flag that was never set. A
 // confirmation of an issue the record holds no row of is refused.
 func TestTheConfirmationIsUsedOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -4452,6 +4515,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 // so its row is cleared as the implementer's is. No other issue's row is touched, and no
 // publication of the gates is queued.
 func TestAChangeGenerationKeepsTheGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
@@ -4535,6 +4599,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 // clears deletes the root architect's row of its earlier step, and fails the root's case; a clear
 // with no fold fails both on the primary key of phases.
 func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	root := issueFixture("ACME-1")
@@ -4623,6 +4688,7 @@ func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
 // keeps the existing row's issue on a conflict, fails the same way. A clear whose predicate lacks
 // state <> 'open' deletes ACME-3's open row, and its case fails.
 func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const repo = "acme/widgets"
@@ -4721,6 +4787,7 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 
 // A standing merge read is read beside, rather than in place of, an issue's running steps.
 func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

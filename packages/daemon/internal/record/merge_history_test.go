@@ -24,6 +24,7 @@ import (
 // configured. It derives NONE, since neither its generation nor its names prove that its work
 // never merged. ANSWERED's known merge is the row's own fields. The reads change no row.
 func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -154,6 +155,7 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 // (dispatch://INFRA-5910 D1): ACME-6's merged row stays its merge (ANSWERED) with no snapshot,
 // and ACME-5's stacked merged row stays another row (PARTIAL).
 func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -232,6 +234,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 // and no clock names stays positive (TestMergeHistoryOfUsesOnlyEvidence's ACME-3). Each issue is one
 // row of the read.
 func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -319,6 +322,7 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 // merges its clock into the row the new name holds, which then names LEGION-1: LEGION-1 still
 // derives PARTIAL, and LEGION-2, which holds no other row, derives NONE.
 func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -373,6 +377,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 // another repository — appears once in MergeHistoryRows and picks its own pull request on its
 // default branch.
 func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

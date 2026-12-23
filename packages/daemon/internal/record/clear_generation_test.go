@@ -23,6 +23,7 @@ import (
 // as it was: its handoff and its pass on the implementer's row, its entry's task on the run whose
 // start raised it (RunEntry.Task, which a clear empties), and its gate.
 func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const task = "Continue the change. Issue: LEGION-288. Phase: implementing."
@@ -93,6 +94,7 @@ func TestAClearHandedNoForgetForTheKeptDecisionsIsRefusedAndClearsNothing(t *tes
 // the mark and the document the forget asks of. The forget asks each of the gates of the issue it
 // was made on, so a set handed over after the gates went would ask a gate that is gone.
 func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -244,6 +246,7 @@ func TestAClearHandsItsForgetTheDecisionsKeptOnTheIssuesItClears(t *testing.T) {
 // accepts, and the rule accepts some row of each of the two notice kinds, so the comparison is
 // not of two empty sets.
 func TestTheClearsSelectOfChangesRequestsNamesTheRowsChangesRequestAccepts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	st := migratedStore(t)

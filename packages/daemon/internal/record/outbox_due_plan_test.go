@@ -17,6 +17,7 @@ import (
 // starts awaiting slots, plus rows backing off and rows due, ten lists on one connection use a
 // generic plan at least once. That plan reads the requested issue through outbox_issue.
 func TestTheListOfOneIssuesDueRowsReusesAGenericPlanThatReadsByItsIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)

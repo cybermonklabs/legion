@@ -16,6 +16,7 @@ import (
 // the same prompt, every field whole, and its message lists the count of that move. The twin: a
 // move back of today's line is taken. outbox_test's refusals hold the prompt of a phase to itself.
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
 		{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Reviewing, Count: 1,

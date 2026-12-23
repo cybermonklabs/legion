@@ -23,6 +23,7 @@ import (
 // (workflow's SettleFact): without it, a sign-off that writes no other input left the issue
 // unsettled. A ctx that keeps no writes keeps nothing, which is the control.
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305", "LEGION-306"}
@@ -68,6 +69,7 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 // outside any fact, and a ctx that keeps no writes. Each case runs in a transaction of its own,
 // rolled back, after a seed of its own made without the mark.
 func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const key, generation = "LEGION-310", 3

@@ -71,6 +71,7 @@ func seedJoinedReviewRuns(t *testing.T, st *store.Store, serial int) {
 // list. Its control is JoinedReviewColumn without its guard, the column before this test, under
 // which plan_tasks and plan_steps are each scanned once for each of the 202 issues.
 func TestTheJoinedReviewReadRunsOnlyForTheRunsThatJoin(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	const serial, joined = 200, 2

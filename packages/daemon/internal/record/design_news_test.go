@@ -87,6 +87,7 @@ func criteriaNews(from *int, to int) NewsItem {
 // weighed on its own rule beside the members'. Each member owed nothing is named with the first
 // reason that holds (UntoldReason), the hold of the gate or the linger last.
 func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	specOnly := []DesignStep{DesignStepSpec}
 	child, sibling, third := "LEGION-101", "LEGION-102", "LEGION-103"
 	until := time.Date(2026, 11, 14, 0, 0, 0, 0, time.UTC)
@@ -314,6 +315,7 @@ func TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken(t *testing.T) {
 // and q, which took 5, nothing. Read as one row for each issue and audience, the row the later
 // credit wrote stands at 5 and the member owes nothing, so p is never told.
 func TestOwedNewsOwesEachAgentWhatItHasNotTaken(t *testing.T) {
+	t.Parallel()
 	member := newsMember(newsRoot, phase.Step)
 	member.Running = []RunningStep{
 		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "checker", Phase: phase.Step, Agent: "p", RunsAsAgent: "p"},
@@ -383,6 +385,7 @@ func TestOwedNewsUsesTheRecordOfEachStepsStoredClaim(t *testing.T) {
 // no record of the merge was written, and the tester's is the last written. A done child none of
 // whose records took spec 5 is still owed it, and names its phase.
 func TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents(t *testing.T) {
+	t.Parallel()
 	child := "LEGION-101"
 	took := func(issue string, agent claim.Agent, versions map[DesignStep]int) DesignTold {
 		told := holderTook(issue, versions)

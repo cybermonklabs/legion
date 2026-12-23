@@ -14,6 +14,7 @@ import (
 // each row decodes back as the payload the daemon wrote. A kind on the controller's table alone
 // would refuse the architect's row, and one on neither would refuse both.
 func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T) {
+	t.Parallel()
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)
 	}

@@ -13,6 +13,7 @@ import (
 // to this answer. root_merge_read stands first, before tree_closed; awaiting_children stands
 // between root_awaiting_person and design_gate, the seventh of the eight.
 func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks(t *testing.T) {
+	t.Parallel()
 	var before []HeldReason
 	for _, word := range HeldReasons {
 		if HeldBefore(word, HeldDispatchBlocker) {

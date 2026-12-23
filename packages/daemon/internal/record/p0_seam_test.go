@@ -14,6 +14,7 @@ import (
 // input contract the replay relies on: HoldersOf counts a slot whose issue is among the records it is
 // given and no other (decision 7 of the plan).
 func TestStartsNowAndHoldersOfAreTheReplaysSeam(t *testing.T) {
+	t.Parallel()
 	var (
 		startsNow func(Issue) bool                  = Issue.StartsNow
 		holdersOf func([]Issue, []Slot) SlotHolders = HoldersOf

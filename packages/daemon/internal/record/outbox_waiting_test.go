@@ -21,6 +21,7 @@ import (
 // The row answered is the waiting row itself, with its id and its next_at, which is what a caller
 // that makes the read it asks for due (ExpediteOutbox) names.
 func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -91,6 +92,7 @@ func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
 // record before the change and finished it, and the change had no row: close-wait.md kept the
 // version before the change until the wait changed again.
 func TestARowOutboxWaitingAnswersIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -120,6 +122,7 @@ func TestARowOutboxWaitingAnswersIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
 // the row until the writer ends, and a lane's claim waits for that commit. A read that asks of
 // another head is no such read.
 func TestAStackedCarryReadFoundWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

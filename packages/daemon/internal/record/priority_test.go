@@ -16,6 +16,7 @@ import (
 // None is the zero value, so a record built or stored before the daemon read priorities reads as
 // an issue with none.
 func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
+	t.Parallel()
 	level := func(n int) *int { return &n }
 	for _, tc := range []struct {
 		name  string
@@ -52,6 +53,7 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 // reads back each in turn, and a record written with none holds null. The column is the one an
 // operator reads in psql beside Dispatch's own issue, so it holds Dispatch's numbers.
 func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -110,6 +112,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 // level DispatchPriority read: each of Dispatch's four levels, and null for none, makes the round
 // trip.
 func TestLevelIsTheLevelDispatchPriorityRead(t *testing.T) {
+	t.Parallel()
 	for _, level := range []*int{nil, new(0), new(1), new(2), new(3)} {
 		priority, read := DispatchPriority(level)
 		if !read {

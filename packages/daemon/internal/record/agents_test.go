@@ -16,6 +16,7 @@ import (
 // the tree's architect. A later version keeps the name a key already has, and an agent beside it
 // that would take the same name gets a name of its own, `implementer-2`.
 func TestNameAgentsGivesOneNameToEachAgentAndKeepsAKeysName(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
@@ -95,6 +96,7 @@ func TestAStepWhosePlaceHeldNoNameIsNamedForItsRole(t *testing.T) {
 // comes before it: every key an earlier row names is named before any new name is given, so the
 // fresh step cannot take it, and a step with no key keeps the name its place had.
 func TestAKeyKeepsItsNameWhenALaterVersionGivesItsRoleToAFreshStep(t *testing.T) {
+	t.Parallel()
 	v1 := NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
@@ -122,6 +124,7 @@ func TestAKeyKeepsItsNameWhenALaterVersionGivesItsRoleToAFreshStep(t *testing.T)
 // grammar's bound. The fault: step 3 of `implementer reviewer implementer` shares step 1's name, or
 // gets none.
 func TestASecondAgentOfOneRoleGetsANameOfItsOwn(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer"},
 		{Task: "t", Position: 2, Role: "reviewer"},
@@ -158,6 +161,7 @@ func TestASecondAgentOfOneRoleGetsANameOfItsOwn(t *testing.T) {
 // one claim and one session for one agent. The fault: pass 2 gave each key the name its first row
 // had, both implementer, two agents on one claim and one session.
 func TestTwoKeysThatHeldOneNameInTurnGetTwoNames(t *testing.T) {
+	t.Parallel()
 	earlier := []PlanStep{
 		{Generation: 1, Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"},
 		{Generation: 1, Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"},
@@ -193,6 +197,7 @@ func TestTwoKeysThatHeldOneNameInTurnGetTwoNames(t *testing.T) {
 // stopped task's step of its role. The fault: the step with no key of v2 took implementer, so key
 // k's return in v3 found that name's claim holding another agent's session, and started fresh.
 func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	v1 := NameAgents(nil, nil, nil, []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "k"},
 		{Generation: 1, Task: "a", Position: 2, Role: "reviewer"},
@@ -256,6 +261,7 @@ func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
 // records none, holds no key. The fault: the rows alone named version 3's implementer implementer,
 // the claim of key k's session.
 func TestANameWhoseClaimHoldsAKeysSessionIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	token := func(name claim.Agent) claim.Token {
 		got, err := claim.AgentToken("legion", "LEGION-208", name)
 		if err != nil {
@@ -308,6 +314,7 @@ func TestANameWhoseClaimHoldsAKeysSessionIsKeptForThatKey(t *testing.T) {
 // control: a version that names key b alone gives it implementer. The fault: key a, the one key of
 // the version that ever held implementer, took it by its older row, and with it key b's session.
 func TestAKeyDoesNotTakeANameAnotherKeyHeldAfterItInRowsOfTheReleaseBefore(t *testing.T) {
+	t.Parallel()
 	earlier := []PlanStep{
 		{Generation: 1, Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"},
 		{Generation: 1, Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"},
@@ -343,6 +350,7 @@ func TestAKeyDoesNotTakeANameAnotherKeyHeldAfterItInRowsOfTheReleaseBefore(t *te
 // fault: every numbered name an earlier row held was never given again, so each later agent with
 // no key of the role took a new number.
 func TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		key  string
@@ -381,6 +389,7 @@ func TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain(t *testing.T) {
 // whatever roles its rows were on. The faults: version 2's second planner took planner-2, which
 // the role planner-2's agent held, at that agent's place or at another.
 func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
+	t.Parallel()
 	steps := func(task string, words ...string) []PlanStep {
 		named := make([]PlanStep, len(words))
 		for i, word := range words {
@@ -438,6 +447,7 @@ func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
 // ran it. The control: rows that hold names still give them to the steps at their places. The
 // fault: pass 3 gave each step at the place of such a row the empty name.
 func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		earlier [2]claim.Agent
@@ -474,6 +484,7 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 // key owner has no name whatever it holds: its agent is the tree's architect, whose token names
 // the tree, not the issue.
 func TestAStepNamesTheAgentItsRowHolds(t *testing.T) {
+	t.Parallel()
 	if got := (PlanStep{Role: "reviewer"}).AgentName(); got != "" {
 		t.Errorf("AgentName = %q, want none: the row names no agent", got)
 	}
@@ -507,6 +518,7 @@ func agentNames(named []PlanStep) []claim.Agent {
 // A name a key held stays that key's across generations. Another key takes a numbered name,
 // and the first key keeps its name when it returns beside the second.
 func TestAKeyOfALaterGenerationTakesNoNameAnEarlierKeyHeld(t *testing.T) {
+	t.Parallel()
 	first := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester"},
@@ -554,6 +566,7 @@ func TestANameOnlyTheRecordHoldsIsTheKeys(t *testing.T) {
 // takes its first role, implementer; the owner's version of that generation keeps that name, and
 // not the name tester that key a had in generation 1.
 func TestAKeysNameIsItsNewestAcrossGenerations(t *testing.T) {
+	t.Parallel()
 	first := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "tester", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "implementer"},
@@ -616,6 +629,7 @@ func TestADroppedKeysNameIsTakenByNoOtherAgent(t *testing.T) {
 // Rows of the key owner in earlier name no agent: the owner's step of a later version still has no
 // name, and no other key or step takes a name from the owner's rows.
 func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
+	t.Parallel()
 	earlier := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer"},
 		{Task: "t", Position: 2, Role: "acceptance", AgentKey: "owner"},
@@ -682,6 +696,7 @@ func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *te
 // holds B itself, the name is free for B's agent. The fault: pass 4 read only the earlier rows, found
 // rrr…r-2 held on no other role, and gave it to B's step 2.
 func TestANameWhoseClaimHoldsAnotherRoleIsNotGivenToAnAgentOfALongRole(t *testing.T) {
+	t.Parallel()
 	a, b := strings.Repeat("r", 30)+"-a", strings.Repeat("r", 30)+"-b"
 	cut := claim.Agent(strings.Repeat("r", 30) + "-2")
 	if claim.NumberedAgentName(claim.Role(a), 2) != cut || claim.NumberedAgentName(claim.Role(b), 2) != cut {
@@ -723,6 +738,7 @@ func TestANameWhoseClaimHoldsAnotherRoleIsNotGivenToAnAgentOfALongRole(t *testin
 // no earlier row names the key and no claim records its session yet: a step with no key or another
 // key takes a numbered name of its own, and the key takes its held name when it returns.
 func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	held := []KeyName{{Name: "implementer", AgentKey: "k", Generation: 1}}
 	v2 := NameAgents(nil, held, nil, []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer"},

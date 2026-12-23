@@ -15,6 +15,7 @@ import (
 // step, and IssueRoles names it once, so each walk of the roles (a close, a linger and its end)
 // reaches its claim once.
 func TestIssueRolesNameARoleAtTwoStepsOnce(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

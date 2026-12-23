@@ -26,6 +26,7 @@ func sameClaimLeft(a, b *ClaimLeft) bool {
 // key with no record writes nothing and is no error: the release runs for an issue the daemon may
 // not record, which has no record to write into.
 func TestPutStandingKeepsTheClaimLeftItsOwnStatementWrote(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

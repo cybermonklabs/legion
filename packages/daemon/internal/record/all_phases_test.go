@@ -21,6 +21,7 @@ import (
 // the rows of the other for nobody. Every row here holds a value in every column, so a column the
 // read leaves out shows as the zero value, and a column it reads shows as the value written.
 func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

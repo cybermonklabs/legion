@@ -25,6 +25,7 @@ const stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 // are still written. Only the write that rates a retro carries a rating and its reason, which every
 // other write leaves out.
 func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 16, 23, 0, 0, 123456789, time.UTC)
 	ended := started.Add(time.Hour)
 	session, model, result, report := "ses-1", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -163,6 +164,7 @@ func stepRecordFields(r StepRecord) string {
 // outside the words and the rule Dispatch holds (steprecord, from contracts): Dispatch would refuse
 // it 400 STEP_INPUT, which ends the row, and the run would have no record.
 func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
@@ -204,6 +206,7 @@ func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T)
 // is taken, and so is one with both; each is queued as the payload the stored rows already hold,
 // and that payload, read back, is the record.
 func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	retro := StepRecord{ID: stepRecordID, Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
 		Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":0,"kind":"retro","role":"implementer","type":"",` +
@@ -261,6 +264,7 @@ func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
 // members beside its other fields, and that payload, read back, is the record; a record naming
 // neither is queued as the payload the stored rows already hold.
 func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
@@ -325,6 +329,7 @@ func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
 // where a stored row is read, rather than found by Dispatch's 400 STEP_INPUT, which would end the
 // row and leave the run with no record.
 func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
@@ -406,6 +411,7 @@ const planRecordID = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 // builds its plan afresh for the comparison, so a sort of the queued value in place does not change
 // the value it is held to.
 func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		plan    func() PlanRecord
@@ -481,6 +487,7 @@ func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
 // queued: an empty id addresses the route's parent path, which Dispatch's router answers
 // NOT_FOUND, the one answer the row retries for ever.
 func TestAPlanRecordWithoutItsIDIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := PlanRecord{ID: planRecordID, Generation: 1, Source: "default", Tasks: []PlanRecordTask{{ID: "default", Steps: []string{"planner"}}}}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
 		t.Fatalf("the whole plan was refused: %v", err)

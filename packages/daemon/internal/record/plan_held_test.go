@@ -76,6 +76,7 @@ type refusedWrite struct {
 // The fault it catches is a hold or a release that moves the task (its control: a release that
 // writes the task at the first place of its line, which fails on the place).
 func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
@@ -142,6 +143,7 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 // moves to would read as one that waits (its control: the move without its end of the wait, under
 // which task a still waits at step 1).
 func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
@@ -208,6 +210,7 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 // core's verifying wait (the check on plan_tasks.step_wait, or a running-only or passed-only write),
 // so the apply that saves it fails; its control is the agent wait of the passed task, refused.
 func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -263,6 +266,7 @@ func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
 // The fault it catches is a freed agent that goes to a step other than the one that waited longest
 // for it (its control: the read ordered by task id alone, which answers x).
 func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -340,6 +344,7 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 // carried copy without the update that ends a wait for an agent, under which task c's wait and its
 // reason are carried).
 func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -382,6 +387,7 @@ func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 // give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
 // under which y's step is read).
 func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -450,6 +456,7 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 // The fault it catches is a read in the database's collation (its control: RunningColumn ordered
 // by t.task alone, under which ab reads first).
 func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -158,6 +158,7 @@ func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string 
 // the controller, and each later give-up raises its count and is named in it. The row keeps the
 // due time of the first give-up, and each record keeps the row's id.
 func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -191,6 +192,7 @@ func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
 // due 60 seconds after it, since the leased row is being published and a count raised in it now
 // may never reach the controller.
 func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 	registerIntakeController(t, st, "LEGION")
@@ -227,6 +229,7 @@ func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
 // The give-up after it joins the new notice, which no attempt has run, and each give-up is counted
 // in exactly one notice: the one its record keeps, which names it.
 func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -287,6 +290,7 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 // every give-up, and the names stop at giveUpNoticeNames, so the notice stays small whatever the
 // burst. The row still passes the outbox's validation, which is what its publish decodes.
 func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -323,6 +327,7 @@ func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
 // one notice too: the second waits on the project's lock until the first commits, and then finds
 // the row the first opened, where without the lock each would read no row and open one.
 func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -413,6 +418,7 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 // stays that way: a controller that registers later is told of the give-ups after it, and reads
 // the earlier ones in the state.
 func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
 
@@ -442,6 +448,7 @@ func TestAGiveUpWithNoControllerRegisteredGetsNoNotice(t *testing.T) {
 // daemon's own, of no issue an architect runs. The validation takes it in a ControllerNotice with
 // its count and the give-ups it names, and refuses it in a Notice, and refuses it naming none.
 func TestTheIntakeGaveUpNoticeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(IntakeGaveUpNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", IntakeGaveUpNotice, class, classed)
 	}

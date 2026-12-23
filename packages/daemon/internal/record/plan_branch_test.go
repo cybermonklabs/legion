@@ -118,6 +118,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 // its slug: a short lower-case id is its own slug, any other id a hash of it. A task asked again
 // answers the branch it holds, and a task the plan does not hold is refused, naming it.
 func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b", "Task C")
@@ -148,6 +149,7 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 // A task whose row holds no branch is a task of the release before this one, or an issue with no
 // plan rows, and it works on the issue's own branch.
 func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	task := PlanTask{Issue: "ACME-1", Task: "default"}
 	if got := task.BranchOf("ACME-1"); got != "legion/ACME-1" {
 		t.Fatalf("BranchOf = %q", got)
@@ -161,6 +163,7 @@ func TestATaskThatRanAtTheReleaseReadsTheIssuesBranch(t *testing.T) {
 // A task that the release before started holds no branch on its row and works on the issue's own
 // branch, so no task this release starts beside it takes that branch.
 func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -188,6 +191,7 @@ func TestATaskStartedBeforeThisReleaseKeepsTheIssuesBranch(t *testing.T) {
 // version of b and c takes legion/LEGION-208, with the commits and the open pull request of the
 // removed task a.
 func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	type start struct{ task, branch, why string }
 	type later struct {
 		gives  []string
@@ -257,6 +261,7 @@ func TestATaskThatStartsAfterTheFirstWasRemovedTakesNotTheIssuesBranch(t *testin
 // An id whose task held its slug's branch and was removed, given again by a later version, is a new
 // task, and takes the next give of its slug: the removed task's branch and its commits stay its own.
 func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
@@ -277,6 +282,7 @@ func TestARemovedIdThatComesBackTakesANewName(t *testing.T) {
 // starts the plan from its start keeps no task's branch and no name, so task a, the first task of
 // that generation to start, takes the issue's branch again.
 func TestACarriedTaskKeepsItsBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -317,6 +323,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 // branch: the second waits for the first, then takes its own slug's branch. Without the wait both
 // read the issue's branch as free, and the second fails on the first's name.
 func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) { putTasks(t, tx, planIssue, 1, 1, "a", "b") })
@@ -363,6 +370,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 // issue had, and leaves the issue's branch and its pull request. The control: AssignTaskBranch that
 // never gives a name twice in a generation, whatever the plan, where b takes legion/LEGION-208.b.
 func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -398,6 +406,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 // The fault it catches is the next change's task handed the .b branch, which stands where
 // generation 1 left it (its control: the same plan at a generation that is no next change).
 func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		nextChange uint64
@@ -443,6 +452,7 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 // generations' names only while issues.next_change names the generation, which the re-admission
 // cleared).
 func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {

@@ -25,6 +25,7 @@ import (
 // The fault it catches is a read, a write or a carry that drops the mark, which would walk a join
 // as steps one after the other and compare a later version that gives the join again as a change.
 func TestAJoinOfStepsKeepsItsMarkInTheStore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := joinedPlan(planIssue, 1)

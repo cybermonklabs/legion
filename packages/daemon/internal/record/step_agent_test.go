@@ -13,6 +13,7 @@ import (
 // rollback. An ended run, another claim's run, another issue's run and an issue no start counted
 // name it nowhere. RunsAStep asks the same over every issue.
 func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	const tester, architect = "legion-legion-legion-1-tester", "legion-legion-legion-2-architect"
 	testing3, accepting5 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 5}
@@ -60,6 +61,7 @@ func TestTheRecordNamesTheAgentOfARunThatIsNotEnded(t *testing.T) {
 // sequential scans priced out, so the test asks whether an index can serve the read at all, which
 // the planner of a small table would not otherwise show.
 func TestRunsAStepIsServedByAnIndexOfTheRunsNotEnded(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {

@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *testing.T) {
+	t.Parallel()
 	holders := []SlotHolder{
 		{Issue: Issue{Key: "ACME-4"}, State: HolderWorking},
 		{Issue: Issue{Key: "ACME-5"}, State: HolderWorking},
@@ -49,6 +50,7 @@ func TestTheSlotsReadingCountsOnlyHoldersBelowTheFirstWaiterInTheDecision(t *tes
 // holder is also a slot in use and is counted in one of the five states, a P0 holder too, so the
 // slots in use can be more than the cap, and the line says how many of them are P0.
 func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
+	t.Parallel()
 	resolved := func(p Priority, from string) Resolved { return Resolved{Priority: p, From: from, Known: true} }
 	holder := func(key string, own Priority, dispatch Resolved) SlotHolder {
 		return SlotHolder{Issue: Issue{Key: key, Tree: key, Priority: own, Resolved: dispatch}, State: HolderIdle}

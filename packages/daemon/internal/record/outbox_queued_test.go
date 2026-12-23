@@ -12,6 +12,7 @@ import (
 // lease. It answers false where none is, true once one is queued, and false for a row of another
 // issue or of another kind. BranchQueued is its read of the issue_branch kind.
 func TestOutboxQueuedSaysWhetherARowOfAKindStandsForAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -575,6 +575,7 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 // across two claim projects: an issue of this project whose only qualifying claim was made under
 // another project's token (an operator's spawn) is among them.
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -609,6 +610,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 // The recent-issue read keeps foreign-token live claims and lingering retired
 // claims, but not retired claims whose tree has ended.
 func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -692,6 +694,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 // token in "C" order where no claim is of its own project; StepAgentClaims answers the live
 // architect alone, and an architect an operator spawned under another claim project.
 func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	insert := func(tx pgx.Tx, token, project, tree, issue, session, state string, generation int64, served int64) {
@@ -778,6 +781,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 // of RoleHolders, of IssueClaims and of HolderClaimsOfIssue, HolderClaims' slot holders, the tree
 // of SessionClaimsTree, and the tree of either half of SessionOfTree.
 func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {

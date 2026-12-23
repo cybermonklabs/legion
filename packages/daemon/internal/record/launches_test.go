@@ -128,6 +128,7 @@ func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch
 // the newer one, and a read with a higher number replaces it. A read of a launch with no row, one
 // that started under the release before, records that launch with its read.
 func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-implementer"
@@ -166,6 +167,7 @@ func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 // row stands writes no profile into it, whatever profile it is given. A final the daemon knows no
 // profile of still adds a row with its totals and no profile.
 func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-tester"
@@ -210,6 +212,7 @@ func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 // start reads the launch row of the claim's generation now alone (AgentLaunchNow): of a claim with
 // rows at several generations that one row, and of a claim with no row at its generation none.
 func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent, other, unlaunched claim.Token = "legion-legion-legion-209-reviewer", "legion-legion-legion-210-reviewer",
@@ -282,6 +285,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 // ran that launch before the step, so the next generation is the first again. A claim with no
 // process and no row at its generation has not launched it, so that generation is the first.
 func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
 	read := launchRead(3, at, opus(2))
 	for _, tc := range []struct {
@@ -317,6 +321,7 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 // does the boot's open of a run no start counted, which read nothing. Keeping start totals for a
 // run the store does not hold is refused.
 func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const tester = "legion-legion-legion-1-tester"
@@ -375,6 +380,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 // no architect's, a retired claim, a retired architect of the tree among them, and an architect of
 // another tree are none of them. An issue the record does not hold has its own claims alone.
 func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {

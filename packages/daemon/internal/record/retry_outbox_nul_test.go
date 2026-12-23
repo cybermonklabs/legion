@@ -20,6 +20,7 @@ import (
 // cut to 2048 runes ending with an ellipsis, since a relayed command's whole stderr runs to a
 // megabyte.
 func TestRetryOutboxStoresAnInvalidFarSideErrorBoundedTo2048Runes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

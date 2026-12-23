@@ -184,6 +184,7 @@ func requireTheStateListAgrees(t *testing.T, st *store.Store, step, project, iss
 // later one until it is published, and neither another project's state rows nor a row of another
 // kind carrying the same project key are held by it.
 func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -462,6 +463,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 // ErrOutboxLeaseLost and finishes no row, the list offering nothing while the other runner holds
 // the head and the next transaction's head once it finishes; and the lane drained.
 func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -609,6 +611,7 @@ func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
 // the other while both hold queued rows. Once every shape has committed, the state lane's list
 // agrees with the general list.
 func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

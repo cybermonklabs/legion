@@ -53,6 +53,7 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 // today's line record none. Dispatch publishes that column as the role of the step an issue runs or
 // is held from, so a stopped task, which is no running step, still gives its issue's step role.
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -193,6 +194,7 @@ func roleAtStep(issue Issue) claim.Role {
 // as the release before wrote it, the role of the plan_steps row at the place of each running task
 // at step, under which the issue records checker while a waits).
 func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -252,6 +254,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 // with no order and no limit, under which the write of LEGION-214 is refused: more than one row
 // returned by a subquery used as an expression.
 func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -316,6 +319,7 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 // observedStepRoleColumn as the release before wrote it, under which the first issue reads none and
 // the second reads checker).
 func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

@@ -12,6 +12,7 @@ import (
 // tick carrying one is written and read back whole, through the validator every outbox payload
 // passes; another controller notice and an architect notice carrying one are refused, by name.
 func TestOnlyTheTickNoticeCarriesASlotsReading(t *testing.T) {
+	t.Parallel()
 	oldest := time.Date(2026, 11, 21, 8, 0, 0, 0, time.UTC)
 	reading := SlotsReading{InUse: 1, Cap: 2, Working: StateCount{Count: 1, Oldest: &oldest},
 		BelowFirstWaiting: &BelowFirstWaiting{First: "ACME-2"}}

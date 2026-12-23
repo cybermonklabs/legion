@@ -18,6 +18,7 @@ import (
 // which the stale copy writes the filled head back to none, so each later start reads GitHub again
 // and, once the start's own rows end, the record names the merged head nowhere (store.MergedHeads).
 func TestAFilledNextChangeStartHeadStandsThroughAWriteOfAnEarlierCopy(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

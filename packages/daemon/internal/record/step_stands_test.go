@@ -27,6 +27,7 @@ import (
 // stepStandsSQL without its `not exists` clause, under which the held and the stopped task's
 // start stands).
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -88,6 +89,7 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 // is of testing, the implementer's ended run of implementing whatever the issue stands at, and the
 // reviewer, whose step no run has reached, runs no run and completes no phase.
 func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

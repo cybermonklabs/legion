@@ -16,6 +16,7 @@ import (
 // work the architect filed and has not released yet, which is exactly what the parent must wait
 // for.
 func TestAChildInBacklogInAnotherTreeHoldsNothing(t *testing.T) {
+	t.Parallel()
 	const parent, parkedElsewhere, unrecorded, otherTree = "LEGION-500", "LEGION-501", "LEGION-502", "LEGION-600"
 	parentKey := parent
 	issues := []Issue{{Key: parent, Tree: parent, Project: "LEGION", Phase: phase.Admitted, Status: "in_progress"}}

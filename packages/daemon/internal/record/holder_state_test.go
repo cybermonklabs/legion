@@ -63,6 +63,7 @@ func holderTimeSaid(at *time.Time) string {
 // so a list reordered or a state added moves the rows with it, and a state of the list no
 // builder below can make fails here by its name.
 func TestHolderState(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name  string
 		facts HolderFacts

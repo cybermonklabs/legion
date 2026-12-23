@@ -16,6 +16,7 @@ import (
 // no role, which a daemon that asked the implementer in every phase stored, reads as the
 // implementer's, merging included.
 func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
+	t.Parallel()
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z"}`), &before); err != nil {
 		t.Fatalf("decode an ask a daemon before the merger's asks wrote: %v", err)
@@ -38,6 +39,7 @@ func TestAMergeForwardNamesTheRoleItAsks(t *testing.T) {
 // decodes, with the head it landed at, since scanPullRequest decodes pull_requests.merge_forward
 // with no refusal of an unknown key.
 func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
+	t.Parallel()
 	var before MergeForward
 	if err := json.Unmarshal([]byte(`{"head":"c0de","base":"main","role":"merger","phase":"merging","why":"merge-next","askedAt":"2026-11-19T01:00:00Z","landed":"d00d","reviewAsked":true}`), &before); err != nil {
 		t.Fatalf("decode a landed ask stored with reviewAsked: %v", err)
@@ -52,6 +54,7 @@ func TestALandedMergeForwardStoredWithReviewAskedStillReads(t *testing.T) {
 // newline in a name does not break the line an agent reads. A row that names no check, as every
 // row a release before the checks queued does, still decodes and is still valid.
 func TestMergeForwardReasonNamesTheChecksWithNoPass(t *testing.T) {
+	t.Parallel()
 	ask := MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Planning,
 		PullRequest: 42, Why: ConflictCheckNotGreen, Checks: []string{"ci", "lint"}}
 	hold := ask

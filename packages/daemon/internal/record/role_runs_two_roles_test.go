@@ -16,6 +16,7 @@ import (
 // step and a reviewer's step running at one time, holds the queued rows of both roles, and its
 // claim reads its own role and the entries it records of the other.
 func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

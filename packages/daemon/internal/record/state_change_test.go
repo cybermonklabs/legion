@@ -288,6 +288,7 @@ func changeIssue(key string, p phase.Phase) record.Issue {
 // does a write the store refused, a write that rolled back, and every write of a store whose state
 // events are off.
 func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	since := time.Date(2026, 11, 18, 9, 30, 0, 0, time.UTC)
 
@@ -467,6 +468,7 @@ const stepRoleField = record.StateFieldStepRole
 // each move ends the run of the step the task leaves and opens the run of the step it enters, as
 // the delivered start of that step opens it.
 func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-50", phase.Step)
 	at := func(position int) record.TaskPlace {
@@ -531,6 +533,7 @@ func TestAMoveFromOneDeploymentStepToAnotherQueuesTheStepRoleItMoved(t *testing.
 // ends its run and holds the issue, task-stopped, from step, and the one transaction that writes it
 // queues a change of the phase alone, while the route still names the checker after it.
 func TestTheRouteAndTheEventNameOneStepRoleForATaskStoppedAtAStep(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	issue := changeIssue("LEGION-51", phase.Step)
 	checkerStep := record.TaskPlace{Kind: record.PlaceStep, Position: 2}
@@ -605,6 +608,7 @@ func endStep(t *testing.T, ctx context.Context, tx pgx.Tx, run record.Run) {
 // back. The issues are recorded through a store with its state events off, so every state change
 // these steps read is a slot's.
 func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	recordIssue := func(t *testing.T, key string) {
@@ -719,6 +723,7 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 // a store whose state events are off. The issues are recorded and granted their slots through a
 // store with its state events off, so every state change these steps read is a release's.
 func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
+	t.Parallel()
 	r := newChangeRig(t)
 	admitted := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 	// seed records root and each of members in root's tree, and grants each issue of slots its

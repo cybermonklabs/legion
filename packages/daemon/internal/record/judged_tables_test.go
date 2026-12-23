@@ -44,6 +44,7 @@ import (
 // has not flushed yet, and the pool gives the judgement the backend the seed ran on, so the seed's
 // own reads would else read as the judgement's.
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)

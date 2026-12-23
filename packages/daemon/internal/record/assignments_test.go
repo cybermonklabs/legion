@@ -48,6 +48,7 @@ func assignmentsAs(assignments []Assignment) []string {
 // and AssignmentsFor reads many units' in one statement, with no entry for a unit that holds none
 // and nothing read at all for an empty list.
 func TestAnExperimentAssignmentIsWrittenOnceAndReadBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -153,6 +154,7 @@ func TestAnExperimentAssignmentIsWrittenOnceAndReadBack(t *testing.T) {
 // tree it left answered nothing for. Out of a tree nothing ever opened it writes nothing at all,
 // and a row the child already holds is never written over.
 func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -282,6 +284,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 // projects whose issues each hold a row are read apart, and the read of one project answers the
 // other's rows for nobody.
 func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -328,6 +331,7 @@ func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 // experiment under another plan writes nothing, and the row reads the first plan back. The fault
 // caught is a write that updates a row it finds rather than leaving it.
 func TestARowKeepsThePlanItWasDrawnWith(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

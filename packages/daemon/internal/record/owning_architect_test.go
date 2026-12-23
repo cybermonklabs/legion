@@ -19,6 +19,7 @@ import (
 // The read covers the issues of the tree it is given and no other, so the architect of an issue
 // outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -75,6 +76,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 // its own key, which names no claim, and not at the architect above it, though that one holds its
 // role.
 func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
+	t.Parallel()
 	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
 	start := Issue{Key: keyless, Tree: root, Parent: &parent}
 	tree := TreeByKey([]Issue{{Key: root, Tree: root}, {Key: parent, Tree: root, Parent: &root}, start})

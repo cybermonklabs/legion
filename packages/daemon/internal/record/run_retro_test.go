@@ -19,6 +19,7 @@ import (
 // last is a retro anything waits for, and only the second and the last count as the run's retro:
 // the issue that closes after a retro of its run gets none.
 func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	retro := started.Add(time.Hour)
 	opened := started.Add(2 * time.Hour)
@@ -86,6 +87,7 @@ func TestARunRetroSaysWhatTheRunHadAndWhetherItsRetroAfterTheCloseIsOpen(t *test
 }
 
 func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	const issue = "LEGION-1"
@@ -120,6 +122,7 @@ func TestTheTaskOfARetroIsReadAtItsOwnGeneration(t *testing.T) {
 // close the retro does not hold. Anywhere else in the workflow it is dropped: back in its steps,
 // held from an earlier step, held for its children, or in a later run.
 func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
+	t.Parallel()
 	issue := func(at phase.Phase, status string, generation uint64) Issue {
 		return Issue{Key: "LEGION-208", Tree: "LEGION-208", Phase: at, Status: status, Generation: generation}
 	}
@@ -162,6 +165,7 @@ func TestARetroTaskHoldsOutOfTheWorkflowOrInMergingAtItsRun(t *testing.T) {
 // nothing of where the issue stood in the retro's run, so a text about that run's retro, a refusal
 // of its late report among them, names it by the name true of both kinds.
 func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		issue Issue
@@ -184,6 +188,7 @@ func TestARetroIsNamedByWhereItsIssueStoodAtItsRun(t *testing.T) {
 // builds), and the line of a task that does not merge at its last step (Line). LineSteps reads the
 // same steps off each, so a place on any of them derives the same phase.
 func TestBothLinesOfATaskHoldTheSameSteps(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{{Position: 1, Role: "implementer"}, {Position: 2, Role: "tester"}}
 	today, alone := Line(steps, true), Line(steps, false)
 	beside := append(slices.Clone(alone), phase.Merging)

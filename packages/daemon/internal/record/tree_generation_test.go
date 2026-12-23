@@ -46,6 +46,7 @@ func runGenerationOf(t *testing.T, st *store.Store, key string) uint64 {
 // ended then finishes without tearing its pod down, as it does today. The release is read before
 // the rerun too, where it tears the pod down, so the fence is seen to read the release.
 func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -107,6 +108,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 // keeps its own run. A later write of the new root in the same tree, a next change among them,
 // leaves that run.
 func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -139,6 +141,7 @@ func TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn(t *testing.T) {
 // change raises the generation and leaves the columns, which read as no re-admission of the run it
 // opens, and an issue no re-admission reopened reads none.
 func TestAnIssueKeepsTheGenerationItsReadmissionOpened(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

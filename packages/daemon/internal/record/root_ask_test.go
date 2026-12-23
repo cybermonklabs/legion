@@ -20,6 +20,7 @@ func putRoot(t *testing.T, ctx context.Context, records Store, tx pgx.Tx, key st
 // person's acts changes nothing, a closed row keeps the turn it last had, and the batched read
 // groups every issue's rows.
 func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -61,6 +62,7 @@ func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
 // wrote no note with reads back as a decline with an empty note. An ask nobody declined reads
 // back with none.
 func TestARootAskCarriesAPersonsDecline(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -93,6 +95,7 @@ func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 // person when that document is the root's design gate's, and does for any other document or for a
 // question. PersonSeq's acts count whatever the document.
 func TestAnAnswerOfTheGatesDocumentIsNoPersonsAct(t *testing.T) {
+	t.Parallel()
 	request := RootAsk{Kind: AskApproval, Artifact: "artifact-1", PersonSeq: 4, PersonAnswerSeq: 9}
 	if !request.GateRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
 		t.Fatalf("the gate's request = %t, act %d; want its answer left out, its other act at 4", request.GateRequestOf("artifact-1"), request.PersonActSeq("artifact-1"))

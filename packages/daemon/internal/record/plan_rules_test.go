@@ -16,6 +16,7 @@ import (
 // read by its id through one lookup (StoredPlan.TaskOf), which a plan that is not there answers
 // with no task.
 func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
+	t.Parallel()
 	task := func(id string, needs ...string) PlanTask { return PlanTask{Task: id, Needs: needs} }
 	for _, tc := range []struct {
 		name  string
@@ -62,6 +63,7 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 // TaskStanding's `from = ""` read as `from = phase.Admitted`, under which the unknown rows stand
 // held from admitted and at admitted).
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		at      phase.Phase
 		state   TaskState
@@ -185,6 +187,7 @@ func TestStartHeldByChildren(t *testing.T) {
 // the read of the merges of several issues answers the others' and none of its, rather than
 // failing for every issue it was asked with (the one rule, StoredPlan.MergingTask).
 func TestAPlanWithNoTaskThatMergesHasNoMergePullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

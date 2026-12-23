@@ -25,6 +25,7 @@ import (
 // claim itself, and for a row whose role's claim the daemon suspended, which the phase fence
 // finishes.
 func TestEnqueueStartLeavesTheReleaseStoppedRoleOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -163,6 +164,7 @@ func putSuspendedClaimToken(t *testing.T, tx pgx.Tx, key string, token claim.Tok
 // keyed claim stopped on that role is not a row naming no claim's — and preserves `claim` only when
 // the replaced row named one.
 func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -301,6 +303,7 @@ func TestEnqueueStartLeavesTheReleaseStoppedKeyedClaimOfTheRowItTakesOutAStart(t
 // leaves its stopped claim a start: the architect's at the tree's run 2, and the tester's at the
 // root's generation 3.
 func TestEnqueueStartLeavesTheStoppedClaimAStartAtItsRolesGenerationNowOnATreeRoot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

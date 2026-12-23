@@ -13,6 +13,7 @@ import (
 // to another parent, or take the parent off it altogether. Dispatch reports both the same way,
 // as the issue's parent now, so the mirror has to take "no parent" as the fact it is.
 func TestTheMirrorTakesAChildOutFromUnderItsParent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

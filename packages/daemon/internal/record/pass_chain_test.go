@@ -19,6 +19,7 @@ import (
 // Children-first cycle detection walks the pass's records and the records that its live read
 // leaves out (LineFacts.Parents), so it can cross a parent already done.
 func TestOnePassWalksOneChain(t *testing.T) {
+	t.Parallel()
 	root := chainIssue("LEGION-900", "LEGION-900", "", phase.Admitted, "in_progress")
 	merging := chainIssue("LEGION-901", "LEGION-900", "LEGION-900", phase.Merging, "needs_review")
 	doneParent := chainIssue("LEGION-902", "LEGION-900", "LEGION-901", phase.Done, "done")
@@ -73,6 +74,7 @@ func allocated(do func()) uint64 {
 // one build (chainOf). The band around one catches a walk that builds a copy of its own, which
 // adds one chain: a line and a held list that each build their own bring the pass to three.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
+	t.Parallel()
 	const (
 		started      = "LEGION-960" // a root in implementing, filed under a done issue
 		held         = "LEGION-961" // a root held before its retro

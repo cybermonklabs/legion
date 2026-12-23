@@ -85,6 +85,7 @@ func mixedPullRequest(key string) PullRequest {
 // through each whole read of it exactly as it was put: each run and status with the head it was put
 // with - the entry's own, another, or none - and each list nil or empty as it was.
 func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -156,6 +157,7 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 // request's own check runs, the fences it remembers of its settled heads, and its open head run's
 // anchor and remembered fences.
 func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -194,6 +196,7 @@ func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
 // head and a run with no head keeps its empty one. Read as the database holds it, the row's head
 // is nowhere in its fence.
 func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -246,6 +249,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 // error that names the read, and the memory the store holds is left as it was: written, it would
 // have deleted every remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -348,6 +352,7 @@ func rowOf(pr *PullRequest) []PullRequest {
 // entries it keeps take their new place, and a record with no head run open leaves no entry of a
 // run. A write of the same record again writes no new version of any row.
 func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -395,6 +400,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 // heads alone, and a write of one pull request that drops some of its heads leaves the other's as
 // they were.
 func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

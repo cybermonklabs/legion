@@ -24,6 +24,7 @@ import (
 // writes PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, under which the new record reads back
 // held, and the update reads back at reviewing).
 func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

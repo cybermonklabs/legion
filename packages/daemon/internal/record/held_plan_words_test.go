@@ -77,6 +77,7 @@ func planChild(key, tree, parent, status string, stands phase.Phase) Issue {
 // active set and its absence from it is the gap unclassified reports. A word above the two new
 // ones that is true of the issue still answers first.
 func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
+	t.Parallel()
 	parked := linePartIssue("LEGION-73", "LEGION-73", "backlog", phase.Admitted, "LEGION-73")
 	doneChild := planChild("LEGION-42", "LEGION-40", "LEGION-41", DoneStatus, phase.Done)
 	issues := []Issue{
@@ -166,6 +167,7 @@ func TestEachHoldOfAPlanReadsItsOwnHeldWord(t *testing.T) {
 // issue at work beneath the held parent in the active set and the done one in no list, beside a
 // failed claim's hold from retro, which reads unclassified as it does today.
 func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
+	t.Parallel()
 	admitted := time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)
 	issues := []Issue{
 		planHeld("LEGION-30", "LEGION-30", nil, phase.Retro, HoldForChildren),
@@ -195,6 +197,7 @@ func TestTheHeldListGivesEachHoldOfAPlanItsWord(t *testing.T) {
 // keeps no slot and is not held either and so reads at_work. Both stand in trees whose gates are
 // open and whose lifecycles the workflow holds, so no word above answers first.
 func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
+	t.Parallel()
 	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
 	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
 	issues := []Issue{verifying, merging}

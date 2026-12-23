@@ -31,6 +31,7 @@ const generationBoundsMigration = 20261215102522
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
 // run begun during the rollback window gets the legacy rule when the roll forward converts it.
 func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
+	t.Parallel()
 	ctx, records := context.Background(), NewStore()
 	st := releaseBeforeTheStepRuns(t)
 	const root, converted, duringRollback = "LEGION-300", "LEGION-301", "LEGION-302"

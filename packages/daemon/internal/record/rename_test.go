@@ -84,6 +84,7 @@ func renameLeft(t *testing.T, ctx context.Context, tx pgx.Tx, project, from stri
 // with the merge a next change follows left out of the pass, LEGION-3 is no candidate and its
 // change follows a merge on a name no configured pair names once the pair is gone.
 func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -182,6 +183,7 @@ func TestRenameIssueRepositoryWritesTheNewNameOnEveryColumnThatHoldsTheOld(t *te
 }
 
 func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	st := migratedStore(t)
 	const from, to = "acme/old", "acme/new"
@@ -220,6 +222,7 @@ func TestARenameMovesTheRepositoryOfEachCheckRowOfAnIssue(t *testing.T) {
 // (TestARenameKeepsTheDeletedIssuesMerge). Control: with the collision read removed, the update of
 // the row fails on the unique index and the issue's whole write with it.
 func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -262,6 +265,7 @@ func TestRenameIssueRepositoryDeletesAPullRequestTheNewNameWouldHoldTwice(t *tes
 // a's merged row, which stays, saves no snapshot. Control: the delete of every row of the issue on
 // the old name, which takes a's row with b's.
 func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -350,6 +354,7 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 // issue holds any other row that bears on the merge. A write of each record, and each clear of a
 // generation, keep both. A second rename changes nothing.
 func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -465,6 +470,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 // Control: with the row's repository written in place rather than merged, the write fails on the
 // table's key, and the issue's whole write with it.
 func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -562,6 +568,7 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 // that name the old name in their `repo` take the new one, where a row of the release before,
 // which names none, stays as it is.
 func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLinksAndPayloads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"

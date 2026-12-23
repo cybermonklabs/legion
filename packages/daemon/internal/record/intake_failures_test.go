@@ -84,6 +84,7 @@ func noteFailureAt(t *testing.T, st *store.Store, message IntakeMessage, deliver
 // table: what it writes, what it keeps, and the row it leaves alone. One row per statement, each
 // on a database of its own.
 func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
@@ -421,6 +422,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 // claim older than the bound is stale, so its record is claimed again, and so is a record whose
 // replay failed, since the failure gives the claim back.
 func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -468,6 +470,7 @@ func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
 // record a replay closed, or one discarded, is refused by its id with how and when it closed; an
 // open failure is no give-up and is not found; and a discard with no reason is refused.
 func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -539,6 +542,7 @@ func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.
 // whatever order their ids are in, at most the caller's batch, and says how many it left: neither
 // an open failure, nor another consumer's record, nor one above the sequence is taken.
 func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -576,6 +580,7 @@ func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *te
 // project's id is not found, its failures are not listed, cleared, swept or given up, and its
 // give-ups are not counted in the state.
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -625,6 +630,7 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 // A selector names one record id, or a consumer and a stream sequence of at least 1, and never
 // both or neither: a selector that does is refused before any statement runs.
 func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		selector IntakeSelector
 		valid    bool
@@ -648,6 +654,7 @@ func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
 // its values in order, then the blank line, each key and value written as its raw bytes, so a
 // value that is no UTF-8 is kept as it came. A message with no header has no block.
 func TestIntakeFailuresKeepTheHeaderBlockInTheNATSForm(t *testing.T) {
+	t.Parallel()
 	got := IntakeHeaders(map[string][]string{"Nats-Msg-Id": {"dispatch-\x00\xff"}, "B": {"2", "1"}, "A": {"x"}})
 	want := "NATS/1.0\r\nA: x\r\nB: 2\r\nB: 1\r\nNats-Msg-Id: dispatch-\x00\xff\r\n\r\n"
 	if string(got) != want {

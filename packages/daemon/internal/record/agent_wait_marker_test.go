@@ -14,6 +14,7 @@ import (
 // steps that wait for their agent, in one FIFO order, each carrying its marker: the legacy hand-on
 // must see the core-owned waiter as a blocker while it starts only the legacy one.
 func TestAgentWaitersCarryTheCoreWaitMarkerInFIFOOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)

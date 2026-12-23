@@ -26,6 +26,7 @@ import (
 // deletes the one row of its reading and operation, and leaves a row of the reading under another
 // operation. A write at no reading, or with no operation, is refused.
 func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -115,6 +116,7 @@ func TestOwnWriteAskersAreTakenByTheFirstFactPastTheirReading(t *testing.T) {
 // or at or above the sequence. OwnWriteAskerIssues is each issue that holds a row of a write a
 // caller asked for: an issue whose rows are all the daemon's own is not one.
 func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -153,6 +155,7 @@ func TestOwnWriteAskersBelowASequenceAndTheIssuesThatHoldThem(t *testing.T) {
 // inserts, or else reads the row that stood when it began, reads the deleted row here, since the
 // replacement commits after that read begins.
 func TestARecordOfAnOwnWriteAnswersTheRowThatReplacedTheOneItWaitedOn(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
 	records := NewStore()
@@ -222,6 +225,7 @@ func (tx *dropBeforeRead) QueryRow(ctx context.Context, sql string, args ...any)
 // transaction of its own that commits, just before the record reads it. A record that answered
 // that empty read, as the zero row or as an error, would record nothing.
 func TestARecordWhoseRowIsDeletedBeforeItsReadRecordsItsOwn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

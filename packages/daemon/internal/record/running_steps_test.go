@@ -128,6 +128,7 @@ func oneTaskStandings() []oneTaskStanding {
 // an issue awaiting its children, whose running task keeps the step its wait holds, then reads
 // that step, and its row fails.
 func TestAnIssueOfOneTaskReadsTheStepItStandsAtInEveryPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -231,6 +232,7 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // The fault it catches is a reader that sees one running step of several (its control: the read
 // that keeps the first running step alone).
 func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -387,6 +389,7 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 // The fault it catches is the step read from the issue's phase rather than its plan rows (its
 // control), which names no role at step.
 func TestTheStepAStopEndedIsReadFromThePlanRows(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -470,6 +473,7 @@ func builtTask(issue string, generation uint64, state TaskState, place TaskPlace
 // merge row read with the agent of the plan step it carries, which names builder the merge's
 // agent.
 func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

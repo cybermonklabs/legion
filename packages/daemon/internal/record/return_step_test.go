@@ -14,6 +14,7 @@ import (
 // implementer's and it, holds no implementer's step, or puts the held start before the
 // implementer's. A held planning or implementing always comes back as itself.
 func TestAHeldStartReturnsAsTheFirstStepAfterTheImplementersAtOrBeforeIt(t *testing.T) {
+	t.Parallel()
 	today := []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting}
 	noTester := []phase.Phase{phase.Implementing, phase.Reviewing}
 	noTesterAccepted := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting}

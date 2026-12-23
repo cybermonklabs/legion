@@ -21,6 +21,7 @@ import (
 // live or suspended, and a role the daemon holds no claim row of is owed it with nothing to read
 // but the run.
 func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -24,6 +24,7 @@ import (
 // so the record would close a child whose reopen it has applied, and that child would hold no
 // parent.
 func TestTheRecordClosesAChildOutsideTheWorkflowUnlessTheMirrorIsAheadWithAnotherStatus(t *testing.T) {
+	t.Parallel()
 	const child = "LEGION-301"
 	working := issueFixture(child)
 	working.Phase, working.Status, working.DispatchStatus, working.LastDispatchSeq = phase.Testing, "testing", "testing", 1

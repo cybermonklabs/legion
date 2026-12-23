@@ -13,6 +13,7 @@ import (
 )
 
 func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	const root, merging, child = "LEGION-700", "LEGION-701", "LEGION-702"
 	st := migratedStore(t)
@@ -50,6 +51,7 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 // set leaves it out (WorkBeneath). The controls are the same child at work in implementing, which
 // holds all three, and the child done, which holds none.
 func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-710", "LEGION-711"
 	parentKey := parent
 	for _, tc := range []struct {
@@ -100,6 +102,7 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 // that child's check waits for the root's merge, they named a hold the root's own retro could
 // never end. The controls are the child at work, which holds the parent, and the child done.
 func TestARetroHeldParentDoesNotWaitOnAChildInVerifying(t *testing.T) {
+	t.Parallel()
 	const parent, child = "LEGION-720", "LEGION-721"
 	parentKey := parent
 	for _, tc := range []struct {

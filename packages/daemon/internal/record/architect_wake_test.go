@@ -18,6 +18,7 @@ import (
 // validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
 // Notice, which is what that split of the two notice-kind lists means.
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+	t.Parallel()
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
 		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
@@ -41,6 +42,7 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 // begins with them (admit's wakeStalledArchitects), so a controller holding two wakes of one root
 // reads two different facts rather than one sentence twice.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
+	t.Parallel()
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
 		words := arm.Words()
@@ -65,6 +67,7 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 // call. The read the entry sweep's gate makes before any of that (ArchitectStallsUntold) says
 // whether any stall would still be told, and it changes nothing.
 func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -117,6 +120,7 @@ func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
 // statement it makes for the whole pass. A row no entry has been raised on reads as the zero entry
 // at the zero moment, no resume's.
 func TestTheArchitectWakeReadsTheEntryAndTheMomentItWasRaised(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

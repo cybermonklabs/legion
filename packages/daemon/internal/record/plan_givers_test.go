@@ -47,6 +47,7 @@ func addGiver(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 // twice), and a carry that drops the earlier givers (its control: CarryPlan copying given_by
 // alone).
 func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 1, planOwner, planGivenAt)
@@ -101,6 +102,7 @@ func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 // that leaves the time of the version's first give (its control: AddPlanGiver writing no
 // given_at, under which the owners' newest plan is version 5 of generation 1).
 func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	issue := issueFixture(planIssue)

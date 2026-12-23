@@ -16,6 +16,7 @@ import (
 // carries no mark and owes no start is the control: the daemon has not started it by any record,
 // so it is no member of the line and the held list names it.
 func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
+	t.Parallel()
 	released := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
 	approved := 1
 	working := linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Implementing, "O")

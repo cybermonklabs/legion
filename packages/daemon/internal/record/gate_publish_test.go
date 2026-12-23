@@ -57,6 +57,7 @@ func gatePublication(t *testing.T, st *store.Store, issue string) (OutboxRow, De
 // And a publication of the set the row already carries writes nothing at all, so a boot pass or a
 // re-registration over an unchanged set costs the waiting row neither its lease nor its place.
 func TestGatePublicationKeepsOnePendingRowPerIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

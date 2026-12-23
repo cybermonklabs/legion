@@ -50,6 +50,7 @@ func repoNumbers(prs []PullRequest) []string {
 // The fault it catches is the key (issue, branch): the second row of the branch replaces the first,
 // and acme/gadgets' rows take acme/widgets' place.
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -252,6 +253,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 // branch now (which answers #44 for the ended run of #41), and a rename or a move that leaves a run
 // naming the repository its pull request left.
 func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -357,6 +359,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 // read, a merge-queue removal, a conflict's second read and a merge forward's message. A row of
 // this release names the repository it carries, in another repository than the issue's too.
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	for _, row := range []struct {

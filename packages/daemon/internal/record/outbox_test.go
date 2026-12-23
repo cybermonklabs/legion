@@ -104,6 +104,7 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
 		OrdinaryStatusWrite("testing", "in_progress", ""),
@@ -321,10 +322,14 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		GatewayClass{Controller: true, SandboxUID: "uid-sandbox-controller"},
 		GatewayClass{Sandbox: "legion-legion-unmapped", SandboxUID: "uid-sandbox-unmapped"},
 	}
+	ctx := t.Context()
+	st := migratedStore(t)
 	for _, payload := range payloads {
 		t.Run(string(payload.OutboxKind()), func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
+			t.Cleanup(func() {
+				_, err := st.Pool().Exec(ctx, "delete from outbox; delete from state_publication")
+				must(t, err)
+			})
 			records := NewStore()
 			row, err := NewOutboxRow("LEGION-208", payload, now)
 			if err != nil {
@@ -365,6 +370,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 // next change ended, and a next change whose start merge names no merge. A working copy's start
 // on anything but a supervise start is refused.
 func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	t.Parallel()
 	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
 	for _, tc := range []struct {
 		name  string
@@ -393,6 +399,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 }
 
 func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -426,6 +433,7 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 // against StatusRowKinds rather than written out, so a kind added to that list and given no
 // constructor fails here.
 func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
+	t.Parallel()
 	built := map[StatusRowKind]StatusWrite{
 		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
 		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
@@ -458,6 +466,7 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 // issue, and an ordinary todo on the same issue, count for nothing; a finished row is deleted, so
 // once the person's handover is gone nothing is pending.
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -525,6 +534,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 // the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
 // both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
+	t.Parallel()
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
@@ -594,6 +604,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 // supervise kind, whose start alone launches a role, and "" a kind that runs through the pause: a
 // stop, a write to Dispatch, a controller's notice.
 func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
 	decided := map[OutboxKind]string{
 		// Of the supervise ops only a start launches a role: a stop runs, and so does `retire_task`,
 		// which takes back a stopped phase's task and starts no turn (dispatch://INFRA-3320), and so
@@ -744,6 +755,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -1093,6 +1105,7 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 // decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
 // spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, payload string
 		want          SuperviseRequest
@@ -1123,6 +1136,7 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 // keyed by its project, never beside a row of an issue key, never naming something that is no
 // issue key, and never on another op; and a pause's stop keyed by its project must carry it.
 func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	stop := SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, Pause: 7, Issue: "OTHER-5"}
 	ctx := context.Background()
@@ -1179,6 +1193,7 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 // message's link names: a name that is no slug, content that is empty or blank, and content past
 // Dispatch's bound on one document. The decode of a stored row holds it to the same rules.
 func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	post := func(name, content string) MessagePost {
 		return MessagePost{Body: "dispatch://LEGION-208/artifact/" + name, Artifact: &MessageArtifact{Name: name, Content: content}}
@@ -1226,6 +1241,7 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1319,6 +1335,7 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 // other gates, a set Dispatch takes, rather than retrying for ever a row it cannot decode. A row
 // that named that step alone sends the empty set, which clears the set Dispatch holds.
 func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		payload string
@@ -1395,6 +1412,7 @@ const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropp
 // one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
 // carries its head, its base and the role it was asked of under that name.
 func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 	ended := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
 	dropped := ended
@@ -1424,6 +1442,7 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 // name no `decision` and decode with none, and a row whose message carries the person's decision
 // on the agent's ask decodes it whole.
 func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	t.Parallel()
 	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
 	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
 	decided := plain
@@ -1468,6 +1487,7 @@ const newsOnlyRefusal = "a supervise start for news alone carries no task and no
 // spells a word in angle brackets is published with it, since the daemon substitutes nothing
 // into the hook's own text.
 func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
+	t.Parallel()
 	const prompt = "This is the third time the work came back. Say what the round missed;\n<count> is no placeholder the daemon fills."
 	fired := HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
 		Count: 3, Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1, "retro-implementing": 2},
@@ -1509,6 +1529,7 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 // ever, so the field and the validation rule that reads it are kept for one release: the row
 // decodes, and the executor acts on the mark nowhere.
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
+	t.Parallel()
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
 	got, err := DecodeOutboxPayload(row)
@@ -1532,6 +1553,7 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 // fails on every fact — which is why the field is kept for one release, written by nothing and
 // read by nothing.
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
+	t.Parallel()
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
@@ -1560,6 +1582,7 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 // outbox row and back, and a notice with none carries no such field: the controller's payload
 // reads `openCapabilities` only when there is a gap to name.
 func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -1592,6 +1615,7 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 // A parked-decision notice keeps every field through its outbox row, and a spec decision's
 // architect notice keeps who made it and where.
 func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	for _, payload := range []OutboxPayload{
 		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
@@ -1619,6 +1643,7 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 // when it relays a changes request. Every other kind is refused them
 // (TestNewOutboxRowRefusesInvalidPayloads).
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	review := EventMark{Seq: 8, At: now.Add(-time.Hour)}
 	spec, reason, document := "dispatch://LEGION-1/spec", "name the rollback path", "artifact-1"
@@ -1656,6 +1681,7 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 // three basis notices carry an actor and a ref too, and are no spec decision, so the backlog relay
 // passes none of them on.
 func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+	t.Parallel()
 	for kind, want := range map[NoticeKind]DecisionKind{
 		"design-approved":          DecisionDesignApproved,
 		"design-changes-requested": DecisionDesignChangesRequested,
@@ -1686,6 +1712,7 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 // carries, so the list waiting for Dispatch is always the list the booting daemon holds; and a
 // finished row leaves nothing behind, so the boot after it queues its own.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1787,6 +1814,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 // where the marker is a block of its own, and one ending in an open code fence, where it is code
 // inside the last block.
 func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
+	t.Parallel()
 	// The blank line and the longest marker LongestPost puts after a body, which the fenced body
 	// below leaves room for inside its last block.
 	marker := len(LongestPost(""))
@@ -1822,6 +1850,7 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 // and a longer one cut at that many characters, counted as characters rather than bytes, with a
 // note naming its length and where the whole question is.
 func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/message/m-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentQuestionText(whole, ref); got != whole {
@@ -1838,6 +1867,7 @@ func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
 // An agent-decision notice cuts what a person decided as an agent-question notice cuts a question,
 // and its note names a decision.
 func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/ask/a-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentDecisionText(whole, ref); got != whole {
@@ -1867,6 +1897,7 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 // by kind, rather than to validating: the validation refuses a field that is missing, and a field
 // the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
@@ -2095,6 +2126,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 // published notice is read back as raw JSON, by the two keys spelled here, and not decoded through
 // CatchUp's own tags, which would follow a renamed tag and still pass.
 func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+	t.Parallel()
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
 			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
@@ -2155,6 +2187,7 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 // implementing, which the move into merging asks again, holds it not; and once such an ask
 // landed, or while it is of another head, it holds no role at all.
 func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
@@ -2284,6 +2317,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 // holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
 // (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	// An ask made in implementing is made at the implementation step of today's steps (Own).
 	asked := func(of string, in phase.Phase) *PullRequest {
@@ -2338,6 +2372,7 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 //
 // The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
 	dropped := &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
@@ -2395,6 +2430,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 // the issue stands in testing, so it tells the tester too. In accepting the architect holds the
 // phase, so it alone is told.
 func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T) {
+	t.Parallel()
 	for at, want := range map[phase.Phase]claim.Role{
 		phase.Testing:   claim.RoleTester,
 		phase.Accepting: "",
@@ -2419,6 +2455,7 @@ func TestAMergeForwardReviewTellsTheArchitectAndTheWorkerOfThePhase(t *testing.T
 // that does not know its answers leaves the field out. A set model of "" is taken, since Dispatch
 // takes any text field sent as "" as left out.
 func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
+	t.Parallel()
 	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	end := func(setModel *string, answers *[]ModelCalls) StepRecord {
 		model := "anthropic/claude-opus-5"
@@ -2512,6 +2549,7 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 // SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf share one reading of a row's claim: the named
 // claim when set, else the role's own token.
 func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	t.Parallel()
 	const (
 		issue = "LEGION-208"
 		keyed = claim.Token("legion-legion-legion-208-implementer-2")

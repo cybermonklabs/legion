@@ -51,6 +51,7 @@ func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64
 // row of the issue is read in task order. An issue with no plan rows keeps its one row under the
 // task "", which is the row of its merge.
 func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -122,6 +123,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 // ownPullRequest(rows, rows[0].Task), selecting a's #41 as the planned issue's merge; or retain projection
 // entries only when projected.Merge != nil, losing noMerge's set and task pull request.
 func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -221,6 +223,7 @@ func TestTheProjectionReadsEachIssuesPullRequestsAsItsOwnReadsDo(t *testing.T) {
 // The fault it catches is a task the row stored when it was written (its control: the reads on
 // the task the write named, so #41 reads "" after a takes its branch).
 func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -325,6 +328,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 // issue's own branch (its control: FillIdleClaims on the first of TaskPullRequestRows, a's merged
 // #41, so the merger reads merged while #42 is open).
 func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -399,6 +403,7 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 // the head alone, which writes the notice on a's row with b's; and the update on the issue,
 // the number and the head, which writes each notice on both b's row and the linked row.
 func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -490,6 +495,7 @@ func TestAConflictNoticeIsWrittenOnTheOnePullRequestItNames(t *testing.T) {
 // legion/LEGION-200. A write scoped only to the issue would reach a's open row and violate
 // the shape check (23514).
 func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -576,6 +582,7 @@ func TestAStackedCheckWaitIsWrittenOnTheOnePullRequestItsBranchNames(t *testing.
 // The fault it catches is a write keyed by the issue and the branch, under which #10 takes #8's
 // row and the merge leaves the record of b's branch.
 func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -658,6 +665,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 // both orders, deletes all three and keeps their three clocks. Control: the save of each merged
 // row in read order, which leaves the last row read, #9 or #7.
 func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
@@ -747,6 +755,7 @@ func TestAClearSavesTheSameMergeWhateverOrderItReadsTheIssuesRows(t *testing.T) 
 // The fault it catches is a task's own pull request ranked among its branch's rows again where its
 // place has a run (its control: ownPullRequest alone choosing the row, which serves #42).
 func TestTheProjectionReadsTheTaskPullRequestItsEndedRunNames(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

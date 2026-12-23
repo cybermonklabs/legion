@@ -16,6 +16,7 @@ import (
 // of the generation each issue of its project stands in now, and no refusal of an earlier
 // generation or of another project. A clear deletes the issue's refusals.
 func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -69,6 +70,7 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 // insert would fail the check (SQLSTATE 23514) and abort the transaction, whose next statement
 // answers 25P02; the guard refuses what the table refuses.
 func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

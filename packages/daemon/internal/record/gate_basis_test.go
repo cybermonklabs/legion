@@ -33,6 +33,7 @@ func basisOf(ancestor string, version int, registered time.Time) GateBasis {
 // records no approval of its own; a step a person opened keeps the moment of that approval, and
 // the tree's moment is the later of its steps'.
 func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	approvedAt := registered.Add(-2 * time.Hour)
 	closed := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4}
@@ -80,6 +81,7 @@ func TestABasisOpeningTakesTheRegistrationsMomentInTheLine(t *testing.T) {
 // at its latest version stays on that approval. Each ancestor a basis opens the step on is one it
 // rests on for the generation, and a pending wait rests on its ancestor only while it waits.
 func TestTheBasisTransitionsKeepThePersonsApprovalApart(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
 	earlier := DesignGate{Issue: "LEGION-208", Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 4,
@@ -225,6 +227,7 @@ func TestAGateWaitsOnASeedOnlyWhereEachFieldMatches(t *testing.T) {
 // none takes nothing away. A basis is written whole or refused, and a row a release before the
 // basis moved reads as that move's end of the basis.
 func TestTheGateRoundTripsItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -349,6 +352,7 @@ func TestTheGateRoundTripsItsBasis(t *testing.T) {
 // carrying only the ancestor it opens the step on; the read of the gates resting on either finds
 // the step.
 func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -394,6 +398,7 @@ func TestAStepRestsOnEachAncestorABasisOpenedItOn(t *testing.T) {
 // same basis again, with another reason and registration time, adds nothing, and neither does a
 // write of no basis over a row that holds none.
 func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -440,6 +445,7 @@ func TestTheGateCountsEachMoveOfItsBasis(t *testing.T) {
 // The earlier release counts nothing in basis_moves, so the row reads back with the one basis
 // its first write carried.
 func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -522,6 +528,7 @@ func TestARowAnEarlierReleaseMovedReadsItsBasisEnded(t *testing.T) {
 // behind issueColumns gives it back, and a write that carries none, as a registration that found
 // no ancestor to be a view on makes, takes it away.
 func TestStoreRoundTripsTheAncestorAnIssueIsAViewOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

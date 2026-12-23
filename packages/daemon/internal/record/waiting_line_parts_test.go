@@ -22,6 +22,7 @@ func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Is
 // Returned entries keep the moment their work came back. Starting entries are in key order
 // even when the board ranks differ. Only RankLine assigns bands and places.
 func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)
 	approved := 1
@@ -100,6 +101,7 @@ func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 }
 
 func TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
 	live := map[string]treelifecycle.Lifecycle{}
 	owed := map[string]OwedStart{}

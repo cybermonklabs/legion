@@ -22,6 +22,7 @@ import (
 // can take the first queue by it. The two starts that carry it are queued and decode as they were
 // written.
 func TestOnlyTheMergersStartInMergingCarriesTheSignOffMark(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 	for _, marked := range []SuperviseRequest{
 		{Op: "start", Tree: "LEGION-208", Role: claim.RoleMerger, Generation: 3, Phase: phase.Merging,

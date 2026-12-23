@@ -60,6 +60,7 @@ func holdsValues(t *testing.T, tx pgx.Tx, key, after string, want map[string]cop
 // changes it only at a higher sequence: a reading at the value's own sequence changes nothing,
 // whether it carries another value or none, and an older one changes nothing either.
 func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	for i, tc := range []struct {
@@ -123,6 +124,7 @@ func TestTheCopyChangesOnlyOnANewerReading(t *testing.T) {
 // So the release's read, which carries no labels and no rank, leaves both for a later reading at
 // its own sequence to fill.
 func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -153,6 +155,7 @@ func TestAnEqualReadingFillsOnlyAValueNoReadingWrote(t *testing.T) {
 // parent is a value a reading writes, so an equal reading that carries a parent leaves the issue
 // under none, and the parent it names has no child.
 func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	// parent is LEGION-900's parent as the copy holds it, "null" for none, and its sequence.
@@ -187,6 +190,7 @@ func TestAnEqualReadingChangesNoValueItWrote(t *testing.T) {
 // it as for a child of its own (ChildOpen). So DispatchChildren and HasDispatchChildren read the
 // parent column alone, whatever project the child is in.
 func TestDispatchChildrenReadsEveryProject(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -212,6 +216,7 @@ func TestDispatchChildrenReadsEveryProject(t *testing.T) {
 // not carry the parent leaves it at its own older sequence, so a reading between the two replaces
 // the parent alone, and the row's sequence stays the highest it took.
 func TestEachValueKeepsItsOwnSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -239,6 +244,7 @@ func TestEachValueKeepsItsOwnSequence(t *testing.T) {
 // defaults no reading showed: it is refused, naming the key, and writes nothing, its claim
 // included.
 func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -264,6 +270,7 @@ func TestAReadingThatCarriesNoValueIsRefused(t *testing.T) {
 // a newer one at 7 raises it to 7; and a reading at 9 that is no issue fact leaves it at 7. A key
 // the copy holds no row of reads 0.
 func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -298,6 +305,7 @@ func TestOnlyAnAppliedReadingRaisesTheAppliedSequence(t *testing.T) {
 // event, a redelivery after a newer one — so each write is fenced on Dispatch's own sequence: a
 // fresher observation lands, an older one leaves the row exactly as it stands.
 func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -332,6 +340,7 @@ func TestPutDispatchIssueTakesOnlyAFresherObservation(t *testing.T) {
 // row that exists, and no value of that row no reading has written, which is at sequence 0 and
 // which any reading fills.
 func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
+	t.Parallel()
 	records := NewStore()
 	t.Run("a key with no row gets none", func(t *testing.T) {
 		inTx(t, migratedStore(t), func(tx pgx.Tx) {
@@ -377,6 +386,7 @@ func TestPutDispatchIssueWritesNothingWithoutASequence(t *testing.T) {
 // The database is shared by every project's daemon, and each judges what its own issues wait on:
 // the listing is one project's rows, by key.
 func TestDispatchIssuesListsOneProject(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -407,6 +417,7 @@ func TestDispatchIssuesListsOneProject(t *testing.T) {
 // moves the claim alone, and an issue event older than that claim but newer than the status moves
 // the status alone.
 func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	read := func(tx pgx.Tx) DispatchIssueRow {
@@ -457,6 +468,7 @@ func TestTheMirrorsClaimHasAFenceOfItsOwn(t *testing.T) {
 // claim (one nak'd and redelivered), then shows the claim the newer event set, not its own. A claim
 // with no sequence writes nothing.
 func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
@@ -482,6 +494,7 @@ func TestAClaimDeliveredBeforeItsIssuesFirstEventIsKept(t *testing.T) {
 // same boot to fill: with no mark nothing changes, the mark taken is that project's alone, and a
 // mark already taken empties nothing again.
 func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	put := func(tx pgx.Tx, key string) {
@@ -544,6 +557,7 @@ func TestTakingARefillMarkEmptiesOnlyThatProjectsRowsOnce(t *testing.T) {
 // it (DispatchChildren, `where parent = any($1)`), so the column alone serves that read; a walk up
 // a chain reads by key, which the primary key serves.
 func TestTheCopyIndexesItsParentColumn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
 		// Each index of the table, with whether its first key column is parent (pg_index.indkey[0];

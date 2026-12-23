@@ -31,6 +31,7 @@ import (
 // run_retros, the statement before this test held it: it answers LEGION-212's plan with
 // RetroBesideMerge false where Plan answers true, and the comparison and the premise below fail.
 func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

@@ -17,6 +17,7 @@ import (
 // (the next release of slots frees it, and the cap counts it until then). A finished record, a
 // parked child and another project's record are read only by key.
 func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	issue := func(key, project string, at phase.Phase, status string) Issue {
@@ -65,6 +66,7 @@ func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 // own key names: an issue may wait on an issue outside the project, and a blocker whose row the
 // judgement cannot read would count as unfinished for ever.
 func TestDispatchIssuesOfReadsTheKeysAndWhatTheyWaitOn(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {

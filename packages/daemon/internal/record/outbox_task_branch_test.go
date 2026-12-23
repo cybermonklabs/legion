@@ -18,6 +18,7 @@ import (
 // branch, and a kept head that is no branch's full commit id merges nothing a retry can trust, so
 // each is refused where it is queued.
 func TestATaskBranchRowNamesItsTask(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 20, 0, 0, 0, time.UTC)
 	row, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
 	must(t, err)
@@ -58,6 +59,7 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 // The control: the start of a role of an issue waits for each older task_branch row of its issue,
 // as it waits for the issue's own branch row, where the start stays behind the row on its backoff.
 func TestAStartWaitsForNoTaskBranchRowOfItsIssue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -21,6 +21,7 @@ import (
 // same row without the mark is deleted with its clock kept, and of a generation with no plan rows
 // its merge is saved as the issue's, as before.
 func TestAClearKeepsAPullRequestItsIssueLeftWhoseEndWasWrittenAlone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC)

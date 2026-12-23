@@ -17,6 +17,7 @@ import (
 // that came back leaves it. Such an ask holds no role, in the phase it was made in and, in
 // merging, whoever it asked.
 func TestMergeForwardHoldsNoRoleOnceItLandedThoughThePullRequestStandsAgainAtItsHead(t *testing.T) {
+	t.Parallel()
 	const head, landed = "c0de", "d00d"
 	roles := append([]claim.Role{claim.RoleController}, claim.Roles...)
 	for _, c := range []struct {

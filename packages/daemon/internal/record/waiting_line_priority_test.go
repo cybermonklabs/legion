@@ -20,6 +20,7 @@ func openGate(root string, opened time.Time) TreeGate {
 // Waiting returns work that came back first. RankLine can put a starting issue in a higher
 // band ahead of it, whichever priorities and board ranks the issue records hold.
 func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	opened, owedAt := base.Add(-3*time.Hour), base.Add(-time.Hour)
 	// A running P1 tree, its gate open, its root holding the row of its run and waiting on its
@@ -84,6 +85,7 @@ func TestRankLineUsesDispatchBandsAcrossParts(t *testing.T) {
 // A child with no priority can take any band Dispatch assigns. Two starts in one band
 // use the decision's order, even when it contradicts the board ranks on their records.
 func TestRankLineUsesDispatchOrderWithinAStartingBand(t *testing.T) {
+	t.Parallel()
 	opened := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	// A running P0 tree ranked in the middle of the board, its root waiting on its open child,
 	// and that child, released with no priority of its own.

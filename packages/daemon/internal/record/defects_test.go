@@ -20,6 +20,7 @@ import (
 // it once. A check's reason cannot be withdrawn: only a new approved version of the Verification
 // document changes a check. Another issue's defects are never read.
 func TestADefectRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -118,6 +119,7 @@ func TestADefectRoundTrips(t *testing.T) {
 // shown by its id at another time stays, and one named in no shown withdrawal stays; the wait's
 // entry and its checks are untouched.
 func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -171,6 +173,7 @@ func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
 // The answer names the defects the done ended and the rows it left open, none here, so a second
 // done ends none.
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -267,6 +270,7 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 // session's among them, as before. Only a request of a person may name a person. Each done
 // answers the requests it ended and the requests of a person it left open.
 func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -346,6 +350,7 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 // that began before the stored one, which finished after it, does not. A read holds Dispatch's
 // answer or says why it failed.
 func TestTheNewestCheckReadStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

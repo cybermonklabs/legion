@@ -18,6 +18,7 @@ import (
 // fails. Its controls: a held task's wait for nothing or for its agent is still refused, and so is
 // an attestation wait on a held task that waited for no verifying.
 func TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)

@@ -18,6 +18,7 @@ import (
 // out of the workflow are none of them, and no design gate is read: a started parent's next start
 // is held by an open child whatever its tree's gate says.
 func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
+	t.Parallel()
 	at := func(key string, p phase.Phase) Issue {
 		return Issue{Key: key, Tree: key, Project: "LEGION", Phase: p, Status: "in_progress"}
 	}
@@ -60,6 +61,7 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 // A released child is still open when an ancestor is merging. The started-parent wait counts
 // it and an unreleased child, but omits a done child and a parent with no open children.
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
+	t.Parallel()
 	const (
 		root       = "LEGION-700" // merging: accepted
 		parent     = "LEGION-701" // a member in accepting, its own children open
@@ -123,6 +125,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 // parents' judgement reads them, and a parent whose last open child has gone stands with no
 // issue beside it until the pass takes it back.
 func TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-801", Tree: "LEGION-800", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-800")}
 	root := Issue{Key: "LEGION-800", Tree: "LEGION-800", Project: "LEGION", Phase: phase.Admitted, Status: "in_progress", HandedOver: true}

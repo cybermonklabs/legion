@@ -16,6 +16,7 @@ import (
 // count kept more than LateCountKept ago is dropped by DropStaleLateCounts, which answers it, and a
 // younger count stays.
 func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-planner"

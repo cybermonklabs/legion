@@ -47,6 +47,7 @@ func releaseBeforeTheStepRuns(t *testing.T) *store.Store {
 //
 // Under that control the run names the claim reviewer.
 func TestTheStepRunRowNamesTheRolesOwnClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := releaseBeforeTheStepRuns(t)
 	const one, several = "LEGION-212", "LEGION-211"

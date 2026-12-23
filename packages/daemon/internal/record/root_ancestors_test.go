@@ -17,6 +17,7 @@ import (
 // under a member of another tree, that member is done and that tree's own root waits for its
 // merge.
 func TestARootReadsNoAncestorInTheTreeItsDispatchParentBelongsTo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

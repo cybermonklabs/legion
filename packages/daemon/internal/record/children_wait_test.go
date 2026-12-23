@@ -18,6 +18,7 @@ import (
 // and the mark that outlives the phase, when the last wait began. Leaving the phase takes the held
 // start with it and keeps the outliving mark; a plain issue carries neither.
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -79,6 +80,7 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 }
 
 func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const parent, child = "LEGION-220", "LEGION-230"
 	const project, repo = "LEGION", "acme/widgets"
@@ -182,6 +184,7 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 // its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
 // read of the phase, and the one thing that must be true of each is stated here.
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
 	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {

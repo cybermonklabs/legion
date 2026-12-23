@@ -98,6 +98,7 @@ func runsOf(t *testing.T, tx pgx.Tx, issue string) []string {
 // rollback writes that record's end under where an earlier release ended the run (store migration
 // 20261117064152). The run answers its key, its claim, its moment and its entry.
 func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -147,6 +148,7 @@ func TestAStartKeepsTheIdentityOfItsRecord(t *testing.T) {
 // apart. The count rises across generations: a start at a later generation goes on from the
 // place's highest count, so each run of a place keeps an id of its own (workflow's StepID).
 func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const tester, implementer, merger claim.Token = "legion-legion-legion-1-tester", "legion-legion-legion-1-implementer", "legion-legion-legion-1-merger"
@@ -197,6 +199,7 @@ func TestEachStartOfAPlaceIsARunAtTheNextCount(t *testing.T) {
 // Every run names the claim that runs it: a start that names none is refused, and writes nothing.
 // The table's own refusal of a row of no claim is the store's (TestTheStepRunTableRefusesAnEmptyClaim).
 func TestAStartWithNoClaimIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -216,6 +219,7 @@ func TestAStartWithNoClaimIsRefused(t *testing.T) {
 // workflow ends the open run of a place before it starts the place again (settleStart), and the
 // next start after that end opens the next count.
 func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -258,6 +262,7 @@ func TestASecondOpenRunOfAPlaceIsRefused(t *testing.T) {
 // writer of an end (workflow's settleRuns), and the mark is what holds it to one end of a run,
 // whichever fact asks it to end that run again.
 func TestOneRunOfAStepEndsOnce(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	merge := StepPlace{Task: "default", Kind: "merge", Place: 0}
@@ -288,6 +293,7 @@ func TestOneRunOfAStepEndsOnce(t *testing.T) {
 // false for a place no start counted, the open run while it runs, and the ended run once it ends,
 // until the next start. The other places and the other issues are none of it.
 func TestTheLatestRunOfAPlaceIsItsHighestCount(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3 := StepPlace{Task: "default", Kind: "step", Place: 3}
@@ -325,6 +331,7 @@ func TestTheLatestRunOfAPlaceIsItsHighestCount(t *testing.T) {
 // The runs of a few issues are read in one statement each way: the open runs alone (OpenRuns), and
 // the latest run of each place whatever its mark (Runs). An earlier run of a place is in neither.
 func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	testing3, reviewing4 := StepPlace{Task: "default", Kind: "step", Place: 3}, StepPlace{Task: "default", Kind: "step", Place: 4}
@@ -364,6 +371,7 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 // tasksOfRole), which internal/api's TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask
 // holds.
 func TestTheOpenRunOfARole(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -414,6 +422,7 @@ func TestTheOpenRunOfARole(t *testing.T) {
 // latest start of that role wins, not another role's later start or a newer generation's open run.
 // Removing LastRunOfRole's generation predicate is the negative control.
 func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -490,6 +499,7 @@ func TestTheLastRunOfARoleIsScopedToItsGeneration(t *testing.T) {
 // no steps has no worker. Reading Generation alone is the negative control of the OpenedGeneration
 // row, and reading the open run whatever the generation is the control of the Generation rows.
 func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
@@ -565,6 +575,7 @@ func TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration(t *testing.T
 // `claim = $2 and (run = 'open' or generation = $3)`, under which generation 2 reads the open run of
 // generation 1.
 func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
@@ -642,6 +653,7 @@ func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
 // the token's agent), under which the implementer's claim reads the tester's open run, of
 // testing, and its entry 1 the tester's later one.
 func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const implementer, tester claim.Token = "legion-legion-legion-1-implementer", "legion-legion-legion-1-tester"
@@ -703,6 +715,7 @@ func TestAClaimsRunIsARunThatStoresTheClaim(t *testing.T) {
 // The fault it catches is a reader of a run's role that takes the plan rows in force rather than
 // the run's own role.
 func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		role     claim.Role
 		runsAs   phase.Phase
@@ -822,6 +835,7 @@ func TestTheStepRolePhaseSQLRunsEachRoleAsPlanRunsAs(t *testing.T) {
 // its own. A second open writes nothing, the run's end ends it as it ends a counted run, once, and
 // the next start counts 1. A boot's open that names no claim is refused.
 func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	accepting := StepPlace{Task: "default", Kind: "step", Place: 5}
@@ -870,6 +884,7 @@ func TestTheBootOpensAStepNoStartCountedAtTheCount0(t *testing.T) {
 // of each member of the tree it clears, and of an issue of another tree; the tree's clear reaches
 // its root and its child, which the clear's own facts show it did.
 func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
+	t.Parallel()
 	for _, clear := range []string{"the issue's", "the tree's"} {
 		t.Run(clear, func(t *testing.T) {
 			st := migratedStore(t)
@@ -958,6 +973,7 @@ func TestAClearedGenerationKeepsTheRuns(t *testing.T) {
 // at the count after it (OpenUncountedStep), and the run it counted keeps its id. The end ends
 // that run at that count, a second end writes nothing, and the next start counts on.
 func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
+	t.Parallel()
 	for _, before := range []StepRun{RunOpen, RunEnded} {
 		t.Run(string(before), func(t *testing.T) {
 			st := migratedStore(t)
@@ -1005,6 +1021,7 @@ func TestTheBootOpensAnUncountedPlaceAtTheNextCount(t *testing.T) {
 // and a write of a pull request names it on each open run of its branch at the issue's generation,
 // and on no ended run, no run of another branch and no run of another generation.
 func TestARunNamesItsPlanItsBranchAndItsPullRequest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -1116,6 +1133,7 @@ func zeroIdentityControl(t *testing.T, tx pgx.Tx, at time.Time) (Run, func(name 
 // The control is an open run and its stored task, which remain unchanged after every refusal.
 // Removing an operation's zero-identity guard must fail its case, even for a read.
 func TestAZeroTaskIDIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -1199,6 +1217,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 // unchanged after every refusal. Removing an operation's zero-reference guard must fail its case,
 // even for a read.
 func TestAZeroStepRefIsRefused(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	at := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC)
@@ -1263,6 +1282,7 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 // The next start of the place is a run of its own: it keeps its own start commit, and no end commit
 // until its end. A start that names no commit keeps none.
 func TestAStepStartKeepsItsCommits(t *testing.T) {
+	t.Parallel()
 	const (
 		startCommit = "1111111111111111111111111111111111111111"
 		endCommit   = "2222222222222222222222222222222222222222"
@@ -1336,6 +1356,7 @@ func TestAStepStartKeepsItsCommits(t *testing.T) {
 // nothing at an unstarted place, fence the exact task generation and place, and keep the run
 // present when its named pull request row is gone.
 func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	ctx := t.Context()

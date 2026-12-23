@@ -16,6 +16,7 @@ import (
 // for another claim of the same project and for the same claim in another project, and false for a
 // claim that records no session.
 func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")
@@ -55,6 +56,7 @@ func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
 // savepoint: "the fact's next statement after the failed read: ERROR: current transaction is
 // aborted, commands ignored until end of transaction block (SQLSTATE 25P02)".
 func TestAFailedSessionHeldReadLeavesTheFactUsable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")

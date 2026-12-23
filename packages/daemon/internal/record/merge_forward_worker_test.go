@@ -14,6 +14,7 @@ import (
 // it is queued, so a hold or a landed naming one phase and going to the worker of another is
 // refused, and the planner's is taken as the tester's is.
 func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 23, 22, 0, 0, 0, time.UTC)
 	message := func(role claim.Role, step MergeForwardStep, at phase.Phase) MergeForwardMessage {
 		m := MergeForwardMessage{Role: role, Step: step, Head: "c0de", Base: "main", Phase: at, PullRequest: 42, Why: ConflictCheckNotGreen}
@@ -85,6 +86,7 @@ func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
 // names the head, the base, the phase the issue stands in, the pull request and why the act was
 // taken, as the ask and the hold of the same act do, and names no head that landed.
 func TestAWithdrawalGoesToTheImplementerAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)
 	withdrawn := MergeForwardWithdrawn
 	for _, tc := range []struct {

@@ -35,6 +35,7 @@ func raisedTo(versions map[DesignStep]int) []NewsItem {
 // holds its confirmation, and folded into the row once its turn's result says it ran (the claim
 // store's design_news_told tests).
 func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -108,6 +109,7 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 // no record to start from): each told row holds the steps of this release alone, as every read of
 // the gate rows does (Postgres.GatesOf), so no news, credit or raise of the row names that step.
 func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -151,6 +153,7 @@ func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 // became owed, and a close and a reopening owe one under a new number. A role message to an
 // audience with no row writes none, since nothing is owed to it.
 func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -212,6 +215,7 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 // it stands whatever the fill names, and keeps the owed opening and its mark. A fill of an audience
 // with no row writes one.
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -247,6 +251,7 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 // run queues nothing, since that one reads the record when it runs, and a queue beside one a lane
 // runs now queues another, since the running one may have read the record before the write.
 func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -285,6 +290,7 @@ func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
 // attempts (the daemon's designChangesAttempts), and a queue that made it due at once would spend
 // those attempts on the fault.
 func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -322,6 +328,7 @@ func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
 // record before the write, found nothing owed and finished, and the write's news waited for the
 // sweep.
 func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -350,6 +357,7 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 // two stored versions never change, and a later failure leaves it as it stands. A set whose shape
 // the table refuses is refused before the write, naming the pair.
 func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -411,6 +419,7 @@ func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
 // none. The control is an ask-only pair, which is not unchanged. An unchanged set that is
 // unavailable, or ask-only too, is refused before the write, naming the pair.
 func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -468,6 +477,7 @@ func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) 
 // clears it, and a clear of a question with nothing recorded deletes nothing. A row whose shape the
 // table refuses, with no reason or of no version, is refused before the write, naming the question.
 func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -532,6 +542,7 @@ func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
 // told rows go with the generation, so the next generation's work takes its own baseline. A tree's
 // clear takes every member's rows, and an issue's own clear takes its rows alone.
 func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -592,6 +603,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 // (UntoldMerged), which is the one member the root architect's summary tells that merged work
 // never moves back.
 func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

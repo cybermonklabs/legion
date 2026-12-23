@@ -11,6 +11,7 @@ func hashVerdict(version int, current bool, mark EventMark) *GateVerdict {
 }
 
 func TestHashGateOpenRule(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	m40 := EventMark{Seq: 40, At: registered.Add(-time.Hour)}
 	onBasis := OpenOnBasis(DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 4}, basisOf("LEGION-100", 3, registered))
@@ -78,6 +79,7 @@ func TestHashGateOpenRule(t *testing.T) {
 // move only where no digest is owed: in a fill window the latest version rose under this release,
 // and the basis waits for the digest.
 func TestHashGateBasisTransitionsReadThePersonsOwnApproval(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
 	m40 := EventMark{Seq: 40, At: registered.Add(-time.Hour)}
@@ -135,6 +137,7 @@ func TestHashGateBasisTransitionsReadThePersonsOwnApproval(t *testing.T) {
 }
 
 func TestHashGatePersonsOwnApprovalHoldsTheStep(t *testing.T) {
+	t.Parallel()
 	registered := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
 	personal := EventMark{Seq: 9, At: registered.Add(-48 * time.Hour)}
 	m40 := EventMark{Seq: 40, At: registered.Add(-time.Hour)}

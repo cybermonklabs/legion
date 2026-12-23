@@ -20,6 +20,7 @@ import (
 // A sign-off the backfill could not prove answers its reason to the first take of its generation
 // alone, a rollback leaving it, and a sign-off this release records there makes it owed.
 func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}
@@ -154,6 +155,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 // generation's sign-off, whose later moment is read back, so the first check cannot pass because
 // the write never changes the moment at all.
 func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	records := NewStore()
 	acceptance := TaskPlace{Kind: "step", Position: 5}

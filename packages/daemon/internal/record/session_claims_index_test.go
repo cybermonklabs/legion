@@ -45,6 +45,7 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 // no table whole. Without an index on the session the plan read the claims of the tree, or the
 // whole table, which one deployment's daemon made 27,862 times in fifteen minutes at 6.4 ms each.
 func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -82,6 +83,7 @@ func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 // session it left behind and its file's name, each plan form of every statement each read sends,
 // with the arguments it sends, reads those indexes and scans no table whole.
 func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {

@@ -9,6 +9,7 @@ import "testing"
 // its own issue, which an architect above it moves. A chain that leaves the tree, or loops back on
 // itself, ends at the root (Ancestors), so only the root's architect owns an issue on such a chain.
 func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
+	t.Parallel()
 	const (
 		root            = "LEGION-1"
 		child           = "LEGION-2"

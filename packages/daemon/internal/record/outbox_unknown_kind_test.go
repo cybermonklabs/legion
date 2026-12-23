@@ -15,6 +15,7 @@ import (
 // and an issue with such a row beside one of a kind it knows has that kind's lane alone. The store
 // holds no list of kinds, so it takes the later kind's rows as that release queues them.
 func TestUnfinishedLanesPassOverAKindNoLaneHolds(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	const later = OutboxKind("a_later_releases_kind")
 	if lane := LaneOf(later); lane != "" {

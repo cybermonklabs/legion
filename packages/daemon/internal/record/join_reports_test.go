@@ -45,6 +45,7 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 // its plan joins, under which the reviewer of a stored tester+reviewer join is no running step in
 // testing, and a report that is not kept, under which the join moves on its first report.
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -156,6 +157,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 // when the plan is edited after the lead run started or that reported run ends. A serial reviewer
 // still stands at reviewing, and holding the task stops either kind of run.
 func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -230,6 +232,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 // for a reported join step is stale, while the other step's task still stands. A work-free start
 // cannot be a slot-waiting row: the outbox validates that every NeedsSlot start carries a task.
 func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

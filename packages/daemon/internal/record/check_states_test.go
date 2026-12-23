@@ -36,6 +36,7 @@ func headStatesOf(t *testing.T, st *store.Store, issue, head string) HeadStates 
 // each with roles of its own, one with none, come back each as it was put, so no read of one row
 // carries into the state of another.
 func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()
@@ -65,6 +66,7 @@ func TestHeadStatesReadsEachCheckAsItWasPut(t *testing.T) {
 // is a row of its own. A head's set of checks is kept behind the same guard, and a head with no
 // set held reads as none, apart from a set of no checks.
 func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	var records Store = NewStore()

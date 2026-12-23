@@ -31,6 +31,7 @@ import (
 // snapshot of another pull request whatever its time (PutMergeSnapshot's one case), under which
 // the fourth moves the snapshot back to #42.
 func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const key = "LEGION-208"

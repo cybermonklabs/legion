@@ -43,6 +43,7 @@ func basePlan(tasks ...baseTask) StoredPlan {
 // The fault it catches is D's pull request against A's branch, which shows C's work as D's (its
 // control: BaseOf answering the first need's branch).
 func TestTheBaseOfATask(t *testing.T) {
+	t.Parallel()
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer", "reviewer"}},
@@ -79,6 +80,7 @@ func TestTheBaseOfATask(t *testing.T) {
 // The fault it catches is a wrong base answered with no error (its control: BaseOf answering the
 // default branch for both, as it did).
 func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
+	t.Parallel()
 	issue := Issue{Key: planIssue, DefaultBranch: "main"}
 	stored := basePlan(
 		baseTask{"a", nil, "", []string{"implementer"}},
