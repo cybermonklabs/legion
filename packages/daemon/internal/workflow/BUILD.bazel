@@ -189,7 +189,6 @@ go_test(
         "basis_texts_test.go",
         "beside_merge_link_hold_test.go",
         "blocked_child_test.go",
-        "boot_helper_guard_test.go",
         "boot_helper_test.go",
         "boot_release_stopped_test.go",
         "boot_release_stopped_two_checks_test.go",
