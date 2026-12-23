@@ -586,6 +586,7 @@ export default function legionExtension(pi: PiApi): void {
           sessionId: capabilityClaim.sessionID,
           issue: capabilityClaim.issue,
           githubRepository: process.env.LEGION_GITHUB_PROBE_REPOSITORY ?? "",
+          legacyGitHubDiagnostics: process.env.LEGION_CONTROLLER === "1",
           promptAgents: capabilityClaim.promptAgents ?? [],
           activeTools: pi.getActiveTools(),
           agentsExposed: pi.agents !== undefined,

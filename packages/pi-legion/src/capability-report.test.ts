@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, describe, expect, jest, setSystemTime, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  jest,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -901,7 +910,7 @@ describe("github", () => {
       },
     });
     const before = Date.now();
-    const report = await measureCapabilities(host, input());
+    const report = await measureCapabilities(host, input({ legacyGitHubDiagnostics: true }));
 
     expect(report.rows.find((row) => row.name === "github")?.ok).toBe(true);
     const gh = runs.find((run) => run.command === "gh");
@@ -921,7 +930,7 @@ describe("github", () => {
 
   test("a successful repository read removes its step directory", async () => {
     const host = fakeHost();
-    const rows = await measure(host);
+    const rows = await measure(host, { legacyGitHubDiagnostics: true });
     expect(rows.github).toEqual({ ok: true, detail: "gh repository access: acme/widgets" });
     const file = host.runs.find((run) => run.command === "gh")?.env?.LEGION_GH_STEP_FILE;
     expect(file).toBeDefined();
@@ -961,7 +970,8 @@ describe("github", () => {
           stderr:
             "legion gh: LEAK CHECK SETUP ERROR: the gh call: the visibility of invented-org/invented-repo could not be read: gh api exited -1: signal: terminated\n",
         };
-      })
+      }),
+      { legacyGitHubDiagnostics: true }
     ).finally(() => setSystemTime());
     expect(rows.github).toEqual({
       ok: false,
@@ -978,7 +988,7 @@ describe("github", () => {
         writeFileSync(file, "visibility 6120\n");
         return Promise.withResolvers<never>().promise;
       }),
-      input(),
+      input({ legacyGitHubDiagnostics: true }),
       { checkMs: 20, reportMs: 500 }
     );
     expect(report.rows.find((row) => row.name === "github")).toEqual({
@@ -1002,7 +1012,7 @@ describe("github", () => {
         options.signal.addEventListener("abort", lateStep, { once: true });
         return untilAborted(options.signal);
       }),
-      input(),
+      input({ legacyGitHubDiagnostics: true }),
       { checkMs: 20, reportMs: 500 }
     );
     expect(report.rows.find((row) => row.name === "github")).toEqual({
@@ -1034,7 +1044,7 @@ describe("github", () => {
           writeFileSync(stepFile(options), text);
           return untilAborted(options.signal);
         }),
-        input(),
+        input({ legacyGitHubDiagnostics: true }),
         { checkMs: 20, reportMs: 500 }
       );
       await turn();
@@ -1062,7 +1072,7 @@ describe("github", () => {
           return untilAborted(options.signal);
         },
       }),
-      input(),
+      input({ legacyGitHubDiagnostics: true }),
       { checkMs: 20, reportMs: 500 }
     );
     const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // gitHost is the host git's own paths are read on: github.com serves a repository's git
@@ -1051,6 +1052,51 @@ func TestPublicGitHubWriteScreen(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRevokedGrantCannotForwardAfterGitHubWriteScreening(t *testing.T) {
+	started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{}, 1)
+	defer close(finish)
+	r := newRuledRig(t, githubRules(), Options{
+		Clock: fakeClock(), GitHubAPIHost: boundHost,
+		GitHubWriteCheck: func(ctx context.Context, _ GitHubWrite) (bool, error) {
+			close(started)
+			select {
+			case <-ctx.Done():
+				close(cancelled)
+				return true, nil
+			case <-finish:
+				return true, nil
+			}
+		},
+	})
+	r.useGitHubAppGrant()
+	r.answerWith(func(w http.ResponseWriter, req *http.Request, _ proxyrulestest.Request) bool {
+		if req.Method == http.MethodGet && req.URL.Path == "/repos/zed/widget" {
+			_, _ = io.WriteString(w, `{"full_name":"zed/widget","private":false,"visibility":"public"}`)
+			return true
+		}
+		return false
+	})
+	done := r.callInBackground(r.client(workerPlaceholder), http.MethodPost, "https://"+boundHost+"/repos/zed/widget/issues",
+		`{"title":"example"}`, "Authorization", "token "+workerPlaceholder, "Content-Type", "application/json")
+	testwait.Receive(t, "the public write checker to start", started)
+	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
+	r.fake(t).Advance(2 * watchInterval)
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		finish <- struct{}{}
+	}
+	got := testwait.Receive(t, "the revoked write to finish", done)
+	for _, req := range r.requests() {
+		if req.Method == http.MethodPost {
+			t.Fatal("revoked GitHub write reached upstream after screening")
+		}
+	}
+	if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("revoked GitHub write returned %+v, want the grant refusal", got)
 	}
 }
 

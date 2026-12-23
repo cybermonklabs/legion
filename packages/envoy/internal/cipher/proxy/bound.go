@@ -794,6 +794,34 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, refused, http.StatusForbidden, codePlaceholderLeft, placeholderLeft)
 		return
 	}
+	id := answerOf(w).ID()
+	carried, cut := context.WithCancelCause(r.Context())
+	defer cut(nil)
+	served := &statusWriter{ResponseWriter: w}
+	toCommand := &commandSide{w: served}
+	defer toCommand.finish()
+	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
+	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
+		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
+	}
+	go s.watchCarried(carried, info, r, chosen, id, message, end)
+
+	refuseCut := func(w http.ResponseWriter, ctx context.Context) bool {
+		var why *cutCall
+		if !errors.As(context.Cause(ctx), &why) {
+			return false
+		}
+		if r.ProtoMajor == 1 {
+			w.Header().Set("Connection", "close")
+		}
+		s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+		return true
+	}
+
+	if carried.Err() != nil {
+		refuseCut(w, carried)
+		return
+	}
 	// Scan before handing the request to any upstream write transport. Only a
 	// credential selected from this grant's bound App can establish private visibility.
 	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
@@ -803,6 +831,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		header.Del("X-Idempotency-Key")
 	}
 	if info.host == s.gitHubAPIHost || info.host == gitHubUploadsHost {
+		r = r.WithContext(carried)
 		// A stored-token grant has no installation binding to parse the
 		// body for it. Read that GraphQL request before the write decision.
 		if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost &&
@@ -814,7 +843,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if account.Account != "" {
 			installationToken = value
 		}
-		if status, why := s.githubWriteRefusal(r, request, info.host, installationToken, graphql); status != 0 {
+		status, why := s.githubWriteRefusal(r, request, info.host, installationToken, graphql)
+		if carried.Err() != nil {
+			refuseCut(w, carried)
+			return
+		}
+		if status != 0 {
 			refused := info.callFor(chosen)
 			refused.route, refused.caller = "", proxyCaller{}
 			// The finding can be in the path as well as in the body. Keep
@@ -825,16 +859,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	id := answerOf(w).ID()
-	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
-	// this connection is held to it when it starts. A call can run for as long as its service
-	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
-	// upload - and no request is read on it again, so a watcher reads the grant for it every
-	// watch interval (watchCarried) and ends it once the grant stops carrying it. carried is
-	// the call's own context: the watcher cancels it with why, which ends the call at the
-	// service, and ServeHTTP's return cancels it too, which stops the watcher.
-	carried, cut := context.WithCancelCause(r.Context())
-	defer cut(nil)
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
 	// trace that marks the moment it may leave for the service (leaving), which is what the
 	// ErrorHandler's answers below say of it.
@@ -845,21 +869,6 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// would otherwise reach the service, and fail every call to one that speaks HTTP/2.
 	out := leaving(w, r.WithContext(carried))
 	out.Header = header
-	served := &statusWriter{ResponseWriter: w}
-	// The command's side of the call, which the watcher ends too: the cancel above ends the
-	// call at the service, and neither the command's upload nor a write of the service's answer
-	// to the command is ended by it (commandSide).
-	toCommand := &commandSide{w: served}
-	defer toCommand.finish()
-	end, message := func(why *cutCall) { cut(why); toCommand.stop() }, cutMessage
-	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) {
-		// An upgrade is the one request whose connection outlives it. ReverseProxy joins the
-		// two connections inside the call below and copies bytes until one end closes, so it is
-		// the connection the watcher ends, the command's side first (cutJoined).
-		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
-	}
-	go s.watchCarried(carried, info, r, chosen, id, message, end)
-
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
 	// refusedByCut is whether the watcher ended the call before its service answered, which
 	// ErrorHandler answers as a refusal; ErrorHandler runs inside ServeHTTP, on this goroutine.
@@ -1002,21 +1011,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
 			finishWrite(false)
-			var why *cutCall
-			if !errors.As(context.Cause(sent.Context()), &why) {
+			refusedByCut = refuseCut(w, sent.Context())
+			if !refusedByCut {
 				upstreamFailed(w, sent, err)
-				return
 			}
-			// The watcher ended this call before its service's answer reached the command, so
-			// the answer is the refusal every call of this grant now gets, rather than a 502
-			// that would read as a service out of reach. Its record is the call's one line, as
-			// every refusal's is. The call may have reached the service before the cut - it can
-			// hold a whole write and not have answered, or have answered on the way back - so the
-			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
-			// (leaving, ownAnswer).
-			refusedByCut = true
-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
 		},
+	}
+	if carried.Err() != nil {
+		refuseCut(w, carried)
+		return
 	}
 	// The service's answer, which the proxy carries and does not write: counted served whatever
 	// its status, unless the service could not be reached (badGateway) or the watcher ended the

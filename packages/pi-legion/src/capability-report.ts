@@ -92,6 +92,7 @@ export interface CapabilityInput {
   readonly sessionId: string;
   readonly issue: string;
   readonly githubRepository?: string;
+  readonly legacyGitHubDiagnostics?: boolean;
   readonly promptAgents: readonly string[];
   readonly activeTools: readonly string[];
   readonly agentsExposed: boolean;
@@ -371,18 +372,21 @@ const checkGitHub: Check = async (host, input, signal, row) => {
   if (repository === undefined || repository === "") {
     return failed("GitHub repository access not measured: no repository selected for this launch");
   }
-  const stepDirectory = makeStepDirectory();
-  const env: Record<string, string> = { LEGION_GH_DEADLINE: String(row.deadline) };
-  if (stepDirectory !== undefined) {
-    const file = path.join(stepDirectory, "step");
-    env.LEGION_GH_STEP_FILE = file;
-    row.onDeadline(() => {
-      const step = stepAt(file);
-      removeStepDirectory(stepDirectory);
-      return step;
-    });
-  } else {
-    row.onDeadline(() => GH_NO_STEP);
+  const stepDirectory = input.legacyGitHubDiagnostics ? makeStepDirectory() : undefined;
+  let env: Record<string, string> | undefined;
+  if (input.legacyGitHubDiagnostics) {
+    env = { LEGION_GH_DEADLINE: String(row.deadline) };
+    if (stepDirectory !== undefined) {
+      const file = path.join(stepDirectory, "step");
+      env.LEGION_GH_STEP_FILE = file;
+      row.onDeadline(() => {
+        const step = stepAt(file);
+        removeStepDirectory(stepDirectory);
+        return step;
+      });
+    } else {
+      row.onDeadline(() => GH_NO_STEP);
+    }
   }
   try {
     const result = await host.run("gh", ["api", `repos/${repository}`, "--jq", ".full_name"], {
