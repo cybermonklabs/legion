@@ -262,6 +262,14 @@ def closeTapeState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunn
     | 14 => readyCloseRequested merge
     | _ => answered merge bad
 
+theorem closeTapeStateBeforeAnswer (merge : OpaqueMerge.State) (n : Nat) (before : n ≤ 14) :
+    closeTapeState merge false n = closeTapeState merge true n := by
+  unfold closeTapeState
+  split
+  · rfl
+  · split <;> first | rfl | omega
+
+
 def closeTapeEvent (n : Nat) : RuleRunner.Event :=
   if n < 8 then architectTapeEvent n else
     match n with
@@ -328,6 +336,12 @@ def settledSender (bad : Bool) : Nat → RuleRunner.SenderState
   | 19 => replyOffered grantSettled (.terminal 2)
   | 20 => replyArrived grantSettled (.terminal 2)
   | n => if n ≤ 15 then {} else replySettled grantSettled (.terminal 2) (answerReceipt bad)
+
+theorem settledSenderBeforeReply (bad : Bool) (n : Nat) (before : n ≤ 15) :
+    settledSender bad n = {} := by
+  unfold settledSender
+  split <;> first | omega | exact ite_eq_left before
+
 
 def settledSenderEvent : Nat → Option RuleRunner.SenderAction
   | 15 => some (.offer (.grant 3))

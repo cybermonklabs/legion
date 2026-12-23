@@ -145,8 +145,13 @@ private theorem onlyCloseFault : SingleFault { fleet := .refusesReadyClose } := 
 private theorem sameCloseStates (merge : OpaqueMerge.State) (m : Nat) (before : m ≤ 14) :
     (closeRun merge false).state m = (closeRun merge true).state m ∧
     (closeRun merge false).sender m = (closeRun merge true).sender m := by
-  rcases m with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | m
-  all_goals first | omega | exact ⟨rfl, rfl⟩
+  obtain ⟨stateA, senderA⟩ := closePrefixRead merge false m (by omega)
+  obtain ⟨stateB, senderB⟩ := closePrefixRead merge true m (by omega)
+  have early : m ≤ 21 := by omega
+  rw [stateA, senderA, stateB, senderB]
+  simp only [closeServicePrefix, early, ite_true]
+  exact ⟨closeTapeStateBeforeAnswer merge m before,
+    (settledSenderBeforeReply false m (by omega)).trans (settledSenderBeforeReply true m (by omega)).symm⟩
 
 private theorem sameCloseLabels (merge : OpaqueMerge.State) (m : Nat) (before : m < 14) :
     (closeRun merge false).owner m = (closeRun merge true).owner m ∧
