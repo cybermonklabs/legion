@@ -1,6 +1,7 @@
 package capabilitycensus
 
 import (
+	"cmp"
 	"maps"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ create trigger steps_inserted after insert on steps for each row execute functio
 		"trigger agent_tokens.tokens_kept":              {Code: "0123456789abcdef", Reason: "a pin of code the trigger no longer hashes to"},
 		"trigger people.people_gone":                    {Code: "0123456789abcdef", Reason: "a name of a trigger the migrations do not leave"},
 	}
-	wantWriteRunFaults(t, migration, named, []string{
+	wantWriteRunFaults(t, migration, admittedWrites, named, []string{
 		"the trigger agent_tokens.tokens_inserted can fire on the write of api.server.personalTokenActor (Exec 1), and runs audited",
 		"Census.Triggers pins trigger agent_tokens.tokens_kept as 0123456789abcdef",
 		"the trigger dpop_proofs.proofs_statement can fire on the write of dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed (QueryRow 1), and runs audited",
@@ -76,10 +77,10 @@ create trigger steps_inserted after insert on steps for each row execute functio
 
 // A rule the migrations leave on a table an entry of Census.Resolution writes reports, whatever it
 // does, unless Census.Triggers names it, and so does each table that takes the writes of such a
-// table, a partition or an inheritance child of it or of another such table, as their latest
-// create, attach, inherit, detach, rename and drop leave them. A rule or a child of a table no
-// entry writes, a dropped rule, a detached partition, and a rule named with the code its reason
-// reads are none; a name of no such child reports.
+// table, a partition or an inheritance child of it or of another such table, a foreign table's
+// among them, as their latest create, attach, inherit, detach, rename and drop leave them. A rule
+// or a child of a table no entry writes, a dropped rule, a detached partition, and a rule named
+// with the code its reason reads are none; a name of no such child reports.
 func TestTheMigrationsNameEachRuleAndChildOfAWrittenTable(t *testing.T) {
 	t.Parallel()
 	migration := `create rule people_audit as on update to people do also insert into audit values (new.email);
@@ -95,34 +96,140 @@ create table sessions_archive (like user_sessions);
 alter table sessions_archive inherit user_sessions;
 create table tokens_old partition of agent_tokens for values in ('x');
 alter table agent_tokens detach partition tokens_old;
-create table steps_old () inherits (steps);`
+create table steps_old () inherits (steps);
+create foreign table tokens_remote partition of agent_tokens for values in ('r') server remote;
+create foreign table sessions_remote (login text) server remote;
+alter foreign table sessions_remote inherit user_sessions;`
 	named := map[string]Trigger{
 		"rule agent_tokens.tokens_quiet":       {Code: "160a7ecd8b370dfa", Reason: "a delete of a token's row, which no entry makes, does nothing"},
 		"child sessions_gone of user_sessions": {Code: "0123456789abcdef", Reason: "a name of a child the migrations do not leave"},
 	}
-	wantWriteRunFaults(t, migration, named, []string{
+	wantWriteRunFaults(t, migration, admittedWrites, named, []string{
 		"the table people_2026, a partition or an inheritance child of people, takes each write of people its rows match",
 		"the table people_2026_a, a partition or an inheritance child of people_2026, takes each write of people_2026 its rows match",
 		"the table sessions_archive, a partition or an inheritance child of user_sessions, takes each write of user_sessions its rows match",
+		"the table sessions_remote, a partition or an inheritance child of user_sessions, takes each write of user_sessions its rows match",
+		"the table tokens_remote, a partition or an inheritance child of agent_tokens, takes each write of agent_tokens its rows match",
 		"the rule dpop_proofs.proofs_old runs where a write of dpop_proofs runs",
 		"the rule people.people_audit runs where a write of people runs",
 		"Census.Triggers names child sessions_gone of user_sessions, and the migrations leave no such",
 	})
 }
 
+// An entry of Census.Resolution that names its table with the schema public before it finds the
+// triggers, the rules and the children of that table, as one that names the table alone does.
+func TestASchemaQualifiedResolutionEntryFindsWhatRunsOnItsTable(t *testing.T) {
+	t.Parallel()
+	migration := auditedFunction + `
+create trigger tokens_inserted after insert on agent_tokens for each row execute function audited();
+create trigger tokens_used after update of last_used_at on agent_tokens for each row execute function audited();
+create rule tokens_quiet as on delete to agent_tokens do instead nothing;
+create table tokens_2026 partition of agent_tokens for values in ('a');`
+	qualified := []ResolutionWrite{
+		{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "public.agent_tokens", Columns: []string{"last_used_at"}},
+	}
+	wantWriteRunFaults(t, migration, qualified, nil, []string{
+		"the table tokens_2026, a partition or an inheritance child of agent_tokens, takes each write of agent_tokens its rows match",
+		"the rule agent_tokens.tokens_quiet runs where a write of agent_tokens runs",
+		"the trigger agent_tokens.tokens_inserted can fire on the write of api.server.personalTokenActor (Exec 1), and runs audited",
+		"the trigger agent_tokens.tokens_used can fire on the write of api.server.personalTokenActor (Exec 1), and runs audited",
+	})
+}
+
+// A trigger's pin holds the mode the latest alter of its table's enable or disable trigger leaves
+// it in: disabled, replica and always each pin apart from the mode a create gives, an enable gives
+// that mode back, and a disable of all or of the user triggers of its table disables it as a
+// disable of it by its name does.
+func TestATriggersPinHoldsItsEnabledMode(t *testing.T) {
+	t.Parallel()
+	created := auditedFunction + "\ncreate trigger tokens_inserted after insert on agent_tokens for each row execute function audited();\n"
+	pin := func(alters string) string {
+		t.Helper()
+		faults := writeRunFaultsOf(t, created+alters, admittedWrites, nil)
+		if len(faults) != 1 {
+			t.Fatalf("after %q the migrations give the faults %q, want one of the trigger", alters, faults)
+		}
+		return pins(faults)["trigger agent_tokens.tokens_inserted"]
+	}
+	enabled := pin("")
+	modes := map[string]string{
+		"disabled": pin("alter table agent_tokens disable trigger tokens_inserted;"),
+		"replica":  pin("alter table agent_tokens enable replica trigger tokens_inserted;"),
+		"always":   pin("alter table only public.agent_tokens enable always trigger tokens_inserted;"),
+	}
+	for mode, code := range modes {
+		for other, otherCode := range modes {
+			if mode != other && code == otherCode {
+				t.Errorf("the trigger pins %s and %s alike, as %s", mode, other, code)
+			}
+		}
+		if code == enabled {
+			t.Errorf("the trigger pins %s as it pins the mode a create gives, %s", mode, code)
+		}
+	}
+	if again := pin("alter table agent_tokens disable trigger tokens_inserted;\nalter table agent_tokens enable trigger tokens_inserted;"); again != enabled {
+		t.Errorf("the trigger disabled and enabled again pins %s, want %s, as created", again, enabled)
+	}
+	for _, which := range []string{"all", "user"} {
+		if code := pin("alter table agent_tokens disable trigger " + which + ";"); code != modes["disabled"] {
+			t.Errorf("a disable of %s the triggers pins the trigger as %s, want %s, as a disable of it by its name", which, code, modes["disabled"])
+		}
+	}
+}
+
+// A trigger on a partition or an inheritance child, at any depth, of a table an entry of
+// Census.Resolution writes reports by its own name where it can fire on such an entry's write, as
+// one on the entry's table does, and the child's pin holds no trigger on the child, so a trigger
+// created on it leaves that pin as it was.
+func TestATriggerOnAChildOfAWrittenTableReportsByItsOwnName(t *testing.T) {
+	t.Parallel()
+	children := auditedFunction + `
+create table people_2026 partition of people for values in ('a');
+create table people_2026_a partition of people_2026 for values in ('b');`
+	triggers := `
+create trigger people_2026_confirmed after update of confirmed_at on people_2026 for each row execute function audited();
+create trigger people_2026_signed after update of signed_in_at on people_2026 for each row execute function audited();
+create trigger people_2026_a_deleted after delete on people_2026_a for each row execute function audited();`
+	wantWriteRunFaults(t, children+triggers, admittedWrites, nil, []string{
+		"the table people_2026, a partition or an inheritance child of people, takes each write of people its rows match",
+		"the table people_2026_a, a partition or an inheritance child of people_2026, takes each write of people_2026 its rows match",
+		"the trigger people_2026.people_2026_confirmed can fire on the write of peoplestore.PgPeopleStore.Confirm (Exec 1), and runs audited",
+		"the trigger people_2026_a.people_2026_a_deleted can fire on the write of peoplestore.PgPeopleStore.Confirm (Exec 1), and runs audited",
+	})
+	alone, with := pins(writeRunFaultsOf(t, children, admittedWrites, nil)), pins(writeRunFaultsOf(t, children+triggers, admittedWrites, nil))
+	for _, child := range []string{"child people_2026 of people", "child people_2026_a of people_2026"} {
+		if alone[child] == "" || alone[child] != with[child] {
+			t.Errorf("%s pins %q with no trigger on it and %q with triggers on it, want one code", child, alone[child], with[child])
+		}
+	}
+}
+
+// auditedFunction is a migration's create of the function audited, which a trigger of the tests of
+// writeRunFaults runs.
+const auditedFunction = "create function audited() returns trigger language plpgsql as $$ begin insert into audit values (new.id); return new; end $$;"
+
+// pins is the code each of faults, faults of writeRunFaults, asks Census.Triggers to pin, by the
+// name it asks it to pin it under.
+func pins(faults []string) map[string]string {
+	codes := map[string]string{}
+	for _, fault := range faults {
+		_, named, ok := strings.Cut(fault, "name it in Census.Triggers as ")
+		key, err := strconv.QuotedPrefix(named)
+		_, code, pinned := strings.Cut(named, "pinning ")
+		if !ok || err != nil || !pinned {
+			continue
+		}
+		name, _ := strconv.Unquote(key)
+		codes[name] = code
+	}
+	return codes
+}
+
 // wantWriteRunFaults fails t unless writeRunFaults gives, for migration, the one migration of a
-// directory, admittedWrites and named, the faults that start with wants, in order.
-func wantWriteRunFaults(t *testing.T, migration string, named map[string]Trigger, wants []string) {
+// directory, writes and named, the faults that start with wants, in order.
+func wantWriteRunFaults(t *testing.T, migration string, writes []ResolutionWrite, named map[string]Trigger, wants []string) {
 	t.Helper()
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "0001_writes.up.sql"), []byte(migration), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	read := readMigrations(t, dir)
-	if len(read.faults) > 0 {
-		t.Fatalf("the migrations give the faults %q, want none", read.faults)
-	}
-	faults := writeRunFaults(read, admittedWrites, named)
+	faults := writeRunFaultsOf(t, migration, writes, named)
 	if len(faults) != len(wants) {
 		t.Fatalf("the migrations give the faults %q, want those starting %q", faults, wants)
 	}
@@ -133,17 +240,43 @@ func wantWriteRunFaults(t *testing.T, migration string, named map[string]Trigger
 	}
 }
 
+// writeRunFaultsOf is what writeRunFaults gives for migration, the one migration of a directory,
+// writes and named; it fails t where readMigrations gives the migration a fault.
+func writeRunFaultsOf(t *testing.T, migration string, writes []ResolutionWrite, named map[string]Trigger) []string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "0001_writes.up.sql"), []byte(migration), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := readMigrations(t, dir)
+	if len(read.faults) > 0 {
+		t.Fatalf("the migrations give the faults %q, want none", read.faults)
+	}
+	return writeRunFaults(read, writes, named)
+}
+
 // migrationTrigger is a trigger the migrations leave, as the latest create, rename and drop of it,
 // of its table and of its columns leave it: its table and its name; the events it fires on
 // (CreateTrigStmt.Events); each column of its update's OF list, none where it has none; whether it
 // fires for each row, where it fires for each statement otherwise; its function, by name; its
-// statement; and, once readMigrations has read every migration, the text of each definition of its
-// function they leave.
+// statement; the mode the latest alter of its table's enable or disable trigger leaves it in
+// (triggerModes); and, once readMigrations has read every migration, the text of each definition
+// of its function they leave.
 type migrationTrigger struct {
-	table, name, function, statement string
-	events                           int32
-	columns, functions               []string
-	row                              bool
+	table, name, function, statement, enabled string
+	events                                    int32
+	columns, functions                        []string
+	row                                       bool
+}
+
+// triggerModes are the modes an alter of a table's enable or disable trigger sets
+// (pg_trigger.tgenabled): "" for the mode a create gives, where the trigger fires in a session
+// whose replication role is origin or local.
+var triggerModes = map[pg_query.AlterTableType]string{
+	pg_query.AlterTableType_AT_EnableTrig: "", pg_query.AlterTableType_AT_EnableTrigAll: "", pg_query.AlterTableType_AT_EnableTrigUser: "",
+	pg_query.AlterTableType_AT_EnableReplicaTrig: "replica", pg_query.AlterTableType_AT_EnableAlwaysTrig: "always",
+	pg_query.AlterTableType_AT_DisableTrig: "disabled", pg_query.AlterTableType_AT_DisableTrigAll: "disabled",
+	pg_query.AlterTableType_AT_DisableTrigUser: "disabled",
 }
 
 // The events a trigger fires on, as CreateTrigStmt.Events holds them (Postgres's pg_trigger.h).
@@ -171,10 +304,13 @@ func (trigger migrationTrigger) fires(columns []string) bool {
 	return false
 }
 
-// addLines adds to lines what a reason that leans on trigger reads: its statement and each
-// definition of its function.
+// addLines adds to lines what a reason that leans on trigger reads: its statement, its mode where
+// it is not the one a create gives, and each definition of its function.
 func (trigger migrationTrigger) addLines(lines map[string]bool) {
 	lines["trigger "+trigger.key()+" "+trigger.statement] = true
+	if trigger.enabled != "" {
+		lines["trigger "+trigger.key()+" enabled "+trigger.enabled] = true
+	}
 	for _, definition := range trigger.functions {
 		lines["function "+trigger.function+" "+definition] = true
 	}
@@ -202,17 +338,17 @@ type migrationChild struct {
 
 // writeRunFaults is the fault of what runs where a write of a table an entry of writes
 // (Census.Resolution) writes runs, which the entry's table and columns do not show, each by its
-// name in named (Census.Triggers): a trigger on such a table that can fire on an entry's write
-// (fires), "trigger <table>.<trigger>"; a rule on such a table, whatever it does, "rule
-// <table>.<rule>"; and a table that takes the writes of such a table or of another such child, a
-// partition or an inheritance child, whose own triggers fire there, "child <table> of <parent>",
-// each where named does not name it; one named whose code is not what its entry pins; and an entry
-// of named that names none of these.
+// name in named (Census.Triggers), each entry's table as resolutionTable names it: a trigger on
+// such a table, or on a table that takes its writes, that can fire on an entry's write (fires),
+// "trigger <table>.<trigger>"; a rule on such a table, whatever it does, "rule <table>.<rule>"; and
+// a table that takes the writes of such a table or of another such child, a partition or an
+// inheritance child, "child <table> of <parent>", each where named does not name it; one named
+// whose code is not what its entry pins; and an entry of named that names none of these.
 func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[string]Trigger) []string {
 	admitted := map[string][]ResolutionWrite{}
 	for _, write := range writes {
-		if write.Table != "" {
-			admitted[write.Table] = append(admitted[write.Table], write)
+		if table := resolutionTable(write); table != "" {
+			admitted[table] = append(admitted[table], write)
 		}
 	}
 	// roots is, for each table that takes the writes of a table of admitted or of another such
@@ -244,14 +380,20 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 	// unnamed is the fault of each name of runs where named does not name it, "" for none.
 	unnamed, codes := map[string]string{}, map[string]string{}
 	for _, trigger := range read.triggers {
-		if admitted[trigger.table] == nil {
+		tables := slices.Sorted(slices.Values(roots[trigger.table]))
+		if admitted[trigger.table] != nil {
+			tables = append([]string{trigger.table}, tables...)
+		}
+		if len(tables) == 0 {
 			continue
 		}
 		key := "trigger " + trigger.key()
 		var firing []string
-		for _, write := range admitted[trigger.table] {
-			if trigger.fires(write.Columns) {
-				firing = append(firing, write.Site.Function+" ("+write.Site.Form+" "+strconv.Itoa(write.Site.Ordinal)+")")
+		for _, table := range tables {
+			for _, write := range admitted[table] {
+				if trigger.fires(write.Columns) {
+					firing = append(firing, write.Site.Function+" ("+write.Site.Form+" "+strconv.Itoa(write.Site.Ordinal)+")")
+				}
 			}
 		}
 		if len(firing) > 0 {
@@ -260,7 +402,7 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 		}
 		lines := map[string]bool{}
 		trigger.addLines(lines)
-		addWrites(lines, trigger.table)
+		addWrites(lines, tables...)
 		codes[key] = linesHash(lines)
 	}
 	for _, rule := range read.rules {
@@ -280,15 +422,10 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 			}
 			key := "child " + child.table + " of " + parent
 			unnamed[key] = "the table " + child.table + ", a partition or an inheritance child of " + parent + ", takes each write of " + parent +
-				" its rows match, which fires the triggers on it, and the census does not read them"
+				" its rows match, and the census does not read what the table's definition runs there"
 			lines := map[string]bool{}
 			for _, statement := range child.statements {
 				lines["table "+child.table+" "+statement] = true
-			}
-			for _, trigger := range read.triggers {
-				if trigger.table == child.table {
-					trigger.addLines(lines)
-				}
 			}
 			addWrites(lines, roots[child.table]...)
 			codes[key] = linesHash(lines)
@@ -315,57 +452,86 @@ func writeRunFaults(read migrationsRead, writes []ResolutionWrite, named map[str
 	return faults
 }
 
-// writeRuns reads, by Postgres's parser, a statement of a migration on what runs where a write of
-// a table runs into state: a create, a rename or a drop of a trigger or of a rule; a create of a
-// partition or of an inheritance child, an attach, an inherit, a detach and a no inherit; a rename
-// of a column, whose triggers' OF lists keep to it; and a rename of a table, whose triggers, rules
-// and children keep to it, or a drop of one, which drops its triggers and rules. It answers the
-// fault of one the parser does not read, since the census then cannot tell what a write of the
-// table runs.
-func (state migrationState) writeRuns(statement string) string {
+// writeRuns reads, by Postgres's parser, a statement of a migration into state where it changes
+// what runs where a write of a table runs: a create, a rename or a drop of a trigger or of a rule;
+// an alter of a table's enable or disable trigger (triggerModes); a create of a partition or of an
+// inheritance child, a foreign table's among them, an attach, an inherit, a detach and a no
+// inherit; a rename of a column, whose triggers' OF lists keep to it; a rename of a table, whose
+// triggers, rules and children keep to it, or a drop of one, which drops its triggers and rules;
+// and a do block or a create of a function, each statement of whose body it reads so (bodyRuns).
+// Where body is set, statement is one of a do block's, an execute's or a function's body, which
+// need not run: there it reads what adds a trigger, a rule or a child, and answers the fault of
+// what would take away or change one state holds. It answers the fault of a statement the parser
+// does not read, since the census then cannot tell what it changes.
+func (state migrationState) writeRuns(statement string, body bool) string {
 	tree, err := pgquery.Parse(statement)
 	if err != nil || len(tree.GetStmts()) != 1 {
-		return "holds a statement on a trigger, a rule, a partition, an inheritance child, a table's name or a column's name that Postgres's parser " +
-			"does not read as one statement, so the census cannot tell what a write of the table runs"
+		return "holds a statement that Postgres's parser does not read as one statement, so the census cannot tell what it changes"
 	}
-	switch node := tree.GetStmts()[0].GetStmt().GetNode().(type) {
+	// changes is the fault of a statement that takes away or changes what, "" outside a body.
+	changes := func(what string) string {
+		if !body {
+			return ""
+		}
+		return "runs, in a do block, an execute or a function's body, which need not run, SQL that " + what + ", which the census cannot tell runs: " +
+			"run it in a statement of its own"
+	}
+	parsed := tree.GetStmts()[0].GetStmt()
+	switch node := parsed.GetNode().(type) {
 	case *pg_query.Node_CreateTrigStmt:
 		created := node.CreateTrigStmt
 		function := nodeNames(created.GetFuncname())
 		trigger := migrationTrigger{table: created.GetRelation().GetRelname(), name: created.GetTrigname(), function: function[len(function)-1],
 			statement: statement, events: created.GetEvents(), columns: nodeNames(created.GetColumns()), row: created.GetRow()}
+		if _, ok := state.triggers[trigger.key()]; ok {
+			if fault := changes("replaces the trigger " + trigger.key()); fault != "" {
+				return fault
+			}
+		}
 		state.triggers[trigger.key()] = trigger
 	case *pg_query.Node_RuleStmt:
 		rule := migrationRule{table: node.RuleStmt.GetRelation().GetRelname(), name: node.RuleStmt.GetRulename(), statement: statement}
+		if _, ok := state.rules[rule.key()]; ok {
+			if fault := changes("replaces the rule " + rule.key()); fault != "" {
+				return fault
+			}
+		}
 		state.rules[rule.key()] = rule
-	case *pg_query.Node_CreateStmt:
-		for _, parent := range node.CreateStmt.GetInhRelations() {
-			state.inherit(node.CreateStmt.GetRelation().GetRelname(), parent.GetRangeVar().GetRelname(), statement)
+	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateForeignTableStmt:
+		created := cmp.Or(parsed.GetCreateStmt(), parsed.GetCreateForeignTableStmt().GetBaseStmt())
+		for _, parent := range created.GetInhRelations() {
+			state.inherit(created.GetRelation().GetRelname(), parent.GetRangeVar().GetRelname(), statement)
 		}
 	case *pg_query.Node_AlterTableStmt:
-		table := node.AlterTableStmt.GetRelation().GetRelname()
-		for _, command := range node.AlterTableStmt.GetCmds() {
-			switch altered := command.GetAlterTableCmd(); altered.GetSubtype() {
-			case pg_query.AlterTableType_AT_AttachPartition:
-				state.inherit(altered.GetDef().GetPartitionCmd().GetName().GetRelname(), table, statement)
-			case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
-				state.disinherit(altered.GetDef().GetPartitionCmd().GetName().GetRelname(), table)
-			case pg_query.AlterTableType_AT_AddInherit:
-				state.inherit(table, altered.GetDef().GetRangeVar().GetRelname(), statement)
-			case pg_query.AlterTableType_AT_DropInherit:
-				state.disinherit(table, altered.GetDef().GetRangeVar().GetRelname())
-			}
+		switch altered := node.AlterTableStmt; altered.GetObjtype() {
+		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
+			return state.alterTable(altered.GetRelation().GetRelname(), altered.GetCmds(), statement, changes)
 		}
 	case *pg_query.Node_DropStmt:
 		for _, object := range node.DropStmt.GetObjects() {
 			names := nodeNames(object.GetList().GetItems())
 			switch removes := node.DropStmt.GetRemoveType(); {
 			case removes == pg_query.ObjectType_OBJECT_TRIGGER && len(names) >= 2:
-				delete(state.triggers, names[len(names)-2]+"."+names[len(names)-1])
+				if key := names[len(names)-2] + "." + names[len(names)-1]; state.triggers[key].name != "" {
+					if fault := changes("drops the trigger " + key); fault != "" {
+						return fault
+					}
+					delete(state.triggers, key)
+				}
 			case removes == pg_query.ObjectType_OBJECT_RULE && len(names) >= 2:
-				delete(state.rules, names[len(names)-2]+"."+names[len(names)-1])
-			case removes == pg_query.ObjectType_OBJECT_TABLE && len(names) >= 1:
-				state.dropTable(names[len(names)-1])
+				if key := names[len(names)-2] + "." + names[len(names)-1]; state.rules[key].name != "" {
+					if fault := changes("drops the rule " + key); fault != "" {
+						return fault
+					}
+					delete(state.rules, key)
+				}
+			case (removes == pg_query.ObjectType_OBJECT_TABLE || removes == pg_query.ObjectType_OBJECT_FOREIGN_TABLE) && len(names) >= 1:
+				if table := names[len(names)-1]; state.holds(table) {
+					if fault := changes("drops the table " + table + ", with what runs on it"); fault != "" {
+						return fault
+					}
+					state.dropTable(table)
+				}
 			}
 		}
 	case *pg_query.Node_RenameStmt:
@@ -374,29 +540,129 @@ func (state migrationState) writeRuns(statement string) string {
 		switch renamed.GetRenameType() {
 		case pg_query.ObjectType_OBJECT_TRIGGER:
 			if trigger, ok := state.triggers[table+"."+from]; ok {
+				if fault := changes("renames the trigger " + trigger.key()); fault != "" {
+					return fault
+				}
 				delete(state.triggers, trigger.key())
 				trigger.name = to
 				state.triggers[trigger.key()] = trigger
 			}
 		case pg_query.ObjectType_OBJECT_RULE:
 			if rule, ok := state.rules[table+"."+from]; ok {
+				if fault := changes("renames the rule " + rule.key()); fault != "" {
+					return fault
+				}
 				delete(state.rules, rule.key())
 				rule.name = to
 				state.rules[rule.key()] = rule
 			}
 		case pg_query.ObjectType_OBJECT_COLUMN:
-			for key, trigger := range state.triggers {
-				if at := slices.Index(trigger.columns, from); trigger.table == table && at >= 0 {
-					trigger.columns = slices.Clone(trigger.columns)
-					trigger.columns[at] = to
-					state.triggers[key] = trigger
+			for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
+				trigger := state.triggers[key]
+				at := slices.Index(trigger.columns, from)
+				if trigger.table != table || at < 0 {
+					continue
 				}
+				if fault := changes("renames the column " + from + " of " + table + ", which the OF list of the trigger " + key + " names"); fault != "" {
+					return fault
+				}
+				trigger.columns = slices.Clone(trigger.columns)
+				trigger.columns[at] = to
+				state.triggers[key] = trigger
 			}
-		case pg_query.ObjectType_OBJECT_TABLE:
-			state.renameTable(table, to)
+		case pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_FOREIGN_TABLE:
+			if state.holds(table) {
+				if fault := changes("renames the table " + table); fault != "" {
+					return fault
+				}
+				state.renameTable(table, to)
+			}
+		}
+	case *pg_query.Node_DoStmt:
+		language, source := bodyOf(node.DoStmt.GetArgs(), "plpgsql")
+		return state.bodyRuns(statement, language, source)
+	case *pg_query.Node_CreateFunctionStmt:
+		if node.CreateFunctionStmt.GetSqlBody() == nil {
+			language, source := bodyOf(node.CreateFunctionStmt.GetOptions(), "")
+			return state.bodyRuns(statement, language, source)
 		}
 	}
 	return ""
+}
+
+// alterTable reads into state each command of statement, an alter of table, that changes what
+// runs where a write of a table runs (writeRuns): an attach, a detach, an inherit and a no inherit,
+// and an enable or a disable of a trigger. changes is the fault of a command that takes away or
+// changes what state holds, "" where state reads it.
+func (state migrationState) alterTable(table string, commands []*pg_query.Node, statement string, changes func(what string) string) string {
+	for _, command := range commands {
+		altered := command.GetAlterTableCmd()
+		switch subtype := altered.GetSubtype(); subtype {
+		case pg_query.AlterTableType_AT_AttachPartition:
+			state.inherit(altered.GetDef().GetPartitionCmd().GetName().GetRelname(), table, statement)
+		case pg_query.AlterTableType_AT_DetachPartition, pg_query.AlterTableType_AT_DetachPartitionFinalize:
+			if child := altered.GetDef().GetPartitionCmd().GetName().GetRelname(); state.inherits(child, table) {
+				if fault := changes("detaches " + child + " from " + table); fault != "" {
+					return fault
+				}
+				state.disinherit(child, table)
+			}
+		case pg_query.AlterTableType_AT_AddInherit:
+			state.inherit(table, altered.GetDef().GetRangeVar().GetRelname(), statement)
+		case pg_query.AlterTableType_AT_DropInherit:
+			if parent := altered.GetDef().GetRangeVar().GetRelname(); state.inherits(table, parent) {
+				if fault := changes("makes " + table + " no longer inherit " + parent); fault != "" {
+					return fault
+				}
+				state.disinherit(table, parent)
+			}
+		default:
+			mode, ok := triggerModes[subtype]
+			if !ok {
+				continue
+			}
+			for _, key := range slices.Sorted(maps.Keys(state.triggers)) {
+				trigger := state.triggers[key]
+				if trigger.table != table || altered.GetName() != "" && trigger.name != altered.GetName() || trigger.enabled == mode {
+					continue
+				}
+				if fault := changes("enables or disables a trigger on " + table); fault != "" {
+					return fault
+				}
+				trigger.enabled = mode
+				state.triggers[key] = trigger
+			}
+		}
+	}
+	return ""
+}
+
+// inherits reports whether child takes the writes of parent.
+func (state migrationState) inherits(child, parent string) bool {
+	return slices.Contains(state.children[child].parents, parent)
+}
+
+// holds reports whether state holds a trigger or a rule on table, or table as a child or a parent.
+func (state migrationState) holds(table string) bool {
+	if _, ok := state.children[table]; ok {
+		return true
+	}
+	for _, trigger := range state.triggers {
+		if trigger.table == table {
+			return true
+		}
+	}
+	for _, rule := range state.rules {
+		if rule.table == table {
+			return true
+		}
+	}
+	for _, inherited := range state.children {
+		if slices.Contains(inherited.parents, table) {
+			return true
+		}
+	}
+	return false
 }
 
 // inherit makes child take the writes of parent, by statement.

@@ -265,13 +265,14 @@ type Census struct {
 	Resolution []ResolutionWrite
 	// Triggers name what the migrations leave that runs where a write of a table an entry of
 	// Resolution writes runs, which the entry's table and columns do not show (Trigger): a
-	// trigger on such a table that can fire on an entry's write, "trigger <table>.<trigger>" (a
-	// trigger for each statement, an insert or a delete trigger, or an update trigger with no OF
-	// list or whose OF list names a column the entry writes); a rule on such a table, whatever it
-	// does, "rule <table>.<rule>"; and a partition or an inheritance child of such a table or of
-	// another such child, which takes the writes its rows match and fires its own triggers there,
-	// "child <table> of <parent>". A test of the migrations holds each of these to an entry here,
-	// each entry to one of these, and each entry's Code to what its reason reads.
+	// trigger on such a table, or on a partition or an inheritance child of one at any depth, that
+	// can fire on an entry's write, "trigger <table>.<trigger>" (a trigger for each statement, an
+	// insert or a delete trigger, or an update trigger with no OF list or whose OF list names a
+	// column the entry writes); a rule on such a table, whatever it does, "rule <table>.<rule>";
+	// and a partition or an inheritance child of such a table or of another such child, which
+	// takes the writes its rows match, "child <table> of <parent>". A test of the migrations holds
+	// each of these to an entry here, each entry to one of these, and each entry's Code to what
+	// its reason reads.
 	Triggers map[string]Trigger
 	// BuiltReads are the statements the walk of the capability route's writes meets whose SQL is
 	// built at run time, by site (the statement method's name, the ordinal among the function's
@@ -467,9 +468,10 @@ type ResolutionWrite struct {
 // Trigger is an entry of Census.Triggers: Reason, what the trigger, the rule or the child table
 // does where a write of the entry's table runs it, read against its SQL, and why a caller's
 // resolution may do that; Code, the hash of what the reason reads: the statements that make it,
-// each definition of a trigger's function and each trigger on a child table the migrations leave,
-// and the table and columns of each entry of Census.Resolution of the table it runs on, so a
-// change to any fails the entry until it is read again.
+// a trigger's enabled mode where an alter of its table left it in another than a create gives,
+// each definition of a trigger's function the migrations leave, and the table and columns of each
+// entry of Census.Resolution of each table it runs on, so a change to any fails the entry until it
+// is read again.
 type Trigger struct {
 	Reason, Code string
 }
