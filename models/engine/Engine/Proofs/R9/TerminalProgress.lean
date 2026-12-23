@@ -130,8 +130,10 @@ theorem afterWorkerClockTerminalRows (rules : Rules) (s : TimedFleet.State) (eve
       (rules.afterWorkerClock s event).fleet.finalReplies = s.fleet.finalReplies := by
   cases event <;> try exact ⟨rfl, rfl⟩
   by_cases heartbeat : rules.fleet = .restartsWorkerProgressOnHeartbeat
-  · simp only [RuleRunner.Rules.afterWorkerClock, ite_eq_left heartbeat] <;> exact ⟨rfl, rfl⟩
-  · simp only [RuleRunner.Rules.afterWorkerClock, ite_eq_right heartbeat] <;> exact ⟨rfl, rfl⟩
+  · rw [RuleRunner.Rules.afterWorkerClock, ite_eq_left heartbeat]
+    exact ⟨rfl, rfl⟩
+  · rw [RuleRunner.Rules.afterWorkerClock, ite_eq_right heartbeat]
+    exact ⟨rfl, rfl⟩
 
 private theorem quietWorkerDueFrame {workers sources next f t p e}
     (move : WorkerDueSource.Step workers sources f p e next t) (id : Nat) (req : TerminalRequest) :
