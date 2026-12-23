@@ -264,8 +264,10 @@ jobs:
               echo "::error::Missing layout shard $shard blob report"
               exit 1
             fi
-            count=$(cat "$out/rows/layout-shard-$shard.txt")
-            [[ $count =~ ^[0-9]+$ ]]
+            if ! count=$(cat "$out/rows/layout-shard-$shard.txt") || [[ ! $count =~ ^[0-9]+$ ]]; then
+              echo "::error::Missing or invalid layout shard $shard row count"
+              exit 1
+            fi
             total=$((total + 10#$count))
           done
           printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
