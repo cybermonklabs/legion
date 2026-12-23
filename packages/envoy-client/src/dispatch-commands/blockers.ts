@@ -8,9 +8,6 @@ import { refusalWithCode } from "./failures";
 import { needsChangeFrom } from "./older-server";
 import { notSubscribed, withWriteRecipients } from "./results";
 
-/** One blocker command: the member of `PATCH /api/v1/issues/{key}` that carries its keys, the list
- *  of the answer's `needs_change` that names the keys it changed, and the words and the details
- *  key for the keys it named and did not change. */
 interface BlockerChange {
   readonly member: IssueNeedsMember;
   readonly changed: "added" | "removed";
@@ -32,17 +29,6 @@ const REMOVE: BlockerChange = {
   unchangedDetail: "not_blocked_by",
 };
 
-/**
- * `dispatch issue blocker add` and `dispatch issue blocker remove`: one PATCH whose body holds the
- * named keys in `change.member` and the actor, and no other member of the issue, which Dispatch
- * merges into the issue's links inside its own write. The answer's `needs_change` names the keys
- * the write changed; an answer without it comes from a Dispatch older than the member, which
- * changed nothing (`needsChangeFrom`). A PATCH that landed without its answer
- * (`DispatchWriteLandedError`) has no `needs_change` either, so the command fails and says that
- * whether the links changed is unknown. The command prints the issue's whole list after the write:
- * `needs`, which a Dispatch that renamed `blocked_by` answers, else `blocked_by`, and then who the
- * write reaches (`withWriteRecipients`).
- */
 function blockerCommand(change: BlockerChange) {
   return async (context: CommandContext): Promise<DispatchToolResult> => {
     const { args, client, actor, input, issue } = context;
@@ -85,8 +71,6 @@ function blockerCommand(change: BlockerChange) {
   };
 }
 
-/** `dispatch issue blocker add`: add the named blocked-by links, keeping every other link. */
 export const issueBlockerAddCommand = blockerCommand(ADD);
 
-/** `dispatch issue blocker remove`: remove the named blocked-by links, keeping every other link. */
 export const issueBlockerRemoveCommand = blockerCommand(REMOVE);
