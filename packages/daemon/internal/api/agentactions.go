@@ -206,8 +206,6 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // agentEventAction is the agent door's one operator request a single event to the claim's
-// machine makes (claimRequest), op.request: the agent door resolves the agent and authenticates
-// the controller, the event is built and posted, and the claim is answered as it then stands. The
 // event builder has the operator's door's shape: it answers the request itself and reports false
 // where it refuses it, as the resume's does while the project is paused (resumeAgent,
 // refusedWhilePaused), and nothing is posted then. A suspension the machine holds for the agent's

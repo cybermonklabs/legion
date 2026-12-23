@@ -3498,7 +3498,6 @@ test("the controller reads the state without a grant and sets an issue's status 
   ]);
 
   const implementerClaim = "legion-omp-legion-209-implementer";
-  // The daemon's response explains why nothing restarted the claim's phase.
   await expect(run({ op: "fresh_session", claim: implementerClaim })).resolves.toEqual({
     content: [{ type: "text", text: JSON.stringify(notRestarted) }],
     details: notRestarted,
@@ -3526,7 +3525,6 @@ test("the controller reads the state without a grant and sets an issue's status 
     "freshSession",
     { grantId: "controller-grant-1", claim: checkerClaim },
   ]);
-  // Refuse invalid status and recovery inputs before minting a grant.
   const before = calls.length;
   const noSequence =
     "set_status requires sequence, the last_seq of your newest reading of the issue";
@@ -3743,7 +3741,6 @@ test("the controller stops, retries, suspends and resumes an agent it names by c
   }
   expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
 
-  // Invalid selectors must not mint a grant or call the daemon.
   const before = calls.length;
   for (const [parameters, message] of [
     [{ op: "stop" }, "stop requires claim"],
@@ -4133,7 +4130,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   ]);
 });
 
-// The controller grant must not be minted from an architect's session even for a valid selector.
 test("an architect's agent action is refused as unavailable before any grant", async () => {
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const { calls, daemon } = recordingDaemon({});
@@ -4520,7 +4516,6 @@ test("pause and resume are offered to no architect and no phase worker", async (
   expect(posted).toEqual([]);
 });
 
-// A paused agent's refusal must name the separate operation that lifts the project pause.
 test("resume_agent targets one claim, and the paused project's refusal names resume", async () => {
   const { calls, daemon } = recordingDaemon({ answers: { resumeAgent: { state: "launching" } } });
   const tool = controllerTool(daemon, []);

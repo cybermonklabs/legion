@@ -91,9 +91,6 @@ type agentAction struct {
 	liveStates           string
 }
 
-// claimTarget holds the target's pinned machine, its recorded address, and the caller's
-// request with its step standing. by is the source the controller's suspension records
-// and what decides which suspensions refuse the action (supervise.Claim.HeldAgainst).
 type claimTarget struct {
 	machine *supervise.Machine
 	release func()
@@ -106,8 +103,6 @@ type claimTarget struct {
 
 // agentDoor is the door all six agent actions come through — the two recoveries
 // (claimFreshSession, claimCompact) and the four that stop, retry, suspend and resume an agent
-// (stopAgent, retryAgent, suspendAgent, resumeAgent). The door authenticates the controller
-// before reading the target claim; only the effect differs.
 //
 // The controller's grant is the one grant it takes, and the controller reaches every agent of its
 // project. Every other grant, an architect's or a phase worker's, is refused 403
@@ -125,10 +120,6 @@ type claimTarget struct {
 // answered by the compaction's own refusals of its claim's state, which name the holder's resume
 // as what starts it (refuseState, holdSentences). The compaction is the one request let past such
 // a suspension at this door (agentAction.controllerPassesHold).
-//
-// A claim-only call reads the claim's issue and role without choosing an agent by role.
-// The two recovery actions also read whether the claim works a step before pinning
-// the machine. The machine rechecks that standing before it acts.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||

@@ -79,7 +79,6 @@ export interface LegionControllerToolSession {
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
-/** These routes need a controller grant, unlike the operator's claim commands. */
 const AGENT_ACTIONS = [
   "fresh_session",
   "compact",

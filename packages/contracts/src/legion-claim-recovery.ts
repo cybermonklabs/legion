@@ -23,10 +23,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
     "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",
 });
 
-/** The request the controller's six agent actions send: a controller grant and the agent token
- * listed by `read_state`. The daemon reads the issue and role from the claim. An unknown claim,
- * a claim outside the project, or the controller's own claim is `NO_CLAIM`. Deployed callers
- * may still send the older issue-and-role request to the same routes.
+/**
  *
  * The controller's door gives `SUSPENDED_BY_OPERATOR` (409) to every request that would get past a
  * suspension the operator holds, held for the agent's turn or landed, before it reads anything else

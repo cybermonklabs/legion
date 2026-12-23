@@ -3139,10 +3139,7 @@ const legionSuspendedBy = z.enum([
   "project_release",
 ]);
 
-/** `api.AgentActionResponse`, the answer to the controller's stop, retry, suspend and resume_agent
- * actions. The controller names the agent by its claim token (`LegionClaimRequest` on
- * `POST /legion/v1/agents/stop|retry|suspend|resume`). The answer gives the claim's
- * `state` after the request — `retired` after a stop; `suspended` after a
+/**
  * suspension that landed, and still `working` or `launching` with
  * `suspensionHeld` after one held for the agent's turn or its ready; `launching` after a resume or
  * a retry the claim's machine ran; and still `failed` or `retired` after a retry of a phase worker

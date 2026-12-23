@@ -172,8 +172,6 @@ func TestControllerStopByClaimAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The foreign claim shares the selected worker's issue and agent name. The harness
-	// can resolve its machine, so the request must not act on it or substitute the local token.
 	const outside = "outside"
 	foreign, err := claim.AgentToken(outside, issue, "impl-b")
 	if err != nil {
@@ -226,7 +224,6 @@ func TestControllerStopByClaimAlone(t *testing.T) {
 		})
 	}
 	t.Run("selected worker", func(t *testing.T) {
-		// Stopping a named claim needs its claim record, not the workflow's step records.
 		h.handler = NewServer("127.0.0.1", 8437, Options{
 			Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
 			OperatorToken: testOperatorToken, Controller: h.store, Releaser: h.runtime, Trees: h.store,

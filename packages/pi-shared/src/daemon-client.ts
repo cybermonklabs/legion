@@ -245,7 +245,7 @@ export interface LegionDaemonClient {
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  /** The controller's `fresh_session`: the named agent leaves its recorded session
+  /**
    * behind and starts again in a new one, the effect
    * `legion claims retry --fresh-session` runs for an operator. The answer comes once the start is
    * under way or queued, never once it ended: the claim written `launching`, or its phase's start
@@ -266,14 +266,14 @@ export interface LegionDaemonClient {
   readonly gateRegister: (
     input: z.input<typeof LegionGateRegisterRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  /** The controller's `compact`: the named agent has its Oh My Pi session
+  /**
    * compacted and is then sent the task it owes again, the effect `legion claims compact` runs
    * for an operator. The answer says whether the session was compacted and, when it was not, why;
    * the agent came back and whatever task it owes went again either way. */
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
-  /** The controller's `stop`: the named agent is stopped and
+  /**
    * retired, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
    * it. Refused for an agent the operator's own suspension holds (`SUSPENDED_BY_OPERATOR`). The
    * answer is the claim's state after the stop. */
