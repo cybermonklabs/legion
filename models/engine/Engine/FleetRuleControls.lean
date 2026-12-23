@@ -481,7 +481,8 @@ private theorem reachedSubmitted : Reachable submitted := by
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 0 active basis rfl rfl) rfl) trivial trivial)
       trivial trivial
   have submit : Step verified .agent (.base (.terminal (.submit 2))) submitted :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 2 closeReq rfl) trivial) trivial trivial
+    .base _ _ _ _ (.terminal _ _ _ _
+      (.submit _ 2 closeReq rfl ⟨workDone, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩) trivial) trivial trivial
   exact .next (.next reachedRunning verify) submit
 
 private theorem closeReady : closeReq.ready submitted.fleet.engine.world := by
@@ -587,7 +588,8 @@ private theorem wrongCloseControl {v : Variant} (basis credited : CloseBasis)
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.recordBasis _ 0 active basis rfl revision) rfl)
       trivial trivial) trivial trivial
   have submit : Step verification .agent (.base (.terminal (.submit 2))) before :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 2 closeReq rfl) trivial) trivial trivial
+    .base _ _ _ _ (.terminal _ _ _ _
+      (.submit _ 2 closeReq rfl ⟨row, rfl, rfl, rfl, rfl, ⟨rfl, rfl⟩⟩) trivial) trivial trivial
   have notReady : ¬ closeReq.ready before.fleet.engine.world := by
     rintro ⟨x, found, _, _, _, holds, _⟩
     have same : row = x := Option.some.inj found

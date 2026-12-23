@@ -79,13 +79,36 @@ theorem readyTerminalCommit (req : TerminalRequest) (s : World) (ready : req.rea
     obtain ⟨x, found, epoch, active, allowed, currentMode, currentAuthority⟩ := ready
     exact ⟨_, .stop s key actor mode session x found epoch active allowed currentMode currentAuthority⟩
 
+/-- The authenticated request envelope has to name an extant issue and its
+current epoch. Passing the close basis is a separate check at receipt. -/
+def TerminalRequest.submittable (req : TerminalRequest) (w : World) : Prop :=
+  match req with
+  | .close key actor mode attempt =>
+    ∃ x, w.dispatch.issues key.issue = some x ∧ key = x.key key.issue ∧
+      actor = x.custody.architect ∧ mode = x.modeEpoch ∧ w.currentArchitect key attempt
+  | .stop key actor mode attempt =>
+    ∃ x, w.dispatch.issues key.issue = some x ∧ key = x.key key.issue ∧
+      x.custody.authorizesStop actor ∧ mode = x.modeEpoch ∧
+      (∀ a, actor = .architect a → w.currentArchitect key attempt)
+
+theorem TerminalRequest.readySubmittable {req : TerminalRequest} {w : World}
+    (ready : req.ready w) : req.submittable w := by
+  cases req with
+  | close key actor mode attempt =>
+    obtain ⟨x, found, epoch, _, custody, _, _, stamp, live⟩ := ready
+    exact ⟨x, found, epoch, custody, stamp, live⟩
+  | stop key actor mode attempt =>
+    obtain ⟨x, found, epoch, _, custody, stamp, authority⟩ := ready
+    exact ⟨x, found, epoch, custody, stamp, authority⟩
+
 inductive TerminalStep : TerminalState → Part → TerminalAction → TerminalState → Prop where
   | engine (s : TerminalState) (owner : Part) (action : Action) (next : State)
       (step : Step s.engine owner action next) :
       TerminalStep s owner (.engine action) { s with engine := next }
   | external (s : TerminalState) (p : Part) (next : State) :
       TerminalStep s p .external { s with engine := next }
-  | submit (s : TerminalState) (id : Nat) (req : TerminalRequest) (fresh : s.outbox id = none) :
+  | submit (s : TerminalState) (id : Nat) (req : TerminalRequest) (fresh : s.outbox id = none)
+      (authorized : req.submittable s.engine.world) :
       TerminalStep s .agent (.submit id) { s with outbox := put s.outbox id (some req) }
   | accept (s : TerminalState) (id : Nat) (req : TerminalRequest) (after : World)
       (sent : s.outbox id = some req) (pending : s.replies id = none)
@@ -112,7 +135,7 @@ private theorem outboxPersists {s t : TerminalState} {p : Part} {a : TerminalAct
     (step : TerminalStep s p a t) {id : Nat} {req : TerminalRequest}
     (sent : s.outbox id = some req) : t.outbox id = some req := by
   cases step <;> try exact sent
-  case submit other next fresh =>
+  case submit other next fresh _ =>
     by_cases eq : id = other
     · subst other
       rw [fresh] at sent

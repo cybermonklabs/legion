@@ -218,7 +218,8 @@ private def missed : State := { resumed with connected := true, acknowledged := 
 
 private theorem beforeReconnect (v : Variant) : Path v start resumed := by
   have submit : TimedFleet.Step originalFleet .agent (.base (.terminal (.submit 2))) submittedFleet :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 2 stopReq rfl) trivial) trivial trivial
+    .base _ _ _ _ (.terminal _ _ _ _
+      (.submit _ 2 stopReq rfl ⟨issue, rfl, rfl, rfl, rfl, by intro _ h; cases h⟩) trivial) trivial trivial
   have commit : TerminalCommit stopReq submittedFleet.fleet.engine.world stoppedWorld :=
     .stop _ root (.person 0) 0 0 issue rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
   have stoppedStep : TimedFleet.Step submittedFleet .dispatch (.base (.terminal (.answer 2))) stoppedFleet :=
