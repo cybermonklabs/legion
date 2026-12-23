@@ -46,6 +46,39 @@ test("the parent plan and child steps show the same original attempts without gr
     reports: [{ request_id: request, session_attempt: replacement, outcome: "pass", late: false }],
     checks: [{ evidence_id: "original-check", check_id: "integration", standing: "stale" }],
   });
+  client.setQueryData(["issue", parent, "results"], { checks: [] });
+  client.setQueryData(["issue", child, "results"], {
+    checks: [
+      {
+        block_id: "production-smoke",
+        text: "Smoke test the production deployment",
+        when: "after_merge",
+        subject: "production",
+        pass_stands: { answer: "unknown", reason: "no_deploy" },
+        results: [],
+      },
+      {
+        block_id: "verify-upgrade",
+        text: "Verify the upgrade after merge",
+        when: "after_merge",
+        pass_stands: { answer: "no", reason: "no_result" },
+        results: [],
+      },
+      {
+        block_id: "verified",
+        text: "A verification that passed",
+        when: "after_merge",
+        pass_stands: { answer: "yes" },
+      },
+      {
+        block_id: "unit-tests",
+        text: "A check before merge",
+        when: "before_merge",
+        pass_stands: { answer: "no", reason: "no_result" },
+        results: [],
+      },
+    ],
+  });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -77,10 +110,16 @@ test("the parent plan and child steps show the same original attempts without gr
     expect(view.getByText(failed)).toBeInTheDocument();
     expect(view.getByText(replacement)).toBeInTheDocument();
     expect(view.getByText("failed")).toBeInTheDocument();
+    expect(view.getByText("done")).toBeInTheDocument();
     expect(view.getByText("pass")).toBeInTheDocument();
     const checks = within(view.getByRole("list", { name: "Recorded checks" }));
     expect(checks.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "integration: stale",
+    ]);
+    const pending = within(view.getByRole("list", { name: "Pending production verification" }));
+    expect(pending.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Smoke test the production deployment: pending",
+      "Verify the upgrade after merge: pending",
     ]);
   }
 });
