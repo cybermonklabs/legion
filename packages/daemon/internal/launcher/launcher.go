@@ -1694,6 +1694,8 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 // stopActive ends this role's generation at the container's own stop. A failure there is this
 // role's alone in an issue pod's container: PID 1 serves every other role, so it is logged
 // rather than thrown, where the controller pod's single role still fails its container loudly.
+var plantSerialStop sync.Mutex
+
 func (m *manager) stopActive() {
 	m.mu.Lock()
 	active := m.child
@@ -1701,6 +1703,8 @@ func (m *manager) stopActive() {
 	if active == nil {
 		return
 	}
+	plantSerialStop.Lock()
+	defer plantSerialStop.Unlock()
 	if err := m.endGeneration(active, m.cfg.StopGrace); err != nil {
 		if !m.namespaced {
 			panic(err)
