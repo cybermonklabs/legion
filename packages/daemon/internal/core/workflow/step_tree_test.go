@@ -65,8 +65,8 @@ func openChildren(children ...OpenChild) func(*State) {
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
-		" The wait ends when no child under LEG-7 is open: each one has left the workflow or moved out from under LEG-7 to an issue outside its tree or to no parent." +
-		" For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch." +
+		" The wait ends when no child under LEG-7 is open: each one run until it leaves the workflow, closed, moved to icebox, or moved out from under LEG-7 to an issue outside its tree or to no parent." +
+		" For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch." +
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. " +
@@ -78,7 +78,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 func heldNoticeWords(holding, todo string, childRules bool) string {
 	words := "LEG-7 passed its last step, and Legion holds it before its retro while " + holding + ". " + todo + " " + intake.HeldParentRetroStarts
 	if childRules {
-		words += " " + record.StatusNotTakenYet + " " + record.EndChildRule
+		words += " " + record.EndChildRule + " " + record.StatusNotTakenYet
 	}
 	return words
 }
@@ -394,7 +394,7 @@ func treeSequences() []sequence {
 				{NewReport(200, reviewerReport()), heldBefore(approvedOpen, signOffChildOpen, 3), []Effect{reviewFinished,
 					retroHeld(heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
 						"A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done. "+
-							"For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. "+
+							"For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. "+
 							"A child of another project is not yours to end: it runs as the top of a tree of its own, in its own project, once it has the legion label, and its own architect or a person moves it. "+
 							"A child that runs as a tree of its own is moved by its own architect or a person.", true)),
 					reviewerEnd(3, ResultPassed, 0)}},

@@ -53,7 +53,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		group(&cobra.Command{Use: "issue", Short: "read pod release records or confirm a pod release"},
+		group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: the release of its pod"},
 			newIssueConfirmPodReleaseCommand(stdout, own),
 			newIssuePodReleaseRecordsCommand(stdout, own),
 		),

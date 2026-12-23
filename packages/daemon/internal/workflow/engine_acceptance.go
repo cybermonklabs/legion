@@ -14,21 +14,20 @@ import (
 
 // endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
 // beneath is still in the workflow (one that waits in verifying refuses close_root's alone) or a
-// Dispatch child is open (acceptanceHolds), tell the architect to wait for the status to appear
-// in the record and how to ask the child's own architect to end its work (record.EndChildRule).
+// Dispatch child is open (acceptanceHolds), tell the architect how to end a child
+// (record.EndChildRule) and to check the record before relying on the status.
 // Hold is what the architect holds until the person answers when no option fits.
 func endChildrenFirst(hold string) string {
 	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
 }
 
-// endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
-// ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
+// endChildWords is the rules for ending a child, then the sentence on a status the daemon has not
+// taken yet (record.EndChildRule, record.StatusNotTakenYet), which the architect's refusals
 // over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
 // before its sentence on asking the person (sign_off's and close_root's refusals,
 // acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
-// retroHeldNotice end with it. The notices over open children end a child by childrenLeave
-// instead.
-const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
+// retroHeldNotice end with it. The notices over open children use childrenLeave instead.
+const endChildWords = record.EndChildRule + " " + record.StatusNotTakenYet
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
@@ -50,7 +49,7 @@ const joinMergeWords = "This change is on no base of the issue, so do not end th
 type mergeEnding int
 
 const (
-	// endChild: a child's architect ends it with its own status write (endChildWords).
+	// endChild: the rules for ending a child (endChildWords).
 	endChild mergeEnding = iota
 	// endRoot: a person closes the root (endRootWords).
 	endRoot
@@ -82,7 +81,7 @@ func (m mergeEnding) words() string {
 	return endChildWords
 }
 
-const startChildWords = "For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
+const startChildWords = "For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch."
 
 const childrenLeave = otherProjectChild + " " + record.EndChildRule
 

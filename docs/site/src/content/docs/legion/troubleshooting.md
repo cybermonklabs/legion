@@ -772,9 +772,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   set to `todo` already, so no controller is told, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
-  orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
-  tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
-  each take what was decided on them with them. It is kept until the one start or catch-up that
+  orphaned child, and a queued root adopted into a live tree each take what was decided on them
+  with them. It is kept until the one start or catch-up that
   names it has told an architect of that tree — a catch-up at its publish, a start's task at the
   moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
   catch-up of that tree's current architect (`outbox start finished without giving its claim the
@@ -804,9 +803,10 @@ JSON log names the issue and the root on each of these lines but one, which the 
 Then read the controller's comment that begins `Parked decision read:`, on the root and on the issue
 where the decision was made. For a question, it is a reply on the question's own ask, which answers
 it or says that `todo` on the root brings the architect back to answer. It says what the controller
-judged.
-A root parked by someone else stays parked until a person sets it to `todo` in Dispatch, approves its spec when it has no parent in its project, or asks the controller to start it.
-It stays
+judged. The tree stays parked when the park is not the controller's own hold, the park with its
+`Parked by Legion while it waits on:` comment beside it: a person's park or another agent's session's
+(the comment names who, and the tree runs when a person sets it to `todo`, approves its spec when
+it has no parent or a parent of another project, or asks the controller to start it). It stays
 parked too when the decision is older than the park, when the root is `done` or `triage`, or when
 the decision only questions the work. When the controller was down, its next start walks the parked
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
@@ -2625,10 +2625,10 @@ Dispatch decides who may move an issue's status.
 If a status write fails, read Dispatch's refusal.
 If the daemon has not acted on a move that Dispatch accepted, check intake lag and the issue's latest sequence.
 
-An edit between the workflow's displayed phase statuses does not move the running step.
-The daemon's phase status repair runs at boot and then every `controller_wake_interval_seconds` (an hour by default).
-It reports the phase on the board without moving the work itself.
-`backlog` or `icebox` takes a running tree out of the workflow, and the repair leaves it there.
+A person's move between the workflow's own statuses on a running issue does not stick. The
+daemon's status repair runs at each boot and then every `controller_wake_interval_seconds` (an
+hour by default), and writes back the status of the phase the issue stands in. `backlog` or
+`icebox` takes the tree out of the workflow, and the repair leaves it there.
 
 When the daemon's own status writes to Dispatch are failing, `legion state` says so on its
 `pending Dispatch status writes` line:
@@ -3368,7 +3368,9 @@ tells nothing: that completion decides the issue.
   the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
   queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
   on a replay, the give-up closed as applied.
-  A JetStream redelivery, or the replay of a give-up, can deliver an event whose first handling failed after the issue's next event applied.
+  A JetStream redelivery, or the replay of a give-up, can deliver an event whose first handling
+  failed, once the issue's next event has applied.
+  The line asks nothing of an operator.
   An answer, comment, ask, claim or result of the issue is no issue event and never writes it. An
   issue the daemon records writes it neither: its record's own sequence fences an older event in
   each handler.

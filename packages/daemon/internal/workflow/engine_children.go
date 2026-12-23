@@ -144,8 +144,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 		return err
 	}
 	// Admission clears the failed-launch count once at the next start of a re-admitted run.
-	// An in-flight rerun_child row from an earlier release still carries the architect
-	// requester and keeps that route's original retry count.
+	// A sign_off write back or an in-flight rerun_child row from an earlier release can carry
+	// the architect requester, which leaves the failed-launch count unchanged.
 	readmitted := fact.Requester != claim.RoleArchitect
 	if err := e.enterChild(ctx, tx, *root, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err

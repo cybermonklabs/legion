@@ -1096,8 +1096,8 @@ export function createLegionTool(deps: {
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
         "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
-        "plan_reason. A task with no explicit steps runs the project's default steps. Use register_plan before a root's design gate opens or " +
-        "before you set a child to todo in Dispatch. A later version that changes only " +
+        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
+        "work starts: a root's before its design gate opens, a child's before you set it to todo in Dispatch. A later version that changes only " +
         "the text of a running task is taken, unless no step attests that task: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
@@ -1189,8 +1189,8 @@ export function createLegionTool(deps: {
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
-        "A child of another project runs as the top of a tree of its own, in its own project, once it has the legion label. " +
-        "Its own architect or a person moves it. " +
+        "A child of another project is not yours to end: it runs as the top of a tree of its own, in its own " +
+        "project, once it has the legion label, and its own architect or a person moves it. " +
         "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
         "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
@@ -1228,8 +1228,8 @@ export function createLegionTool(deps: {
         "phase or settings returns the full records it names. " +
         "Change issue status in Dispatch with dispatch issue-update --issue <KEY> --status <STATUS>. " +
         "For a conditional write, read last_seq with dispatch api --path /api/v1/issues/<KEY> and pass --expected-sequence <last_seq>. " +
-        "On ISSUE_CHANGED, read the issue again and decide whether to move it. After three such refusals for one issue in one turn, " +
-        "end your attempts for that issue until the next wake and say so in your reply. " +
+        "On ISSUE_CHANGED, read the issue again, decide again, and write with the new last_seq. After three ISSUE_CHANGED answers " +
+        "for one issue in one turn, leave the issue to the next wake and say so in your reply. " +
         "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
         "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
         "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +

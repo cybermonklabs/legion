@@ -37,7 +37,8 @@ func OwnerClaim(issue Issue) (claim.Token, error) {
 // at its issue's parent (OwningIssue's fromParent) rather than at the issue itself.
 // A child's close or status change is for the architect above it to act on: that architect
 // decides what the rest of the tree does. A pr-merged-into-base also starts at the parent,
-// because this merge does not close the issue and the architect above the child can end it.
+// because this merge does not close the issue. Where the child should end, the architect above it
+// can ask the child's own architect to stop its tasks (EndChildRule).
 // A worker-died, a worker-stalled, a provider-errors or a
 // claim-write-refused about an issue's own architect (role is claim.RoleArchitect): the notice is
 // about that architect, so the architect above it must hear it, and the tree root's own

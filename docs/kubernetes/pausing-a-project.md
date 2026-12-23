@@ -46,7 +46,7 @@ The entry sweep's backstop for that news queues no reconcile while the project i
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
 Dispatch status writes still work during a pause.
-The operator's `legion claims suspend` and `legion claims stop` and the controller's `suspend` and `stop` still work because they start no turn.
+`legion claims suspend` and `legion claims stop` still work, because neither starts a turn, and so do the controller's `stop` and `suspend`, two of the actions on an agent (stop, retry, suspend, resume_agent, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
 A suspension of the controller's or the operator's and the pause's stop each keep their own source: the pause stops no agent such a suspension already holds, an agent the pause stopped that such a suspension then takes over stays suspended by it after the resume, and the resume brings back only what the pause stopped.
 
 **How each role stops.**

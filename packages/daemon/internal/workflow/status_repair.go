@@ -79,7 +79,7 @@ import (
 // record.Issue.Status, not record.Issue.DispatchStatus, and this repair adds no field to it. So an
 // issue whose board status still differs after a run may be in the run line's accepting,
 // passed-over, pending or seeding list, or have a repair line of its own. A child the daemon
-// last saw at todo is passed over without a log entry. Otherwise, if none names the issue,
+// last saw at todo is skipped without a log entry. Otherwise, if none names the issue,
 // check whether the record's copy of Dispatch's status differs from Dispatch itself.
 //
 // The run first retires the identities of next changes' todo writes (record.StatusWriteID) whose

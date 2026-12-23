@@ -1465,9 +1465,10 @@ What each part is for:
   at work, or an issue of the line that waits on no other issue can start — nor, whether or not
   the line can move, one whose only quiet issues wait in `verifying` for the checks of their goal
   or gave their slot back to wait on work outside their tree: a `blocked_by` link to an
-  unfinished issue of any project, or an open child the daemon has released. So a root that
+  unfinished issue of any project, or an open child the daemon runs. So a root that
   waits in `verifying` is never told, whatever else the project runs. Its tree is still told
-  where an issue beneath it has stopped. A wait on a child an architect has not released is no such wait. Where
+  where an issue beneath it has stopped. A wait on a child whose start the architect still needs
+  to request is no such wait. Where
   the issue waited on is in this project and its own tree has stopped, that tree is told; a
   wait on a blocker no tree runs (parked, never admitted, in `icebox`) brings no stall notice,
   and the waiting issue stands in `admission.waiting`, its `waitingLine` kind `waiting_on_issue`,
@@ -2765,7 +2766,7 @@ The command does not infer indirect waits or verify production delivery.
 ## Take a tree out
 
 Move the root's status in Dispatch.
-If you make the decision on a particular reading, pass its `last_seq` as `--expected-sequence`:
+Read the issue first, decide on that reading, and pass its `last_seq` as `--expected-sequence`:
 
 ```sh
 dispatch api --path /api/v1/issues/WIDGETS-12 | jq '{status, last_seq}'
@@ -2773,7 +2774,7 @@ dispatch issue-update --issue WIDGETS-12 --status backlog --expected-sequence <l
 ```
 
 Dispatch authorizes the move and refuses a conditional write if the issue changed after the reading.
-On `409 ISSUE_CHANGED`, read the issue again and decide whether the move still applies.
+On `409 ISSUE_CHANGED`, read the issue again, decide again, and run the command with the new `last_seq`.
 
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again: as one next

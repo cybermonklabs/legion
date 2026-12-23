@@ -50,7 +50,7 @@ var errTaken = errors.New("Dispatch took the forged write")
 // setting on where on is set and off otherwise. Dispatch judges who writes a child's status only in
 // the projects its parent-status rule lists, so the rig starts Dispatch again with the run's
 // project listed before the daemon boots.
-func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, say func(string, ...any)) *provenSessionsRun {
+func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatch, on bool, tune func(*overrides), say func(string, ...any)) *provenSessionsRun {
 	t.Helper()
 	p := &provenSessionsRun{on: on, say: say}
 	p.stepRecordsRig = newStepRecordsRigWith(t, proof, scratch, 1, func(r *stepRecordsRig) {
@@ -62,11 +62,7 @@ func newProvenSessionsRun(t *testing.T, proof liveProof, scratch *scratchDispatc
 		if on {
 			r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/proven-sessions", map[string]any{}, http.StatusOK, nil)
 		}
-		if scratch.natsURL != "" {
-			// The admission rig needs to see the Dispatch event's pass, not a timer's
-			// later reconciliation of the same issue from a project listing.
-			r.tune = func(o *overrides) { o.controllerTicks = make(chan time.Time) }
-		}
+		r.tune = tune
 	})
 	p.architect = p.worker(claim.RoleArchitect)
 	p.forged = p.newSession("forged_architect")
@@ -374,7 +370,7 @@ func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()
-			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, t.Logf)
+			p := newProvenSessionsRun(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), run.on, nil, t.Logf)
 			err := p.judge(func(check provenSessionsCheck) error {
 				err := check.run()
 				if err != nil {
@@ -393,7 +389,9 @@ func TestAManagingArchitectsTodoWriteInDispatchAdmitsTheChild(t *testing.T) {
 	t.Parallel()
 	natsURL := testnats.URL(t)
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
-	p := newProvenSessionsRun(t, newLiveProofWith(t, natsURL, false, true), dispatch, true, t.Logf)
+	// Only the Dispatch event, not a timed reconciliation, can admit the child.
+	freezeTicks := func(o *overrides) { o.controllerTicks = make(chan time.Time) }
+	p := newProvenSessionsRun(t, newLiveProofWith(t, natsURL, false, true), dispatch, true, freezeTicks, t.Logf)
 	if err := p.daemonPublication(); err != nil {
 		t.Fatal(err)
 	}

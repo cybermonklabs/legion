@@ -97,15 +97,15 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 		var later *intake.RetryLater
 		switch {
 		case errors.As(err, &later):
-			return &ownWriteFailure{"STATUS_APPLY_BACKOFF", fmt.Sprintf("Dispatch shows %s at %s; the daemon deferred preparing its record for %s: %v", written.Key, written.Status, later.After, err)}
+			return &ownWriteFailure{"STATUS_APPLY_BACKOFF", fmt.Sprintf("%s: Dispatch shows %s; %v", written.Key, written.Status, err)}
 		case err != nil:
-			return &ownWriteFailure{"DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s at %s, but the daemon could not prepare its record: %v", written.Key, written.Status, err)}
+			return &ownWriteFailure{"DISPATCH_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the daemon could not prepare its record: %v", written.Key, written.Status, err)}
 		}
 		fact = prepared
 	}
 	result, err := s.apply(ctx, "api", requestFactID("status/own-write"), fact)
 	if err != nil {
-		return &ownWriteFailure{"FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s at %s, but the daemon could not record the restored status: %v", written.Key, written.Status, err)}
+		return &ownWriteFailure{"FACT_APPLY_FAILED", fmt.Sprintf("Dispatch shows %s %s, but the record did not take it (%v)", written.Key, written.Status, err)}
 	}
 	if result.Refusal != nil {
 		return &ownWriteFailure{result.Refusal.Code, result.Refusal.Message}

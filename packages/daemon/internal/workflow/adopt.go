@@ -176,7 +176,7 @@ func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.Repare
 // the root can be written as a view on parent and register its design gate on that approval.
 // Otherwise the root's work reaches the tree only through that tree's own issues.
 func reparentedWords(issue, parent, tree, ran string, version int) string {
-	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so it does not join the tree of %s.",
+	stays := fmt.Sprintf("%s is now a child of %s in Dispatch, and it stays a tree of its own in Legion: %s, so the tree of %s cannot take it in.",
 		issue, parent, ran, tree)
 	if version == 0 {
 		return stays + fmt.Sprintf(" It runs under its own architect, and its work reaches the tree of %s only through that tree's own issues.", tree)

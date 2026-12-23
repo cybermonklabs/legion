@@ -38,9 +38,8 @@ The cutover, in this order:
    The pushed branch is the one copy of the issue's work that survives the cutover.
 
 2. **Stop those issues.**
-   A person moves each issue to `backlog` from the Dispatch dashboard or with that earlier release's `legion issue status <KEY> backlog --operator-token-file <file>`.
-   Moving a root takes its whole tree out of the workflow.
-   Cleanup deletes every issue Sandbox in the tree and its volume, which is why step 1 confirms the children's pushes first.
+   A person moves each out of the workflow (`backlog`, from the Dispatch dashboard or with that earlier release's own `legion issue status <KEY> backlog --operator-token-file <file>`);
+   for a root that takes its tree out, whose cleanup deletes every issue Sandbox of the tree, volumes and all, which is why its children's pushes are confirmed first.
    The earlier daemon ends the issue's processes and leaves its Sandbox `Suspended`, owning its volume, with no pod.
    A claim with no running process is not one the boot replaces, so the issue waits, disk intact, for the launch the operator chooses in step 7.
 
@@ -71,7 +70,7 @@ The cutover, in this order:
    With every issue stopped first, each name is a `Suspended` Sandbox whose volume still exists, and the list is the work.
 
 7. **Start each stopped issue again.**
-   A person sets the issue to `todo` from the Dispatch dashboard.
+   A person moves it back into the workflow (`todo`, from the Dispatch dashboard).
    Its launch deletes the Sandbox of the previous shape and the volume it owns, creates a Sandbox of the new shape, and its pod brings a disk of its own, provisioned from the pushed branch step 1 confirmed.
 
 8. **Delete the old-shape Sandboxes no issue will start again.**

@@ -95,7 +95,7 @@ A failure in `prerequisites`, `rig`, `issues` or `start-second-child` ends the r
 
 | check | needs | what it holds | where it reads |
 | :--- | :--- | :--- | :--- |
-| `p-child-started-by-architect` | | The status change that moved C1 from `backlog` to `todo` names a session of P's architect, not the daemon; C2 stays in `backlog` | C1's event log and P's architect's sessions from the claim events and claims list |
+| `p-child-started-by-architect` | | P's architect starts C1 by writing `todo` in Dispatch itself: the status change that moved C1 out of `backlog` names a session of P's architect, never the daemon's `legion-daemon:<project>`; C2 stays in `backlog` | C1's event log; P's architect's sessions, from the claim events of P's log (a relaunch claims again) and the claims list |
 | `m-plan-taken` | | the daemon holds M's four tasks in force, and Dispatch's steps of M, once the daemon's outbox has written them, give `checks` the needs `early`, `left`, `right` and the steps `tester`, `reviewer` and `acceptance:owner`; a refused plan fails it, quoting the architect's `Plan refused:` comment and the answer `register_plan` gave where it was called | the daemon's record of M; Dispatch's steps of M; M's event log (the architect's `comment.created`); the `PLAN_REFUSED` text of a tool result in the architect's transcript, the one record of `register_plan`'s 409 |
 | `p-own-task-ends` | | P's own task merges while C2 stands in `backlog`; the start of that merge run opens the window `p-quiet-while-child-open` judges | Dispatch's steps of P (its merge run); C2's status |
 | `m-tasks-at-once` | `m-plan-taken` | `left`'s and `right`'s implementer steps ran at one time: the later start before the earlier end | Dispatch's steps of M |

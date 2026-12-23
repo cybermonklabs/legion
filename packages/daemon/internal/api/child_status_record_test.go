@@ -283,10 +283,10 @@ func TestTheRootRequiredRefusalExplainsHowTheChildCloses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text := tc.text(t)
-			if !strings.Contains(text, "message its own architect") || !strings.Contains(text, "stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch") {
+			if !strings.Contains(text, record.EndChildRule) {
 				t.Errorf("ROOT_REQUIRED from %s says %q, want the child architect's stop and the person's Dispatch close", tc.name, text)
 			}
-			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status", "dispatch issue-update --issue <KEY> --status"} {
+			for _, retired := range []string{"park_child", "release_children", "rerun_child", "set_status", "/children/park", "legion issue status"} {
 				if strings.Contains(text, retired) {
 					t.Errorf("ROOT_REQUIRED from %s names the retired route or operation %q: %s", tc.name, retired, text)
 				}

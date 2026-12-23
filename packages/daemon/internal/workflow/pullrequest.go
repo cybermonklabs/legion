@@ -2159,8 +2159,8 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // the merge moves the issue nowhere either: it waits in merging, and the boot's sweep takes it.
 // Its callers never pass a merge recorded as one into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): that merge is no merge of the issue, which stays where
-// it stands. The take itself is takeMerge's, which the owning architect's done on a child held
-// with its task stopped also makes (stoppedMergeVerifies): such a child does not await its merge,
+// it stands. The take itself is takeMerge's, which the root architect's done on a root held
+// with its task stopped also makes (stoppedMergeVerifies): such a root does not await its merge,
 // so its merge moved it nowhere.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes

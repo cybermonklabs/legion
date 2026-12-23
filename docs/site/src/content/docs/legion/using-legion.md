@@ -224,8 +224,12 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 Use the Dispatch dashboard or `dispatch issue-update --issue <KEY> --status <STATUS>` to write a status.
 Dispatch decides who may make that move.
 Set an issue to `backlog` or `icebox` to stop its work, or to `todo` to request that it run.
-To change a running workflow's phase, use the workflow's own steps rather than editing its displayed status.
-To close an issue with `done`, give the reason with `--reason`.
+A move of your own between the workflow's own statuses —
+`in_progress`, `testing`, `needs_review`, `retro`, and `todo` on a root not in `verifying` (on a
+closed child, or on an issue in `verifying`, `todo` runs the issue again: as one next change where
+its work merged) — on a running issue does not stay: the daemon's status repair writes back
+the status of the phase the issue stands in, at each boot and then every
+`controller_wake_interval_seconds` (an hour by default). `backlog` or `icebox` is how you stop the work.
 
 ## What each status means
 
@@ -233,10 +237,10 @@ To close an issue with `done`, give the reason with `--reason`.
 | --- | --- | --- |
 | `triage` | whoever files the issue | New. A person's `legion` label is queued by the daemon: the issue moves to `todo` itself. A label a session set goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. |
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
-| `backlog` | a caller Dispatch authorizes | Parked. Legion does not run it. |
-| `todo` | a caller Dispatch authorizes, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
+| `backlog` | a person or the controller | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. Legion does not run it. |
+| `todo` | a person, the controller, the architect that manages a child, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |
 | `needs_review` | the daemon | A step that reviews the change runs: Legion's reviewer, or the architect's acceptance, where the task's plan places it. Your GitHub review counts now. |
 | `retro` | the daemon | The task's last step passed: on the default steps, the architect accepted. The issue stays here through the merge and the retro beside it. |
-| `done` | a caller Dispatch authorizes, or the daemon when the checks pass | Finished. A caller can close work that is done, folded into another issue or no longer needed. For a close by the daemon, the last open pull request merged and the required checks passed ([Merge](#merge)). |
+| `done` | the daemon when the checks pass, or a person | Finished: its last open pull request merged and the checks of the issue passed, with its production check where your project runs one ([Merge](#merge)), or a person closed it. The tree lingers, then closes. |

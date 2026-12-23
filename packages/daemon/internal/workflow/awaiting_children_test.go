@@ -335,9 +335,9 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	t.Parallel()
 	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
 	for _, want := range []string{
-		"Each one must leave the workflow or be moved out from under " + cwParent + " as described below; " + cwParent + " starts its own first phase when the last of them has.",
+		"Each one must run until it leaves the workflow, closed, moved to icebox, or moved out from under " + cwParent + " to an issue outside its tree or to no parent; " + cwParent + " starts its own first phase when the last of them has.",
 		"A child already queued or started, a held one included, stays under " + cwParent + ", because this wait ends when that child leaves the workflow.",
-		"Move out from under " + cwParent + ", to an issue outside its tree or to no parent, only a child you manage that has neither been queued nor started and should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
+		"Move out from under " + cwParent + ", to no parent, only a child you manage that has neither been queued nor started and should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
 	} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
@@ -722,8 +722,8 @@ const cwBackAsTesting = "goes back to testing by itself, or to %[1]s, the start 
 // parent holds, and change nothing. A parent whose last open child has gone since the last pass is
 // told that the next pass brings it back. The parent holds a start of reviewing, which comes back as
 // testing, and both refusals say so. The architect's refusals end with its levers, the children:
-// how to act on them, the sentence on a status not taken yet and the rules for ending a child
-// (record.StatusNotTakenYet, record.EndChildRule), as every refusal over children still in the
+// how to act on them, the rules for ending a child and the sentence on a status not taken yet
+// (record.EndChildRule, record.StatusNotTakenYet), as every refusal over children still in the
 // workflow does. A worker acts on no child, so its refusal ends by naming the architect that does
 // and gives none of the architect's rules.
 func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
@@ -733,9 +733,9 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "Act on the children. For a child in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. " +
+	architects := "Act on the children. For a child you manage in triage that has neither started nor been paused, register its plan with register_plan, then set it to todo in Dispatch. " +
 		"Or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
-		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
+		otherProjectChild + " " + record.EndChildRule + " " + record.StatusNotTakenYet
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {

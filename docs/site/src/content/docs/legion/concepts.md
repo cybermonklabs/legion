@@ -96,10 +96,10 @@ The daemon wakes it when something needs a judgment no tree owns:
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
 controller posts a report on what Legion finished, closed and is running. That same timer runs the
-daemon's status repair, which restores the Dispatch status when it disagrees with an issue's phase.
-It leaves a child's observed `todo` in place. A longer interval slows repair.
-A free slot is never a reason for the controller to take an issue: it takes only what a person
-hands over and the clear defects Legion's agents report.
+daemon's status repair, which puts back the Dispatch status of any issue Legion works whose status
+is not the status of the phase it stands in, except for a child the daemon last saw at `todo`,
+so a longer interval slows that repair as well. A free slot is never a reason for the controller
+to take an issue: it takes only what a person hands over and the clear defects Legion's agents report.
 
 No Legion agent files an issue for a problem it finds outside its own issue. The agent fixes a
 defect with a clear fix itself, in a separate pull request of its tree, from the repository's
@@ -113,9 +113,8 @@ not Legion), with its evidence and a recommendation, and you decide whether it n
 The controller files that issue, with the `legion` label only when your answer asks Legion to work
 it. An architect also files the children of its own issue.
 
-The controller can set `todo`, `backlog` and `icebox`. It can pause verification but cannot close
-an issue. Dispatch identifies the controller's status changes only in projects listed in
-`DISPATCH_PARENT_STATUS_RULE_PROJECTS`. The controller reads pull requests as the review App.
+The controller can set `todo`, `backlog` and `icebox`. It can pause verification on
+an issue. It reads pull requests as the review App.
 
 ## Trees and the architect
 
@@ -143,11 +142,12 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 
 **Each child gets an architect of its own.** When the daemon starts a child's first phase, it also
 starts an architect on that child; no agent starts one. That architect owns the child to its close
-as the root's architect owns the root: it files its own children, registers their plans before moving them to `todo` in Dispatch, decides when a phase of its issue gets stuck, and accepts its issue.
-The architect above it moves the child's own status in Dispatch. The child's architect registers no design
+as the root's architect owns the root: it files the child's own children under the child, registers
+their plans and sets them to `todo` in Dispatch, decides when a phase of the child gets stuck, and
+accepts the child. It registers no design
 gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
-child's first phase starts, the architect above it is the child's only architect.
+child's first phase starts, the architect above it keeps the child.
 
 A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
 The child's dependencies, the tree's design gate and admission capacity still apply.
@@ -580,8 +580,9 @@ it marks with a comment that begins `Parked by Legion while it waits on:`, and t
 the work a next step, the controller sets the root back to `todo`, and the architect starts by
 reading that decision. The controller's walk also sets such a root back to `todo`, with a comment
 that cites the mark, once the hold's cause is gone or the event it waits on has happened.
-A root parked by someone else stays parked until a person approves its spec as above, sets it to `todo` in Dispatch, or asks the controller to start it.
-The controller records its decision in a comment, and the architect starts by reading that decision.
+Every other park, a root you parked yourself or one another agent's session parked, stays parked
+until a person sets the root to `todo`, approves its spec as above, or asks the controller to start it.
+The controller says so in a comment, and the architect then starts with the decision.
 When the approval no longer stands for the spec's current
 version, the architect asks for approval of the current one. A question alone leaves the root parked:
 the controller answers it on its ask from the issue's record, or says that setting the root to
@@ -921,8 +922,10 @@ Legion issue's branch at the default branch by itself when the base merges. A me
 base, by a person or by a merger, closes nothing and moves no phase:
 the daemon records the merge and tells the architect that owns the issue (the architect above a
 child, a root's own architect) once, in a `pr-merged-into-base` notice that names the pull request
-and the base. The issue then ends by that architect's `done` on a child, or by a person's close on
-a root, without waiting for the base to merge. The merge that carries the change to the default
+and the base. The issue can close without waiting for the base to merge. To end a child, message
+its own architect. Its architect stops the child's remaining tasks with `stop_task`, which holds
+the child; to close it, ask a person to set it to `done` in Dispatch. A person closes a root.
+The merge that carries the change to the default
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
 for it. A wait on the branch of another task of the other issue is carried by the merge of that
@@ -1234,7 +1237,8 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 While a root waits for verification, an agent's status change that would end that wait is set back.
-The controller can pause verification with `backlog` or `icebox` without dropping checks and resume the wait with `todo`.
+The controller can pause verification with `backlog` or `icebox`. The pause keeps the agreed checks,
+and `todo` resumes verification. A controller cannot mark a root's merged work done.
 Dispatch authorizes a caller's status changes on a child, including one whose work has merged.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
@@ -1252,10 +1256,8 @@ notice, `closed-check-failed`.
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
 new run of its tree.
-A `todo` write in Dispatch can request new work, as can a person's approval of a parked root's spec.
-Dispatch decides who can make the write.
-The daemon starts a new change only where it has proof that work previously merged.
-Where it has no proof, the merge read described below decides whether the issue can start.
+A request is a person's or the controller's `todo` in Dispatch, an architect's `todo` on a root
+in Dispatch, or a person's approval of a parked root's spec.
 A `todo` on an issue in `verifying` is a request too.
 The approved design gate, the branch and the other issues' work stay.
 Before the change ends, its owner writes the requested work as checks of the Verification document
@@ -1269,8 +1271,8 @@ issue to `icebox`, then to `done`, which starts no change.
 The next request on the issue carries an open request on.
 A request that waits for its merge read, or that Legion keeps for a child its tree cannot place
 yet, ends the same way.
-Where Legion could not tell who asked, as for a `todo` a session wrote or one through the
-operator's grant, any person's own `done` ends the request.
+Where Legion could not tell who asked, as for a `todo` a session wrote, any person's own `done`
+ends the request.
 A request of the controller or of an architect ends so when the owner withdraws it with evidence
 that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
@@ -1429,9 +1431,11 @@ confirmed that its work never merged ([the close](#the-close)).
 
 ## The retro after a close
 
-An issue can close before its retro. An architect can end a child with `done`, and you can close
-an issue, also one that waited in `backlog`, `icebox` or `triage`. When an issue that Legion
-started closes and its last run had no retro, Legion runs that retro after the close. An issue
+An issue can close before its retro. To end a child, message its own architect. Its architect stops
+the child's remaining tasks with `stop_task`, which holds the child; to close it, ask a person to
+set it to `done` in Dispatch. You can close an issue, also one that waited in `backlog`, `icebox`
+or `triage`. When an issue that Legion started closes and its last run had no retro, Legion runs
+that retro after the close. An issue
 counts as started when its own first phase, or the first phase of an issue beneath it, started.
 An issue whose last run had its retro gets no other, and an issue that Legion never started gets
 none. A move to `backlog`, `icebox` or `triage` starts no retro: the close after it does.
@@ -1449,10 +1453,12 @@ the architect of the tree's root, which puts it to you as one decision. A requir
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
 which starts the issue's next change. A pull request that merged into another issue's branch or a
-join branch is the exception: that issue stays in `merging` until you, or for a child its
-architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
-until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
-of the tree's root, as after a close.
+join branch is the exception: that merge leaves the issue in `merging`, so its retro sends an
+unmet requirement to the architect of the tree's root, as after a close. A person can end the issue
+with `done` in Dispatch. After a merge into a join branch, whose change is on no base, a later
+merge of the task's branch can also move the issue on.
+To end a child, message its own architect. Its architect stops the child's remaining tasks with
+`stop_task`, which holds the child; to close it, ask a person to set it to `done` in Dispatch.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
@@ -1490,8 +1496,10 @@ claim's launches failed launch_failure_limit times within the hour; …`, with `
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
 list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn. Only the
 agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
-`--fresh-session`, or the controller's retry or fresh session), or a re-admission of the issue clears the count.
-Each launches the claim at once, a claim already held for the hour too, and a phase worker's retry starts its phase again.
+`--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
+issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
+among them) clears the count: each launches the claim at once, a claim already held for the hour
+too, and a phase worker, whose retry starts its phase again.
 A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
 back takes it there. The daemon's next attempt of the same start, every later phase's start, and

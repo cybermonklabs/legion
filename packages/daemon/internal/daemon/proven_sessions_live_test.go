@@ -47,7 +47,7 @@ func TestProvenSessionsLive(t *testing.T) {
 	default:
 		t.Fatalf("%s is %q, want on or off; scripts/e2e/proven-sessions.sh sets it", provenSessionsSettingEnv, setting)
 	}
-	p := newProvenSessionsRun(t, proof, startHandoffDispatch(t, liveCheckout(t)).scratchDispatch, on, proof.note)
+	p := newProvenSessionsRun(t, proof, startHandoffDispatch(t, liveCheckout(t)).scratchDispatch, on, nil, proof.note)
 	p.note("Dispatch %s (database of its own, NATS off), project %s with proven sessions %t, root %s; the daemon on dispatch_token_broker at dispatch_url %s; its architect %s",
 		p.dispatch.base, p.cfg.Project, on, p.key, p.cfg.DispatchURL, p.architect.session)
 	err := p.judge(func(check provenSessionsCheck) error {

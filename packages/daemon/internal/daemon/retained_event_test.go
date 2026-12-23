@@ -95,7 +95,7 @@ func retainedIssueEnvelope(t *testing.T, key string, id, seq int64, status strin
 // Admission holds the boot summary behind the retained session event, including when
 // the event predates resolved_repo and the daemon must use the recorded repository.
 // The workflow follows the event's backlog rather than restoring the root's running status.
-func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
+func TestARetainedSessionBacklogIsAppliedWithoutAReversal(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
@@ -119,9 +119,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil {
 					return err
 				}
-				// The tree runs, which its open lifecycle is what says (record.TreeLive): without
-				// it admission would find a root at a running status with no tree of it running
-				// and take it out (admit's unslotted), which is not the fence this test is about.
+				// Keep this tree running until the retained event parks its root.
 				return openTreeTx(ctx, tx, "LEGION", root.Tree)
 			}); err != nil {
 				t.Fatal(err)
@@ -156,8 +154,9 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				repo := "acme/widgets"
 				resolved = &repo
 			}
+			const eventID = 102
 			ack, err := js.Publish(ctx, "notifications.dispatch.issue.LEGION-300.issue.updated",
-				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, 102, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
+				client.events.shelve(t, retainedIssueEnvelope(t, root.Key, eventID, 2, "backlog", map[string]string{"kind": "session", "id": "outside-session"}, resolved)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +175,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				}
 			})
 			var position intake.DispatchConsumerPosition
-			testwait.Eventually(t, "the event is applied", func() bool {
+			testwait.Eventually(t, "the Dispatch consumer to become idle", func() bool {
 				var err error
 				position, err = consumers.DispatchPosition(ctx)
 				return err == nil && position.Idle
@@ -186,9 +185,14 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			}
 			var got *record.Issue
 			var reversals map[string]bool
+			var replayed bool
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
 				got, err = records.Issue(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				replayed, err = records.Processed(ctx, tx, "dispatch", intake.DispatchEventID(eventID))
 				if err != nil {
 					return err
 				}
@@ -196,6 +200,9 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if !replayed {
+				t.Fatal("the retained Dispatch event has no applied receipt; the boot summary alone cannot prove replay")
 			}
 			if len(reversals) != 0 {
 				t.Fatalf("after the session's backlog: queued status reversals %v, want none", reversals)

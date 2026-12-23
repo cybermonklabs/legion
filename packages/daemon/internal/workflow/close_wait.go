@@ -2061,7 +2061,7 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	if moved == nil || moved.Phase != phase.Verifying {
 		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", issue.Key, prName(pr.Repo, pr.Number))
 	}
-	e.logOnCommit(ctx, "workflow: the owning architect's done stands a merged child held with its task stopped in verifying", "issue", issue.Key,
+	e.logOnCommit(ctx, "workflow: the root architect's done stands a merged root held with its task stopped in verifying", "issue", issue.Key,
 		"tree", issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", issue.Hold.From)
 	return moved, "", nil
 }

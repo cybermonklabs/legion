@@ -77,13 +77,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect uses `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`.
-  The workflow also acts on Dispatch status events and GitHub's review and merge events.
+  An architect moves phases too, through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so does a Dispatch status write, and the workflow acts on GitHub's review and merge events.
 
 - A caller moves an issue's status in Dispatch, which decides who may write the move.
   The daemon follows child status events without asking which session owns the child.
-  While a root waits for verification after a merge, the controller may park and resume that wait without dropping checks.
-  Dispatch identifies the controller only in projects listed in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
+  A controller may park merged verification and resume it without dropping checks.
+  Neither a session nor a controller can close a root with a status write.
   A person's manual close does not record a check pass.
 
 - Only an architect grant may `sign_off` or `close_root`.
@@ -116,7 +115,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
-  The same check applies before a run's first step, including to a plan for a parked child awaiting a restart or a queued root awaiting adoption into a live tree.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or for a queued root to join a live tree.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
   Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
   Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
