@@ -377,19 +377,6 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: kind, Role: claim.RoleArchitect, Reason: leftNotice(issue, status, openNames, members)}); err != nil {
 		return err
 	}
-	// This departure may be the last one any merged ancestor of the issue waited for, and not
-	// only the tree root's: the wait reads the issues beneath an issue (record.OpenBeneath), so a
-	// child that merged before the grandchild under it stands in verifying too. Each ancestor in
-	// verifying has its checks read again, which reads its children from Dispatch after this leave
-	// (D15), and is judged on what it holds now. Each ancestor's record is read again rather than
-	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
-	// leave) and may close the ones above it on the way. The same departure may be the last one an
-	// ancestor held before its retro waited for, a parent whose last step is not the owner's
-	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
-	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
-	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
-	// request of its set holds in merging waits for that pull request, which no departure moves
-	// (closeMerged).
 	for _, ancestor := range above {
 		current, err := e.store.Issue(ctx, tx, ancestor.Key)
 		if err != nil {
@@ -1151,15 +1138,6 @@ func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return pr, nil
 }
 
-// awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held
-// from it included, as by a failed merger's claim, an escalation, a stopped task's hold or the hold
-// the upgrade's data move left an issue that was held in production_check. The merge is what ends
-// merging, so a merged pull request there is a merge still to be taken rather than a merger still
-// at work. It stays a question of its own rather than folding into record.Accepted: a root in
-// retro has been accepted and does not await its merge, and this is what takes an issue's merge
-// (merged, closeMerged), what takes a merge in hand whose wait on its set is judged again
-// (judgeMergeWait) and what takes a merge already recorded at the boot (sweepMerged). A reader of
-// one task reads that task's own standing in its place (TaskScope.awaitsMerge).
 func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
 }
@@ -1269,64 +1247,6 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	return nil
 }
 
-// unfinishedHandOvers is every member the close of a root's linger hands to Legion as a root of
-// its own (handOver). A root that stayed done hands over every member it leaves in the workflow,
-// whatever phase that member stands in. A root that did not stay done hands over only a member
-// standing at phase.Merging that is left with a merge the close would end (mergeToLand), and
-// nothing else. It is read
-// before the close's own writes, because what the close hands over is also what it does not warn
-// about: a decision a person made on one of these members, or on an issue below one, is owed to
-// that member's architect once it is re-admitted, not left behind by this tree
-// (warnKeptDecisionsOfAClosedTree).
-//
-// A reopen inside the linger resumes those members in the old tree instead: lingerExpired is
-// fenced on the root generation, and the durable hand-over record makes a late daemon PATCH a
-// no-op when the root came back before its event arrives. Each hand-over keeps the member's
-// phase, gate, phase rows and pull request across a new root generation; promotion starts the
-// phase's role again in that phase. A member that never started a phase carries no run
-// (record.Issue.CarriesRun is false at phase.Admitted), so the new root carries none either, and
-// its re-admission is another tree's work arriving rather than its own coming back: it is
-// checked against its blockers as any other arrival is (blockers.Exempt).
-//
-// It is the record's status (record.Issue.Status) that says a member is in the workflow, under
-// either rule, and under a done root the phase is not read at all: a member a person took out of
-// the workflow is left with the tree (record.OutOfWorkflow), an unreleased child among them,
-// while a member whose phase is done that a person set back to todo during the linger is handed
-// over, and is admitted fresh because its phase carries no run.
-//
-// The clause for a root that did not stay done — one a person or a controller parked — is narrow
-// on purpose. Such a root can be re-admitted, and a re-admission resumes a member of any other
-// phase where it stood (admit's startMidPhaseMembers), so nothing of it is stranded by waiting.
-// The one thing a re-admission cannot do is make the merge the park stopped: the merge is the
-// merger's own call, made in its own turn, and that turn ended with the park. So the member this
-// guard would otherwise strand is exactly the one holding an open pull request of its merge with no
-// live tree left to merge it — green and approved, with nothing in the workflow that would ever
-// merge it. Whether that pull request is open is the one fact here that record.Issue does not
-// carry, so it is read from the pull_requests row of the member's task that merges alone, the one
-// that task's run names, else the one the record ranks (mergeToLand): an open pull request of
-// another task of its plan is no merge the park stopped, and its state is all this reads, so the
-// read loads none of what the pull request remembers of its settled heads. It is read only for a
-// member of a non-done root's tree that this clause could take — one at phase.Merging that is in
-// the workflow — so a tree of many members costs a handful of reads at most.
-//
-// What the close does around the hand-over, for a member handed over under either rule: the same
-// expiry still queues a tree_close for every role of every member and a workspace removal for
-// every member, handed over or not (lingerExpired), so a handed member's claims are retired, their
-// sessions kept, and its workspace removed here with the rest of the tree. Its workspace comes
-// back when the first start of its new generation reaches one of those retired claims (the
-// promotion's start of its architect, or the start of its phase role): the outbox's start row
-// provisions the workspace in its supervise.StateRetired branch and then relaunches the claim
-// (internal/daemon/outbox.go). The phase it comes back in is the phase its record carries, and a
-// member carried in merging is merged by its own merger under its new tree, since the park
-// stopped the merge that tree's merger had not made. A member added to the handed set also takes
-// the decisions parked on it with it: warnKeptDecisionsOfAClosedTree logs those as carried to the
-// child's own architect rather than warning that this close left them behind.
-//
-// The non-done clause reads the member's phase itself rather than a predicate written over a
-// hold, because the phase is the spec's own rule and a hold from the merge phase is a state no
-// live daemon writes: a hold is written only on the task of the role whose claim died
-// (claimFailed), and the merger holds that phase, so its own death leaves the issue held from
-// merging with its claim failed rather than held from a phase nobody works.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
 	done := root.Status == "done"
 	var handed []record.Issue

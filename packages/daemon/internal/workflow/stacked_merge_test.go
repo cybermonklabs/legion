@@ -511,10 +511,6 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
-	// reviewing seeds key at admitted on `implementer reviewer`, with its pull request #42, and
-	// other, an issue of a tree of its own whose open pull request #50 is on its own branch, then
-	// walks key to reviewing on the line of the retro beside the merge, with heldParentChild in the
-	// workflow beneath it where child is true.
 	reviewing := func(t *testing.T) (*pgxpool.Pool, *Engine) {
 		t.Helper()
 		pool := migratedPool(t)

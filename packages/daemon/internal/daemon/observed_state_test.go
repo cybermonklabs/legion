@@ -101,28 +101,6 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 		State: state, Session: "ses_" + string(token)}
 }
 
-// seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store. A ready child whose parent awaits
-// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree
-// (LEGION-101) and of a parked tree
-// (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
-// live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
-// under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work),
-// an issue none of the others is true of (LEGION-174), a parent whose own children are still open
-// (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
-// awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
-// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
-// for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
-// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
-// stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
-// a child at the step of a role the issue's plan defines), accepting, retro, verifying (LEGION-307, a
-// merged child whose close waits for its checks) and held — and its third the phases rows, pull
-// requests and claims both views of the state
-// read: rows of several roles whose claims stand, a row whose claim is gone, claims no row names,
-// an architect, claims on issues the workflow does not record, and the daemon's own controller's
-// claim.
 func (r *observedRig) seedObserved(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()

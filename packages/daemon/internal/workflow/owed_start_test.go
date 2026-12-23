@@ -95,14 +95,6 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 	return rows
 }
 
-// assertTransitionApplied is A3's first assertion: the issue's phase, the role's phase entry on
-// the run its start opened and the Dispatch status write are all there the moment the fact's
-// transaction commits, whatever the admission cap is. ApplyFact commits one transaction and
-// nothing else has run, so what is readable here was written in the fact's own.
-//
-// A start that hands the role work it was not already on raises that role's entry (enter); a held
-// phase's retry hands back the work its worker already has, so it raises none and the role keeps
-// the entry its worker is on.
 func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {

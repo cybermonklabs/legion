@@ -1024,16 +1024,6 @@ func (r *personHandoverRig) registerOn(run basisRun) {
 	r.registerBasis(run.grant(), run.root, run.rootVersion, run.parent, run.basisVersion, basisReason)
 }
 
-// pendingRegistered is what k11's negative control reads after a pending registration of run's
-// root: its step is closed, the state and the row read it as pending on P's document, the version
-// and the request ask, its catch-up names that request, it keeps its phase (standing) and its
-// slot, or holds none where it waits on its open children in awaiting_children, and its
-// architect is told nothing of a basis; P's architect is told the pending registration (the
-// daemon's mark of that resting-root notice, restingTold, and a resting-root notice written on the
-// version the root waits on) wherever the daemon records P in a live tree (told), and no
-// resting-root notice at all elsewhere. The notices are read as they were written (writtenNotices),
-// whatever the outbox did with their rows since, so a notice wrongly queued and then finished
-// undelivered is read as well.
 func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -1067,11 +1057,6 @@ func (r *personHandoverRig) pendingRegistered(run basisRun, ask string, standing
 	t.Logf("%s waits on %s's request %s at version %d, at %s", run.root.Key, run.parent.Key, ask, run.basisVersion, standing)
 }
 
-// pendingEnded is what k11's negative control reads after an act that ends run's root's wait
-// without opening its step: the step is closed and registered on the root's own document with no
-// basis in the state, the row and the catch-up, the root stands where it stood, nothing opened,
-// and the end is told (basisEndedTold) to the root's architect, the act's maker named as actor,
-// and to P's architect wherever the daemon records P in a live tree (told).
 func (r *personHandoverRig) pendingEnded(run basisRun, ask, actor string, standing phase.Phase) {
 	t := r.t
 	t.Helper()

@@ -87,18 +87,6 @@ func init() {
 	}
 }
 
-// routeAnswerProblems is every pair this run made that the table does not name: a door writing
-// an id whose Routes do not name that door. It is what the registration case above cannot say,
-// and it is the census that catches the operator compaction door's AnswerCompact.
-//
-// Three kinds of pair are no finding. A write with no pattern is a handler a test called
-// directly rather than through the mux, which names no route to hold. AnswerRefusal has no
-// route of its own: every door refuses, and the table says so with an empty Routes. And
-// answerUnparsed is no row of the table at all, being the bodies no plugin parses.
-//
-// AnswerObservedState is no row of the table either, since no plugin parses it, and it has one
-// door, the state route it is a view of (observedStateDoor): a write of it from any other door is
-// a finding.
 func routeAnswerProblems() []string {
 	answersWritten.mu.Lock()
 	defer answersWritten.mu.Unlock()

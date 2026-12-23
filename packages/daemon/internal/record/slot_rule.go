@@ -27,12 +27,7 @@ type SlotRule struct {
 	// KeepsSlotIn is every phase in which an issue the daemon has started can keep its slot
 	// (SlotRule.PhaseKeepsSlot). A phase it leaves out holds none, and the start of that phase's
 	// worker waits for no slot (workflow.StartOrOwe). KeepsSlotAt reads the issue as well.
-	KeepsSlotIn []phase.Phase
-	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
-	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
-	// The engine writes the binding at that approval under such a rule alone. A parent held
-	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
+	KeepsSlotIn     []phase.Phase
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that

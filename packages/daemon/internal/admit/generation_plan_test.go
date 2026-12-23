@@ -323,10 +323,6 @@ func pathsRootUntil(t *testing.T, pool *pgxpool.Pool, until time.Time) {
 		Project: testProject, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LingerUntil: &until, LastDispatchSeq: 1})
 }
 
-// readmitAndOpen is a person's todo on the lingering or closed pathsRoot, which re-admits it as
-// generation 2 with its architect started (readmit, not carried), and then the opening of its
-// design gate, which starts its first step (the workflow's gateOpened). The root closed with no
-// merge in its record, so the person first confirms that its work never merged (D17).
 func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	readmitPathsRoot(t, pool, admission)

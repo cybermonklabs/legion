@@ -58,9 +58,6 @@ type Admission struct {
 	// names none (config.Config.StalledTreeNotice).
 	stalledTreeNotice time.Duration
 
-	// mu guards pending, stamps, target, catchingUp, retroHeldReads, retroHeldPass, waitsLogged,
-	// waitsPass, unclassifiedLogged, the catch-up releases and the owed pass's state.
-	// Pollers and commit hooks can access these while an admission operation runs.
 	mu sync.Mutex
 	// pending holds, for every key Reconcile found the Dispatch consumer still needs to catch up
 	// before an admission decision on it is safe, the boot listing's own summary of that key —
@@ -2270,51 +2267,6 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	return nil
 }
 
-// readmit records a lingering or closed root's todo, or an orphan's, as a new generation waiting
-// for a slot, taking o's title, parent, rank, priority, Dispatch chain (as the engine's Ancestry
-// takes it; a root that left another tree takes none) and sequence. A root starts a fresh
-// generation: its facts clear across its whole tree, as do those of an orphan readmitted without
-// carry. An orphan readmitted with carry (one that started a phase) is the same work moving from a
-// finished root to a root of its own, so its phase, phase rows, gate and pull request (with its
-// observed head) carry into the new generation, and its promotion starts both its architect and the
-// role of that carried phase. A merged pull request is never observed as merged again, and a review
-// or an acceptance would otherwise rerun work already decided or landed.
-//
-// An issue leaving another tree, a hand-over or an orphan, carried or not, records that tree
-// (record.Issue.HandedOverFrom) and stays a tree of its own from then on: re-admitting or reopening
-// the root it left never takes it back (workflow's RanAsRoot), nor does any other tree's release.
-//
-// The record's record.Issue.TakenBack is the workflow's mark that the issue has stood in a phase of
-// its own (workflow.Engine.transition writes it), and promotion exempts a root carrying it as a tree
-// Legion takes back (blockers.Exempt). Only the issue's own tree coming back is that: so a root
-// whose tree ran keeps the mark here and starts again whatever its links say, while a child
-// arriving from another tree's run without its run loses it — what it ran was that tree's work, and
-// the root of its own it becomes has run nothing — and is checked like any other root, as is a
-// waiting root that only left the line and returned, which never earned one. An orphan carrying its
-// run keeps its mark with the run: that run is its new tree's from here on, and the tree it roots
-// has run when it is taken back. Nothing here writes the mark: a run is earned by running, never by
-// arriving.
-//
-// An open production check of the issue stays open through the re-admission, and the task of its
-// current look ends here (workflow.Engine.RetireOpenLook): the issue runs again, so that look no
-// longer holds (record.LookHolds), and the new run's worker on the checking role's claim is never
-// sent it.
-//
-// A re-admission is a todo, and it ends the issue's open retro after its close as stopped, with no
-// rating (workflow's EndOpenRetro), as a child's re-entry does; a carried orphan's run goes on in
-// the tree it roots, so the record of that run's start and its retro goes with it to the new
-// generation (record.Store.CarryRunRetro). The end comes once the re-admitted record is written,
-// since it stops what the tree the retro ran in kept for its retros as that tree's own state says:
-// a root's own todo then finds its tree back in the workflow (no linger, the root at admitted and
-// todo) and stops nothing of it, while a child's leaves the tree it moved out of to stop and close
-// as a report's end would.
-//
-// A re-admission that runs the issue again, every one but a carried orphan's, is the rerun a
-// request takes as today where the work never merged, so the new generation carries each open
-// request of the issue, whatever earlier run carried it (workflow's CarryOpenRequests): the rerun's
-// merge ends them, and the judge of its close starts no change for them. A carried orphan's run goes on where
-// it stood, past its merge where it waits in verifying, so a request kept on it stays a reason the
-// judge of that close takes.
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
@@ -2409,14 +2361,6 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Resolved = o.Resolved
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
-	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
-	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
-	// before the issue is written at its new generation, because that write reads where the issue
-	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
-	// put the carried run at admitted beside the start its open children hold. The write takes the
-	// copy at its new generation as unheld, so a carried plan with no one task that merges holds the
-	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
-	// (workflow's putStanding, which begins the plan-sinks hold).
 	written := stored
 	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
@@ -2895,51 +2839,6 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 	return released, nil
 }
 
-// childrenWaits is the admission pass's reading of the started parents' wait on their open
-// Dispatch children (record.LineFacts.StartedParentWaits, dispatch://INFRA-3320 R9 and R12), and
-// of each parent held before its retro (record.HoldForChildren, R8), and answers whether it wrote
-// anything, which tells the pass to take its shared reads again. It makes three moves and one
-// write, each through the engine, and no other:
-//
-//   - a started parent an open child now holds, and that holds no wait yet, moves into
-//     awaiting_children (workflow.Engine.StopForChildren): a parent in accepting, one whose start
-//     is written and not delivered, and one whose worker is in the middle of its phase, the three
-//     a transition never meets, since no transition starts them;
-//   - a parent that waits (record.Issue.WaitsOnChildren), whether it stands in awaiting_children
-//     or another task's work puts it where that work runs, and that an open child still holds,
-//     keeps each child it finds open under it on the wait's children
-//     (workflow.Engine.KeepWaitChildren), so a child filed or released during the wait is one the
-//     return names if it merged; its other tasks' work is stopped for nothing;
-//   - a parent that waits and that no open child holds any longer sends the wait's owner its start
-//     (workflow.Engine.ReturnFromChildren), on this pass and with nobody acting;
-//   - a parent held before its retro that nothing holds any longer — no issue beneath it in the
-//     workflow, no root that rests on its approval in the workflow, no open Dispatch child — has
-//     its retro started (workflow.Engine.StartHeldRetro), on this pass and with nobody acting.
-//     The close of an open Dispatch child, or its move to icebox or out from under the parent,
-//     changes the daemon's mirror of Dispatch alone, a child never released among them, so no
-//     settle of the engine reads it and this pass is what releases the parent. A Dispatch child
-//     filed under it, or a root registered on its approval, is a hold no settle reads either, and
-//     this pass tells it; a parent whose facts show what the last pass that read it found is not
-//     read again (readsHeldRetro).
-//
-// Each reads an issue of this project in the workflow whose tree runs (record.RunningRoots: its
-// lifecycle open under the workflow, its root neither lingering nor waiting in the line as a
-// queued root), so a lingering or unopened tree, or one whose root is on the backlog, keeps every
-// member where it stands, a queued root is left alone (record.QueuedRoot), and a root handed over
-// in awaiting_children comes back once its promotion has opened its tree. A key a hold still names
-// (held, the pass's own predicate) is read on the first pass after the hold ends, as the promotion
-// reads it. The engine leaves alone a parent held for any other reason, in retro or in merging,
-// whose pull request has merged, or whose phase's role stands on an entry a role's move back raised
-// out of retro or merging (record.RunEntry.From), and a second pass finds a moved parent in
-// awaiting_children already, so it sends nothing again. The stop leaves a member alone when its
-// tree's return starts the tree's members later in this pass (startsMembersThisPass): that return
-// decides whether to hold a new start or stop a worker already started (startMidPhaseMembers). A
-// tree whose root an earlier release's promotion left is not one, since its return clears the mark
-// and starts nothing, so its members stop here as any started parent's does.
-//
-// It runs before the releases (promoteHolds), so the slot a stopped parent held is freed on this
-// very pass by the one rule for a phase that keeps none (releaseSlots, record.NeedsSlot), and the
-// start a returned parent owes stands in this pass's own line.
 func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot, facts record.LineFacts,
 	held func(string) bool,
 ) (bool, error) {
@@ -3061,19 +2960,6 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 	}
 }
 
-// logWaits writes the lines of the waits the pass read (waits) once the pass commits, judged
-// against the lines the run has written of them (waitsLogged), and writes that memory. Each wait
-// the memory holds that the pass found ended — its candidate reached and waiting on nothing, or
-// in no line of the pass — is logged as ended, naming the issues it waited on, and dropped; the
-// wait of a candidate a hold kept the loop from reaching stands as it was. Each wait the pass
-// read whose issues differ from the ones the memory holds for its candidate, or of a candidate
-// the memory holds nothing for, is logged and kept. The ends are logged in the order of their
-// candidates' keys and the waits in the line's rank (passWaits.order), so the lines of a pass come
-// in one order whatever the maps'. A pass rolled back writes neither lines nor memory, since its
-// hook never runs, so the next pass that commits writes those lines once. The hook writes only
-// while no later pass has begun (readWaits), as rememberHeldRetro's does: one the commit watcher
-// runs late writes nothing, since the later pass's own hook judges its lines against the memory
-// this one left unwritten.
 func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
 	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
@@ -3305,14 +3191,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
-	// A started parent an open Dispatch child holds stops, one whose last open child has gone comes
-	// back as the step its return takes (record.ReturnStep: the start it held, or for a held
-	// testing, reviewing or accepting the first step of its walk after the implementer's that stands
-	// at or before that start), and one held before its retro that nothing holds any longer starts
-	// its retro (childrenWaits). Each is written before the releases and read again where any was,
-	// so a stopped parent's slot is freed on this pass by the release below (awaiting_children
-	// keeps none), and a returned parent's start stands in this pass's line among the issues whose
-	// work came back, at the moment its wait ended.
 	waited, err := a.childrenWaits(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
 		return 0, nil, err
@@ -4987,85 +4865,6 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
 }
 
-// owedEntryRoles is every role of an issue at work that is behind the entry it stands on
-// (workflow.OwedEntry): a phase worker the entry its step's open run raised (record.Run.Entry), a
-// root architect the entry its phases row names (record.ArchitectRow). They come in the order
-// their candidates are read. It is the selection half of the
-// repair resumeSlottedWorkers sends, and the only statement of which roles are owed that work: a
-// reader asking whether anything is owed asks this rather than restating it, so no second
-// statement can disagree with the pass. Every role of the daemon is inside it, the root architect
-// among them.
-//
-// Its domain is the issues holding one of the cap's slots and this project's issues that stand
-// in a phase that keeps no row (record.LineFacts.InSlotlessPhase, the complement of the working
-// phases the pass's own rule keeps a row in, which under the daemon's own rule are accepting,
-// retro and merging), by key
-// and once each, and beside them the architect of each root released for a wait
-// (readSlotHolders says why that root's architect alone). The second half is there because such
-// an issue holds no row at all now (record.KeepsSlot) and its worker would otherwise be repaired
-// by nothing. The phases are read from the rule the pass was given rather than listed here, so a
-// phase that moves into or out of a rule's KeepsSlotIn moves this repair with it. Every half is
-// read from the records the pass already holds, so the widening costs no further read.
-//
-// The second half asks of the record the three terms the first half gets from the row itself,
-// and it must: a slot row exists only while record.NeedsSlot holds, which is the issue in the
-// workflow, its tree running and its root not lingering, while an issue in accepting, retro or merging is in
-// the pass's records whatever Dispatch now says of it, since record.Store.LiveIssues answers
-// every record that is not done, a parked one included. So this half asks each of the three —
-// record.InWorkflow, whose own statement is record.OutOfWorkflow over the Dispatch status, and
-// record.TreeRuns over the pass's lifecycles and gates, which carries the lingering root with
-// it. Without them the repair's bound would be the retired-claim skip further down rather than
-// the rule: a parked issue in its retro, or one whose tree left the workflow, would have its
-// worker started again. The three sibling passes carry the same guard
-// (startMidPhaseMembers, finishFencedStarts, workflow's booted).
-//
-// record.TreeRuns is asked of each such issue's root rather than record.RunningRoots being
-// built once for the call: the set costs a walk of every record of the project and a map the
-// size of it on every pass, while the rule asked here costs two map lookups for each issue
-// in accepting, retro or merging, of which a healthy project has a handful.
-//
-// Each selected worker is weighed against its own stored run's entry and work.
-// The root architect retains its own phase-row entry.
-//
-// The per-issue tests of the shared selection (phaseWorkerRoot) bound the phase workers it names,
-// and they are what keeps it from starting a worker the cap has not admitted:
-// workflow.OpenStepsOf answers no step of the architect, whose accepting is the own phase of the
-// architect that owns the issue, so the selection passes over it, and record.AtWork is false for
-// accepting. So the widening reaches the worker of a retro and of a merging, where the merger's
-// own work ends the phase, and no other phase worker. An issue at work that holds no row because
-// it waits in the line is not reached, which is the cap bypass this repair must never be.
-//
-// The root's own architect is the second role, and record.AtWork is not its reading: that rule
-// answers false for a root at admitted once its design gate has opened, where the architect is
-// still the only role at work on the root itself, and a relaunched architect of exactly such a
-// root is the measured defect (dispatch://INFRA-2614). The architect of every root of the domain
-// is weighed here, slotted, in accepting, retro or merging, or released for a wait, and the reach that decides
-// which of them is owed anything is read once its claim is behind (architectReached,
-// workflow.ArchitectAtWork): a root at admitted whatever its gate, a root a hand-over carried in
-// while it stands in the run that hand-over carried it into, and a root past admitted under its
-// own power, waiting on no person, while its architect's row names an entry a resume raised that
-// its claim was not given. The second half of the domain is what reaches a root a hand-over
-// carried in at accepting, retro or merging, which holds no row, and the third is what reaches a
-// root releaseSlotsForWaits gave its row back for, such as a root at admitted whose design gate
-// has opened while it waits on an open child, which holds none either. A root that reached
-// accepting under its own power is weighed and passed over by that reach, since the notice that
-// moved it there told its architect, unless the resume's entry is still owed to it. So the
-// architects this names are exactly those the pass sends a start to, and the sweep's gate opens
-// for no root the pass would send nothing.
-//
-// The slots are walked here, in the order the store answered, then the issues in accepting, retro or merging
-// in the order the pass holds them, and the candidates those two halves make are what the
-// selection is given: it is the tick's silent list that walks the project's live issues
-// (silentWorkers). The roots released for a wait come last and give that selection nothing,
-// since their architect alone is held. What the loop below asks beyond that selection is this
-// repair's own judgement, and the skips are in the order a reader of the two repairs must see
-// them.
-//
-// The whole selection asks the same statements whatever number of slots the project holds,
-// which is what every pass of the project pays (the statements a fact's pass asks): the batched
-// reads of readSlotHolders, and, for the rare architect that is owed something, its reach. It
-// answers the reading beside the selection, since the stall reading the pass makes after its sends
-// reads the same holders (architectStalls).
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts,
 ) ([]owedEntryRole, slotReading, error) {
@@ -5329,19 +5128,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
 			continue
 		}
-		// A retired claim was stopped, and two stops reach this repair: an operator's `legion
-		// claims stop`, and an agent's own report of its exit, which retires a worker's claim in
-		// the same way (api's exit, supervise's table) though no shipped agent sends one. The
-		// workflow's own retires never reach it: it retires a claim at its tree's close and at
-		// its issue's close, and each of those takes the issue out of the live records or
-		// lingers its root, which the loop above passes over already. Starting the phase again
-		// here would hand the operator back, a second later, the worker they stopped. The ways
-		// back are the workflow's own starts — the held phase's retry, the tree's re-admission —
-		// and this skip touches none of them; no operator command starts a retired phase worker
-		// at this head, and INFRA-956 is where one is added. What it costs: the issue keeps its
-		// admission slot with no worker in it until one of those starts or a person moves the
-		// issue, and a claim reading retired from an earlier run is passed over for as long as
-		// it reads so.
 		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
 			continue
 		}
@@ -5604,14 +5390,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 	return a.wakeStalledArchitects(ctx, tx, stalls)
 }
 
-// convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own
-// ticker applies): it reads the project's issues, its slots and its line facts as every pass
-// reads them (reread), sends each role behind the entry it stands on, a phase worker's on its
-// step's run and a root architect's on its phases row, that entry's work,
-// and wakes the controller for each stalled architect no wake has told yet
-// (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
-// — so what the sweep adds is that convergence and those wakes, run when no fact of the project
-// arrives to run them.
 func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 	// A paused project sends no role its entry's work (decision 11 of dispatch://INFRA-3759), as
 	// its promotion sends none (promoteHolds). The read that says so gives the stall arms their
@@ -5822,22 +5600,6 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	if held == nil || held.State != supervise.StateRetired {
 		return false
 	}
-	// A row at or below the mark took its number before the retirement took its own (store's
-	// putClaim says what that order does and does not show of two writes in flight together),
-	// so the stop is the whole of its story: whatever it was written for, the worker it would
-	// reach is gone, and its only effect when a slot came would be to start a stopped worker.
-	//
-	// A row above the mark took its number after it, so it is the workflow's own next start of
-	// this worker — a re-admitted tree's promotion, the held phase's retry — and the row is the
-	// whole of that start. Ending it would end the way back: the issue would leave the waiting
-	// line, since the line's first part is the issues that owe a start (record.Waiting), and
-	// nothing would start that phase again, the slot repair being no backstop, as it skips a
-	// retired claim on purpose (resumeSlottedWorkers).
-	//
-	// A claim an earlier release retired carries 0, below every write mark, so none of its owed
-	// rows is ended and its stop reads as that release read it. What the rule still does not
-	// reach is an owed row a lane has already leased, which is not in this read at all
-	// (record.Store.OwedStarts).
 	if owed.WriteMark > held.RetiredAtWriteMark {
 		return false
 	}

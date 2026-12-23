@@ -683,17 +683,6 @@ func seedReleasedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.
 	return token
 }
 
-// settlementWakeReachesSecondClaim seeds the wake rig's root on a plan of two tasks, a and b,
-// each running at its implementer's step: a's agent the role's own name, whose open run is the
-// role's own claim, and b's the numbered agent implementer-2, whose open run is that agent's claim,
-// each claim left `released` by the pod's release and serving the issue's run. A CI settlement of
-// the issue's pull request, whose branch no one task holds, wakes the worker of each step that
-// takes work (wakeOnSettlement, settlementWakeRoles): the implementer's step of each task, whose
-// worker is the claim of that task's own stored run (mergeForwardAskedWorker). So it wakes both
-// claims, each once, and queues a wake's start naming implementer-2's claim. A read of each task's
-// worker narrowed to the role's own token wakes the own claim once, for both tasks, and leaves
-// implementer-2's claim released with its step's settlement untold. Task z, needing a and b and
-// not started, is the plan's one task that no task needs, as intake requires (record.HoldPlanSinks).
 func settlementWakeReachesSecondClaim(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

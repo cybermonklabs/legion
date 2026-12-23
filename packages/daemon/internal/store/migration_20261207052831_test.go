@@ -31,18 +31,6 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
-// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
-// 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
-// on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
-// drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
-// plan version the step runs add; 20261222161400_attestation_block_identity, whose backfill of each
-// verdict's step record reads step_starts.generation too; the tree fence, which protects sign-offs
-// and selections; 20261222161205_shared_return_reports_fence, 20261222161319_blocker_merge_reads and
-// 20261223023410_worker_events_fence, whose triggers call the fence's function. A test of main's
-// order migrates every other embedded migration first, then applies these.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
 	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion, obsoleteHoldsVersion}
 

@@ -98,9 +98,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 				return err
 			}
 		}
-		// The issue seed's default task goes with its run, so C is the plan's one task that no
-		// task needs, as intake requires (record.HoldPlanSinks). The store removes only a waiting
-		// or stopped task, so it is stopped first.
 		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, plan.DefaultTask), "the plan replaced it"); err != nil {
 			return err
 		}

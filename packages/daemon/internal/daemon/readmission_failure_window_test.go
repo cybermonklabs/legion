@@ -30,35 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's re-admission of an issue, a
-// move of it back to todo, is a person's retry: it resets the count of the hour of its claims'
-// failed launches, and the start runs without waiting out the hour. Each test here walks the real
-// path from Dispatch's todo to the claim — the facts admission and the workflow apply, the start
-// rows they queue, and the outbox's run of those rows — against a claim whose launches failed
-// launch_failure_limit times within the hour (newOutboxSupervisor's limit is 2), and reads the
-// runtime's spawns:
-//
-//   - the start the re-admission queued, attempted three times by the outbox as it attempts a row
-//     its launch's refusal failed, launches the claim once and not once an attempt, and a later
-//     re-admission launches it again;
-//   - the start reaches a claim the workflow's retry already holds out of the pacing, its launch
-//     waiting out the hour, and releases it;
-//   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
-//   - a child moved back to todo under its live tree launches its claims at once;
-//   - a held root moved back to todo, which goes back to its held phase in its own generation,
-//     launches that phase's worker at once, and a second such move launches it at once again;
-//   - so does a held root moved back to todo whose open Dispatch children hold the release, once
-//     the return out of awaiting_children starts that worker on a later fact, and one whose child
-//     opens before the outbox runs the release's start, which admission's pass then holds;
-//   - and one whose task was stopped before its first step, once admission starts that step;
-//   - a claim that took a child's re-admission and then its root's does not take the child's again;
-//   - a running child moved back to todo: its architect, running when the re-admission's start
-//     reached it, takes the re-admission there, and the workflow's own revive of it later in the
-//     generation, which names the same re-admission, leaves the hour it filled after the move.
-//
-// Each builds the rows through the daemon's own code and names no field of a start row, so each
-// runs against the release before this one as well, where each fails.
-
 // todoMoveRig is one tree on its own database: its records, the supervisor with
 // newOutboxSupervisor's limit of two failed launches, the workflow and admission that apply the
 // facts of Dispatch, and the outbox runner that runs the rows they queue.

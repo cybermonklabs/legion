@@ -1,14 +1,5 @@
 package workflow
 
-// The readers of a pull request for a role's agent, for a conflict notice and for a task's scope
-// read the pull request of the task they act for, never the pull request of the task that merges,
-// on plans whose tasks' steps are of two roles, so each fact of a role reaches the step of one
-// task: a merge forward is withdrawn, held, asked again, named and dropped on the pull request of
-// the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
-// owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
-// request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
-// the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
-
 import (
 	"context"
 	"encoding/json"
@@ -27,9 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
-// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
-// whose task names the pull request number.
 func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
 	t.Helper()
 	token := agentClaim(t, key, agent)

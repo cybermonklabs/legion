@@ -149,10 +149,6 @@ func populatedRecord(s *seeding) {
 	child := issue("LEGION-209", "LEGION-208", phase.Admitted, "in_progress", "acme/widgets", 1, 5)
 	child.Parent = new("LEGION-208")
 
-	// LEGION-210: held from implementing when its architect escalated the failed implementer
-	// (workflow's retryOrEscalate). A hand-over out of LEGION-200's tree made it a root of its
-	// own, and its promotion cleared the hand-over's mark (admit's promotion). It was recorded on
-	// acme/widgets, which the correction below moves it off.
 	escalated := issue("LEGION-210", "LEGION-210", phase.Held, "in_progress", "acme/widgets", 1, 6)
 	escalated.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 
@@ -213,10 +209,6 @@ func populatedRecord(s *seeding) {
 	// plan named the checker, so the checker's start waits for that pod's update round or release
 	// (populatedOutbox). No checker claim exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
-	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
-	// checker's failed claim, as LEGION-210 was from implementing (workflow's retryOrEscalate). It
-	// keeps the slot the step holds (record.KeepsSlot), as LEGION-210 does, and the failed claim
-	// stays its worker, keyed by the role of the plan (populatedClaims).
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
 

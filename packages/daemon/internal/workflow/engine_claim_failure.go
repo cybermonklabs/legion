@@ -313,61 +313,6 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return check, nil
 }
 
-// deathReason is what a worker-died notice says of how a claim ended: the whole reason on the two
-// paths that build none of their own — the tree architect's and the held phase's — and the start
-// of the checking role's (checkRoleFailedReason), which adds what the check does next. It names
-// the supervisor's own sentence (supervise.Claim.Failure, intake.ClaimFailed.Reason), then what
-// ended the process: the pod end it was last observed to have died of (supervise.Claim.PodEnd),
-// which is the cause no role chose — an eviction for ephemeral storage above all — or, where the
-// claim holds no pod end and failed because its process died, the first line of the runtime's
-// account of that death
-// (supervise.Claim.LastDeathCause, intake.ClaimFailed.Death). They are joined with "; ", and any
-// of them the fact does not hold is left out. The sentence is made one line (deathSentence) and
-// the death's first line is taken without its log tail (deathFirstLine), and each is written
-// quoted and cut to a bound (quoteBounded), so neither a provider's message nor a role's log
-// writes a line of its own into the reason, nor a tab, an escape or a clause that reads as this
-// function's own — `; the pod ended: Evicted: …` at the end of a provider's message stays inside
-// the sentence's quotes — and the reason's size is one this package chose; the pod end is the
-// kubelet's reason and message, bounded where it is built (runtime.PodEnd). All three are
-// persisted on the claim, so the boot's replay of a failure no daemon applied says the same thing
-// (the daemon's replayTerminal).
-//
-// The death is named only where there is no pod end, because on a pod the cluster ended it is
-// the runtime's whole detail (sandbox's Runtime.ended): the pod's reason and the kubelet's
-// message, which are the pod end, and after them a tail of the role's log and the container's.
-// Its first line holds that reason and message too, so beside the pod end it would name the
-// kubelet's message twice. The death begins with the verdict the runtime reached (supervise's
-// deathCause), `gone` above all, so it is written after "the process was last found "
-// (deathFirstLine); where the runtime read a cause the daemon tells in plain words, the death
-// opens instead with that plain sentence, and "The runtime's detail: " then introduces the
-// verdict (dispatch://INFRA-1117 R9), so the quoted first line carries both.
-//
-// It is named only where the fact's cause is supervise.CauseDied, too: the death is written at
-// every death of the claim and cleared by nothing (supervise's died), so a claim that died, was
-// launched again and then failed for something else — its provider's refusals, its prompt
-// retirements, an agent that never registered — still holds the account of the earlier death,
-// and beside that failure the reason would name an end that did not cause it: an old eviction
-// beside a provider error, which reads as the cluster's fault. A fact whose cause is "" or
-// `unrecorded` does not say the process's death failed it either, so it names no death. The pod
-// end needs no such test: each launch clears it (supervise's launchNow), so a fact that carries
-// one failed with no launch since the death that wrote it.
-//
-// failureCarried says the notice carries a failure record beside this reason, as the held
-// phase's does whenever the fact names a cause, and as the controller's copy of the tree
-// architect's does (claimFailed). That record's `detail` already carries the sentence and its
-// `death` the runtime's account (noticeFailure), so such a reason is the pod end alone, and empty
-// when there is none, since repeating either would say one thing twice. The row to the tree
-// architect's own role carries no failure record, and neither does a held phase's whose fact
-// names no cause, so their reason carries the sentence and the pod end, and the tree
-// architect's, where there is no pod end and its claim failed because it died, the death: without
-// them the notice would say nothing of why the claim failed. A held phase's fact that names no
-// cause does not name `died` either, so its reason names no death.
-//
-// A role that does not work the issue's phase keeps a reason of its own, the daemon's words alone,
-// since what its failure means for that issue is more than this says. A checking role of a closed
-// issue writes this after the look and the role it names (claimFailed), with failureCarried false
-// since that notice carries no failure record, and where this says nothing, a sentence of the
-// daemon's own; then the cause and the look that retries the claim.
 func deathReason(fact intake.ClaimFailed, failureCarried bool) string {
 	said := make([]string, 0, 2)
 	if !failureCarried && fact.Reason != "" {

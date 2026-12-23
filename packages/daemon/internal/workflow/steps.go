@@ -88,9 +88,6 @@ func retroAgentID(w Walk) plan.AgentID {
 	return ""
 }
 
-// standing is the step an issue stands in: its place, its role and its type (stepAt), the identity
-// of the agent that does its work (stepOfWalk, stepAgent) and the phase it is the step of (the
-// phase of its task's place, TaskScope.placedAt).
 type standing struct {
 	place record.StepPlace
 	role  stepRole
@@ -99,16 +96,6 @@ type standing struct {
 	at    phase.Phase
 }
 
-// standingStep is the step s's task stands in on its walk: stepAt where the task stands
-// (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
-// of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
-// that waits on a person, stands in none). Every writer of a step's record takes the step it found,
-// or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds stands in
-// no step (planHold): a stopped task's run ended with its stop, and a parent held for its children
-// has not started its retro, so the end rule ends the run each stood in (runOver) and no start is
-// made for either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step
-// has started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start
-// opens one when it is delivered.
 func standingStep(s TaskScope) (standing, bool) {
 	if planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
@@ -830,24 +817,6 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 	return e.cfg.StepAgent(ctx, tx, agent)
 }
 
-// endOfTransition is how a transition on trigger ends the step from, where the issue stood, moving
-// it into to with handoff as the completion's row: endOf's result, the place of the step at to on
-// w, the walk of the issue's run, where the work goes back (placeOnWalk; to is the place the move's
-// row moves the task to, Row.ToPlace, and no place, stepSite{}, for a failed step whose task
-// stops), and the handoff record handoff names when its role is the role whose step the move of
-// w's task out of from ends (Walk.endingRole): at step the role the step at the task's place names,
-// a role the issue's plan defines, and elsewhere the role of from's phase. Its callers
-// name it for the step they found the issue in, on the walk as it stood before the move wrote it:
-// nameMoveEnd, and transition for the stop it hands stopUnreturned and stopLostRole. So from runs
-// a step, and a completion of no role names no report.
-//
-// The step's end commit is the commit its end read. A review decision (an approval or a request
-// for changes) ends the step at the head the decision names (record.ReviewDecision.Head, as
-// Engine.reviewHead records it): the head the daemon posted the reviewer's review at
-// (record.SubmittedReview.Head), else the review's own commit (its commit_id). That head wins over any commit the reviewer's completion names, and
-// over the pull request's head then: a push that landed after the review read X leaves the
-// review's step ending at X. Every other end takes the commit the completion reported, and where
-// that names none endRun reads the head of the pull request the ending run names (runHead).
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}

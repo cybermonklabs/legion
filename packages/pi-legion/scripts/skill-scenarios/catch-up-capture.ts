@@ -270,15 +270,6 @@ function catchUpGates(gates: unknown): WorldGate[] {
 
 const RESTING_CLAUSE = "; resting on the approval of ";
 
-/**
- * What the stage reads of `card`, the Envoy card of a catch-up as the session holds it, decoded by
- * the card's own reader (envoy-client's readInboundCard, beside renderInbound, which wrote it): its
- * summary, its catch-up's generation and the entries of its catch-up's gates (catchUpGates). A card
- * whose generation is no positive whole number, or whose gates the stage does not read, is refused
- * (CatchUpRefusal). So is one that states a hand-over (`handed_over` or `carried`), which the head
- * daemon reads from its record of the hand-over, or whose reason names roots resting on an issue
- * the owner owns (RESTING_CLAUSE): the world seeds neither.
- */
 export function readCatchUpCard(card: string): {
   summary: string | undefined;
   generation: number;
@@ -465,10 +456,6 @@ const IssueChild = z.looseObject({
 /** An issue read at a cut as the walk reads it: its Dispatch status and its children. */
 const WalkedIssue = z.looseObject({ status: z.string().min(1), children: z.array(IssueChild) });
 
-/** The Dispatch statuses that take an issue out of the workflow (record.OutOfWorkflowStatuses).
- * A root holds the ancestor's sign-off and close, and its architect's catch-up names it, only
- * while it is in the workflow (record.RestingRoots, through record.InWorkflow), so a root at one
- * of these statuses rests on nothing the catch-up at the moment would state. */
 const OUT_OF_WORKFLOW: ReadonlySet<string> = new Set(["triage", "icebox", "backlog", "done"]);
 
 /** The newest tree the daemon of the project of `key`, an issue of any project, recorded of it by
@@ -553,49 +540,6 @@ function childrenThatLeft(
   return { left, next: last.seq };
 }
 
-/**
- * Refuses the case where a root other than the owner's own can rest at `at`, the moment, on the
- * approval of an issue the owner owns that the daemon holds in the workflow (`live`), since the
- * world seeds no root but the owner's tree, and the head daemon's catch-up names the roots resting
- * on such an issue alone. A root's design gate registers its basis on an issue of the root's own
- * Dispatch `child_of` chain (the daemon's BASIS_NOT_ON_CHAIN), so such a root was under the issue
- * it rests on when it came to rest, and it rests there for its generation wherever it moves after
- * (record/store_design_gates.go rests_on). A hand-over carries the rest to a member of that root's
- * tree (Store.GatesRestingOn reads the row a hand-over carried), and an issue joins a tree under
- * its Dispatch parent, an issue of that tree (admit's record under its parent's tree), so that
- * member was once under an issue that was once under the root.
- *
- * The walk reaches every issue that was under an issue it reaches at any time Dispatch's logs
- * hold: so every issue that was ever under a live owned issue, and every member of such a root's
- * tree, the one a hand-over carried the rest to among them. It starts at the live owned issues and
- * reads, at the moment, each issue it reaches: its children then, and each issue its event log
- * shows left it (childrenThatLeft). An issue that was under a reached issue at some time and is
- * not at the moment left, itself or with an issue above it then, an issue the walk reaches, whose
- * log holds that move, so the walk reaches it too. It reads issues of any project and Dispatch
- * status. `members`, the issues of the owner's recorded tree, are no root of another tree, but one
- * the owner does not own, a member under an issue outside the tree, can hold such a root under it.
- * Each round of the walk is one read at the cut of many paths (`atCut`, dispatch-capture.ts
- * captureDispatch, which trades one broker token for each call): the read of each issue the round
- * before reached whose children or status the walk needs, but a member's, which the capture holds
- * (`captured`); the first page of the event log of each issue the round before reached; and the
- * next page of each log whose page that round read was full.
- *
- * Each issue the walk reaches outside that tree refuses the case unless Dispatch's status of it at
- * the moment takes it out of the workflow (OUT_OF_WORKFLOW), or the daemon's newest tree of it
- * then names another issue (treeAt): an issue in another root's tree holds no gate row, since a
- * root's architect registers its gates on the root, a hand-over carries them to an issue that
- * becomes a root of its own (admit's carriedGate), and an issue that joins another tree leaves the
- * gates of its generation (workflow's moveIntoTree, through ClearGeneration), so the daemon names
- * it as no root resting on an issue (record.RestingRootsOn names the issues of the gates that
- * rest). The walk still reads what is under such an issue. Nothing else the record holds says
- * whether an issue's gates rest on an owned issue, since Dispatch's observations of the daemon
- * hold no gate row (state.go Observations) and the daemon of a root in another project than the
- * ancestor's tells that ancestor's architect nothing of the rest (workflow/gate_basis.go
- * ancestorInLiveTree), so a root of its own tree and an issue the daemon records no tree of refuse
- * it. The walk reads no time a rest began, so an issue that left at any time counts. A read of an
- * issue the walk needs that the capture lacks, that Dispatch does not answer 200 or that holds no
- * issue with its status and children refuses the case too, since the roots under it are unknown.
- */
 async function noRestingRoot(
   { live, members }: { live: readonly string[]; members: ReadonlySet<string> },
   at: string,
@@ -773,10 +717,6 @@ export async function catchUpRecord(
     throw new CatchUpRefusal(
       `a resting-root notice to the owner between its last catch-up and the moment: the session received ${resting.summary} at ${resting.at}, after the catch-up of ${last.at}, and the world seeds no root resting on an issue the owner owns`
     );
-  // The owned issues the daemon holds in the workflow (record.InWorkflow: at a status
-  // OUT_OF_WORKFLOW does not hold and a phase other than done), on whose approval alone the head
-  // daemon's catch-up names the roots that rest (TreeCatchUp asks record.RestingRootsOn of its live
-  // issues).
   const live = issues
     .filter(({ status, phase }) => !OUT_OF_WORKFLOW.has(status) && phase !== "done")
     .map(({ key }) => key);

@@ -661,8 +661,6 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
-				// z, needing x and y and not started, is the plan's one task that no task needs,
-				// as intake requires (record.HoldPlanSinks).
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},

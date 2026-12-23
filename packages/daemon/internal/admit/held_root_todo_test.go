@@ -241,16 +241,6 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	// Before its promotion a person moves the carried root to in_progress, then back to todo. The
-	// in_progress takes it out of the line (record.QueuedRoot needs todo), and admission's pass then
-	// finds a waiting root at a status only a running tree has, in no tree that runs: it leaves the
-	// workflow as a parked root does (releaseUnslotted, workflow's LeaveUnslotted), done and
-	// lingering, with nothing started and nothing told to the controller, which reads the root from
-	// the state (#4065). The person's todo with the label then queues it again (readmit), so it
-	// never reaches the release of a hold (workflow's releaseHeldRoot) and no worker starts in a
-	// tree that has not opened. The leave already set the phase to done and cleared the hold, and a
-	// person's todo is no hand-over, so it is a readmit with no carry: a new generation at admitted,
-	// holding nothing the hand-over carried.
 	t.Run("a carried held root a person moves out of the line leaves the workflow, and its todo starts no worker", func(t *testing.T) {
 		const other = "LEGION-9"
 		pool := migratedPool(t)

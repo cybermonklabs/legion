@@ -212,8 +212,6 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 					return err
 				}
 			default:
-				// The issue's hold holds its task for the same reason, as the move into the hold
-				// writes it (workflow's arrive, holdTask) and the escalation of a held claim does.
 				if hold.Reason == record.HoldForChildren {
 					hold.Reason = ""
 				}

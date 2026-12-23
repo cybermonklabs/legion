@@ -3619,9 +3619,6 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
 }
 
-// stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
-// reason the task stores: the reason itself where it names the task already, as an owner's stop
-// does, and otherwise that the task was stopped for it, as a failed step's stop does.
 func stoppedSentence(issue, task, reason string) string {
 	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
 		return reason

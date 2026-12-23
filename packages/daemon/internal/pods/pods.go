@@ -438,15 +438,6 @@ func AgentWaitersColumn(key, generation string) string {
 	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
 }
 
-// stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
-// the tasks the SQL condition which names, over their alias t, in the SQL order order names and then
-// by the place of each step. A step joins the step at the task's place where every step after that
-// place up to it runs together with the step before it (plan_steps.together), and the step of a
-// retro and of a merge is the task's last of the type implementation.
-// Pick the steps before resolving their distinct named agents, so sharing an agent across tasks
-// reads its claim once. Join those materialized roles as a set, not a per-step subquery.
-// The parenthesized groups keep each concatenation chain short, so the claims walk reads every
-// statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
 func stepsColumn(key, generation, which, order string) string {
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +

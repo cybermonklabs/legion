@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
-// as today. The twins are the control: a path that gave no issue work would pass the held ones
-// too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -41,10 +35,6 @@ func (h heldWork) held() bool { return h.reason != "" }
 // for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
-// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil

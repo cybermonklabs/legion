@@ -427,17 +427,6 @@ type ancestorOpening struct {
 	whileOpen    func()
 }
 
-// readAncestorOpening is what every case of k1 reads once root's registration on parent's approval
-// answered 200: the first case's steps 7 and 8, which each repeat reads whole. The opening
-// (openedOnBasis), and the spec row its message on root is written from: the basis the person's
-// approval gave, when Dispatch recorded it, the requirement root's checks serve, the session that
-// registered it and its reason; no ask on root; the state's treeRuns and the view fact, which each
-// phase task of root is written from (workflow's viewSentence); root's catch-up naming the basis
-// and no person's approval; parent's architect told once that root rests on it (the daemon's
-// record of that telling, and the record of the roots that rest on parent); parent's catch-up
-// listing parent in the workflow while that record names root, and parent's first phase waiting
-// while root is open; no record of a person's approval of root's document (approvedByNobody); and,
-// root taken to done, parent's architect told so and parent's first phase started.
 func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	t := r.t
 	t.Helper()
@@ -853,10 +842,6 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	t.Logf("Dispatch carried the person's approval of version %d of %s to version %d, and %s registered on it", before.Version, carriedParent.Key, carried.Version, carriedRoot.Key)
 	r.readAncestorOpening(ancestorOpening{root: carriedRoot, parent: carriedParent, rootVersion: 1, approval: carried, reason: reason, parentLive: true})
 
-	// 9b. P labelled and on the backlog: no live tree while R opens, so the link posts no message
-	// on R and queues no notice to an architect of P's tree, no resting-root row is queued, and no
-	// architect of P runs until P's admission, whose architect then holds the start task of P's
-	// first generation while the record names R as resting on P.
 	backlogRoot := r.create(asSession, "Glacier telemetry probe", labelled)
 	backlogGrant := r.admit(backlogRoot.Key)
 	backlogParent := r.create(asSession, "Arctic sensor network", parentOf("Sensors", ""))

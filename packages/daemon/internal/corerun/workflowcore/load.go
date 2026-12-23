@@ -209,10 +209,6 @@ func mergeContract(tasks []workflow.Task) error {
 	return nil
 }
 
-// settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
-// task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start; else
-// a task held for its children.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return tasks[i].ID, true
@@ -278,12 +274,6 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, whether a running task's join wait has no task_branch row of the issue's generation and
-// the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head
-// of its own pull request, and whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {

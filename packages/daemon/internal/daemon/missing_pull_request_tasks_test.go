@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedTasks records CAPTURE-1 in implementing with a plan of the tasks ids, each of an
-// implementer's step and a reviewer's, started in id order, so the first takes the issue's branch
-// legion/CAPTURE-1 and the second legion/CAPTURE-1.b (record.Store.AssignTaskBranch). The task
-// reviewing stands at its review and each other task at its implementer's step, with a stored
-// run under that step's claim. The last implementing task's own phases row completed at
-// handoff-<task>. Each of prs is recorded. A plan of several tasks ends with z, needing each of
-// them and never started, its one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
 	ctx := context.Background()

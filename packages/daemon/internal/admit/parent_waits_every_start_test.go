@@ -744,13 +744,6 @@ func pwFailedTestingEntry(t *testing.T, pool *pgxpool.Pool) *Admission {
 	return admission
 }
 
-// pwPaths is every path into awaiting_children, 15 in all: the nine transition triggers of
-// pwMoves, which reach it through the transition's guard (holdForChildren); the three acts that
-// start a step again: the architect's retry of a stored failure hold (retryPhase),
-// the operator's restart of a failed claim (the workflow core's retry, the fact
-// `legion claims retry` applies) and a todo on a held root; and the admission pass's three cases
-// (StopForChildren): a parent in accepting, a start written and not delivered, and a worker in the
-// middle of its phase. A path added to awaitChildren later goes into this table.
 func pwPaths(t *testing.T) []pwPath {
 	t.Helper()
 	var paths []pwPath
@@ -1418,12 +1411,6 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		// generation where it differs, the seeded task was given for, as the failure tells them.
 		entry, givenFor string
 	}{
-		// A task a retry gave the implementer for an entry before the one it stands on is no task
-		// of that entry: the retry wrote it on the run of that earlier entry (record.RunEntry.Given,
-		// record.Store.GiveRunTask), and the raise of the entry after it started a run of its own,
-		// which keeps the work it was raised with and no task given for the entry before. The pass
-		// that then finds a child open holds implementing with the work of the entry the implementer
-		// stands on, and the return starts implementing on it.
 		{name: "a task given for an entry before the one the role stands on, then a child opens: the held task and the return's task are the entry's work",
 			entry: "entry 3, which the implementer stands on", givenFor: "entry 2",
 			seed: func(t *testing.T, pool *pgxpool.Pool, given string) {

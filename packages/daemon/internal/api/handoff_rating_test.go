@@ -616,12 +616,6 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 	}{Cases: cases})
 }
 
-// unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
-// transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
-// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
-// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
-// after the completion route read the issue held and before the fact took the lock every fact
-// applies under. So the route reads one phase and the workflow core another.
 type unholding struct {
 	workflowcore.CompletionRunner
 	pool  store.TxPool

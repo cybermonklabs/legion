@@ -986,11 +986,7 @@ type RequestDeliver struct {
 	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
 	PhaseAssignment      bool
 	PhaseAssignmentEntry int64
-	// ResendEntry marks a request that hands the role the work of the entry its phases row
-	// already names (record.SuperviseRequest.ResendEntry, set by the held phase's retry): the
-	// entry test above would decline it, so queue decides such a request by its outbox row
-	// alone.
-	ResendEntry bool
+	ResendEntry          bool
 	// RoundNamed marks a task that ends with the daemon's two sentences of a reviewer's review
 	// round: from the start row that queued it (record.SuperviseRequest.RoundNamed), or, for a
 	// reviewer's start queued for news alone, which the queue named no round on, from the round

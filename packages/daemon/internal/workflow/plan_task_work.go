@@ -29,8 +29,6 @@ func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) 
 	return true
 }
 
-// selectFirstPlan makes the same choice for a first start and for a plan offered in its place.
-// A plan waiting for release or re-entry has no rows in the generation that will run it yet.
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
 	var choice firstPlanChoice
 	var err error

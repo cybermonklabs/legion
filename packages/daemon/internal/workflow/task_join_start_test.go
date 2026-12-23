@@ -181,8 +181,6 @@ func TestEachStartOfATaskWaitsForItsJoin(t *testing.T) {
 	})
 	t.Run("a start again waits for its join, and its step is told why and moves back", func(t *testing.T) {
 		t.Parallel()
-		// z, needing a, c and x and never started, is each version's one task that no task needs,
-		// as intake requires (record.HoldPlanSinks).
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := stepRoot(t, pool, phase.Implementing)

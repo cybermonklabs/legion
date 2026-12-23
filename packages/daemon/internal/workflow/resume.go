@@ -17,83 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// booted is the daemon's boot (intake.DaemonBooted). It does four things, in this order.
-//
-// First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
-// pull request already merged is one a release before left there, and the merge will never come
-// again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
-// where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
-// each open next change that is not parked (checksJudged).
-//
-// Second, the status repair (correctStatuses): every issue the daemon works whose recorded
-// Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
-// so a write the daemon lost before the restart is put back by it. The controller tick runs the
-// same repair, so no later loss waits for a restart.
-//
-// Third, the resume by rule: every claim of this project that owns its issue's current phase and
-// that the daemon or its own exit suspended (supervise's ByRule) is started again. Nothing else
-// would start it: the phase's start ran before the restart, a re-admission's starts are queued
-// only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
-// main did not have, so it acts on no other source: a suspension that holds stays until a resume
-// lifts it, and a suspension recorded before the source existed (unknown) may be
-// a drain made before the upgrade, so both are left as they are. A released claim is the one ByRule
-// source the boot leaves too: the daemon released its idle pod, which held no unpushed work, and
-// what brings the pod back is the next wake for its role, not a daemon restart, so a boot that
-// started it would raise a pod nothing asked for. Two other boot steps can start a released claim.
-// Admission's pass at the boot sends the work of an entry to a released claim that stands behind
-// the entry its run names (admit's owedEntryRoles), as each of its passes does. And the
-// cutover's repair (cutoverMergerRepair), a fact of its own that the boot applies once per project,
-// before its consumers start, owes a start to each merger the `awaiting_merge` cutover left
-// released with no wake to come.
-//
-// The claims it weighs are the suspended owners of the project's unfinished phases in running trees
-// (suspendedPhaseOwners), the read the cutover's repair picks its mergers from too, and it starts
-// each of them whose claim a ByRule source suspended. Each is given the start admission gives a
-// re-admitted tree's mid-phase child, built where every start of a phase worker is built
-// (Engine.started) and so written through the outbox's start like every other (StartOrOwe), and
-// what that start carries is decided by the entry the role's run names, read here as the ready of
-// such a claim reads it (catch_up.go's readyWorkerTask) and admission reads it for the same
-// decision (admit's owedEntryRoles). A claim behind that entry is sent the work of that entry at
-// that entry (startSuspendedOwner: OwedEntry, sendOwedEntry), which is the task the transition
-// wrote when it raised the number: the resume says to carry the existing phase work on, and the
-// work of an entry this claim was never given is work it does not have, so the resume would spend
-// the claim's first turn after the boot on the wrong prompt and the completion it answered with
-// would be refused as behind that entry. A claim level with that entry is sent the task that takes
-// its phase on (ResumeTask), which the outbox does not deliver to a claim still holding its phase's
-// task. Either start resumes the claim by rule and takes the slot mark the slot rule gives its
-// phase (StartOrOwe), as every start of a phase worker built through started does, so it waits for
-// the issue's admission slot in a phase that keeps one and for none in accepting, retro or merging;
-// the fourth step's start of a phase owner level with its entry is enqueued directly and takes none
-// (startStoppedClaim). A role a start already covers (StartFor) gets no second.
-//
-// Fourth, the start of every claim the project release stopped (startReleaseStopped), of every
-// role: the release holds every start until this boot, and the claims it stopped are read by
-// their source alone, `project_release` (supervise.SuspendedByProjectRelease), since nothing
-// else records them for the boot. It runs after the resume by rule, which acts on none of them,
-// and after the two other boot steps that can start such a claim, which write their starts
-// before this fact: admission's first pass, the listing's reconcile, which sends a claim behind
-// its entry that entry's work (admit's owedEntryRoles), and the cutover's repair. A claim one of
-// them started is covered by that queued start (StartFor) and gets none here. Of an issue the
-// workflow has taken out it starts only the claims that issue still runs, by the one rule of them
-// (OutOfWorkflowStartOf): the role of an open production-check look, the agent of the issue's open
-// retro after its close, and a closed tree root's own architect while its tree takes a retro's
-// wake. Of an issue the stop of its task holds it leaves the claim of the stopped step's role to
-// the task's restart (LeftToTaskRestart). A phase owner level with its entry starts with its
-// phase's resume task, so its ready writes no second start (readyWorkerTask); a claim behind its
-// entry gets that entry's work, the role of an open look that look, and any other claim no task.
-//
-// The sweep first closes lingering trees. A task that still needs an unlisted model then stops
-// where it can (stopLostRoles). The hold of each issue not at done whose plan of two or more
-// tasks records no needs follows (holdSinksAtBoot), so the resume starts no role of one either,
-// and its line counts it. If the deployment lists a previously unavailable model, the boot tries
-// the refused start on its original obligation (handBackRefusedStarts), except on issues under the
-// plan sinks hold: those starts stay owed until a plan version ends the hold. A task already
-// stopped is not restarted. The owners' read
-// (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
-// that read holds, before any start. The read writes nothing, and the repair writes none of the
-// pull requests, claims and queued starts the read takes beside the issues, so the read answers
-// what it would answer after the repair.
 func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted) (intake.Result, error) {
 	if err := e.takeBootLinks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
@@ -141,17 +64,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	return intake.Result{}, nil
 }
 
-// handBackRefusedStarts reuses each refused start's open obligation when the boot lists its
-// model again and the issue is not under the plan sinks hold. A held issue's start stays owed until
-// the plan version that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns
-// must not have opened a run for it, and a task already stopped is not restarted.
-//
-// Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
-// kept effect that does not decode or a start whose run holds another entry than the one the core
-// owes (CoreEvents.HandBack), is rolled back whole and logged at ERROR once the boot commits, and
-// the pass goes on to the next issue: that one issue's start stays refused, and a boot fact that
-// failed instead would retry without end while AwaitBoot holds every merge, close and check
-// opening of the project.
 func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {

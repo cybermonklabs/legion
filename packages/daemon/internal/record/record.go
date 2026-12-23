@@ -253,19 +253,7 @@ type Issue struct {
 	// hand-over made starts its tree's run at its own generation. It never writes it otherwise, so
 	// a copy of the root read before a rerun never writes the tree's run back. On a child's row it
 	// is the generation the child entered its tree at, and nothing reads it.
-	TreeGeneration uint64
-	// ReadmittedGeneration is the generation of the issue its newest re-admission opened — a
-	// person's move of it back to todo: admission's re-admission of a root or an orphan (admit's
-	// readmit), the workflow's re-entry of a child under its live tree (workflow's ReenterChild) —
-	// and 0 for an issue no re-admission reopened. ReadmittedSeq is the sequence of that move in the
-	// issue's Dispatch event log, which names the re-admission (Readmission): the starts of that
-	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
-	// the hour of each claim's failed launches once. Both are the issue's
-	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
-	// change or an adoption raises later leaves them behind, which Readmitted reads as no
-	// re-admission. A person's move back to todo that opens no generation, the release of a held
-	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
-	// carry its re-admission themselves.
+	TreeGeneration       uint64
 	ReadmittedGeneration uint64
 	ReadmittedSeq        int64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
@@ -331,14 +319,7 @@ type Issue struct {
 	// StandingToldAt is when the owning architect was last told of the terms that still hold the
 	// close (the daily notice), nil for never.
 	StandingToldAt *time.Time
-	// Running is the issue's running steps (RunningStep), read with the issue from its run's plan
-	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
-	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
-	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
-	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
-	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
-	// StartHeldRetro).
-	Running []RunningStep
+	Running        []RunningStep
 	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
 	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
 	// whether that step runs, waits for its agent or has reported. Where the task stands is all it
@@ -781,12 +762,6 @@ func ParentOf(key string) *string {
 	return &key
 }
 
-// stepPhases is every phase in which an issue whose task's place derives it (PlacedAt) stands at a
-// step of its task (standsAtStep): a step phase of today's line, its retro or its merge
-// (phase.Order), and a step of a role the issue's plan defines (phase.Step). An issue at admitted
-// has not started its task, one at awaiting_person or awaiting_children waits with no step of its
-// own under way, one at verifying waits for its close after its merge, a phase no place of a line
-// runs as, and one at done has left its task.
 var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 
 // TodaysSteps is the steps of the task default of a run with no plan rows, which walks today's

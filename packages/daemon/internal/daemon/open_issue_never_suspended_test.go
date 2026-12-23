@@ -364,9 +364,6 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil || !planned {
 					return err
 				}
-				// Task a needs the issue seed's default task, so a is the plan's one task that no task
-				// needs, as intake requires (record.HoldPlanSinks): a plan of two such tasks holds
-				// the issue, and its owner's stop of a task is refused for the hold.
 				v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
 				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
 					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{stepplan.DefaultTask}}

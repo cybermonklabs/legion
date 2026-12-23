@@ -482,74 +482,6 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 	return working, nil
 }
 
-// silencedTree is the measure's answer for every word the daemon has for why it runs nothing of
-// an issue (record.HeldReason, the one vocabulary of that question, read by one ladder,
-// record.HeldReasonOf): whether an issue the line left behind for that word is waiting by
-// design, so that a tree whose every quiet issue waits for such reasons has not stopped and is
-// told to nobody. It is the one table of those answers, every word written out with no default,
-// and the rule beside it (lineHolds.waitsByDesign) reads it where the word decides: nothing here
-// derives a word of its own from the waiting line, because the line and the words come out of
-// one walk of the record package (record.Waiting) and a second derivation is the fault
-// dispatch://INFRA-2560 was filed for.
-//
-// Seven words silence. Five are R5's waits by design as the ladder names them: a tree whose
-// root waits on a person, which only a person's act moves (root_awaiting_person); a parent that
-// held a phase start because a child of it is still open, which its children's finishing moves
-// (awaiting_children, dispatch://INFRA-3320); a tree whose design gate is closed, whose architect
-// is writing the design the work must follow (design_gate); an issue a Dispatch blocked-by link
-// holds (dispatch_blocker); and an issue the children-first rule holds (children_first). The sixth
-// is a merged issue whose close waits in verifying, for its checks, its production check, a defect
-// or an issue beneath it, which the daemon closes once that wait ends and so is a wait by design
-// (close_waits). The seventh is an issue of a tree whose root's request for new work waits for
-// the daemon's read of its earlier merge (root_merge_read): the read's answer ends that wait, or,
-// where the read ended unread or stopped, a person's act ends it, which merge-unread tells the
-// controller. R5's
-// fourth wait, "an issue that needs a slot and holds none, whatever holds its start", is no word
-// of the ladder's, because the ladder speaks only of the issues the line left behind: it is the
-// line's own membership, an entry holding no slot (record.LineEntry.Holds), and
-// root_awaiting_person and design_gate are the two ways the daemon keeps such an issue out of the
-// line instead. The test of that wait is the need and not the mechanism: each earlier reading of
-// it named a mechanism and missed a shape that answers to the same cause.
-//
-// A started issue that gave its row back to wait on another issue (blockers.waitsOf, admit's
-// releaseSlotsForWaits) is that membership too, and so is no word of the ladder's either: it
-// stands in the line as record.LineWaitingOnIssue holding no slot, and record.Waiting leaves no
-// held row for it, so no word reaches this table for it and none is added. Its wait is the
-// dispatch_blocker or children_first wait read on an issue already started, which
-// lineHolds.waitsByDesign answers from the entry (lineHolds.waitsOnWorkOutsideItsTree says when
-// it holds whatever the line does).
-// An issue in accepting, retro or merging is never such an issue (blockers.waitsOf says why).
-//
-// Two directions decide the rest, and they are different questions. The word for an issue no
-// other word is true of (unclassified) does not silence, and neither does a word this table
-// does not know at run time, which a lookup that misses answers false for: an issue standing
-// still for no recorded reason is the thing this issue was filed about, so the default is to
-// name the tree. The other is a judgement about a known state: the cap's own hold — an entry of
-// the line that holds no slot — silences a member whose start the daemon never wrote at all, a
-// fault rather than a wait, read from the start row, and that is accepted rather than
-// overlooked, because such an issue holds no admission slot and so costs the project none of
-// the capacity this measure exists to recover, while its root, which does hold a slot, is judged
-// by the words and is named when nothing else of the tree moves.
-//
-// The words that do not silence are each a tree's own work or a person's: a tree closed or
-// parked waits for a re-admission (tree_closed, tree_parked), a root whose label is off waits
-// for a person to hand it over (label_off), a root a live tree has not released waits for its
-// architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
-// (at_work). None is a wait imposed by the daemon on work it is ready to start.
-//
-// The two holds an owner's plan makes do not silence either: a parent held before its retro for
-// the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
-// stands on an issue that has had its start and stands in held, which lineHolds.waitsByDesign
-// reads as stopped before it reads any word, so their rows here are never what decides, and
-// false says the same as that rule. A held parent is then judged as a parent
-// that waits in accepting for its children is judged, and each issue beneath it by its own word;
-// a stopped task waits for its owner's next version of the plan or for a person, the tree's own
-// work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
-//
-// A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
-// words from the record package's own source: a word added to the vocabulary and left out of
-// this table would otherwise be ignored quietly, which is the fault rather than a new place to
-// hide it.
 var silencedTree = map[record.HeldReason]bool{
 	record.HeldRootMergeRead:      true,
 	record.HeldTreeClosed:         false,
@@ -731,64 +663,6 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 	return true
 }
 
-// waitsOnWorkOutsideItsTree says whether issue is a started issue that gave its slot back and
-// waits on work outside its own tree: an entry of the waiting line of the kind
-// record.LineWaitingOnIssue whose wait is still open (record.LineEntry.Waits and WaitingOn,
-// blockers.waitsOf), and each open child of it either released by the daemon
-// (record.OpenChild.Released) or of another project than issue's (claim.KeyOfProject). An entry
-// of that kind whose wait has ended waits for a row like any other entry and is no such issue.
-// Outside is read from the waiting tree's side: nothing that tree has still to do itself moves
-// the wait, though a released child it waits on is a member of the tree, whose own work is its
-// own workers'. A worker's declared wait is such a wait too: it ends by its own time at the
-// latest, or by the news or new work its worker waits for, and no slot of this project moves it.
-//
-// It is one of the two waits of the daemon's own that silence a member whether or not the
-// project's line can move (everyIssueWaitsByDesign), beside an issue in verifying
-// (waitsForItsChecks says why that one ends whatever the line does), and this is the
-// one statement of which waits on other work it covers and why. The ladder's other waits are
-// waits for the line, which a project that fails every term of lineCanMove will never give them;
-// this wait ends when the issue waited on finishes, and nothing of this project's slots decides
-// that. Each issue such a wait names is one of three:
-//
-//   - an issue of another project, through a Dispatch blocked-by link or as an open child, which
-//     moves on its own project's slots and workers;
-//   - an issue of this project that a tree of this daemon runs: a child of the waiter's own tree
-//     the daemon has released, which is a member of that tree and is judged by the every-member
-//     rule like any other, or a member of another tree, through a blocked-by link, which is
-//     told on its own tree when that tree has stopped. Either way the notice goes on the tree
-//     that has stopped, and naming the waiter's tree as well would tell the controller of a tree
-//     that waits exactly as it should;
-//   - an issue of this project that no tree of this daemon runs, through a blocked-by link,
-//     which is a blocker like one in another project and waits by design for the same reason
-//     (the architect's ruling on cybermonklabs/legion#3715). The controller still sees that
-//     wait: the waiter stands in the state's `admission.waiting`, its `waitingLine` kind
-//     `waiting_on_issue`, in `admission.blocked`, and in the `blocked` list of the controller's
-//     tick notice, which the daily report reads.
-//
-// An issue standing in held — held from a phase that keeps a slot, which gave its slot back
-// because it waits on work outside its tree as above — waits on that work like the three above,
-// and is answered true. What its tree can do (the architect's retry_or_escalate) ends the hold,
-// but the issue still waits on its blocker and still holds no slot, so a stall notice would name
-// a tree whose own act cannot move it. The hold reaches its architect and the controller through
-// its own held notice, and this measure reads the tree again once the blocker closes.
-//
-// A children-first wait on an open child of the waiter's own project that the daemon has not
-// released — a child the architect filed and left unreleased — is none of these: releasing that
-// child is the tree's own work, which nothing but that architect does. Such a waiter is answered
-// false here and read by waitsByDesign as every other wait of the daemon's is, so a project that
-// fails every term of lineCanMove names its tree. An open child of another project (its key's
-// project not the waiter's, claim.KeyOfProject) is work outside the tree, as a released child is:
-// this daemon never releases it, since it runs as the top of a tree of its own in its own project,
-// once it has the legion label, and only its own architect or a person moves it, so no act of the
-// waiting tree can.
-//
-// A parent waiting in awaiting_children on its open children is read as that children-first
-// wait is (dispatch://INFRA-3320 R13): it stands in no line, since the phase keeps no slot, and
-// its wait is on its open children as the pass judged them (record.LineFacts.StartedParentWaits),
-// so it is answered true where it has an open child and every one is released or of another
-// project, and false where any is a child of its own project nobody released, which leaves it to
-// waitsByDesign. One whose last open child has gone waits on nothing here: the pass takes it back
-// to the step its return takes (workflow's ReturnFromChildren, record.ReturnStep).
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
 	if issue.Phase == phase.AwaitingChildren {

@@ -170,27 +170,6 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
-// saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
-// none: its place and state, a hold for its
-// children before its retro with the marks of the holds told for the
-// retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
-// written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
-// that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
-// stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
-// The finish signal marks a new pass of the last step. Attesting a task that already passed
-// writes a new task state but supplies no finish signal.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, bool, error) {
 	standing, awaiting, finished := "", false, false
 	returnDeferred := false

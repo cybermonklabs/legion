@@ -152,8 +152,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				tasks = append(tasks, planTask{id: "h", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, state: record.TaskRunning,
 					place: stepPlace(1)})
 			}
-			// z, needing every other task and never started, is the plan's one task that no task
-			// needs, as intake requires (record.HoldPlanSinks).
 			var sinks []string
 			for _, task := range tasks {
 				sinks = append(sinks, task.id)

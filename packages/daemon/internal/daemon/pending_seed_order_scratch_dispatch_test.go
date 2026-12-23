@@ -17,59 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
-// accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
-// refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
-// queues R's seed, and the admission pass the move owes, which the timed owed pass
-// (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
-// own. The outbox runs the two rows in no fixed order:
-//
-//   - R's pending-basis seed, which reads P on Dispatch and ends R's wait when P shows retro
-//     (seedPendingBasis);
-//   - P's status write: admission moves P from accepting to awaiting_children, since it holds its
-//     open child, and writes that phase's status, in_progress, to Dispatch, carrying as its
-//     observed status the person's own retro (awaitChildren, through Engine.status), so the
-//     outbox's check that Dispatch still shows what the row observed (statusMoved) lets it
-//     through.
-//
-// A seed that runs after the status write reads in_progress, which is what the registration's own
-// seed read, so its fact is a duplicate (the seed's fact id is built from what its read found), and
-// nothing else cues R: R would wait on P's request while P waits on its open child R, and P's
-// sign-off stays refused while R waits. The person's move ends R's wait in its own transaction
-// instead, while the copy of Dispatch shows P retro (endPendingOnLeave), so the order decides
-// nothing. The workflow still writes P's phase status back over the person's move.
-//
-// Each proof holds rows through the rig's own outbox hold (overrides.holdOutbox), so each order
-// runs on purpose rather than as the machine's load falls:
-//
-//   - TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite holds R's seeds until P's
-//     status rows are done;
-//   - TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite holds P's status write until
-//     the wait ended, and asserts the write was there to hold;
-//   - TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot moves P to retro while no daemon
-//     runs and holds R's seeds through the boot until P's hold has cleared and P's status rows are
-//     done. The boot has the same race: admission holds P's newer listing entry until the
-//     consumer applies the person's retro, and the release of that hold, polled every 2 s, moves P
-//     to awaiting_children and queues in_progress over the retro; the status repair in the boot
-//     fact can queue needs_review over it too.
-//
-// The "after" and boot verdicts are read once the held seeds have run, not by a wait on the state:
-// a seed's fact and the wait it ends are one transaction, so once the outbox holds none of R's
-// seeds the outcome is decided, and a wait that did not end is said at once rather than when a
-// wait on the state gives up (testwait.Eventually). The "before" verdict is the wait's end, read
-// while P's status write is held.
-//
-// These three reach P's status write through the move to awaiting_children, whose waits on P
-// awaitChildren ends before that write (awaiting_children.go's endsAcceptedBases), so they hold
-// that end as much as the end at the person's event. The writer that end does not cover is the
-// status repair, and the two proofs below it hold the end at the event alone
-// (TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick and
-// TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair). Each strands R where
-// readBasisOnCue's call of endPendingOnLeave is taken out together with the status repair's wait on
-// a queued seed (correctStatuses' rule 8): the seed reads P back in in_progress, and each fails at
-// its "still waits" verdict (waitEndedAfterTheSeed), not at the check that a status write replaced
-// the retro (seedRanAfterStatusWrite).
-
 func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	t := r.t
 	t.Helper()

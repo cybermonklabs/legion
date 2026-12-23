@@ -157,37 +157,6 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
-// it was written, and so an empty list of the children a wait was on, and a NULL view_of as "", an
-// issue that is a view on no ancestor; and it reads the priority column as it stands, Dispatch's
-// own level (0 for P0 to 3 for P3, null for none), which scanIssue reads through
-// DispatchPriority, and the resolved priority beside it the same way, with resolved_known and
-// priority_from (Issue.Resolved). It reads what it records of the document the act that answered
-// a wait was of (Awaiting.AnsweredDocument: awaiting_answered_version, awaiting_answered_artifact
-// and awaiting_answered_step) only beside the answer it was written with, the one fence
-// awaiting_answered_document_at = awaiting_answered_at: a daemon of an earlier release writes a
-// later answer and leaves the four columns as they were, and that answer then reads as one with
-// no document (PutStanding). It reads claim_left, the entry of the newest claim release that left the
-// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, the step role the issue
-// stands at, computed from its step-run rows as it is read (observedStepRoleColumn,
-// Issue.ObservedStepRole), and not
-// the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
-// it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
-// columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
-// AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
-// 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
-// stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
-// issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); the lookup runs only where the copy names the phase the
-// hold came from (held_from), so a hold whose origin the record does not know, which began before
-// this release and which no move of it begins, reads no time an earlier hold left in the table
-// (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
-// generation that stand at a join holding the reviewer's step (pods.JoinedReviewColumn), which
-// scanIssue reads as Issue.JoinedReviewTasks, and the read of the issue's running steps from those
-// plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
-// as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
-// Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +

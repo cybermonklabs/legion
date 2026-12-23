@@ -982,12 +982,6 @@ type EntryHandshake struct {
 	ConfirmedAt time.Time
 }
 
-// queued is h once a task of entry, of generation's run, was queued to the claim at the moment at.
-// Where h already names that entry of that run it stands as it is: a second task of one entry is
-// a sweep's re-send after an unconfirmed retirement put the entry back (retirePending), or a held
-// phase's retry (RequestDeliver.ResendEntry), and the entry was still first queued, and perhaps
-// confirmed, when h says. Any other entry replaces h with that entry, queued at and confirmed by
-// no turn yet.
 func (h EntryHandshake) queued(entry int64, generation uint64, at time.Time) EntryHandshake {
 	if h.Entry == entry && h.Generation == generation {
 		return h

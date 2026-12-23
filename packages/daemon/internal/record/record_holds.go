@@ -256,14 +256,7 @@ type ChildrenWait struct {
 	// Children is the key of every Dispatch child that held the parent while it waited: the open
 	// children the move into the wait named, and each child a later admission pass found open
 	// under the waiting parent (dispatch://INFRA-3320 R12).
-	Children []string
-	// Readmission is the person's re-admission the held start would have named, which the start
-	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
-	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
-	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
-	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
-	// return launches the claim without waiting out the hour of its failed launches, as the held
-	// start would have.
+	Children    []string
 	Readmission *Readmission
 }
 

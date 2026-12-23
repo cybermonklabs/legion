@@ -190,36 +190,6 @@ func (s *Postgres) RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Tok
 	return held, nil
 }
 
-// readRoleClaims hands each claim of tokens to found, in no order: the one statement RoleRuns and
-// RoleClaims share, with the task pending on each claim read beside it (the two tables are
-// written apart and read together, as claimSelect reads them). The task's id is read with it,
-// since the id is what says a delivery is the daemon's own delivery of a relaunch's record, which
-// a reader of a role run reads as no work (supervise.Delivery.Relaunch; workflow's owed and
-// readyWorkerTask). So is whether the task is one of news alone (supervise.Delivery.NewsOnly),
-// read from the delivery's own column (pending_task_deliveries.news_only), which is no task of its
-// phase to any reader of a role run (supervise.Delivery.StillWorked, supervise.HoldsWork) and no
-// task of an entry, so it holds no sweep's start back (workflow.ArchitectStartPending). So is the
-// production check look the task was queued for and that look's id (check_look, check_opened_at,
-// look_id; zero and "" for a task of no look, and "" for a look task an older daemon queued): a
-// look's task whose look no longer holds (LookHolds) is no work to the ready of a phase worker
-// (workflow's readyWorkerTask), and the boot reads it to judge whether an open look gets a new
-// look id and a new task (workflow.Engine.RepairOpenChecks). The id is read for those two tests
-// alone, and nothing logs it. So are the retro run the task is of (retro_run, 0 for a task of no
-// retro) and the retro run and production check look the claim was left serving
-// (serving_retro_run, serving_check_look, serving_check_opened_at): their one reader is the
-// close's notice to a kept turn, which tells no turn of a retro or of an open look that its phase
-// work stops (workflow's phaseTurn).
-//
-// The task is read as the entry it is of, the two moments of its handshake — queued when the
-// delivery was written, confirmed when a turn of the claim's worker took it — and whether a let-go
-// took it back from a turn (interrupted), with the moment the claim's agent last said it was ready
-// (last_ready) and the claim's own handshake of the last entry it was queued a task of
-// (handshake_*), whose queued moment is when that entry's task was first queued, however many
-// times it was queued again, and whose confirmed moment is when a turn first confirmed one. Those
-// are what say an architect took nothing — the task of the entry its row names, standing
-// unconfirmed, counted while the claim's agent is up from the later of that entry's first
-// queueing and the agent's ready — and when the bound of a root slow before its gate starts,
-// which the admission pass reads of every root it weighs (admit's architectStalls).
 func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(claim.Token, *RoleClaim)) error {
 	rows, err := tx.Query(ctx, `select c.token, c.state, c.generation,
 		c.tree, c.suspended_by, c.last_start_row, c.retired_at_write_mark, c.role, c.given_entry, c.role_entries,

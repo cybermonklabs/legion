@@ -145,9 +145,6 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	}
 }
 
-// newIdleRigControllerRig is the idle rig with the controller cases' listener windows and one
-// issue, whose implementer registers again inside the shortened live window, as it does in
-// production, so its pod stays live while the controller goes away.
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
 	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
@@ -206,11 +203,6 @@ func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
 	return published
 }
 
-// awaitControllerNoticeTried waits until the daemon's outbox has run the issue's controller
-// notice row at least once: the row is finished, its publish answered 200, or it is still there
-// after an attempt that waited. The rig's own engine writes the row (holdIssue), so the daemon
-// finds it at its next sweep, up to outboxLease later; a controller that came back before that
-// attempt would meet a notice published after it returned, which is not the outage a case drives.
 func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	r.t.Helper()
 	var rows, attempts int

@@ -273,14 +273,6 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	}
 }
 
-// seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does.
-// It parses words with plan.ParseSteps, including joins, and stores their Together metadata through planSteps.
-// Its one task a runs at place, so the issue reads the step at that place, and each step a join
-// runs together with it, as its running steps; the open run of each names that step's worker, and
-// standAsRows writes the issue's standing. The plan an earlier seed of the issue wrote (seedAt),
-// its default task and that task's open runs, is replaced, as the daemon package's
-// seedRunningPlan replaces it, so a stays the plan's one task, as intake requires
-// (record.HoldPlanSinks).
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,

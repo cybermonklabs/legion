@@ -203,9 +203,6 @@ func (r *rig) requireTableEntry(id composed.ID, open bool) {
 	r.t.Fatalf("obligation %+v has no exact highest episode; table = %+v", id, table)
 }
 
-// load is the state a new adapter loads for e, with what the runner keeps for the issue, in a
-// transaction with a commit scope, as the runner's apply loads (transact): a load that holds the
-// issue writes it and logs at the commit.
 func (r *rig) load(e workflow.Event) workflow.State {
 	r.t.Helper()
 	var s workflow.State

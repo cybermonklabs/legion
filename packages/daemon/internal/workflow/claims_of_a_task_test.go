@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
-// each on its own branch with its own pull request, and c, which needs both, waiting: a's step
-// runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
-// and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
-// entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
-// role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
-// reviewer's own claim and reviewer-2's.
 func twoReviewerClaims(t *testing.T) (*pgxpool.Pool, *Engine, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)

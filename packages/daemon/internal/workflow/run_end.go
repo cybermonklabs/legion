@@ -53,19 +53,6 @@ type runAt struct {
 	place      record.StepPlace
 }
 
-// factRuns is what one fact names of the runs it ends that the record does not hold: the end each
-// move of the table names for the run it leaves, and the trees whose linger it closed. unrested is
-// each ancestor a root stopped resting on in the fact (restEnded), which writes no record of the
-// ancestor's tree. handOffs are the starts the fact's settle hands the workflow core (handOff), and
-// after the parts of moves that read the start a move made, which wait for the issue's handed starts
-// (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
-// holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds). carried is what each
-// return the workflow core carried in the fact carries for its task (CarryReturn), keyed by the
-// issue's key and the task, which the start of the place that return reaches names (EnterStep).
-// slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
-// backward is the task of each issue whose move back the fact requests (requestBack), "" where
-// the request names none.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -307,20 +294,6 @@ func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) boo
 	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task && h.place == place })
 }
 
-// giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
-// order the fact made them (CoreEvents.Start): the core decides each, owing it at once where its
-// agent is free, else holding its one wait for that agent, whose carrier keeps the start whole on
-// the record for the start after it. Before each, the core ends the issue's own runs that are over,
-// the run of the start's place among them (settleStart), as the engine's own start did before it
-// wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
-// entry, the fact already left, which would otherwise stand as the start's own live start. The
-// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
-// that waits for its agent, and one the core made nothing of, which is no start any more, each log
-// a line naming the step and its agent. A start of an issue the core holds for its plan's
-// unrecorded needs is deferred to the version that ends the hold (endSinksHold) and logs its own line
-// (sinksDeferredStartLine). Once it holds no start of an issue, the parts of its moves that read
-// their starts run (afterStarts), in the order the fact held them, and a start one of them makes is
-// given in turn.
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })

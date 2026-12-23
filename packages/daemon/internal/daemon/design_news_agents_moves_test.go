@@ -33,11 +33,6 @@ type agentStep struct {
 	agent claim.Agent
 }
 
-// agentPlan records the rig's root with a plan whose tasks wait at no act, without needing a
-// document service. It removes the seed's default task first. Each logical agent has an idle
-// named claim, holding its first step's role and session ses-<agent>, given entry 1. A plan of
-// several tasks ends with z, needing each of them and never started, its one task that no task
-// needs, as intake requires (record.HoldPlanSinks); z's agent has no claim.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
 	r.member(reconcileRoot, "", phase.Admitted)

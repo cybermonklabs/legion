@@ -144,15 +144,6 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 	return h, nil
 }
 
-// apply applies e under key to subject in tx at now, holding h. now is the time the caller read
-// once, at or above the subject's: a point's delivery applies at the time its due check read, so
-// a clock that steps back between the two applies no point below its due time. The subject's time
-// and minted id are recorded before the effects are carried, so a carrier's apply to the same
-// subject in tx mints after this apply's ids rather than over them. A load that refuses a subject
-// the core holds (HeldSubject) steps, saves, carries and spends nothing: the apply settles its fact,
-// so what the load wrote of the hold stands, and answers the hold's words (Result.Held).
-// keeps, where not nil, is the apply's judge (ApplyJudged): it reads the step's effects before
-// anything is saved.
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held, now core.Time, keeps func(effects []F) bool) (Result[F], error) {
 	name := r.core.Name()
 	var at core.Time

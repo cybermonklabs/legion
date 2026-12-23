@@ -223,28 +223,6 @@ func (m *Machine) refusedTurnAfter(sequence uint64) bool {
 	return newest.Refused && compareTurnOutcomes(newest, TurnOutcome{Generation: m.claim.Generation, Sequence: sequence}) > 0
 }
 
-// freshSession is whether a retry starts a new session rather than relaunching the recorded one,
-// and why, for the line it logs: when the retry asks for one, with `legion claims retry
-// --fresh-session` or the controller's fresh_session, since a new session is an operator's or the
-// controller's choice (dispatch://INFRA-956's Design). Every other retry — its architect's
-// retry_or_escalate, the next start of its role, an operator's retry that asks for nothing —
-// resumes the recorded session with fresh budgets, but for the two cases at the end, whatever the
-// claim's run of refused turns (dispatch://INFRA-4508's R5). That run is no sign that the session
-// is bad: a refusal that cannot clear fails the claim on the turn it ends, so
-// a run is mostly refusals that can clear or carry no status, such as a team limit's 429, which
-// refuses every session of the team alike. A claim failed on a refusal that cannot clear resumes
-// too; if its session is refused again, it fails again at once. A claim a daemon before this one
-// failed on OpenAI's cyber-policy refusal resumes as well: the pinned Oh My Pi keeps no routing
-// limit for that refusal past the request it answers (RefusalWalk in refusal-walk.ts), so only a
-// route cooldown recorded in the session's transcript (#restoreRecordedCooldowns) holds the
-// session off the refused model
-// (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
-//
-// The two cases at the end are the project controller's, and each is decided in the launch, not
-// here: whatever this answers, the launch after the session's second end in a row since a
-// finished turn forgets the session and spawns a fresh agent (launchNow's replaceEndedSession,
-// dispatch://INFRA-2045 R1), and so does a launch no operator's request raised — the keeper's
-// retry among them — of a session older than its age (replaceAgedSession, R3).
 func freshSession(ev Event) (bool, string) {
 	asked := false
 	switch ev := ev.(type) {

@@ -4319,116 +4319,6 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 	return err == nil, err
 }
 
-// controllerNotice publishes a controller notice row (record.ControllerNotice) to the role topic
-// of the daemon's own project's controller (notify.RoleTopicPrefix and claim.ControllerToken), and
-// to nothing else: the Notice it is, under the row's own key. Every kind goes there, and the
-// daemon writes only the kinds named here (#4065): a root in triage handed to Legion (`triage`,
-// admission); the slot wakes admission sends through wakeController, `slot-free` and `todo`, on
-// which the controller runs its prioritization pass and its deployment's intake, and `tick`, its
-// periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
-// `openCapabilities`, the deployment capabilities with no decision,
-// admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
-// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
-// work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
-// each arm and run of its tree); a person's decision on a tree Legion is not running
-// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
-// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
-// and the stall of that architect whose replacement failed its claim over a stop the runtime did
-// not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
-// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
-// (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
-// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
-// architect is told as well, unless the run is the tree root's architect's own, and a child's own
-// architect's run is told to the architect above that child; a claim write the store refused for
-// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
-// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
-// recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
-// tellClosedCheckFailed), which the controller routes as it routes any defect; a closed issue
-// whose request for new
-// work waits because the merge read found no merge (`merge-unread`, workflow's tellMergeUnread),
-// sent once when the read ends with no answer and then once each UTC day while the request waits
-// (workflow's tellEachMergeUnread); one of
-// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
-// controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
-// notice that waits a minute for
-// the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which
-// the controller replays or discards (its replay_give_up and discard_give_up); and the operator's
-// pause and resume of the project (`project-paused` and `project-resumed`, record.ProjectPause,
-// queued in the store's Pause and Resume), of which the controller's own pause or resume tells it
-// nothing. A free slot alone is no reason for the controller to take an issue: work reaches Legion
-// only when a person hands it over.
-//
-// A relay of a person's changes request (record.ChangesRequest) is asked first whether its
-// publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
-// row waits here for as long as the registered controller session does not hold the controller's
-// role live (controllerHolds, below), and an approval that lands meanwhile would reach the
-// controller as a request to act on. The read asks of the decision the row carries
-// (record.RelayParkedDecision). A row deleted under its lease, which is what a clear of its
-// generation does to a request the person's approval followed, and a request the approval followed
-// each finish with nothing published and one line, the second naming the approved version. A
-// request a clear found standing keeps its row while the clear deletes its gates, so that row is
-// asked of the gates as they stand when it runs. One window is left, as in deliverNotice: an
-// approval that commits between that read and the publish, which reaches the controller after the
-// request it answered. Every other notice, a kept decision of any other kind among them, is
-// published as it is, with no read.
-//
-// The notice is published only once the session that holds the project's controller registration
-// is the controller role's live holder at the listener (controllerHolds), and without keep. Until
-// then the row waits on its backoff, with no time bound, and a row that waited is published once
-// the registered controller session holds the controller's role live, whatever its age. The rules
-// that decide whether a controller row is written at all while no controller is registered stay
-// with their writers (admit's wakeController, the pause's notice).
-//
-// The listener resolves the role at the publish itself (sendToRole,
-// packages/envoy/cmd/listener/confirmed.go): it stores the notice on the live holder's own agent
-// subject, which that session's consumer follows from its first registration, and answers 200,
-// which finishes the row. The 200 is the stream's word that it stored the forward, not the
-// holder's that it read it. A session that still holds the role reads it from its backlog, and a
-// session that comes back under the same id after its process ended reads it there too. Once the
-// role is another session's or no one's, the listener copies the role messages that session did
-// not read to the role's kept lane, which hands each to the role's next live holder within the
-// hour (packages/envoy/cmd/listener's role_takeover.go and role_keep.go); a session that takes the
-// role while the old session's claim still stands is handed the old session's unread role
-// messages of the hour before its claim. A kept-lane or takeover copy keeps the event id of the
-// forward it copies, which the controller's plugin dedupes a copy on. The one loss left: a notice
-// stored for a session whose claim the role claim reaper frees before any session takes the role,
-// and that never comes back, reaches no one, and the next controller reads holds from the
-// daemon's state at its start (`legion state` and Dispatch).
-//
-// A role with no live holder at the moment of the publish — a holder whose registration passed
-// the live window since controllerHolds read it, or a role no session claims any more — is
-// answered 404 and stored for nobody (keep false: notify.ErrHolderUnresponsive or
-// notify.ErrNoHolder), and the row waits, as it waits on controllerHolds. Under `controller:
-// daemon` the publish is also held to the launched controller claim's session (heldTopic), whose
-// refusal, notify.ErrNoHolder, is the same wait: an operator's settle of that claim's name lets the
-// next attempt through. Each wait is logged by settle as a wait, never as an Error at every
-// attempt; controllerHolds says which of them turn into a warning.
-//
-// The controller's plugin shows each publish to the session as Envoy delivered it; the daemon's
-// read of a published notice (api's controllerNoticeRead) still answers a caller that asks.
-// Before each publish the outbox records the notice as it will deliver it
-// for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
-// finishes it; a record that fails leaves the row to its retry, publishing nothing.
-//
-// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route: published there,
-// keyed by its row, so the deployment's alert sink posts it once, and never to the controller, nor
-// recorded for its read-back. A publish the topic refuses is the row's failure, and the row is tried
-// again on its backoff rather than finished with the alert lost. A route with no topic reaches no
-// person: the route writes the alert line and a line at ERROR, and answers alertline.ErrNoTopic,
-// which finishes the row refused (permanentRefusal, finishRefused), logged at ERROR, never told to
-// the controller.
-//
-// The topic the daemon published controller notices to before dispatch://INFRA-1585,
-// notifications.legion.<project>.controller, is still readable at the listener for the daemons of
-// other projects at earlier releases; this daemon publishes nothing there.
-//
-// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -5728,23 +5618,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if brought != nil {
 			return r.checkLookStartError(ctx, row, issue, check, brought)
 		}
-		// A claim that, once brought back above, still holds a task of this row's phase and run that
-		// it will work is given that task: one not yet confirmed (a claim whose process is gone keeps
-		// the task it held, and a death in a turn takes the task back unconfirmed, behind the sentence
-		// saying so), or one confirmed in the turn the claim is working. The row's own task would
-		// follow it as a second prompt for work already under way, so it is not delivered when it is
-		// the phase's resume task (promotion's) or this row retried a claim that was running nothing —
-		// one that failed, as the architect's retry of the held phase relaunches it, one an operator
-		// stopped, as the operator's retry of its phase relaunches it, or one held for its failed
-		// launches, which a re-admission's start released (releasedHold) — since the retry sends the
-		// kept task itself. A confirmed task on a claim not working is over: the decision above
-		// retired it here, or retires it first when a launch whose outcome was uncertain is released
-		// and spawned again, after this start, so the row's task goes in its place. A check start
-		// and a retro's start name no phase, so neither is ever one of these: each look's task, and
-		// the retro's, is delivered, its row id its delivery's, and a delivery with no phase is held
-		// by nothing (supervise's stepStands), so the task reaches the role the record names
-		// whatever the issue's phase. A newer entry's start of another plan task is delivered too:
-		// it replaces the kept task rather than repeating its work (Delivery.SupersededByPlanTask).
 		held, gave := machine.Claim(), false
 		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {
 			// Read only the certificate and work revision: a retirement may have committed
@@ -7999,31 +7872,6 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
 }
 
-// startNewsOf is what a start carries of news of the approved design, or that the start finishes
-// without acting (finished), in the order the start executor asks it (supervise):
-//
-//  1. A start queued for news alone (record.SuperviseRequest.News) reaches only a claim such a
-//     start may reach as the claim stands now (newsOnlyRefusal): one that exists and was given the
-//     entry the start's claim stands on (startEntry), has not ended, and that no suspension that
-//     holds (the operator's or the controller's) is over. A phase worker's entry is that of the
-//     run the start's claim runs at the issue's generation (record.Store.RunOfClaim), as the
-//     reconcile weighed the claim against its own run's entry (record.ReadOwedHolders), so another
-//     task's run of the role at a later entry is never read. A root's architect is read from its
-//     phases row (record.ArchitectRow), since that row states the work it is owed, as a phase
-//     worker's run does: an architect behind its row's entry is owed that
-//     entry's start, which carries its summary. It never creates a claim, revives one or resumes an
-//     agent such a suspension holds, and one it may not reach finishes it, since the start that
-//     brings that agent back carries the news. The generation, the phase, the workflow and the
-//     linger have fenced it before this, as they fence any start.
-//  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
-//     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
-//     claim finishes rather than waits: a merger's start waits too while its news is not recorded
-//     (mergerWaitsForTheDesignGate).
-//  3. Every phase start (an entry's work, the held phase's retry among them) and every news-only
-//     start carries the news its role is owed, read from the record as it stands now
-//     (newsForStart), with no Dispatch read: an item whose change set is not recorded is left
-//     owed. A news-only start the record owes nothing now finishes. Any other start carries its
-//     own text alone.
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
 	if payload.News {
@@ -8085,17 +7933,6 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 	return r.designGateStandsInDispatch(ctx, issue, snapshot, "the first phase of "+issue.Key)
 }
 
-// firstPhaseStart says whether payload, a start of a role, is the start of its issue's first
-// phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
-// (startEntry), rather than a field of the start: a start that names
-// a phase and the entry its task is of, that hands the role no entry it already stood on
-// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
-// that entry, raised by the move out of admitted
-// (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
-// makes. A later phase's start was raised from the phase before it, the return out of
-// awaiting_children from that wait, a re-admitted mid-phase member's start from no phase, and a
-// start of no entry raises none, so none of them is a first phase. The executor reads run for
-// every start that names a phase and an entry (its entry fence), so this reads nothing.
 func firstPhaseStart(payload record.SuperviseRequest, run record.Run) bool {
 	if payload.Phase == "" || payload.Entry == 0 || payload.ResendEntry {
 		return false

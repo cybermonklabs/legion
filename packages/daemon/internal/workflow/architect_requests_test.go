@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// subTreeTarget is LEGION-211 of the tree LEGION-208, beneath LEGION-209, whose architect is a
-// sub-architect of the tree, with LEGION-210, a sibling of LEGION-209 whose architect is another
-// sub-architect. LEGION-211 walks the plan `implementer acceptance:owner` at generation 3, with its
-// open pull request #44, and stands at at: implementing, accepting, or held from implementing.
 func subTreeTarget(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
 	t.Helper()
 	stepRoot(t, pool, phase.Implementing)
@@ -78,12 +74,8 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 }
 
 type architectsRequest struct {
-	name string
-	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
-	// moved says whether the request moved the issue from where it stood, on w, the walk of its run
-	// after the request: the sign-off to the phase the pass of the last step enters (Walk.afterSteps:
-	// merging, with the retro beside it, or the retro of a run with no plan rows), the move back to
-	// implementing, the retry out of its hold.
+	name  string
+	fact  func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
 	moved func(after record.Issue, w Walk) bool
 }
 

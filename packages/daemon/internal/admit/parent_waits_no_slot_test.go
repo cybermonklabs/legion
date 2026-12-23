@@ -459,18 +459,6 @@ type pnTestingPath struct {
 	move    func(*testing.T, *pgxpool.Pool, *Admission)
 }
 
-// pnTestingPaths is every path that writes a testing task, 12 in all. Seven reach workflow's task:
-// the transition after the implementer's completion; the architect's request_backward_move from
-// accepting to testing, which stands for every move back into testing, since each reaches the same
-// task call of the transition; the architect's retry of a held testing; the operator's restart of
-// the tester; a todo on a root held from testing; and the return of a held testing, with its pull
-// request open and with it merged during the wait, whose task workflow's task wrote for the held
-// phase before the wait. Five send the phase's resume task to a tester in testing: the catch-up of a
-// ready claim (readyWorkerTask), the silence repair, the boot's resume, a re-admitted tree's
-// promotion (StartPromotedWorker) and the admission pass's send of an entry whose run names no
-// task (sendOwedEntry's resume task).
-// Each is driven here through the fact or the pass the daemon drives it with: the engine handles
-// the ready, the silence and the boot as facts.
 func pnTestingPaths(t *testing.T) []pnTestingPath {
 	t.Helper()
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {

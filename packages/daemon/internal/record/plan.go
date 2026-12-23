@@ -301,27 +301,16 @@ type PlanTask struct {
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.CompareTasks).
-	StepsByDefault bool
-	State          TaskState
-	StoppedReason  string
-	Place          TaskPlace
-	Counts         ReturnCounts
-	Branch         string
-	JoinConflicts  []string
-	JoinUnmerged   bool
-	JoinAttempt    int
-	HoldReason     HoldReason
-	// HoldOriginUnknown says that the hold of a held or stopped task at no act came from no phase
-	// the record knows: a hold an earlier release left with no phase (issues.held_from null), which
-	// store migration 20261207052831_step_runs keeps on the task (plan_tasks.hold_origin_unknown)
-	// rather than reading into it the admitted its place at no act derives. Such a task stands held
-	// from no phase (TaskStanding, Hold.From ""), so its issue stands at held itself (StandsAt). It
-	// is false for every other task, a task held from admitted among them, whose origin the record
-	// knows. A new reason of the hold keeps it (HoldTask), and so does a stop, which keeps the
-	// task's place (StopTask); the end of the hold ends it (ReleaseTask, MoveTask); a carry that
-	// carries its run copies it (CarryPlan); a new task, and a copy that starts its plan from its
-	// start, holds none. The table holds it to a held or stopped task at no act whose hold is not
-	// for its children (plan_tasks_hold_origin_unknown_check).
+	StepsByDefault    bool
+	State             TaskState
+	StoppedReason     string
+	Place             TaskPlace
+	Counts            ReturnCounts
+	Branch            string
+	JoinConflicts     []string
+	JoinUnmerged      bool
+	JoinAttempt       int
+	HoldReason        HoldReason
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time

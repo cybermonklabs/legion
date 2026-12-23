@@ -192,11 +192,6 @@ var frozenAnswers = []Answer{
 	// Older than the floor: the handoff completion's answer, which version.go's 19 gave its
 	// `note` and which 46 is the floor for here.
 	{ID: AnswerHandoffComplete, Routes: []string{"POST /legion/v1/handoff/complete"}, Since: ServingFloor},
-	// Older than the floor: the empty object the fact routes answer. `tasks/stop` is
-	// OwnerPlanContract's, and the answer it shares is older than it, as the no-content answer is
-	// older than two of its routes. The child route that childRouteRemovedContract removed
-	// answered it too: that route now answers every call with the refusal (removedChildRoute), and
-	// no plugin at that contract calls it.
 	{ID: AnswerEmptyObject, Routes: []string{
 		"POST /legion/v1/issues/status",
 		"POST /legion/v1/gates/register",
@@ -665,17 +660,6 @@ var lineKinds = []EnumeratedValue{
 
 const heldChildrenBeforeRetro record.HeldReason = "children_before_retro"
 
-// heldReasons is every word of a held row's `reason`. The field arrived at heldContract with
-// eleven words, and its list grew: `children_before_retro`, a parent whose task's last step is
-// not the owner's acceptance, held before its retro for the issues beneath it, and
-// `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
-// it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
-// `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file, and the blocked-cycle-and-merge-read entry
-// adds `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge
-// read (record.HeldRootMergeRead), in its own file. It names each constant rather than reading
-// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
 var heldReasons = []EnumeratedValue{
 	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
 	{Value: "accepted_ancestor", Since: heldContract},

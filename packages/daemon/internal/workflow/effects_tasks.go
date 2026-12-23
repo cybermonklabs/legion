@@ -153,44 +153,6 @@ const (
 	reasonLabel      = "Reason"
 )
 
-// task is what a started worker is told. It names the phase the worker starts, which the issue
-// record already holds: one role runs several phases (the implementer runs implementing and
-// retro), and a resumed session cannot otherwise tell a new phase from its last. at is where the
-// worker's work stands (standingPart): its working copy line opens the task, on a line of its own
-// before the continue line and the Dispatch title it holds, so no words a person wrote stand
-// before it (workingCopyLine); its lines are placed right after the continue line, the pull
-// request of its task after the report of the step before (Standing.own, with what a start of the
-// retro or the merge reads of it, pullRequestNotes, then the pull requests the issue links that
-// the task works, Standing.links), and the text of its task's block, which the owner of the issue
-// wrote, last of all (Standing.owners).
-// The handoff a phase ended with is the Dispatch handoff record the daemon wrote of the report its
-// completion carried. The line names it by its phase word, the version Dispatch gave it (the
-// attempt) with the command that reads that version, and its author, the role and the session the
-// record was written for, and then carries the report itself, verbatim, so the next worker reads
-// it in its task. A commit is named, as `Handoff commit:`, whenever the completion reported one:
-// the head the planner's, the implementer's, the tester's or the reviewer's report names, and the
-// commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the issue's plan defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
-//
-// The task names its own pull request from the standing its caller read (standingPart), or a
-// fresh read when the caller held none, including a start told after a wait. pullRequestNotes
-// tells the merger how a merge-forward head merges (record.MergedHeadApproval). An open issue's
-// retro reports unmet requirements with report_defect; a retro whose pull request merged into
-// another issue's branch sends its findings to the root architect. A topic that cannot be built
-// is a composition error, propagated by standingPart before the task is sent.
-//
-// The task is the work as it was composed, with none of the daemon's decorations of a send: the
-// start that sends it ends a testing task of a parent with the base-merge sentence
-// (withBaseMergeRun), and a reviewer's with the sentences of its round (namingTheReviewRound).
-// So the task a start of a phase keeps as the task its role was given (enter, restart) and the
-// task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
-// none of them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason string) string {
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
@@ -485,24 +447,6 @@ func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 // the parent on.
 const baseMergeRun = "Test the head merged with the tip of the pull request's base branch, read at the round's start once that tip carries each needed child's merge, in a checkout of your own outside the issue's workspace that you never push; record each result at the head with an `--observed` line naming that base commit, a carried pass too; size the round over the whole tested tree's difference."
 
-// withBaseMergeRun is work, the task composed for a start of a phase worker on issue that works at,
-// as the start sends it: with the base-merge sentence (baseMergeRun) added at its end where issue
-// is a parent and at is testing, and as it stands otherwise. A parent is an issue with a Dispatch
-// child of any status in the daemon's copy of Dispatch (Store.HasDispatchChildren, one exists
-// query), whether or not it ever waited on one: every testing task of a parent asks for the round
-// on the head merged with the tip of the pull request's base branch. The copy is read only where
-// at is testing, so a start of another phase, the admission pass's send of each owed entry among
-// them, reads nothing more.
-//
-// work carries no copy of the sentence: the sentence is a decoration of a send, the one of the
-// daemon's two made here, once, by the raise of a phase worker's entry (enter), the retry of one
-// (restart) and the send of the phase's resume task (ResumeTask); the reviewer's round
-// sentences are the other, written after it (namingTheReviewRound). It is never part of the task
-// the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
-// keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
-// earlier one in either. An architect's task takes no sentence: enter calls this for a phase
-// worker alone, restart starts no architect, and the phases an architect works, admitted and
-// accepting, are not testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {
 		return work, nil

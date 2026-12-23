@@ -755,19 +755,6 @@ type reportedNotice struct {
 	claims int64
 }
 
-// exceptionNotice reads the notice a report is about: a publish of this daemon's outbox to the
-// role topic of an architect of this project, in either form of
-// the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
-// summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. The dedupe key names a row of this store where the
-// store kept it as a key it published a notice under (store.KeepPublishedNoticeKey), its row's id
-// and created_at: the row is gone by the time a listener reports, and a store made afresh,
-// restored or cloned counts its ids on from a number another store's daemon published under. A key
-// of a release before names the id alone (record.ParseOutboxKey), and is this store's. ok is false
-// for a report about anything else, a lane of another project and a key this store did not
-// publish among them.
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {

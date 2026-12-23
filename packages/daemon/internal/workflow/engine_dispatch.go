@@ -107,72 +107,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if issue.Outdates(record.EventSeq, fact.Seq) {
 		return intake.Result{}, nil
 	}
-	// The daemon has seen the issue move (record.Issue.MovedAt). This is the first of the eleven
-	// points that write that mark, and the rule every one of them follows is written here.
-	//
-	// The mark is written where the record changes, never from a list of fact kinds. A list would
-	// silently miss a kind a later change adds — the mark would stop being written for it, with
-	// nothing failing to say so — and three of the six movements are no fact of their own anyway:
-	// a phase change, a start and a recorded handoff are consequences several different facts
-	// reach. So each site sits at the write it is about. Eight are in this package: this one, the
-	// Dispatch event of the issue; the pull request's row (Engine.putPullRequest); the phase
-	// write (Engine.transition and Engine.retryPhase); the hold a failed claim writes
-	// (Engine.claimFailed); the wait on a person a root enters (enterAwaiting); the resume of a root
-	// a person answered, which starts its architect again (ResumeAwaitedRoot, for the promotion
-	// that answers the wait and for the root told in place alike); and the start (StartOrOwe). The
-	// handoff's phase row and the completion that records it are the workflow core's
-	// (internal/corerun/workflowcore's Save).
-	//
-	// The other two are the admission pass's own writes of a phase and of a start, which no
-	// fact of the issue carries and which this package therefore never sees: the re-admission
-	// that opens a new generation of a tree (admit's readmit), and the promotion of a root the
-	// line has been holding, which opens its tree and queues its architect's start (admit's
-	// promoteHolds). Unmarked, a root the pass had just started would carry the stamp of the
-	// moment a person labelled it, and the next pass would read a tree the daemon opened a
-	// second ago as a tree that had stopped (admit's tellStalledTrees).
-	//
-	// Here the mark goes past the sequence fence above and before the status fence below, because
-	// a movement is every Dispatch event of the issue that is new to the record, and not only one
-	// that moves its status (dispatch://INFRA-2560, R3: a Dispatch event of the issue). An event
-	// the record has already applied stopped at that sequence fence and moves nothing; every event
-	// past it changes the record, whatever this handler then does with it. Where its status is new
-	// to the record the handler's own write is that change: an observation kept over the daemon's
-	// own status (keepStatus), a status the daemon sets back after a session wrote it
-	// (sessionStatusWrite), a leave, a child's re-entry. Where it is not — the steady state of a
-	// running issue, the record and the event carrying one status between them — the change is the
-	// observation admission writes below this handler (admit's recordObservation, or a
-	// re-admission): a rename, a re-rank, a re-parent or a label change, each of them news of the
-	// issue, and the event's own sequence with it. Marking below the status fence instead would
-	// leave every edit of a running issue unmarked, which is the whole steady state of a tree at
-	// work, and the tree would read as quieter than it is.
-	//
-	// What it leaves out, by fact.DaemonActor, is the daemon talking to itself: the status the
-	// daemon writes to Dispatch comes back as an event its own session authored
-	// (intake.OwnStatusWrite, and the decode's daemonActor), both for the write a route makes and
-	// for the re-assertion sessionStatusWrite queues when somebody else wrote a status. Counting
-	// those would make a stopped tree move for ever: nothing outside the daemon happened, and the
-	// daemon's own re-assertion would keep refreshing the mark of an issue nobody is working.
-	//
-	// Four other paths are deliberately left unmarked. The boot's read of the Dispatch listing
-	// records an observation of its own (admit.Admission.Reconcile and applySummary), which is
-	// the daemon catching up with what it already knew rather than news of the issue; it is the
-	// observation that is left unmarked, so a re-admission the same listing brings is marked
-	// all the same, at the write site in admit's readmit, since the generation it opens is news
-	// of the issue whatever read brought it. The status repair (statusRepairTick) queues the
-	// status of the phase the issue already stands in, so it writes no movement of its own. A
-	// claim's activity report or state change writes the claims table and never the issue: a
-	// session that is up is no proof that the issue it holds has moved, which is the whole of
-	// what this mark is for. And the daemon's own sends of work the record already owes a phase
-	// worker are starts that mark nothing (startOrOwe's reassertion): every send of an owed
-	// entry — admission's sweep on every pass and each minute, its slot repair, readyWorkerTask,
-	// the boot's resume by rule, the cutover's one-time repair (cutoverMergerRepair) and the
-	// silence repair (sendOwedEntry) — and the phase's resume task the boot's resume, the
-	// cutover's repair and the silence repair send a claim level with its entry. The
-	// movement is the fact that raised the entry, which the transition's phase write and its
-	// start mark below (Engine.transition, StartOrOwe), and not each delivery of it.
-	// An event that changed nothing of the issue but the priority Dispatch resolves it to — an
-	// ancestor's priority or parent moved (intake.DispatchIssue.ResolvedOnly) — is no work of the
-	// issue's own, so it marks no movement either, while the record still takes its priority.
 	if !fact.DaemonActor && !fact.ResolvedOnly {
 		if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 			return intake.Result{}, err
@@ -526,10 +460,6 @@ func (e *Engine) architectOwns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return record.OwnsUnder(members, issue.Tree, architect, issue), nil
 }
 
-// observedIssue is issue with everything an observation of fact records on it: its title, rank,
-// priority, parent, label, sequence, the status Dispatch showed and the Dispatch chain its
-// preparation read (Ancestry), with the recorded status kept. It writes nothing, so a caller that
-// gives the issue a phase of its own puts the two in one row (releaseHeldRoot).
 func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (record.Issue, error) {
 	ancestry, err := e.Ancestry(ctx, tx, issue, fact.Ancestry)
 	if err != nil {

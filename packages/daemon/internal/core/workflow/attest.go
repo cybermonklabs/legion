@@ -1459,12 +1459,6 @@ func (st *stepping) waitVerifying(ti int) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-// releaseVerifying gives each task that waits for a verifying back the wait the guard held it in,
-// where no task verifies any more: a passed task waits for nothing, and any other task for its
-// attestation again, since only a passed task, or a running one that waited for its attestation,
-// is held (waitVerifying). A task held for its claim since keeps that wait through its hold, and its
-// hold's release makes it running at it (record's ReleaseTask). So the settle that reads it does what
-// the verifying held back: it rejoins or returns the task where it still would.
 func (st *stepping) releaseVerifying() {
 	if aTaskVerifies(st.s.Tasks) {
 		return

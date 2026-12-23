@@ -31,10 +31,6 @@ type OpenChild struct {
 	Cycle  string
 }
 
-// holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; reason is the move's reason and ended its notice of the step it
-// ended. A task that enters its retro enters a new run of it, whose holds its owner has not been
-// told yet.
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	if !st.childrenHold(t, ended.Phase) {
 		return false

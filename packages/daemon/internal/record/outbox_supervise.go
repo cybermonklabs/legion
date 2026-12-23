@@ -116,31 +116,7 @@ type SuperviseRequest struct {
 	// to bring back a mid-phase child's own architect names the phase the child stands in (admit's
 	// startMidPhaseMembers), and is held to that phase as a phase worker's start is.
 	Phase phase.Phase `json:"phase,omitempty"`
-	// Entry is the phase entry this start's task is of, as the transition raised it on the role's
-	// phases row in its own transaction (record.PhaseRow.Entry). It travels to the claim's
-	// delivery and, once a confirmed delivery is retired, onto the claim, so a completion can be
-	// held to the entry the turn reporting it was given (rule 8 of the workflow core's report)
-	// rather than to the run alone, whose value every phase entry of one run shares. Three starts
-	// raise the entry they
-	// carry: a transition's start of the phase the issue has moved into, the promotion's start of
-	// a mid-phase worker a re-admitted tree brings back (workflow's start and
-	// StartPromotedWorker), and a root architect's start that hands it work it was not on —
-	// admission's promotion of its root and the sweep's raise for an architect whose row names no
-	// entry, where the derivation serves it a task (workflow.Engine.StartArchitect), and the
-	// resume of a root a person answered (workflow.Engine.ResumeAwaitedRoot). The
-	// architect's start names no phase (Phase above), so the outbox holds it to the generation
-	// and the claim's given entry alone. A start may carry the entry its role's row already names
-	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
-	// its entry, a held phase's retry, or a level-entry resume, the boot's start of a phase owner
-	// the project release stopped level with its entry among them (workflow's startStoppedClaim). A
-	// level resume uses the entry as the row's fence and provenance; the delivery itself uses entry
-	// zero. Entry is zero for an operation that hands no numbered entry's work, including a plain
-	// architect start, a production check look (and the boot's start of the open look again), a
-	// pod wake, a cancelled idle release's resume, the boot's start of a claim the project release
-	// stopped that owns no open step (workflow's startReleaseStopped), the start of such a claim put
-	// in place of a start of its role that would otherwise end unrun (ReleaseStoppedStart), and a
-	// start queued only for design news.
-	Entry int64 `json:"entry,omitempty"`
+	Entry int64       `json:"entry,omitempty"`
 	// OwedEffect is the id of the workflow core's owe_task effect whose task this start delivers
 	// (internal/corerun/workflowcore): the daemon applies that task's delivery to the core under its
 	// id once the outbox hands the task to its claim, and the core closes the task's wait. 0 for a
@@ -164,11 +140,7 @@ type SuperviseRequest struct {
 	// it finishes once that member has left the phase; an architect's carries none, as every
 	// architect start, and is queued on the architect's own issue: the tree root's for its
 	// summary, and the owning architect's for the holder form of a member in accepting.
-	News bool `json:"news,omitempty"`
-	// ResendEntry marks work of the entry the phases row already names, so the claim's given
-	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
-	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
-	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
+	News        bool `json:"news,omitempty"`
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a
 	// re-admitted tree's promotion gives a mid-phase child: a claim that already holds a task for
@@ -251,28 +223,8 @@ type SuperviseRequest struct {
 	// operator's `legion claims retry --fresh-session` (api's retryClaim). The runner passes it
 	// to the claim's retry, which forgets the session inside that one decision (supervise's
 	// RequestRetry), so a start that never ran leaves the session where it was.
-	FreshSession bool `json:"freshSession,omitempty"`
-	// Readmission names the person's re-admission that produced the start, a move of an issue back
-	// to todo (Readmission, Issue.Readmitted): admission's start of the promoted root's architect
-	// (workflow.Engine.StartPromotedArchitect), every start its return of the tree's mid-phase
-	// members writes (admit's startMidPhaseMembers: each phase worker's,
-	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
-	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root
-	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
-	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
-	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
-	// person's retry of its claim, and it starts the hour of the claim's failed launches over
-	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
-	// and the claim records it as taken with the reset, so it resets each claim once, however often
-	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
-	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
-	// A start for any other reason carries none and leaves the hour.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of 20261205212853_claim_launch_failure_times takes the key off every supervise row.
-	Readmission *Readmission `json:"readmission,omitempty"`
+	FreshSession bool         `json:"freshSession,omitempty"`
+	Readmission  *Readmission `json:"readmission,omitempty"`
 	// Agent is the agent of the step the start is a run of, in the identity plan.Agent.ID gives
 	// (plan.AgentID): `key:<key>` for the agent of a key, `step:<place>:<task>` for the agent of a
 	// step with no key, or empty, a start that names none. Of a start that names none, of a claim

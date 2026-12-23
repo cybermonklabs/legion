@@ -187,24 +187,6 @@ func (s *server) assigningArchitect(w http.ResponseWriter, r *http.Request, gran
 	return grant, *recorded, root.TreeRun(), true
 }
 
-// retryFailedReviewer retries the reviewer of issue where its claim failed on the refusal of a
-// launch whose assigned pull request GitHub answers at another head (the daemon's readReviewBase),
-// once architect's assignment is recorded, and answers the daemon's stop's refusal where the stop
-// refused that retry, "" otherwise. The claim records that failure as its cause
-// (supervise.CauseAssignedHeadMoved), which the machine reads off the refusal's type and never off
-// its text, since a launch error can quote any text a repository author writes (a role file's
-// mode, which prompts.ParseRepositoryRole quotes). The architect's other retry, retry_or_escalate,
-// reaches only a held issue, which a reviewer outside its issue's phase never holds. A claim that
-// is not failed, a retired one included, and one that failed under any other cause are left as
-// they stand: emptying any failed claim's window would let repeated assignments restart a
-// crash-looping reviewer around the hour's limit. The claim's window of failed launches is emptied
-// first (supervise.Machine.ForgetLaunchFailures, naming architect), so the workflow's retry
-// (supervise.RequestRetry) launches it at its turn of the pacing rather than at the hour's end, on
-// the assignment just recorded. The retry is a start a route asks for, so it is posted as every
-// such start is (startUnderWay): the route goes on once the launch is written rather than once the
-// start has ended, and a daemon that is stopping begins none, which the caller answers. A retry
-// that the machine refuses or that fails is logged and leaves the assignment recorded and the
-// answer as it is.
 func (s *server) retryFailedReviewer(r *http.Request, issue string, architect claim.Token) (stopping string) {
 	token, err := s.workerToken(r.Context(), issue, claim.RoleReviewer, "")
 	if err != nil {

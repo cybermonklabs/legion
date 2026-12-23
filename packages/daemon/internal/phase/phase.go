@@ -160,8 +160,6 @@ func Pair(from, to Phase) string {
 // (dispatch://INFRA-714).
 var backwardPairs = buildBackwardPairs()
 
-// movePairs is built once: backwardPairs, then each phase of Order paired with every phase after
-// it, then step to each phase of Order, each phase of Order to step, and step-step, 57 pairs.
 var movePairs = buildMovePairs()
 
 // movePairSet is movePairs keyed for the lookups ParsePair and IsMovePair make.

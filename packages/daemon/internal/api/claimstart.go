@@ -82,51 +82,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 	return s.machineRetry(w, r, m, token, fresh, forgot, by)
 }
 
-// restartWorkedPhase starts again the phase the claim's role works, which is what hands a
-// relaunched phase worker that phase's task. Both recoveries run it: the retry of a failed or
-// retired agent (retryStart), and the fresh session of a phase worker that comes back owing no
-// task (freshSession). restarted is false for an agent no phase start reaches — an architect, an
-// agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
-// that records no issues — and its caller starts such an agent another way.
-//
-//   - an issue held for that worker's own role (a running step of the role held at the phase the
-//     issue is held from, record.Issue.RunningAt, at step a role the issue's plan defines, or the
-//     step a stop of its task ended there, record.Store.StoppedStep:
-//     worksPhase) is
-//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
-//     it was held from comes back, and its role is started on it. The retry names the held task
-//     the retried claim is of, if any (heldTaskOfClaim), whatever the plan's count of tasks, at
-//     whatever phase its hold is from, so it releases that task alone, whether the issue itself
-//     stands held or another of its tasks runs; where it is of none, it names none, and the
-//     workflow judges it as an owner's retry that names none;
-//   - an issue standing in that worker's own phase has that phase started again
-//     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
-//     death and holds nothing, and where a failure the workflow could not hold leaves one.
-//
-// Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
-// answer with the claim as it is until that start runs. A restart that did not run reports the
-// status and the sentence it is refused with, and writes neither itself, because the two
-// callers answer a refusal differently: the retry gives it as its own answer (retryStart),
-// while the fresh session has started the agent before it gets here and answers success with
-// the refusal named in it (freshSession). A restart that leaves the issue held relaunched
-// nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
-// rather than reported as a restart. So is one that moved the issue to awaiting_children: a
-// Dispatch child of it is open, so the workflow started no phase of it and holds the start
-// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
-// waits on its children, naming them through the reason the held start keeps, and where the
-// return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
-// first step of its walk after implementing where that step stands at or before that start,
-// testing on today's line, and to that start where the walk holds no such step or its pull
-// request merged during the wait (record.ReturnStep, R12); a held planning or implementing to
-// that start. The answer says this without reading the walk.
-//
-// A restart that ran can still start nothing yet: the workflow writes the worker's start marked
-// for the issue's admission slot wherever the issue's phase keeps one (workflow.StartOrOwe), and
-// the outbox runs no such row while the issue holds no slot (record's outboxInOrder). So the slot
-// is read after the restart is applied, with the issue's record (restartedIssue), and a start
-// that waits for it is reported as waits, for the caller to name in its answer: before
-// dispatch://INFRA-5649 the answer said nothing of it, and the controller read a restart that had
-// not happened. The line this logs says the start waits and for what.
 func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c supervise.Claim, fresh bool) (status int, refusal string,
 	waits *slotWait, restarted bool) {
 	if !isPhaseWorker(c.Role) || s.pool == nil {

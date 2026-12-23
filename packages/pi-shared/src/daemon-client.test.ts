@@ -1323,13 +1323,6 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
   });
 });
 
-// An architect's request the daemon read for a generation of the issue, or a run of its step,
-// that no longer stands is refused 409 with one of these codes, and its sentence says to read the
-// record again (`packages/daemon/internal/intake/facts.go`). A plugin a release behind its daemon
-// has no line for any of them, so this guards what both releases do with a code they do not know:
-// the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
-// and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
     "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
@@ -2001,29 +1994,6 @@ function once<T>(compute: () => T): () => T {
     return held.value;
   };
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// The table census: the answers this client parses, held to the daemon's table.
-//
-// The daemon's own table of the answers a plugin parses (`packages/daemon/internal/api/answers.go`)
-// is the rows of `packages/contracts/fixtures/daemon-api/answers.json`, which are the numbered
-// entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
-// per response schema. This census reads the client's source and fails when either side names an
-// answer the other does not. The two sides are joined by route and by nothing else: no mapping of
-// schema to row id is written here, so neither side can be taught to agree with the other.
-//
-// What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
-// (the state's row its typed settings keys too, which the settings census below reads), and no
-// response schema, so the two sides meet on the route set alone. The census therefore proves
-// one route set per row, and not one response schema per row. A parse site that named
-// another schema on the same routes leaves every key unchanged, and so do two schemas that
-// exchange their route sets, and the census stays green for both. Joining on the schema itself
-// needs a statement neither side holds: a mapping of row id to schema identifier written here
-// would be a copy this file keeps by hand, which can be edited to agree with whichever side
-// changed. The daemon's own record of each answer's shape (`contract-shapes.json`) names key
-// paths rather than a schema, and names them as a subset of the schema's keys, since every
-// field no plugin code reads is optional here.
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** The helpers of `daemon-client.ts` that read an answer: `read`, `readWithHeaders` and `post`
  * parse a success body, `acknowledge` parses no schema at all and accepts only the empty 204, and

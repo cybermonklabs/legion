@@ -165,22 +165,6 @@ func (p retroClosePlan) runningAgent() claim.Token {
 	return ""
 }
 
-// retroAtClose is the one answer to whether the close of issue at status owes the retro of its
-// newest run, read before the close writes the issue done, so an issue standing in its retro is
-// still read there. Only a done owes one, so a move to backlog, icebox or triage starts nothing
-// and the later done does. An issue whose key is no issue key records no steps, and one with no
-// row in run_retros never started. The newest run that started owes its retro unless a retro row
-// of it started before the close, of any result: one that passed, one that moved the work back,
-// one stopped, and a retro of no phase of the same run, whether it ended or is still open. An
-// issue in its retro, which only a run whose row of run_retros holds retro_beside_merge false
-// enters, as migration 20261201090000 wrote it on every row it found (its last step moves it
-// there, before its merge; the retro of a run whose row holds true is a task of no phase beside
-// its merge, giveRetroBesideMerge), and not held for its children, whose retro has not started,
-// has that retro, and the close keeps it rather than owing another: running, or queued and not yet
-// delivered, as a start of the agent queued for the retro phase's work says (queuedStartActs: a
-// start queued for news alone brings it none). Its bound counts from the start of the retro's row
-// that runs, which, in a run whose work went back from an earlier retro, is later than the run's
-// first retro start.
 func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, status string) (retroClosePlan, error) {
 	if status != record.DoneStatus || !recordsSteps(issue) {
 		return retroClosePlan{}, nil
@@ -407,18 +391,6 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.enqueue(ctx, tx, issue.Key, start)
 }
 
-// giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
-// phase, in the move that put s's task, the task that merges, into merging on a run of the retro
-// beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
-// after the merger's start, or the release of a parent held before its merge and its retro
-// (StartHeldRetro). mergeTaken tells its agent that the move found a merge and nothing holds it.
-// The retro holds neither the merge nor the close. The close keeps its agent and session
-// (keptRetroAgents, beginLinger), and its report ends it (retroReported).
-//
-// A run has one retro (record.RunRetro): its first pass of the last step opens it, owed, with its
-// step row and its bound. A retro that already opened on the run — ended by its report, its bound
-// or the merger's return, or still open — gets nothing: the next pass of the last step starts the
-// merger alone and opens no second retro.
 func (e *Engine) giveRetroBesideMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, mergeTaken bool) error {
 	issue := s.issue
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
