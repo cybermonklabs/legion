@@ -141,16 +141,16 @@ const (
 )
 
 // poolPingTimeout bounds the ping pgxpool makes of a connection idle more than a second before it
-// hands it out, its default ShouldPing, which every pool but the transaction observer's keeps
-// (configureObserver). That ping is what finds a connection to a primary a failover stopped:
-// pgxpool's health check pings no idle connection (its checkConnsHealth closes only those past
-// MaxConnIdleTime or MaxConnLifetime). A ping that fails or reaches the bound destroys the
-// connection, and the acquire takes another or opens one. pgx bounds no ping by default, so a ping
-// on a connection whose server is gone without a reset - a path that drops its packets - waits out
-// the caller's whole deadline and leaves the acquire no time for another connection
-// (pgxpool.Config.PingTimeout). The ping is one empty statement its connection's own idle backend
-// answers at once; a second is a fifth of the 5 s a request's client waits, which leaves the
-// acquire the time to open a connection to the new primary.
+// hands it out, its default ShouldPing, which every pool keeps but the transaction observer's
+// (configureObserver) and the health probe's (healthPool). That ping is what finds a connection
+// to a primary a failover stopped: pgxpool's health check pings no idle connection (its
+// checkConnsHealth closes only those past MaxConnIdleTime or MaxConnLifetime). A ping that fails
+// or reaches the bound destroys the connection, and the acquire takes another or opens one. pgx
+// bounds no ping by default, so a ping on a connection whose server is gone without a reset - a
+// path that drops its packets - waits out the caller's whole deadline and leaves the acquire no
+// time for another connection (pgxpool.Config.PingTimeout). The ping is one empty statement its
+// connection's own idle backend answers at once; a second is a fifth of the 5 s a request's client
+// waits, which leaves the acquire the time to open a connection to the new primary.
 const poolPingTimeout = time.Second
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).

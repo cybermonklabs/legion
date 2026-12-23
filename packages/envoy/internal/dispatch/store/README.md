@@ -659,7 +659,7 @@ Once it follows a connection, the watch's writer still misses a batch on a conne
 
 **After a failover each pool replaces its dead connections, and a read the failover cut runs again.**
 Every pool the server opens takes `PoolConfig`'s bound on pgxpool's ping of a connection idle more than a second before it hands it out: 1 s (`poolPingTimeout`).
-The transaction observer's pool keeps the bound and pings nothing (`configureObserver`).
+The transaction observer's pool and the health probe's keep the bound and ping nothing (`configureObserver`, `healthPool`): a health probe runs its own statement at once and runs it once more on a new connection where the first found its connection closed.
 The ping is what finds a connection to a primary a failover stopped, since pgxpool's health check pings no connection; a ping that fails or reaches its bound destroys the connection, and the acquire takes or opens another.
 `Open` refuses a connection string that sets `pool_ping_timeout`, as it refuses `pool_max_conns`.
 
