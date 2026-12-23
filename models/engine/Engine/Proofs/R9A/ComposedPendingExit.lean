@@ -104,7 +104,8 @@ private theorem originalPending {s t : RuleRunner.State} {p e id ticket}
       expose_names
       by_cases same : id = id_1
       · subst id_1
-        cases Option.some.inj (running.symm.trans before.2.2)
+        have phase := congrArg Attempt.phase (Option.some.inj (running.symm.trans before.2.2))
+        cases phase
       · exact Or.inl ⟨before.1, before.2.1, by simpa [NativeWorker.endAttempt, NativeTiming.mapDaemon, put, same] using before.2.2⟩
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl before
   case replaceSilent =>

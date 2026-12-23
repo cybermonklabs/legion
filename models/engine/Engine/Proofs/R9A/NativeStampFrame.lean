@@ -65,12 +65,15 @@ private theorem rowEditKeepsAddress {s : NativeDrain.State} {j i : IssueId} {a :
 
 private theorem disposeKeepsAddress {s : NativeDrain.State} {j i : IssueId} {a chosen : NativeDrain.Addr}
     {d : OpaqueModeDrain.Disposition} : KeepsAddress s (s.setRows j ((s.rows j).dispose chosen d)) i a := by
-  apply rowEditKeepsAddress rfl rfl
-  intro absent
-  by_cases atAddr : a = chosen
-  · subst chosen
-    simp [NativeDrain.Rows.dispose, put] at absent
-  · simpa [NativeDrain.Rows.dispose, put, atAddr] using absent
+  refine rowEditKeepsAddress ?_ ?_ ?_
+  · rfl
+  · rfl
+  ·
+    intro absent
+    by_cases atAddr : a = chosen
+    · subst chosen
+      simp [NativeDrain.Rows.dispose, put] at absent
+    · simpa [NativeDrain.Rows.dispose, put, atAddr] using absent
 
 private theorem handoverKeepsAddress (s : NativeDrain.State) (f : TimedFleet.State) (j i : IssueId)
     (target : OpaqueModeDrain.Mode) (generation : Nat) (a : NativeDrain.Addr)
@@ -113,12 +116,20 @@ private theorem drainKeepsAddress {s t : NativeDrain.State} {f g p e i a}
   | skip
   case authorizeStartCancellation => exact rowEditKeepsAddress rfl rfl (fun no => no)
   case transfer =>
-    apply rowEditKeepsAddress rfl rfl
-    intro absent
-    simp only [NativeDrain.Rows.dispose, put] at absent
-    split at absent <;> first | exact absent | cases absent
-  case finishSwitch => exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
-  case abortSwitch => exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
+    refine rowEditKeepsAddress ?_ ?_ ?_
+    · rfl
+    · rfl
+    · intro absent
+      simp only [NativeDrain.Rows.dispose, put] at absent
+      split at absent <;> first | exact absent | cases absent
+  case finishSwitch =>
+    refine KeepsAddress.thenKeep ?_ (sameAddress ?_)
+    · exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
+    · rfl
+  case abortSwitch =>
+    refine KeepsAddress.thenKeep ?_ (sameAddress ?_)
+    · exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
+    · rfl
 
 private theorem gapKeepsAddress {s t : RuleRunner.State} {p e i a}
     (step : RuleRunner.Step Original s p (.gap e) t) : KeepsAddress s.native.drain t.native.drain i a := by
@@ -132,6 +143,7 @@ private theorem gapKeepsAddress {s t : RuleRunner.State} {p e i a}
       have gate : Original.permitsDrainFleet s e ((cursor.withFleet s.fleet).afterFleet p t).fleet := by
         simpa only [RuleRunner.Rules.permitsDrainGap, config] using drain
       exact captureFleetKeepsAddress gate (by simp only [RuleRunner.NativeState.captureGap, config])
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
   all_goals
     unfold RuleRunner.NativeState.captureGap
     split <;> exact sameAddress rfl
@@ -153,7 +165,7 @@ private theorem nativeKeepsAddress {s t : RuleRunner.State} {p e i a} (move : Ru
   case releaseEndInput =>
     unfold RuleRunner.NativeState.recordReleaseEnd
     split <;> exact sameAddress rfl
-  case eligibility => exact captureFleetKeepsAddress (by assumption) rfl
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem rowAddressAt (r : Runner Original) (n : Nat) (i : IssueId) (a : NativeDrain.Addr)
     (ordinary : ∀ g, a.1 ≠ .admissionGrant g) : KeepsAddress (r.state n).native.drain (r.state (n + 1)).native.drain i a := by

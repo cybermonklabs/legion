@@ -295,6 +295,26 @@ theorem issueRunEpochNeverDecreases (r : Runner Original) (n issue : Nat) (old :
   obtain ⟨row, read, epoch, _⟩ := issueEpochsNeverDecrease r n issue old found m later
   exact ⟨row, read, epoch⟩
 
+/-- An active issue cannot become inactive without leaving its run epoch. -/
+theorem currentWhileRunEpochAgrees (r : Runner Original) (n : Nat) (key : EscalationKey)
+    (initial : (timed (r.state n)).current key)
+    (epoch : ∀ m ≥ n, ∀ row, (world (r.state m)).dispatch.issues key.issue = some row →
+      row.row.basis.epoch = key.epoch) :
+    ∀ m ≥ n, (timed (r.state m)).current key := by
+  intro m later
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction d with
+  | zero => exact initial
+  | succ d before =>
+    obtain ⟨old, known, _, active⟩ := before
+    obtain ⟨row, found, _, _, remains⟩ := currentRowsAt r (n+d) key.issue old known
+    have beforeEpoch := epoch (n+d) (by omega) old known
+    have afterEpoch := epoch (n+d+1) (by omega) row found
+    refine ⟨row, found, ?_, remains active (afterEpoch.trans beforeEpoch.symm)⟩
+    exact congrArg (EscalationKey.mk key.issue) afterEpoch.symm
+
+#print axioms currentWhileRunEpochAgrees
 #print axioms issueEpochsNeverDecrease
 #print axioms issueRunEpochNeverDecreases
 #print axioms currentOrIssueReplacement

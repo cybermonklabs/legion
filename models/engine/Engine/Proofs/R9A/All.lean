@@ -39,3 +39,5 @@ import Engine.Proofs.R9A.ComposedPendingExit
 import Engine.Proofs.R9A.SentExitSettlement
 import Engine.Proofs.R9A.NativeStampFrame
 import Engine.Proofs.R9A.StableWorker
+import Engine.Proofs.R9A.StartProgressWorker
+import Engine.Proofs.R9A.SentPendingProgress

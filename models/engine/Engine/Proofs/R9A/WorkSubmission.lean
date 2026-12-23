@@ -1,138 +1,158 @@
 import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9A.ReleaseService
-import Engine.Proofs.R9.Work
 
 namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private abbrev Requests := Table Nat DispatchDuty
 private abbrev enqueue (id : Nat) (duty : DispatchDuty) : TimedFleet.Event := .base (.work (.enqueue id duty))
 
-private def changeRequests (requests : Requests) : Option TimedFleet.Event → Requests
-  | some (.base (.work (.enqueue id duty))) => put requests id (some duty)
-  | _ => requests
+private def workAddress : Option TimedFleet.Event → Option Nat
+  | some (.base (.work (.enqueue id _))) | some (.base (.work (.answer id))) |
+    some (.base (.work (.rejectDecision _ id))) => some id
+  | _ => none
 
-private theorem fleetWorkFrame {s t : Fleet.State} {p event} (step : Fleet.Step s p event t) :
-    t.workRequests = changeRequests s.workRequests (some (.base event)) := by
-  cases step <;> try rfl
-  case work => cases ‹WorkStep _ _ _ _› <;> rfl
+private structure WorkFrame (s t : Fleet.State) (label : Option TimedFleet.Event) : Prop where
+  enqueued : ∀ id duty, label = some (enqueue id duty) → t.workRequests id = some duty
+  unaddressed : ∀ id, workAddress label ≠ some id →
+    t.workRequests id = s.workRequests id ∧ t.workReplies id = s.workReplies id
+
+private theorem unchanged {s t : Fleet.State} {label}
+    (requests : t.workRequests = s.workRequests) (replies : t.workReplies = s.workReplies)
+    (notEnqueue : ∀ id duty, label ≠ some (enqueue id duty)) : WorkFrame s t label :=
+  ⟨fun id duty actual => (notEnqueue id duty actual).elim,
+    fun i _ => ⟨congrFun requests i, congrFun replies i⟩⟩
+
+private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p event t) :
+    WorkFrame s t (some (.base event)) := by
+  cases move <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+  case work =>
+    cases ‹WorkStep _ _ _ _› <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+    case enqueue =>
+      expose_names
+      refine ⟨?_, ?_⟩
+      · intro k next written
+        cases written
+        simp [put]
+      · intro j other
+        simp only [workAddress, Option.some.injEq] at other
+        exact ⟨by simp [Fleet.State.applyWork, put, Ne.symm other], rfl⟩
+    all_goals
+      expose_names
+      refine ⟨fun _ _ impossible => by cases impossible, fun j other => ⟨rfl, ?_⟩⟩
+      simp only [workAddress, Option.some.injEq] at other
+      simp [Fleet.State.applyWork, WorkState.refuse, WorkState.rejectDecision, put, Ne.symm other]
 
 private theorem timedWorkFrame {s t : TimedFleet.State} {p event} (step : TimedFleet.Step s p event t) :
-    t.fleet.workRequests = changeRequests s.fleet.workRequests (some event) := by
-  cases step <;> try rfl
-  case base => rw [afterBaseFleet]; exact fleetWorkFrame (by assumption)
-  all_goals cases ‹Fleet.Step _ _ _ _› <;> rfl
+    WorkFrame s.fleet t.fleet (some event) := by
+  cases step <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+  case base => rw [afterBaseFleet]; exact noWorkMove (by assumption)
+  all_goals cases ‹Fleet.Step _ _ _ _›; exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
 
-private theorem finalizationKeepsRequests {flag s t f next p event}
-    (step : NativeFinalization.StepWith flag s f p event t next) : next.fleet.workRequests = f.fleet.workRequests := by
-  cases step <;> try rfl
+private theorem finalizationWorkFrame {flag s t f next p event label}
+    (step : NativeFinalization.StepWith flag s f p event t next)
+    (notEnqueue : ∀ id duty, label ≠ some (enqueue id duty)) : WorkFrame f.fleet next.fleet label := by
+  cases step <;> try exact unchanged rfl rfl notEnqueue
   · unfold NativeFinalization.observeOpenFleet
-    split <;> rfl
+    split <;> exact unchanged rfl rfl notEnqueue
   · unfold NativeFinalization.recordFleet
-    split <;> rfl
+    split <;> exact unchanged rfl rfl notEnqueue
 
-private theorem observedKeepsRequests {s t : TimedFleet.State} {e}
-    (step : AdmissionControls.DispatchObservation s e t) : t.fleet.workRequests = changeRequests s.fleet.workRequests (some e) := by
-  cases step <;> rfl
+private theorem observedWorkFrame {s t : TimedFleet.State} {e} (step : AdmissionControls.DispatchObservation s e t) :
+    WorkFrame s.fleet t.fleet (some e) := by
+  cases step <;> exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
 
-private theorem nativeWorkFrame {s t : RuleRunner.State} {p event}
-    (move : RuleRunner.Step Original s p event t) :
-    (fleet t).workRequests = changeRequests (fleet s).workRequests (timedEvent event) := by
-  cases move <;> try rfl
+private theorem nativeWorkFrame {s t : RuleRunner.State} {p event} (move : RuleRunner.Step Original s p event t) :
+    WorkFrame (fleet s) (fleet t) (timedEvent event) := by
+  cases move <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case fleet => exact timedWorkFrame (Audit.originalStep (by assumption))
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
     | exact timedWorkFrame (by assumption)
-    | exact observedKeepsRequests (by assumption)
+    | exact observedWorkFrame (by assumption)
     | contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> first
-    | rfl
+    | exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
     | exact timedWorkFrame (by assumption)
     | contradiction
+    case retire =>
+      expose_names
+      have frame := timedWorkFrame actual
+      exact ⟨fun _ _ impossible => by cases impossible, fun j _ => frame.unaddressed j (by intro no; cases no)⟩
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with m | ⟨_, o⟩
     · exact timedWorkFrame m
-    · exact observedKeepsRequests o
+    · exact observedWorkFrame o
   case workerClock =>
-    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;> rfl
-  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; rfl
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | rfl | contradiction
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> simp only [RuleRunner.Rules.afterWorkerClock] <;>
+      exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+  case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+    | exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+    | contradiction
   case dutyInput =>
-    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try rfl
-    · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-      cases ‹NativeDuties.Duty› <;> rfl
-    all_goals cases ‹NativeDuties.Duty› <;> rfl
+    cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try (cases ‹NativeDuties.Duty› <;> exact unchanged rfl rfl (fun _ _ no => by cases no))
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Duty› <;> exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case trainInput =>
     rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with accepted | ⟨_, rfl⟩
-    · exact finalizationKeepsRequests accepted
-    · rfl
+    · exact finalizationWorkFrame accepted (fun _ _ impossible => by cases impossible)
+    · exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try rfl
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
     case delivery => contradiction
     case finalized =>
-      have frame := finalizationKeepsRequests (‹NativeFinalization.Step _ _ _ _ _ _›)
+      have frame := finalizationWorkFrame (‹NativeFinalization.Step _ _ _ _ _ _›) (label := none) (fun _ _ no => by cases no)
       exact frame
-  case finalization => exact finalizationKeepsRequests (by assumption)
+  case finalization => exact finalizationWorkFrame (by assumption) (fun _ _ impossible => by cases impossible)
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedWorkFrame (Audit.originalStep (by assumption))
-    · rfl
+    · cases ‹RuleRunner.EligibilityVerdict› <;> exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case creditWrongDelivery => simp [RuleRunner.Rules.creditsWrongDelivery] at *
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem workFrameAt (r : Runner Original) (n : Nat) :
-    (fleet (r.state (n + 1))).workRequests = changeRequests (fleet (r.state n)).workRequests (timedEvent (r.event n)) := by
+    WorkFrame (fleet (r.state n)) (fleet (r.state (n+1))) (timedEvent (r.event n)) := by
   have valid := r.valid n
   cases tag : r.senderEvent n with
   | none =>
     rw [tag] at valid
-    have original : r.policy n = Original := by simp [Runner.policy]
-    have move : RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) := valid.1
-    rw [original] at move
-    exact nativeWorkFrame move
+    exact nativeWorkFrame (by simpa only [Runner.policy, ite_self] using valid.1)
   | some a =>
     obtain ⟨label, same, _⟩ := (r.senderMoveAt n a).mp tag
     rw [same, label]
-    rfl
-
-private theorem boundedRequests (requests : Requests) (bound : Nat)
-    (empty : ∀ id ≥ bound, requests id = none) (event : Option TimedFleet.Event) :
-    ∃ upper, ∀ id ≥ upper, changeRequests requests event id = none := by
-  have unchanged (e : Option TimedFleet.Event) (same : changeRequests requests e = requests) :
-      ∃ upper, ∀ id ≥ upper, changeRequests requests e id = none := by rw [same]; exact ⟨bound, empty⟩
-  cases event with
-  | none => exact unchanged _ rfl
-  | some e =>
-    cases e <;> try exact unchanged _ rfl
-    case base action =>
-      cases action <;> try exact unchanged _ rfl
-      case work w =>
-        cases w <;> try exact unchanged _ rfl
-        case enqueue next duty =>
-          refine ⟨max bound (next + 1), fun id after => ?_⟩
-          have old := empty id (Nat.le_trans (Nat.le_max_left _ _) after)
-          have different : id ≠ next := by have greater := Nat.le_trans (Nat.le_max_right bound (next + 1)) after; omega
-          simp [changeRequests, put, different, old]
+    exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
 
 private theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
-    ∃ id, (fleet (r.state n)).workRequests id = none := by
-  have support : ∃ cut, ∀ id ≥ cut, (fleet (r.state n)).workRequests id = none := by
+    ∃ id, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
+  have finite : ∃ cap, ∀ id ≥ cap, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
     induction n with
     | zero =>
       obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
       refine ⟨0, fun id _ => ?_⟩
-      change (r.state 0).fleet.fleet.workRequests id = none
+      change (r.state 0).fleet.fleet.workRequests id = none ∧ (r.state 0).fleet.fleet.workReplies id = none
       rw [empty]
+      exact ⟨rfl, rfl⟩
     | succ n earlier =>
-      obtain ⟨cut, empty⟩ := earlier
-      rw [workFrameAt r n]
-      exact boundedRequests _ cut empty _
-  obtain ⟨cut, empty⟩ := support
-  exact ⟨cut, empty cut (Nat.le_refl _)⟩
+      obtain ⟨cap, absent⟩ := earlier
+      let largest := max cap ((workAddress (timedEvent (r.event n))).getD 0 + 1)
+      refine ⟨largest, fun id after => ?_⟩
+      have distinct : workAddress (timedEvent (r.event n)) ≠ some id := by
+        intro exactId
+        have later := Nat.le_trans (Nat.le_max_right _ _) after
+        rw [exactId] at later
+        simp at later
+      obtain ⟨requested, replied⟩ := (workFrameAt r n).unaddressed id distinct
+      rw [requested, replied]
+      exact absent id (Nat.le_trans (Nat.le_max_left _ _) after)
+  obtain ⟨cap, empty⟩ := finite
+  exact ⟨cap, empty cap (Nat.le_refl _)⟩
 
 private theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id : Nat)
     (ready : duty.effect.ready (world s)) (fresh : (fleet s).workRequests id = none)
+    (unanswered : (fleet s).workReplies id = none) (unique : (fleet s).work.uniqueDecisionTransport duty)
     (keep : s.keepsMode s.fleet) (quiet : s.native.pendingInput = none)
     (online : ∀ cursor, s.gap = some cursor → cursor.connected = true) :
     ∃ e t, timedEvent e = some (enqueue id duty) ∧ RuleRunner.Step Original s .daemon e t ∧
@@ -140,7 +160,7 @@ private theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id 
   let newWork := { s.fleet.fleet.work with requests := put s.fleet.fleet.workRequests id (some duty) }
   let next := s.fleet.afterBase (.work (.enqueue id duty)) (s.fleet.fleet.applyWork newWork)
   have edge : TimedFleet.Step s.fleet .daemon (enqueue id duty) next :=
-    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ _ _ ready fresh) trivial) trivial trivial
+    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ _ _ ready fresh unanswered unique) trivial) trivial trivial
   have keeps : s.keepsMode next := keep
   have normal : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   have native : Original.permitsNativeFleet s (enqueue id duty) next := by
@@ -152,10 +172,10 @@ private theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id 
     unfold RuleRunner.Rules.permitsDrainFleet
     split
     · trivial
-    · refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-      · rintro i ⟨kind, addr⟩ effect impossible
+    · refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+      · rintro _ ⟨kind, _⟩ _ impossible
         cases kind <;> cases impossible
-      · rintro i ⟨kind, addr⟩ impossible
+      · rintro _ ⟨kind, _⟩ impossible
         cases kind <;> cases impossible
   have urgent (e : RuleRunner.Event) : RuleRunner.NativeUrgency.permits Original s e := Or.inr (Or.inl normal)
   cases attached : s.gap with
@@ -174,11 +194,11 @@ private theorem modeWithReadyWork (r : Runner Original) (boot : Boots r) (n : Na
     (ready : duty.effect.ready (world (r.state n))) : (r.state n).keepsMode (r.state n).fleet := by
   cases duty with
   | deliver id => obtain ⟨report, row, _, found, _⟩ := ready; exact existingIssueKeepsMode r boot n _ row found
-  | commit i req => obtain ⟨_, _, row, _, _, _, _, found, _⟩ := ready; exact existingIssueKeepsMode r boot n i row found
+  | commit id decision => obtain ⟨_, row, _, _, _, found, _⟩ := ready; exact existingIssueKeepsMode r boot n decision.key.issue row found
 
 /-- A durable ready work duty gets its own request, or is no longer ready.
-Service is keyed by the payload, so an unrelated request with a fresh ID
-cannot satisfy the selection. No successful reply is assumed. -/
+Service is keyed by the authored envelope. A prior rejection reply also
+occupies its transport address and is not overwritten by a new request. -/
 theorem workSubmission (r : Runner Original) (boot : Boots r) (temporal : Temporal r) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) : WorkSubmission r := by
   intro n duty _
@@ -194,16 +214,18 @@ theorem workSubmission (r : Runner Original) (boot : Boots r) (temporal : Tempor
     obtain ⟨m, later, quiet, online⟩ := quietConnectedSample r limits temporal.2.2.1
       (fun j => (r.configurationIsImmutable j).trans configured) lower
       (fun j after => modeWithReadyWork r boot j duty (still j (Nat.le_trans atLeast after)))
-    have now := still m (Nat.le_trans atLeast later)
-    obtain ⟨id, fresh⟩ := freshWorkId r boot m
-    obtain ⟨e, t, label, move, urgent⟩ := enqueueEnabled (r.state m) duty id now fresh
-      (modeWithReadyWork r boot m duty now) quiet online
+    have after := Nat.le_trans atLeast later
+    have ready := still m after
+    obtain ⟨id, vacant, unanswered⟩ := freshWorkId r boot m
+    have unique : (fleet (r.state m)).work.uniqueDecisionTransport duty := by
+      cases duty with
+      | deliver id => trivial
+      | commit id decision => intro prior submitted; exact stranded ⟨m, after, Or.inl ⟨prior, submitted⟩⟩
+    obtain ⟨e, t, label, move, urgent⟩ := enqueueEnabled (r.state m) duty id ready vacant unanswered unique
+      (modeWithReadyWork r boot m duty ready) quiet online
     have policy : r.policy m = Original := by simp [Runner.policy]
     exact ⟨m, later, e, t, ⟨id, label⟩, policy.symm ▸ move, policy.symm ▸ urgent⟩)
-  have exactRow := workFrameAt r m
-  rw [fired] at exactRow
-  have written : (fleet (r.state (m + 1))).workRequests id = some duty := by
-    rw [exactRow]; simp [changeRequests, put]
+  have written := (workFrameAt r m).enqueued id duty fired
   exact stranded ⟨m + 1, Nat.le_trans later (Nat.le_succ m), Or.inl ⟨id, written⟩⟩
 
 #print axioms workSubmission

@@ -49,10 +49,10 @@ theorem stableWorkerSubmits (r : Runner Original) (input : InputTrace) (boot : B
     obtain ⟨_, noResult⟩ := unusedTicketHasNoAttemptOrResult r boot j id noTicket
     have noSent := unusedTicketNeverSent r boot j id noTicket
     have noStamp := (unusedLaunchAddresses r boot j key.issue id).1 noTicket
-    obtain ⟨res, held, scoped, _⟩ := owed.2.1
+    obtain ⟨res, held, keyed, _⟩ := owed.2.1
     have slot : key.issue ∈ (world (r.state j)).daemon.slots := by
       rw [show (fleet (r.state j)).slotsAgree from bootedSlotsAgree r boot j]
-      exact List.mem_map.mpr ⟨res, held, congrArg EscalationKey.issue scoped⟩
+      exact List.mem_map.mpr ⟨res, held, congrArg EscalationKey.issue keyed⟩
     obtain ⟨event, next, label, actual, urgency, _⟩ := owedWorkerCanAuthor (r.state j) key id owed openGate slot
       noTicket noResult noSent quiet (keeps j sinceDebt) allowed
       (fun cursor tracked => ⟨connected cursor tracked, viewedKeyPassesNewAct _ cursor key (read cursor tracked) allowed⟩)
