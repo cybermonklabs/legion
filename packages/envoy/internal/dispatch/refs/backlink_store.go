@@ -27,7 +27,7 @@ var backlinkStoredSQL = `
 	cross join lateral (
 		select pg_catalog.sum(c.count)::bigint as total, pg_catalog.bool_or(c.part = '') as has_empty
 		from public.issue_backlink_counts c
-		where c.issue_key = $1 and c.definition_id = d.id and c.part = any(` + backlinkKeysFunction.call("$3::jsonb") + `)
+		where c.issue_key = $1 and c.definition_id = d.id and c.part = any((` + backlinkKeysFunction.call("$3::jsonb") + `)[1:2])
 	) parts
 	where d.id = $2 and case
 		when parts.has_empty is not true then false
