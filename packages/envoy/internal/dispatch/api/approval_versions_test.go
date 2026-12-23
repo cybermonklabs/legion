@@ -116,7 +116,6 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	if inbox.Code != http.StatusOK || !strings.Contains(inbox.Body.String(), `"id":"`+askID+`"`) || !strings.Contains(inbox.Body.String(), `"waiting_on":"human"`) {
 		t.Fatalf("inbox after hand-back: status=%d body=%s", inbox.Code, inbox.Body.String())
 	}
-	// The new summary rewords the card, and returning it to the human is the hand-back.
 	if counts := askEventCounts(t, handler, issue.Key, askID); counts["ask.opened"] != 1 || counts["ask.edited"] != 2 || counts["ask.handed_back"] != 1 || counts["ask.resolved"] != 0 {
 		t.Fatalf("ask events after hand-back = %#v, want one open, two rewordings, one hand-back, and no resolution", counts)
 	}
@@ -155,8 +154,7 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 		move     bool
 		progress bool
 		summary  string
-		// rewords says whether the first hand-back's summary changes the question.
-		rewords bool
+		rewords  bool
 	}{
 		{name: "after a human comment and version move", move: true, summary: "Clarifies the rollout.", rewords: true},
 		{name: "after a human comment at the same version", summary: "Clarifies the rollout.", rewords: true},
@@ -174,7 +172,6 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 				return documentService
 			})
 			issue := createInteractionIssue(t, handler, "TEST", "Hand-back turn", "A spec")
-			// An empty summary is left out of the request, which then keeps the ask's own.
 			request := func(summary string) *httptest.ResponseRecorder {
 				body := map[string]any{"actor": sessionActor()}
 				if summary != "" {
@@ -270,15 +267,12 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 				t.Fatalf("edited_at after a hand-back that rewords nothing = %v, want %v", detail.EditedAt, beforeHandBack.EditedAt)
 			}
 
-			// A repeat with nothing newer in the thread is a retry: no event, and the turn stays.
 			handBack("repeat the hand-back", http.StatusOK)
 			wantEvents("a repeated hand-back", edited, 1)
 			if detail := readAskDetail(t, handler, askID); detail.WaitingOn != "human" {
 				t.Fatalf("ask detail after a repeated hand-back waiting_on = %q, want human", detail.WaitingOn)
 			}
 
-			// Whose turn it is orders the Inbox before recency: a newer question waiting on its
-			// agent comes after the handed-back request.
 			question := openTurnAsk(t, handler, issue.Key, "Which rollout window?")
 			if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 				map[string]any{"ask_id": question, "body": "Which windows are open?"}, "alice"); replied.Code != http.StatusCreated {
@@ -292,8 +286,6 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 				t.Fatalf("Inbox rows = %#v, want the handed-back request %s waiting on human before the question %s waiting on agent", rows, askID, question)
 			}
 
-			// The next human reply takes the turn back, as the comment's own event reports it, and a
-			// later hand-back returns it to the human again.
 			again := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 				map[string]any{"ask_id": askID, "body": "One more question."}, "alice")
 			if again.Code != http.StatusCreated {
@@ -308,7 +300,6 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 			if row := readInboxRow(t, handler, askID); row.WaitingOn != "agent" {
 				t.Fatalf("Inbox after the second human comment waiting_on = %q, want agent", row.WaitingOn)
 			}
-			// The second hand-back repeats the question the first left, so it only hands back.
 			handBack("hand approval back again", http.StatusCreated)
 			if row := readInboxRow(t, handler, askID); row.WaitingOn != "human" {
 				t.Fatalf("Inbox after the second hand-back waiting_on = %q, want human", row.WaitingOn)
@@ -385,7 +376,6 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 				t.Helper()
 				return decodeBody[detail](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice"))
 			}
-			// The card the human has open, and the answer they are about to send from it.
 			shown := read()
 			if shown.Ask.WaitingOn != "agent" {
 				t.Fatalf("waiting_on before the hand-back = %q, want agent", shown.Ask.WaitingOn)
@@ -447,10 +437,6 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	if _, err := hold.Exec(ctx, `select 1 from asks where id = $1 for share`, askID); err != nil {
 		t.Fatalf("hold the ask row: %v", err)
 	}
-	// Each racing request runs on a connection of its own, and the test goes on once that
-	// backend is queued behind the lock it is meant to wait on. A count of the backends queued
-	// behind the ask row would also take this issue's document settlement, which locks the
-	// issue's own row, for one of the two.
 	handBackHandler, handBackPID := oneConnectionHandler(t, deps)
 	handedBack := make(chan *httptest.ResponseRecorder, 1)
 	go func() { handedBack <- approvalRequest(handBackHandler) }()
@@ -474,7 +460,6 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("second human comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	// The comment is the thread's newest reply, so every read waits on the agent it asked.
 	if response := decodeBody[map[string]any](t, comment); response["ask_waiting_on"] != "agent" {
 		t.Fatalf("second human comment ask_waiting_on = %#v, want agent", response["ask_waiting_on"])
 	}
@@ -490,7 +475,6 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	if handBack.Code != http.StatusCreated {
 		t.Fatalf("hand approval back: status=%d body=%s", handBack.Code, handBack.Body.String())
 	}
-	// The interleaving the test means to build: the hand-back committed, then the comment.
 	order := []string{}
 	for _, event := range issueEvents(t, handler, issue.Key) {
 		if event.Type == "ask.handed_back" || event.Type == "comment.created" {
@@ -500,7 +484,6 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	if want := []string{"comment.created", "ask.handed_back", "comment.created"}; !slices.Equal(order, want) {
 		t.Fatalf("event order = %v, want %v", order, want)
 	}
-	// The agent answers the newer comment by handing back again, which the thread now owes.
 	if again := approvalRequest(handler); again.Code != http.StatusCreated {
 		t.Fatalf("hand approval back again: status=%d body=%s", again.Code, again.Body.String())
 	}
@@ -651,18 +634,11 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		doc.peers = append(doc.peers, peer)
 		return peer
 	}
-	// typeNote types a paragraph as peer and returns once the room holds it, so the peers the room
-	// credits with it are the ones connected now.
 	typeNote := func(t *testing.T, peer *syncedPeer, text string) {
 		t.Helper()
 		peer.appendParagraph(t, text)
 		peer.barrier(t)
 	}
-	// fireSettle waits until the room's settlement timer is armed at docs.DefaultSettle past the
-	// fake clock's present and moves the fake to that exact moment, which fires that settlement.
-	// The check and the move are one SetWhen, so nothing armed between them can fire early: if
-	// any timer of the service is due sooner, such as VerifyMark's wait for a mark (MarkWait, a
-	// second), SetWhen refuses the move and fails the row by name rather than firing it early.
 	fireSettle := func(t *testing.T, doc *document, what string) {
 		t.Helper()
 		at := doc.clock.Now().Add(docs.DefaultSettle)
@@ -685,10 +661,8 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	}
 
 	for _, write := range []struct {
-		name  string
-		write func(t *testing.T, doc *document)
-		// authors is how many writers version 2 credits, editor is who moves the ask, and
-		// askerHears says whether the outbox sends its ask.edited to the asking session.
+		name       string
+		write      func(t *testing.T, doc *document)
 		authors    int
 		editor     model.Actor
 		askerHears bool
@@ -700,8 +674,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			edit(t, doc.handler, doc.artifactID, map[string]any{})
 		}, 1, asker, false},
 		{"a write only settlement versions", func(t *testing.T, doc *document) {
-			// A write whose transaction writes no version is versioned by settlement alone, so
-			// this movement is settlement's and reaches followers once settlement commits.
 			published, stop := doc.broker.Subscribe()
 			defer stop()
 			if _, err := replaceDocumentText(doc.database, doc.documentService, doc.artifactID, "A revised spec", alice); err != nil {
@@ -756,8 +728,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			defer earlierTx.Rollback(earlierCtx)
 			earlierJoined, earlierLedger := doc.documentService.Join(earlierCtx, earlierTx)
 			defer earlierLedger.Discard()
-			// The token is read on the joined context, which reads the tree this write works on:
-			// the undo names what the write before it left, not what the room held before both.
 			earlierBase, err := replacementPrecondition(earlierJoined, doc.documentService, doc.artifactID)
 			if err != nil {
 				t.Fatalf("read the document's token: %v", err)
@@ -812,7 +782,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		t.Run(write.name, func(t *testing.T) {
 			doc := open(t)
 			write.write(t, doc)
-			// The last peer to leave settles the room, which versions whatever the peers wrote.
 			for _, peer := range doc.peers {
 				peer.close()
 			}
@@ -824,13 +793,10 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			if len(version.Authors) != write.authors {
 				t.Fatalf("version 2 authors = %#v, want %d", version.Authors, write.authors)
 			}
-			// The move commits in the transaction that writes the version.
 			moved := decodeBody[askRead](t, dispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
 			if moved.State != "open" || moved.Approval.Version != 2 || moved.Approval.RequestedVersion != 1 {
 				t.Fatalf("the ask after %s = %#v, want the same open request at version 2 waiting for its agent", write.name, moved)
 			}
-			// Whoever wrote the version, the moved request waits on its agent, and the document's
-			// approval says so: an agent whose own revision moved it hears no event about that.
 			if got := readApproval(t, doc.handler, doc.artifactID); got.Approval.State != "awaiting" || got.Approval.WaitingOn != "agent" || got.Approval.LatestVersion != 2 || got.Approval.AskID == nil || *got.Approval.AskID != doc.askID {
 				t.Fatalf("approval after %s = %#v, want awaiting on the moved ask %s, waiting on its agent", write.name, got.Approval, doc.askID)
 			}
@@ -888,8 +854,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	})
 
 	t.Run("a version no writer is credited with", func(t *testing.T) {
-		// Settlement can version a change it credits to nobody, such as one written before a room
-		// reload; it is the actor of the moved approval event.
 		doc := open(t)
 		ctx := context.Background()
 		tx, err := doc.database.Pool.Begin(ctx)
@@ -903,9 +867,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, text.Origins{}); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
-		// The move queues its writes on the ledger and appends its event to it, as every document
-		// operation does, so the ledger's Commit is what sends them and publishes the event; the
-		// row it wrote is read back from the table below.
 		if err := ledger.Commit(ctx); err != nil {
 			t.Fatalf("commit: %v", err)
 		}
@@ -921,13 +882,6 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		}
 	})
 
-	// A further version of a request an earlier version already moved changes only the version it
-	// names, so it is recorded as a human's unnamed version is: on the issue's own topic with notify
-	// off, and on no follower's. The issue's own topic has two subjects, the key-only one and the
-	// project-keyed one, and each move reaches each exactly once. Only the first move since the
-	// request was opened or handed back wakes anyone, so once the agent hands it back the next
-	// version's move wakes again: those two moves, and no other, also reach the asking session's
-	// own topic, once each.
 	t.Run("a human typing settled versions one after another", func(t *testing.T) {
 		doc := open(t)
 		typist := connect(t, doc, humanPeer)
@@ -980,17 +934,11 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	})
 }
 
-// eventDelivery is what the outbox did with one event: whether it woke anyone, and the topics it
-// published the event to.
 type eventDelivery struct {
 	Notify       bool
 	Destinations []string
 }
 
-// eventDeliveries runs the outbox until it has published every eventType event whose payload's id
-// is id (an ask's, or a comment's), and returns what each one reached, oldest first. That wait's
-// one bound is the test binary's deadline (testwait.Until): an outbox a loaded machine runs late
-// still ends it, and its failure prints the counts last read.
 func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) []eventDelivery {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -999,10 +947,7 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: acceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener,
-			// No role is claimed here, so a role route counts as reached with nothing sent and the
-			// role's topic is what the event records (unclaimedRoles). An outbox with no reader at
-			// all leaves every role route pending, which would leave a routed event unpublished.
+			Listen:     database.Pool.Listener,
 			RoleClaims: unclaimedRoles{}, Sessions: unclaimedRoles{},
 		}).Run(ctx)
 	}()
@@ -1033,8 +978,6 @@ func eventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	return deliveries
 }
 
-// acceptingPublisher takes every envelope the outbox publishes; the outbox records each topic on
-// its event. It is always connected, so its connection never changes.
 type acceptingPublisher struct{}
 
 func (acceptingPublisher) Connected() bool { return true }

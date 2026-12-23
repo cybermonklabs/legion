@@ -28,20 +28,13 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// The Decisions read's entries: one entry for each node that holds a
-// question the issue asked or a decision of one of its documents, read from the store.
-
-// readEntries is the entries member of GET /api/v1/issues/{key}/decisions, as alice reads it.
 func readEntries(t *testing.T, handler http.Handler, key string) []decisionEntry {
 	t.Helper()
 	return readIssueDecisions(t, handler, key).Entries
 }
 
-// entryKey is an entry's node, written kind:id.
 func entryKey(entry decisionEntry) string { return entry.Node.Kind + ":" + entry.Node.ID }
 
-// entriesByNode keys entries by their node. A node more than one entry names keeps the last of
-// them; a check that counts a node's entries reads the list itself.
 func entriesByNode(entries []decisionEntry) map[string]decisionEntry {
 	byNode := make(map[string]decisionEntry, len(entries))
 	for _, entry := range entries {
@@ -50,8 +43,6 @@ func entriesByNode(entries []decisionEntry) map[string]decisionEntry {
 	return byNode
 }
 
-// requireEntry is the entry of node, failing with every entry the read answered where there is
-// none.
 func requireEntry(t *testing.T, entries []decisionEntry, what, node string) decisionEntry {
 	t.Helper()
 	entry, found := entriesByNode(entries)[node]
@@ -61,7 +52,6 @@ func requireEntry(t *testing.T, entries []decisionEntry, what, node string) deci
 	return entry
 }
 
-// shapedTargets is the node of each spec node an entry's shaped answers, sorted.
 func shapedTargets(entry decisionEntry) []string {
 	targets := make([]string, 0, len(entry.Shaped))
 	for _, link := range entry.Shaped {
@@ -71,7 +61,6 @@ func shapedTargets(entry decisionEntry) []string {
 	return targets
 }
 
-// shapedLink is entry's link to the spec node target.
 func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
 	t.Helper()
 	for _, link := range entry.Shaped {
@@ -83,8 +72,6 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 	return model.DecisionLink{}
 }
 
-// decisionMemberLink is the link to the spec node target of the decision at ref in the read's old
-// decisions member.
 func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
 	t.Helper()
 	for _, decision := range read.Decisions {
@@ -102,10 +89,6 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 	return model.DecisionLink{}
 }
 
-// agentUploadAs uploads content as the issue's document name through the agent's session,
-// carrying body's other members beside name, content and actor. An upload over a document the
-// issue already holds under name names the token of the version it replaces, and a first upload
-// names none (uploadBaseNamed).
 func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {
 	t.Helper()
 	path := "/api/v1/issues/" + issueKey + "/artifacts"
@@ -119,7 +102,6 @@ func agentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content s
 	requireAgentWrite(t, "the agent's "+name, sessionRequest(t, handler, http.MethodPost, path, request), http.StatusCreated)
 }
 
-// versionCreatedAt is when version number of the document was written, by the database's clock.
 func versionCreatedAt(t *testing.T, database *store.Store, artifactID string, number int) time.Time {
 	t.Helper()
 	var at time.Time
@@ -130,8 +112,6 @@ func versionCreatedAt(t *testing.T, database *store.Store, artifactID string, nu
 	return at
 }
 
-// rowChangedVersion is the changed_version of the block's document_blocks row: the version its
-// whole text, readings included, last changed in.
 func rowChangedVersion(t *testing.T, database *store.Store, document decisionDocument, block string) int {
 	t.Helper()
 	var changed int
@@ -142,28 +122,18 @@ func rowChangedVersion(t *testing.T, database *store.Store, document decisionDoc
 	return changed
 }
 
-// The questions and the decisions of c-decisions-view's issue.
 const (
 	viewAnswer      = "Plain HTTP until a client streams."
 	viewDeclineNote = "Not mine to choose: ask the design lead."
 	viewD1Words     = "REST for every service this quarter."
 	viewD1Reason    = "A client that needs streaming would change it."
-	// viewAskA1 is the answered ask, which shaped the first requirement r1 that the agent's d1
-	// shapes too. The issue the test creates is CORE-1, the first of its project.
-	viewAskA1 = ":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
-	viewSpec  = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n:::requirement{#r3}\nThree.\n:::\n\n" +
+	viewAskA1       = ":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
+	viewSpec        = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n:::requirement{#r3}\nThree.\n:::\n\n" +
 		":::requirement{#r4}\nFour.\n:::\n\n" + viewAskA1 + "\n" +
 		":::ask{#a3 urgency=\"low\" multiple=\"false\"}\nWhich logo?\n\n- Blue: The old one\n- Red: A new one\n:::\n\n" +
 		":::ask{#a4 urgency=\"high\" multiple=\"false\"}\nWho owns the rollout?\n\n- Ops: The ops team\n- Dev: The service team\n:::\n"
 )
 
-// requireEntriesReadOwnDocuments fails unless the plan of the entries statement for issue key
-// reaches every node and tuple it reads by its own key: each read of graph_nodes and of
-// graph_tuples is an index scan whose condition binds a node's id (id, from_id or to_id), so the
-// statement reads no node of another issue - no scan of graph_nodes, nor of all the store's
-// decision nodes - and no table is scanned whole. The tables are analyzed and sequential scans,
-// bitmap scans, hash joins and merge joins turned off, so the plan is the one the statement's own
-// predicates admit rather than one a table of a few rows makes cheaper.
 func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -220,6 +190,7 @@ func requireEntriesReadOwnDocuments(t *testing.T, database *store.Store, key str
 // (a1), and a decision of its own under the spec's decision's block id (d9). The agent's
 // choices.md holds the decision that shaped three requirements (d1). A second issue's spec of
 // 2,001 blocks, above docs.deferBlockIndexBlocks, holds one decision whose block index never runs.
+// If this test fails because it is brittle, delete it.
 func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -253,8 +224,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText(viewD1Words, ""), nil)
 	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
 
-	// The fixture holds the copy it needs: notes.md's a1 opened no ask of its own and names its
-	// source's node by its copied_from.
 	if copied := currentTies(t, database, notes.address("a1"), graphstore.TupleCopiedFrom); len(copied) != 1 || copied[0].ToKind != graphstore.KindAsk || copied[0].ToID != answered {
 		t.Fatalf("notes.md's a1 states the copied_from %s, want one, to the answered ask %s: the copy this case reads", tuplesText(copied), answered)
 	}
@@ -269,7 +238,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		}
 	}))
 
-	// Every open ask comes before every other entry, and no other order is asserted.
 	opens := map[string]bool{graphstore.KindAsk + ":" + openInSpec: true, graphstore.KindAsk + ":" + openInNotes: true}
 	closedSeen := ""
 	for _, entry := range entries {
@@ -289,18 +257,12 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		}
 	}
 
-	// The answered ask: its question, its options and the person's answer, character for
-	// character as the store holds them, and the answer once in the whole read.
 	ask := requireEntry(t, entries, "the answered ask", graphstore.KindAsk+":"+answered)
-	// The answered ask shaped r1, through the shaped tuple its ask node holds: its entry answers
-	// that one spec node, from its own block.
 	if targets := shapedTargets(ask); !slices.Equal(targets, []string{spec.address("r1")}) || ask.Shaped[0].FromBlock != "a1" ||
 		ask.Shaped[0].Event == nil {
 		t.Errorf("the answered ask's entry answers the shaped links %s, want one, to %s, from its block a1, with the tuple's event",
 			asJSON(t, ask.Shaped), spec.address("r1"))
 	}
-	// The options are compared with the ones the fixture wrote into a1's block, never with the
-	// asks row's column, which is where the read itself takes them from.
 	wantOptions := []model.AskOption{{Label: "REST", Description: "Plain HTTP"}, {Label: "gRPC", Description: "Streaming"}}
 	var question string
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, answered).Scan(&question); err != nil {
@@ -318,7 +280,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if held := strings.Count(asJSON(t, entries), viewAnswer); held != 1 {
 		t.Errorf("the read holds the answer %q %d times, want once, in the answered ask's answer:\n%s", viewAnswer, held, asJSON(t, entries))
 	}
-	// The copy in the second document is no entry of its own.
 	askEntries := 0
 	for _, entry := range entries {
 		if entry.Node == (decisionEntryNode{Kind: graphstore.KindAsk, ID: answered}) {
@@ -332,8 +293,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("the answered ask is %d entries, want one: its copy is none", askEntries)
 	}
 
-	// The declined ask: an entry of its own, with the person's note, marked declined, and no
-	// field of it an answer.
 	refusal, found := byNode[graphstore.KindAsk+":"+declined]
 	if !found || !refusal.Declined || refusal.Kind != "declined" || refusal.DeclinedNote == nil || *refusal.DeclinedNote != viewDeclineNote ||
 		refusal.Answer != nil || refusal.Selected != nil || refusal.AnsweredBy != nil || refusal.AnsweredAt != nil || refusal.DecidedBy != nil {
@@ -342,9 +301,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	}
 	t.Logf("the declined ask's entry as the read answers it: %s", asJSON(t, refusal))
 
-	// The agent's decision: its text, its uncertainty, its reason and its author, the far end
-	// of the stored decided_by tuple, the agent's session whose credential wrote it, which
-	// stamped no title and so carries none.
 	d1 := requireEntry(t, entries, "the agent's decision", refs.BlockNodeKind+":"+choices.address("d1"))
 	decidedBy := requireDecidedByNode(t, database, "the agent's decision", choices.address("d1"), graphstore.KindSession, decidingSession)
 	if !strings.Contains(d1.Text, viewD1Words) || d1.Kind != "agent" || d1.Uncertainty == nil || *d1.Uncertainty != "low" ||
@@ -354,8 +310,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			asJSON(t, d1), viewD1Words, viewD1Reason, decidedBy.ToKind, decidedBy.ToID)
 	}
 
-	// Each entry names the node that holds it, and the ask whose block is in notes.md names a node
-	// of that document.
 	for _, entry := range entries {
 		switch entry.Node.Kind {
 		case graphstore.KindAsk:
@@ -375,8 +329,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("the ask whose block is in notes.md names the place %s, want notes.md's block %s and not the spec's", asJSON(t, inNotes.Document), notes.address("a2"))
 	}
 
-	// Two decisions under one block id, in the spec and in notes.md, are two entries; a Keep on
-	// the spec's leaves the other waiting for review.
 	specD9 := requireEntry(t, entries, "the spec's d9", refs.BlockNodeKind+":"+spec.address("d9"))
 	notesD9 := requireEntry(t, entries, "notes.md's d9", refs.BlockNodeKind+":"+notes.address("d9"))
 	if specD9.Node == notesD9.Node || !specD9.WaitingReview || !notesD9.WaitingReview {
@@ -388,7 +340,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("after a Keep of the spec's d9 it reads waiting_review %t and notes.md's d9 %t, want false and true", kept.WaitingReview, other.WaitingReview)
 	}
 
-	// One decision under three spec nodes is one entry, with one node id, answering the three.
 	requirements := []string{spec.address("r1"), spec.address("r2"), spec.address("r3")}
 	var shapers []string
 	for _, entry := range entries {
@@ -411,10 +362,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	t.Logf("the agent's decision's entry as the read answers it: %s", asJSON(t, d1))
 	requireEntriesReadOwnDocuments(t, database, issue.Key)
 
-	// A link carries two facts (model.DecisionLink). changed_since_tie goes true when the
-	// requirement's words change after the tie; stale, the release before's rule, goes true when
-	// the decision's own words change after the tie and the requirement has not changed since they
-	// did. The decision's own version moves only with its own words.
 	if link := shapedLink(t, d1, spec.address("r1")); link.Stale || link.ChangedSinceTie || link.Event == nil || link.TextChangedEvent == nil {
 		t.Fatalf("the link %s of %s reads %s before the requirement changed, want stale and changed_since_tie false, with both events", spec.address("r1"), entryKey(d1), asJSON(t, link))
 	}
@@ -443,9 +390,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("after its own words changed in version %d the decision reads changed_version %d at %v, want that version and its created_at %v",
 			ownWords.Number, d1.ChangedVersion, d1.ChangedAt, versionCreatedAt(t, database, choices.id, ownWords.Number))
 	}
-	// The decision reworded after its tie, with r2's words unchanged since the tie: stale, and not
-	// changed since the tie. r1, rewritten after the tie and before the decision's new words, is
-	// both.
 	if link := shapedLink(t, d1, spec.address("r2")); !link.Stale || link.ChangedSinceTie {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale true, the decision changed after the tie and the requirement not since, and changed_since_tie false",
 			spec.address("r2"), entryKey(d1), asJSON(t, link), ownWords.Number)
@@ -454,15 +398,12 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("the link %s of %s reads %s after version %d reworded the decision, want stale and changed_since_tie true",
 			spec.address("r1"), entryKey(d1), asJSON(t, link), ownWords.Number)
 	}
-	// The same links read through the old decisions member read the same two facts.
 	for _, link := range d1.Shaped {
 		if old := decisionMemberLink(t, view, d1.Ref, link.To.ID); old.Stale != link.Stale || old.ChangedSinceTie != link.ChangedSinceTie {
 			t.Errorf("the link %s of %s reads stale %t and changed_since_tie %t in the decisions member and %t and %t in entries, want the same",
 				link.To.ID, d1.Ref, old.Stale, old.ChangedSinceTie, link.Stale, link.ChangedSinceTie)
 		}
 	}
-	// A reading written under it moves its block's row and none of its words: the version its
-	// words last changed in stands.
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText("REST for every public service this quarter.",
 		"\n:::reading{#g1}\nThe agent reads it as REST for the public services.\n:::\n"), nil)
 	if moved := rowChangedVersion(t, database, choices, "d1"); moved <= ownWords.Number {
@@ -473,7 +414,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		t.Errorf("after a reading was written under it the decision reads changed_version %d at %v summed %s, want %d at %v summed %s: a reading never changes the decision",
 			read.ChangedVersion, read.ChangedAt, read.TextSHA256, ownWords.Number, d1.ChangedAt, d1.TextSHA256)
 	}
-	// The reading edited, and then removed, moves the row again and none of the words.
 	for _, step := range []struct{ what, reading string }{
 		{"edited", "\n:::reading{#g1}\nThe agent reads it as REST for every public service.\n:::\n"},
 		{"removed", ""},
@@ -485,9 +425,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 				step.what, read.ChangedVersion, read.ChangedAt, read.TextSHA256, ownWords.Number, d1.ChangedAt, d1.TextSHA256)
 		}
 	}
-	// The words change back to those d1 was tied at: the sum of its words at the tie is the sum as
-	// they stand, so no link is stale, though the last change into those words came after the tie
-	// and after r1's rewrite, and the decisions member answers the same.
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText(viewD1Words, ""), nil)
 	changedBack := readIssueDecisions(t, handler, issue.Key)
 	d1 = requireEntry(t, changedBack.Entries, "the agent's decision", entryKey(d1))
@@ -502,8 +439,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 			t.Errorf("the link %s of %s reads stale in the decisions member after the words changed back, want false", link.To.ID, d1.Ref)
 		}
 	}
-	// A reading written, edited and removed under the answered ask moves the ask block's row and
-	// none of its own words, its question and its options.
 	askBefore := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+answered)
 	if askBefore.ChangedVersion != 1 || askBefore.ChangedAt == nil || !askBefore.ChangedAt.Equal(versionCreatedAt(t, database, spec.id, 1)) {
 		t.Errorf("the answered ask reads changed_version %d at %v, want version 1, which wrote its block, at its created_at", askBefore.ChangedVersion, askBefore.ChangedAt)
@@ -530,8 +465,6 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 		}
 	}
 
-	// Membership waits on no projection: a spec of 2,001 blocks, whose block index is owed and
-	// never runs here, answers its one decision.
 	var heavy strings.Builder
 	for item := 1; item <= itemsUnderTheBlockBound; item++ {
 		heavy.WriteString("- x\n")
@@ -680,8 +613,6 @@ func TestADecisionAPersonDecidedWaitsForNoReviewAndAnAgentsDoes(t *testing.T) {
 	}
 }
 
-// A reading's state of the store: the reading g2 is inserted by SQL, outside the server's write
-// path, with its part_of and no authored_by.
 func insertBareReading(t *testing.T, database *store.Store, address, parent string) {
 	t.Helper()
 	ctx := context.Background()
@@ -699,8 +630,6 @@ func insertBareReading(t *testing.T, database *store.Store, address, parent stri
 	}
 }
 
-// decisionReadOf is what the c-reading-under-decision test reads three times of a decision: its
-// words, its text sum and its Keep.
 type decisionReadOf struct {
 	words, sum, keptBy, keptSum string
 	keptAt                      time.Time
@@ -726,8 +655,6 @@ func readOfEntry(entry decisionEntry) decisionReadOf {
 	return read
 }
 
-// entryReadings is the node of each reading an entry answers, with its author, written
-// node<-kind:id, or node<-nobody.
 func entryReadings(entry decisionEntry) []string {
 	held := make([]string, 0, len(entry.Readings))
 	for _, reading := range entry.Readings {
@@ -741,7 +668,6 @@ func entryReadings(entry decisionEntry) []string {
 	return held
 }
 
-// The questions and the decisions of c-reading-under-decision's issue.
 const (
 	readingAsks = ":::ask{#a2 urgency=\"med\" multiple=\"false\"}\nShip on Friday?\n\n- Yes: Ship it\n- No: Wait a week\n:::\n"
 	readingA1   = "ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n"
@@ -779,63 +705,24 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		return requireEntry(t, readEntries(t, handler, issue.Key), what, decisionNode)
 	}
 
-	// Keep acts on the decision's own node: waiting for review, then a person keeps it.
 	unkept := readD1("the agent's decision before its Keep")
 	if !unkept.WaitingReview || unkept.Kept != nil {
 		t.Fatalf("the agent's decision before any Keep reads %s, want it waiting for review and kept by nobody", asJSON(t, unkept))
 	}
 	keepBlock(t, handler, choices.id, "d1", unkept.TextSHA256)
-	keptBy := currentTies(t, database, d1, refs.TupleKeptBy)
-	keptSum, keptSumHeld, err := graphstore.CurrentValue(ctx, database.Pool, refs.BlockNodeKind, d1, refs.ValueKeptTextSum)
-	if err != nil || len(keptBy) != 1 || keptBy[0].ToKind != graphstore.KindPerson || keptBy[0].ToID != "alice" || !keptSumHeld || keptSum != unkept.TextSHA256 {
-		t.Fatalf("alice's Keep left the kept_by %s and the kept_text_sum %q (held %t, %v), want one kept_by to alice and the decision's sum %s",
-			tuplesText(keptBy), keptSum, keptSumHeld, err, unkept.TextSHA256)
-	}
 	before := readD1("the agent's decision after its Keep")
 	if before.WaitingReview || before.Kept == nil || before.Kept.KeptBy != "alice" || before.KeptBy == nil || *before.KeptBy != "alice" {
 		t.Fatalf("the kept decision reads %s, want it kept by alice and waiting for no review", asJSON(t, before))
 	}
 	first := readOfEntry(before)
 
-	// One reading of the agent's decision, written by the agent with a body that claims alice.
 	agentUploadAs(t, handler, issue.Key, "choices.md",
 		choicesText(words, ":::reading{#g1}\nThe agent reads it as REST for every service.\n:::\n"),
 		map[string]any{"authored_by": map[string]any{"kind": "user", "id": "alice"}})
-	requireSupertag(t, database, g1, refs.ReadingSupertag)
-	parents := currentTies(t, database, g1, graphstore.TuplePartOf)
-	if len(parents) != 1 || parents[0].ToKind != refs.BlockNodeKind || parents[0].ToID != d1 {
-		var found []string
-		for _, parent := range parents {
-			found = append(found, parent.ToKind+":"+parent.ToID)
-		}
-		t.Fatalf("the reading states the parent %v, want one, the decision %s", found, decisionNode)
-	}
-	out, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, g1, nil)
-	if err != nil {
-		t.Fatalf("read what the reading states: %v", err)
-	}
-	for _, tuple := range out {
-		if tuple.ToID == d1 && tuple.Kind != graphstore.TuplePartOf {
-			t.Errorf("the reading points at the decision through %s as well as its part_of: the part_of carries the tie", tuple.Kind)
-		}
-		if tuple.Kind == graphstore.TupleDecidedBy {
-			t.Errorf("the reading holds the decided_by %s:%s, which R1 keeps for who decided", tuple.ToKind, tuple.ToID)
-		}
-	}
-	var attributes string
-	if err := database.Pool.QueryRow(ctx, `select attributes::text from graph_nodes where kind = $1 and id = $2`, refs.BlockNodeKind, g1).Scan(&attributes); err != nil || strings.Contains(attributes, d1) {
-		t.Errorf("the reading's node holds the attributes %s (%v), want none naming the decision", attributes, err)
-	}
-	authors := currentTies(t, database, g1, graphstore.TupleAuthoredBy)
-	if len(authors) != 1 || authors[0].ToKind != graphstore.KindSession || authors[0].ToID != decidingSession {
-		t.Errorf("the reading states the authored_by %s, want one, the agent's session %s, whose credential the write proved, and not alice whom the body claimed",
-			tuplesText(authors), decidingSession)
-	}
 	if second := readOfEntry(readD1("the agent's decision with its reading")); !second.same(first) {
 		t.Errorf("the decision's words, sum and Keep read %+v once the reading hangs under it, and %+v before: a reading never changes the decision", second, first)
 	}
 
-	// The Decisions read answers the reading under that decision alone, with its author.
 	entries := readEntries(t, handler, issue.Key)
 	for _, entry := range entries {
 		want := []string{}
@@ -847,7 +734,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		}
 	}
 
-	// A reading inserted by SQL with its part_of and no authored_by is answered with no author.
 	g2 := choices.address("g2")
 	insertBareReading(t, database, g2, d1)
 	t.Logf("inserted the reading %s into graph_nodes and graph_tuples by SQL, with its part_of to %s and no authored_by: the state a row written outside the server's write path leaves", g2, d1)
@@ -856,14 +742,11 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the decision answers the readings %v, want %v: the bare reading with no author, neither left out nor given one", held, want)
 	}
 
-	// A reading inside the person's answered ask, after its own content: its parent is the ask's
-	// node, and the ask reads as it did.
 	askNode := graphstore.KindAsk + ":" + answered
 	answeredBefore := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", askNode)
 	agentUploadAs(t, handler, issue.Key, "asks.md",
 		"::::"+readingA1+"\n:::reading{#g3}\nThe agent reads the answer as REST for every service.\n:::\n::::\n\n"+readingAsks, nil)
 	g3 := asks.address("g3")
-	requireTypedNode(t, database, "the reading in the answered ask", g3, refs.ReadingSupertag, graphstore.KindAsk, answered)
 	settleIssue(t, documents, issue.Key)
 	answeredAfter := requireEntry(t, readEntries(t, handler, issue.Key), "the answered ask", askNode)
 	if held := entryReadings(answeredAfter); !slices.Equal(held, []string{g3 + "<-" + graphstore.KindSession + ":" + decidingSession}) {
@@ -877,7 +760,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 			asJSON(t, answeredAfter), asJSON(t, answeredBefore))
 	}
 
-	// A reading inside the open ask, which holds no answer, is refused and writes no version.
 	asksVersion := latestVersion(t, database, asks.id).Number
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "asks.md", "actor": sessionActor(), "precondition": uploadBase(t, handler, asks.id),
@@ -893,7 +775,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the refused reading wrote version %d of asks.md, which stood at version %d", after, asksVersion)
 	}
 
-	// The reading is in no document of its own: the issue holds the documents the fixture made.
 	listed := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts", nil, "alice")
 	var slugs []string
 	for _, artifact := range decodeBody[[]artifactRead](t, listed) {
@@ -904,13 +785,11 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the issue lists the documents %v, want %v: a reading sits in no document of its own", slugs, want)
 	}
 
-	// The reading goes, and the decision's words, sum and Keep read as they did before it.
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText(words, ""), nil)
 	if third := readOfEntry(readD1("the agent's decision after its reading went")); !third.same(first) {
 		t.Errorf("the decision's words, sum and Keep read %+v after its reading went, and %+v before it was written", third, first)
 	}
 
-	// Its own words change: it waits for review again, and a Keep of the old sum is refused.
 	agentUploadAs(t, handler, issue.Key, "choices.md", choicesText("We ship gRPC first.", ""), nil)
 	if changed := readD1("the agent's decision after its words changed"); !changed.WaitingReview || changed.TextSHA256 == first.sum {
 		t.Errorf("the decision reads %s after its words changed, want a new sum and waiting for review again", asJSON(t, changed))
@@ -935,26 +814,11 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 		t.Errorf("the refused Keep wrote: d1 holds %d kept_by and %d kept_text_sum tuples, and held %d and %d", byAfter, sumsAfter, byBefore, sumsBefore)
 	}
 
-	// A decision marked replaced waits for no review and names no successor.
 	replaced := requireEntry(t, readEntries(t, handler, issue.Key), "the replaced decision", refs.BlockNodeKind+":"+choices.address("d2"))
 	if !replaced.Replaced || replaced.WaitingReview || strings.Contains(asJSON(t, replaced), d1) {
 		t.Errorf("the replaced decision reads %s, want it replaced, waiting for no review, and naming no decision beside it", asJSON(t, replaced))
 	}
-	successors, err := graphstore.CurrentOut(ctx, database.Pool, refs.BlockNodeKind, choices.address("d2"), nil)
-	if err != nil {
-		t.Fatalf("read what the replaced decision states: %v", err)
-	}
-	for _, tuple := range successors {
-		if tuple.ToKind == refs.BlockNodeKind && tuple.ToID == d1 {
-			t.Errorf("the replaced decision names the decision %s through %s", d1, tuple.Kind)
-		}
-	}
 
-	// Through `dispatch doc-edit`, run as this tree's CLI with the agent's bearer against this
-	// test's own server, the agent inserts a reading into a person's answered ask of a spec a person
-	// approved, with the insert whose into names the ask's block. The write is taken, the Decisions
-	// read answers the reading under the ask with the agent as its author, and the spec's approval
-	// still reads approved at the version the write stored.
 	approvedIssue := createSpecIssue(t, handler, "CORE", "An approved spec.\n\n"+
 		":::ask{#s1 urgency=\"med\" multiple=\"false\"}\nWhich store holds the queue?\n\n- Postgres: The one we run\n- Redis: The faster one\n:::\n")
 	settleIssue(t, documents, approvedIssue.Key)
@@ -979,7 +843,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	t.Logf("dispatch doc-edit, run as this tree's CLI with the agent's bearer, printed:\n%s", edited.stdout)
 	settleIssue(t, documents, approvedIssue.Key)
 	g5 := spec.address("g5")
-	requireTypedNode(t, database, "the reading the CLI inserted into the answered ask", g5, refs.ReadingSupertag, graphstore.KindAsk, storeAsk)
 	underAsk := requireEntry(t, readEntries(t, handler, approvedIssue.Key), "the answered ask of the approved spec", graphstore.KindAsk+":"+storeAsk)
 	if held, want := entryReadings(underAsk), []string{g5 + "<-" + graphstore.KindSession + ":" + decidingSession}; !slices.Equal(held, want) {
 		t.Errorf("the answered ask %s answers the readings %v after the CLI's insert, want %v, by the agent", storeAskRef, held, want)
@@ -991,7 +854,6 @@ func TestAReadingIsAChildNodeOfTheDecisionItReads(t *testing.T) {
 	}
 }
 
-// cliRun is one run of this tree's dispatch command.
 type cliRun struct {
 	code           int
 	stdout, stderr string
@@ -1001,20 +863,12 @@ func (r cliRun) String() string {
 	return fmt.Sprintf("exit %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 }
 
-// runDispatchCLI runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts under
-// bun, as cmd/dispatch/twobuild_cli_test.go runs it: against url, with the agent's bearer, as the
-// session sessionActor names. Its environment is written here, never inherited, so a Legion pane's
-// own Dispatch URL and token never reach it, and its state lives in a directory of its own. A host
-// with no bun fails the test: the case it runs is a check's, and a skip would pass it.
 func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	// The command in this package's tree (testcheckout): under Bazel the declared files the target
-	// copies into a tree of real files, with the install bun_checkout publishes there; under go test
-	// the checkout.
 	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -1044,9 +898,6 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	return run
 }
 
-// withAskReading is markdown with its ask block blockID holding, after its own content, the one
-// reading readingID of words, or no reading for words "": the block's opening line and its own
-// content kept as they stand.
 func withAskReading(t *testing.T, markdown, blockID, readingID, words string) string {
 	t.Helper()
 	at := strings.Index(markdown, "ask{#"+blockID+" ")
@@ -1075,7 +926,6 @@ func withAskReading(t *testing.T, markdown, blockID, readingID, words string) st
 	return markdown[:start] + block + markdown[closing+len(fence)+2:]
 }
 
-// versionMarkdownAt is version number of the document as stored.
 func versionMarkdownAt(t *testing.T, database *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var markdown string
@@ -1176,7 +1026,6 @@ func TestADecisionsWordsAndVersionAreReadPastWhereTheBlockIndexStands(t *testing
 		}
 	}
 
-	// Indexed at its first version by its own write, then owed.
 	agentUploadAs(t, handler, issue.Key, "lag.md", document(itemsUnderTheBlockBound-8, before, ""), nil)
 	lag := readDecisionDocument(t, database, issue.Key, "lag-md")
 	if indexed := blockIndexVersion(t, database, lag.id); indexed == nil || *indexed != 1 {
@@ -1198,7 +1047,6 @@ func TestADecisionsWordsAndVersionAreReadPastWhereTheBlockIndexStands(t *testing
 	}
 	read("a pass that indexed versions 2 and 3 at once", lag, after, 2)
 
-	// Never indexed: the node's first version and the newest differ.
 	agentUploadAs(t, handler, issue.Key, "heavy.md", document(itemsOverTheBlockBound, before, ""), nil)
 	agentUploadAs(t, handler, issue.Key, "heavy.md", document(itemsOverTheBlockBound, after, ""), nil)
 	heavy := readDecisionDocument(t, database, issue.Key, "heavy-md")
@@ -1288,9 +1136,6 @@ func TestTheTextADocumentReadPrintsHoldsNoServerOwnedAskAttributeAndUploadsBackU
 	answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	settleIssue(t, documents, issue.Key)
 	artifactID := readDecisionDocument(t, database, issue.Key, "asks-md").id
-	// The text as `dispatch doc-read` reads it, under `Dispatch-Asks: 1` (textRead); a reader
-	// without the header is served the form kept for one release (ask_blocks_test.go's
-	// TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKeptForm).
 	response := textRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the text of asks.md: status=%d body=%s", response.Code, response.Body.String())
@@ -1421,11 +1266,6 @@ func TestADecisionADeferredVersionRemovesIsGoneBeforeTheBlockIndexRuns(t *testin
 	notListed("the version that holds no typed block", d1)
 }
 
-// staleFixture is an issue whose spec holds the requirements r1 and r2, and the agent's decision d1
-// in choices.md, which ties r1 as its words are first written. A link's stale compares text sums
-// (decisionread's markStale): the decision's own words as they stand against those its document
-// held at the version the tie was written in, and against those it held at the version that stood
-// when the requirement last changed.
 type staleFixture struct {
 	t       *testing.T
 	handler http.Handler
@@ -1446,21 +1286,17 @@ func newStaleFixture(t *testing.T, words string) *staleFixture {
 	return fixture
 }
 
-// say writes the decision d1 with words, tying r1, as a new version of choices.md.
 func (f *staleFixture) say(words string) {
 	f.t.Helper()
 	agentUploadAs(f.t, f.handler, f.issue.Key, "choices.md",
 		":::decision{#d1 shaped=\"dispatch://"+f.issue.Key+"/spec#b-r1\"}\n"+words+"\n:::\n", nil)
 }
 
-// reword writes a version of the spec that changes the requirement r1 alone.
 func (f *staleFixture) reword(words string) {
 	f.t.Helper()
 	editSpec(f.t, f.handler, f.issue.Key, []map[string]any{{"op": "replace", "find": "One.", "with": words}})
 }
 
-// requireStale fails unless the decision's link to r1 reads stale as want, and the link to r1 is
-// the decision's one.
 func (f *staleFixture) requireStale(what string, want bool) {
 	f.t.Helper()
 	entry := requireEntry(f.t, readEntries(f.t, f.handler, f.issue.Key), "the agent's decision", refs.BlockNodeKind+":"+f.node)

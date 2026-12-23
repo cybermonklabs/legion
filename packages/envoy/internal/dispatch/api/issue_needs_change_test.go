@@ -122,9 +122,7 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 		name, version, subject string
 		body                   map[string]any
 		status                 int
-		// code is the refusal's code, and text its words where the row holds them, "" where it
-		// does not.
-		code, text string
+		code, text             string
 	}{
 		{
 			name: "blocked_by beside needs_add", version: "v1", subject: subject,
@@ -439,9 +437,6 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock(t *tes
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, want)
 }
 
-// blockerChangeAnswer is a PATCH's answer as these tests read it: the issue's dependency list in
-// both members, its last_seq, and its needs_change member as Dispatch wrote it, empty where it
-// wrote none.
 type blockerChangeAnswer struct {
 	Needs       *[]string       `json:"needs"`
 	BlockedBy   []string        `json:"blocked_by"`
@@ -449,7 +444,6 @@ type blockerChangeAnswer struct {
 	NeedsChange json.RawMessage `json:"needs_change"`
 }
 
-// blockerEvent is an event on an issue as these tests read it.
 type blockerEvent struct {
 	Seq     int    `json:"seq"`
 	Type    string `json:"type"`
@@ -460,8 +454,6 @@ type blockerEvent struct {
 	} `json:"payload"`
 }
 
-// setBlockerLinks makes key blocked by targets, at least one, through a write of the whole
-// blocked_by list.
 func setBlockerLinks(t *testing.T, handler http.Handler, key string, targets ...string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": targets}, "alice")
@@ -470,8 +462,6 @@ func setBlockerLinks(t *testing.T, handler http.Handler, key string, targets ...
 	}
 }
 
-// sendBlockerChange sends body to PATCH /api/<version>/issues/<key> as alice and answers what
-// Dispatch answered, failing the test on any status but 200.
 func sendBlockerChange(t *testing.T, handler http.Handler, version, key string, body map[string]any) blockerChangeAnswer {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/"+version+"/issues/"+key, body, "alice")
@@ -481,7 +471,6 @@ func sendBlockerChange(t *testing.T, handler http.Handler, version, key string, 
 	return decodeBody[blockerChangeAnswer](t, response)
 }
 
-// blockerEventsAfter is each event on the issue key after its sequence seq, oldest first.
 func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int) []blockerEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", key, seq), nil, "alice")
@@ -491,9 +480,6 @@ func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int)
 	return decodeBody[[]blockerEvent](t, response)
 }
 
-// requireBlockerChange fails the test unless answer holds links, in any order, and a
-// needs_change whose added and removed are lists, never null, that hold added and removed in
-// sorted order.
 func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer, links, added, removed []string) {
 	t.Helper()
 	if !sameBlockerKeys(answer.BlockedBy, links) || answer.Needs == nil || !sameBlockerKeys(*answer.Needs, links) {
@@ -521,8 +507,6 @@ func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer,
 	}
 }
 
-// requireOneBlockerEvent fails the test unless the events on key after seq are one issue.updated
-// that holds links, the issue's whole list after the write, and names blocked_by in changed.
 func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq int, links []string) {
 	t.Helper()
 	events := blockerEventsAfter(t, handler, key, seq)
@@ -535,12 +519,10 @@ func requireOneBlockerEvent(t *testing.T, handler http.Handler, key string, seq 
 	}
 }
 
-// sameBlockerKeys reports whether got and want hold the same keys, in any order.
 func sameBlockerKeys(got, want []string) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// blockerKeysApart is how many keys one of before and after holds and the other does not.
 func blockerKeysApart(before, after []string) int {
 	apart := 0
 	for _, key := range before {

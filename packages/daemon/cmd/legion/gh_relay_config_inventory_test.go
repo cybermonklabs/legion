@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// This directory deliberately has no listening socket. A nested legion command must recover
-// the routed directory before validating it; gh itself gets a new live relay directory instead.
-// Accidentally using this socket fails immediately and never falls back to a real host.
 func ghRelayInheritedConfig(t *testing.T, routed string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -149,7 +146,6 @@ func TestTheRelaysConfigDirectoryHoldsNoTokenWhileGhRuns(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
 	routed := env["GH_CONFIG_DIR"]
-	// The relay must preserve the routed version and aliases, not synthesize new defaults.
 	config := "version: \"1\"\naliases:\n  fixture: api repos/acme/widgets\n"
 	if err := os.WriteFile(filepath.Join(routed, "config.yml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)

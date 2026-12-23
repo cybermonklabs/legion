@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// failedClaimOf is the failure of the claim of agent on key, whose role is role, as the daemon
-// applies it: with the claim, named as the daemon names it (intake.NamedClaim: none for the role's
-// own token), its cause, its counters and their limits.
 func failedClaimOf(t *testing.T, key string, role claim.Role, agent claim.Agent) intake.ClaimFailed {
 	t.Helper()
 	failed := failedClaim(key, role)
@@ -33,7 +30,6 @@ func failedClaimOf(t *testing.T, key string, role claim.Role, agent claim.Agent)
 	return failed
 }
 
-// assertHeld fails unless task of tasks is held at place for reason.
 func assertHeld(t *testing.T, tasks map[string]record.PlanTask, task string, place record.TaskPlace, reason record.HoldReason) {
 	t.Helper()
 	assertTask(t, tasks, task, record.TaskHeld, place)
@@ -42,7 +38,6 @@ func assertHeld(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// assertRuns fails unless task of tasks runs at place with no hold reason.
 func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, place record.TaskPlace) {
 	t.Helper()
 	assertTask(t, tasks, task, record.TaskRunning, place)
@@ -130,8 +125,6 @@ func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 		t.Fatalf("%s with a and b held stands in %s (hold %+v), want held from reviewing: no task runs", root.Key, issue.Phase, issue.Hold)
 	}
 
-	// The last retry's reason is carried by its own starts alone, so the start an earlier retry
-	// left, which a retry that starts no agent again would leave in place, answers none of it.
 	const lastRetry = "try both again"
 	mustTake(t, "the retry of held task a", apply("retry-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "a", Reason: lastRetry}))
 	mustTake(t, "the retry of held task b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "b", Reason: lastRetry}))
@@ -244,9 +237,6 @@ func TestAVersionThatChangesTheTaskOfAnIssueHeldAtTheReleaseIsRefusedAsBefore(t 
 	}
 }
 
-// heldReview writes the plan of key at generation of three tasks: a runs at its implementer's step,
-// b stands held at its reviewer's for a failed claim, each step its own agent's, and c, which needs
-// both, waits; and last the copy of where those rows put key (standAsRows).
 func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
 	t.Helper()
 	seedTasks(t, pool, key, generation,
@@ -338,8 +328,6 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {
 	t.Parallel()
 	later := stepClock.Add(time.Hour)
-	// held fails unless key stands held with its hold begun at want, why being the step the test
-	// reads it after, and answers the issue.
 	held := func(t *testing.T, pool *pgxpool.Pool, key, why string, want time.Time) record.Issue {
 		t.Helper()
 		issue := storedIssue(t, pool, key)
@@ -348,7 +336,6 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		}
 		return issue
 	}
-	// dated is how many hold times the store holds for key (issue_holds).
 	dated := func(t *testing.T, pool *pgxpool.Pool, key string) int {
 		t.Helper()
 		var n int
@@ -357,8 +344,6 @@ func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testin
 		}
 		return n
 	}
-	// cRuns is the plan at the point c starts: a runs at its implementer's step and c at its
-	// reviewer's, b done.
 	cRuns := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		t.Helper()
 		pool := migratedPool(t)

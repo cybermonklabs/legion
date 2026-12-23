@@ -13,28 +13,19 @@ import (
 )
 
 const (
-	// ciJobRepository is the repository of the rig's issue, the project's default repository.
 	ciJobRepository = "example-org/example-repo"
-	// ciJobCommit and ciJobHead are two commits of that repository, each the head of a pull
-	// request of the issue where a test writes one there.
-	ciJobCommit = "0123456789abcdef0123456789abcdef01234567"
-	ciJobHead   = "fedcba9876543210fedcba9876543210fedcba98"
+	ciJobCommit     = "0123456789abcdef0123456789abcdef01234567"
+	ciJobHead       = "fedcba9876543210fedcba9876543210fedcba98"
 )
 
-// headRuleVerification is the Verification document of the rig's issue: k1, a `before_merge`
-// check that no CI job proves.
 var headRuleVerification = ciCheckBlock("k1", `negative_control="A build whose server does not build."`)
 
-// headRuleRig is a Dispatch, its database and the key of its one issue, ACME-1, which resolves
-// to ciJobRepository and holds no pull request until a test writes one.
 type headRuleRig struct {
 	handler  http.Handler
 	database *store.Store
 	issue    string
 }
 
-// newHeadRuleRig is a headRuleRig of its own for t. Its GitHub holds every commit, so each result
-// is recorded, and names `main` as the default branch.
 func newHeadRuleRig(t *testing.T) headRuleRig {
 	t.Helper()
 	handler, database := resultsGitHubAnswering(t, map[string]bool{ciJobRepository: true}, nil, "main",

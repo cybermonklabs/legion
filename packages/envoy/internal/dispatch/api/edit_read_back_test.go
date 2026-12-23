@@ -13,19 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The edits route answers what the batch wrote (INFRA-1520 R6): `Applied 1 ops (version 2)` reads
-// the same whether the edit wrote a list or a paragraph of dashes, so the answer carries the
-// markdown of every block the write left that the document did not hold before, and names each
-// block it removed or emptied.
-
-// editReadBack is the part of the edits route's answer these cases read.
 type editReadBack struct {
 	Applied int    `json:"applied"`
 	Changed bool   `json:"changed"`
 	Written string `json:"written"`
 }
 
-// applyEdit sends ops to the document's edits route and answers what it wrote.
 func applyEdit(t *testing.T, handler http.Handler, artifactID string, body map[string]any) editReadBack {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice")
@@ -35,7 +28,6 @@ func applyEdit(t *testing.T, handler http.Handler, artifactID string, body map[s
 	return decodeBody[editReadBack](t, response)
 }
 
-// listedBlocks are the document's blocks as GET /blocks lists them, in document order.
 func listedBlocks(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactBlock {
 	t.Helper()
 	return decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
@@ -83,7 +75,6 @@ func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 		t.Fatalf("move to the start: changed = false, want a changed document")
 	}
 
-	// The document now reads Bravo, Alpha, Charlie; Charlie moved up past Alpha is one move.
 	afterBravo := applyEdit(t, handler, issue.PrimaryArtifactID, map[string]any{
 		"ops": []map[string]any{{"op": "move", "block": charlie, "after": "block:" + bravo}},
 	})
@@ -159,9 +150,6 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 		t.Fatalf("move into the plan task: written = %q, want the task holding the moved paragraph: %q", intoTask.Written, holding)
 	}
 
-	// A block a batch moves out of a typed block and also changes reads back as its new text, as a
-	// block of the document's own that moved and changed does; only one that is what it was is
-	// named as moved.
 	changedOut := createIssueDocument(t, handler, issue.Key, "changed-out.md",
 		"Outside paragraph O.\n\n:::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n")
 	movedOut := paragraphIDOf(t, handler, changedOut.ID, "Inner paragraph B.")
@@ -175,8 +163,6 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 		t.Fatalf("move out of the requirement and change: written = %q, want the new text and no line naming %s moved", outChanged.Written, movedOut)
 	}
 
-	// A move from one typed block into another names the block it moved, beside the two blocks it
-	// left and joined.
 	between := createIssueDocument(t, handler, issue.Key, "between.md",
 		":::requirement{#r-a}\nInner paragraph A.\n\nInner paragraph B.\n:::\n\n:::requirement{#r-b}\nInner paragraph C.\n:::\n")
 	crossing := paragraphIDOf(t, handler, between.ID, "Inner paragraph B.")
@@ -202,9 +188,6 @@ func TestDocumentEditReadBackOfABatchThatChangedNothingIsEmpty(t *testing.T) {
 	}
 }
 
-// longReadBackOps are four replaces whose text is longer than the read-back's bound together, and
-// the markdown each one leaves. The third holds multi-byte runes, so the cut that lands in it
-// must fall on a rune boundary.
 func longReadBackOps() (ops []map[string]any, written []string) {
 	for _, replacement := range []struct{ find, with string }{
 		{find: "Alpha.", with: strings.TrimSpace(strings.Repeat("alpha ", 134))},
@@ -218,8 +201,6 @@ func longReadBackOps() (ops []map[string]any, written []string) {
 	return ops, written
 }
 
-// checkBoundedReadBack reads a read-back that ran past its bound: the blocks it printed whole, the
-// block it cut, and the line that names what it left out.
 func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	t.Helper()
 	if held := utf8.RuneCountInString(got); held > 2000 {
@@ -239,11 +220,6 @@ func checkBoundedReadBack(t *testing.T, got string, blocks []string) {
 	if cut == blocks[2] || !strings.HasPrefix(blocks[2], cut) {
 		t.Fatalf("written cut %q, want a piece of the third block %q", cut, blocks[2])
 	}
-	// The bound less the blank line and the closing line at its largest counts (`the read-back
-	// shows at most 2000 characters; 3208 characters of 4 blocks are not shown here, and the
-	// document holds them`, 120 characters) leaves 1,878 characters; the two whole blocks and their
-	// blank lines take 1,608 of them and the blank line before the cut 2, so the third block is cut
-	// after 268, as a run of the head prints it.
 	if printed := utf8.RuneCountInString(cut); printed != 268 {
 		t.Fatalf("written cut the third block after %d characters, want 268: the cut falls where the bound leaves no more room", printed)
 	}
@@ -357,8 +333,6 @@ func TestDocumentEditReadBackLeavesOutTheNamedLineItsBoundFallsIn(t *testing.T) 
 		t.Fatalf("blocks = %#v, want the three paragraphs", blocks)
 	}
 	charlie := strings.TrimSpace(strings.Repeat("charlie ", 40))
-	// The room is the 2,000-character bound less a blank line and the closing line at the counts
-	// the read-back starts from: two blocks, whose characters run to four digits, and one line.
 	line := utf8.RuneCountInString(docs.ReadBackCutLine(1000, 2, 1))
 	grown := strings.Repeat("a", 2000-2-line-2-5)
 	if characters := utf8.RuneCountInString(grown) + utf8.RuneCountInString(charlie); characters < 1000 || characters > 9999 {
@@ -423,10 +397,8 @@ func TestDocumentEditReadBackUnderABlockPreconditionIsTheSame(t *testing.T) {
 func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		blocks []string
-		// printed is how many characters of its last block a cut read-back prints; 0 is a row
-		// whose blocks read back whole.
+		name    string
+		blocks  []string
 		printed int
 	}{
 		{name: "control: 1000 Latin letters read back whole", blocks: []string{strings.Repeat("a", 1000)}},
@@ -467,9 +439,6 @@ func TestDocumentEditReadBackBoundIsCharactersNotBytes(t *testing.T) {
 				}
 				return
 			}
-			// A cut read-back prints each block before the last whole, then the piece of the last
-			// block the bound left room for, then the line naming the characters and the one
-			// block it did not print.
 			entries := strings.Split(written, "\n\n")
 			last := len(row.blocks) - 1
 			if len(entries) != len(row.blocks)+1 {

@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// tellClosedCheckFailed tells the controller of a fail recorded on issue, which this release
-// closed on its checks (issues.closed_on_checks_at), in one closed-check-failed notice naming the
-// issue, the check and the result. The close is the completion: Legion opens and reopens nothing
-// for the issue, and the controller routes the fail as it routes any defect. An issue that an
-// earlier release closed carries no mark and tells nobody. resultChanged read issue once before it
-// chose this path, so the fact's normal read of an issue in verifying cannot race the completed
-// issue's notice. A retraction, a pass, a pull request's move and a deploy carry no fail and tell
-// nothing.
 func (e *Engine) tellClosedCheckFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchResultChanged) error {
 	if fact.Verdict != "fail" || issue.ClosedOnChecksAt == nil {
 		return nil

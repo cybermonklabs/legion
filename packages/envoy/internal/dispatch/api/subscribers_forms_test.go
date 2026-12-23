@@ -26,10 +26,8 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 		newForm = "notifications.dispatch.issue.TEST.TEST-1.>"
 	)
 	envoyURL, _ := newFakeListener(t, map[string][]string{
-		"old-form": {oldForm},
-		"new-form": {newForm},
-		// Neither form of another issue, nor the new form under a project that is not the key's,
-		// follows TEST-1: these stay off the list.
+		"old-form":      {oldForm},
+		"new-form":      {newForm},
 		"other-issue":   {"notifications.dispatch.issue.TEST.TEST-2.>"},
 		"wrong-project": {"notifications.dispatch.issue.OTHER.TEST-1.>"},
 	}, []map[string]any{

@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// tryInTx runs write in a transaction of its own, as a fact of engine's applies it, with the commit
-// scope and the settle of the runs its writes end that factTx gives (Engine.OpenFact,
-// Engine.SettleFact), and answers its error: a write that fails is rolled back, and one that does
-// not is settled and committed.
 func tryInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, write func(ctx context.Context, tx pgx.Tx) error) error {
 	t.Helper()
 	var written error
@@ -37,8 +33,6 @@ func tryInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, write func(ctx co
 	return nil
 }
 
-// forgeTaskPlace puts task a of key's plan at generation at place, running, through the store
-// alone: no write of the workflow puts it there while its issue stands elsewhere.
 func forgeTaskPlace(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place record.TaskPlace) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

@@ -26,22 +26,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
-// when the start they ask for waits for an admission slot (R1), when the start is refused after a
-// fresh session has left the claim's session behind (R2), when the caller is below the contract
-// that changed those answers (R3), and while the start a retry or a resume runs has not ended (R4).
-
-// slotBaseContract() is the contract just below the entry this change adds (claimStartContract): a
-// caller there reads the answers it read before.
 func slotBaseContract() int { return entryNumber(claimStartContract) - 1 }
 
-// slotNewContract() is the number of the entry this change adds (claimStartContract), which the
-// build's order gives it (entryNumber): a caller stating it is served the new answers. Both are
-// functions: no package-level initializer reads a value the registry derives (registerEntry).
 func slotNewContract() int { return entryNumber(claimStartContract) }
 
-// waitingTree records LEGION-208, the root, standing in planning, so the workflow's restart of a
-// worker on its child LEGION-209 is not refused for a tree that lingers.
 func waitingTree(t *testing.T, h *harness) {
 	t.Helper()
 	root := "LEGION-208"
@@ -49,9 +37,6 @@ func waitingTree(t *testing.T, h *harness) {
 		Project: testProject, Title: root, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
 }
 
-// failedWorkerInPhase is LEGION-209's worker on role, registered and ready, with the issue standing in the
-// phase at, then failed: its process was found gone and the runtime refused every relaunch. The
-// issue holds no admission slot unless the case puts one there (slotOf).
 func failedWorkerInPhase(t *testing.T, h *harness, role claim.Role, at phase.Phase) claim.Token {
 	t.Helper()
 	waitingTree(t, h)
@@ -74,7 +59,6 @@ func failedWorkerInPhase(t *testing.T, h *harness, role claim.Role, at phase.Pha
 	return token
 }
 
-// slotOf gives issue an admission slot, as admission's promotion does.
 func slotOf(t *testing.T, h *harness, issue string) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -84,7 +68,6 @@ func slotOf(t *testing.T, h *harness, issue string) {
 	}
 }
 
-// blockedBy has the mirror of Dispatch say issue is blocked by blocker, which is in progress.
 func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -100,7 +83,6 @@ func blockedBy(t *testing.T, h *harness, issue, blocker string) {
 	}
 }
 
-// claimableStarts is every start row of issue that a lane may run now (record.Store.DueRows).
 func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow {
 	t.Helper()
 	var due []record.OutboxRow
@@ -124,7 +106,6 @@ func claimableStarts(t *testing.T, h *harness, issue string) []record.OutboxRow 
 	return starts
 }
 
-// stating is the header of a caller that states contract as its plugin's.
 func stating(contract int) http.Header {
 	return http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
 }
@@ -400,8 +381,6 @@ func TestAFreshSessionOfASuspendedWorkerWhoseTaskWaitsForASlotSaysItRuns(t *test
 		t.Run(door.name, func(t *testing.T) {
 			h, _ := freshSessionWorkflow(t)
 			waitingTree(t, h)
-			// The controller's suspension, which both doors may lift: the agent door refuses the
-			// controller an agent the operator's suspension holds (agentDoor).
 			token := controllerSuspendedImplementer(t, h)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
@@ -442,8 +421,6 @@ func TestAFreshSessionOfAWorkerWhoseIssueHoldsItsSlotNamesNoWait(t *testing.T) {
 	}
 }
 
-// refusedAfterTheForget is the sentence of a fresh session whose start was refused once the
-// claim's recorded session had been left behind (R2).
 func refusedAfterTheForget(token claim.Token, session, refusal string, state supervise.ClaimState) string {
 	return string(token) + " left its recorded session " + session + " behind for a fresh session, and its start was refused: " +
 		refusal + ". It is " + string(state) + " now, with no session recorded; `read_state` (`legion claims list`) shows its state"
@@ -478,8 +455,6 @@ func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	}
 }
 
-// failingRestarter fails the restart of a phase as a store failure would: the fact's apply answers
-// an error, which restartWorkedPhase answers 500. Every fact is recorded first.
 type failingRestarter struct{ factRecorder }
 
 func (r *failingRestarter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -517,8 +492,6 @@ func TestARestartThatFailsAfterTheForgetStaysAFailure(t *testing.T) {
 	}
 }
 
-// failedRoot is the tree's root architect, spawned by the operator, registered and ready, then
-// failed: its process was found gone and the runtime refused every relaunch.
 func failedRoot(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
@@ -546,8 +519,6 @@ func TestAMachineRetryRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := failedRoot(t, h)
-			// The tree's cleanup is reserved, so the retry's admission of the claim is refused
-			// (supervise's revive, store.AdmitClaim).
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}
@@ -581,8 +552,6 @@ func TestAResumeRefusedAfterTheForgetOnASuspendedClaimAnswersTheRefusal(t *testi
 		t.Run(door.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := controllerSuspendedImplementer(t, h)
-			// The tree's cleanup is reserved, so the resume's admission of the claim is refused
-			// (supervise's revive, store.AdmitClaim).
 			if _, err := h.store.Pool().Exec(h.ctx, "update tree_lifecycles set cleanup_started = true where tree = 'LEGION-208'"); err != nil {
 				t.Fatalf("reserve the tree's cleanup: %v", err)
 			}
@@ -651,9 +620,6 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 	}
 }
 
-// hungStart is a runtime whose every start of a claim hangs until the test lets it go: the start
-// under Kubernetes that waits minutes on a pod. fail is what each start answers once let go, nil
-// for a start that comes up.
 type hungStart struct {
 	gate chan struct{}
 	once sync.Once
@@ -677,10 +643,6 @@ func hangStarts(t *testing.T, h *harness, fail error) *hungStart {
 
 func (s *hungStart) release() { s.once.Do(func() { close(s.gate) }) }
 
-// answerWithin is ask's answer while the start it asks for hangs (hangStarts), which nothing lets
-// go before the answer comes: a route that waited for its start never answers, and the wait fails
-// naming what at the test binary's deadline (testwait.Receive), while a route a loaded machine
-// makes slow still passes.
 func answerWithin(t *testing.T, what string, ask func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -688,15 +650,11 @@ func answerWithin(t *testing.T, what string, ask func() *httptest.ResponseRecord
 	return testwait.Receive(t, what+" to answer while its start hung", answered)
 }
 
-// startEnded waits for the decision that runs the claim's start to end: Machine.Claim waits for
-// the decision in flight.
 func startEnded(h *harness, token claim.Token) supervise.Claim {
 	m, _ := h.supervisor.Machine(token)
 	return m.Claim()
 }
 
-// operatorLaunching is the claim an operator route answered, held to the claim written launching
-// at a generation above before.
 func operatorLaunching(t *testing.T, recorder *httptest.ResponseRecorder, before uint64) OperatorClaim {
 	t.Helper()
 	if recorder.Code != http.StatusAccepted {
@@ -905,8 +863,6 @@ func TestAStartThatFailsAfterTheAnswerReachesTheClaimsState(t *testing.T) {
 	t.Fatalf("the list holds no claim %s: %s", token, listed.Body)
 }
 
-// freshSessionCaseNamed is the case of freshSessionCases with that name, so a test that reuses one
-// case's start holds no position in that table.
 func freshSessionCaseNamed(t *testing.T, name string) freshSessionCase {
 	t.Helper()
 	for _, c := range freshSessionCases() {
@@ -918,10 +874,6 @@ func freshSessionCaseNamed(t *testing.T, name string) freshSessionCase {
 	return freshSessionCase{}
 }
 
-// wantStartAnswered holds the status of a fresh session that started the agent, or queued its
-// phase's start, at this door: the controller's fresh_session answers 200, as its route answers
-// every success (AnswerFreshSession), and the operator's retry route 202, the start under way or
-// queued (dispatch://INFRA-5649 R1, R4), so a regression at either door fails here.
 func (d freshSessionDoor) wantStartAnswered(t *testing.T, recorder *httptest.ResponseRecorder) {
 	t.Helper()
 	want := http.StatusAccepted

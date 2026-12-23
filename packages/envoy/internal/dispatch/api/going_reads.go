@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// goingPageArguments supplies the saved page only when the tool names no target.
-// The chosen route still checks whether the run's caller can read that target.
 func (s *server) goingPageArguments(ctx context.Context, run, tool string, args *goingrun.Context) error {
 	args.Issue = strings.TrimSpace(args.Issue)
 	args.Project = strings.TrimSpace(args.Project)
@@ -74,8 +72,6 @@ func sameGoingRoster(saved, current []byte) bool {
 	if json.Unmarshal(saved, &prior) != nil || json.Unmarshal(current, &now) != nil {
 		return false
 	}
-	// Only compare saved bodies that the roster encoder could have written. Otherwise decoding
-	// might discard fields that are still present in the body the worker would receive.
 	if encoded, err := json.Marshal(prior); err != nil || !bytes.Equal(encoded, saved) {
 		return false
 	}
@@ -83,7 +79,6 @@ func sameGoingRoster(saved, current []byte) bool {
 		for i := range rows {
 			rows[i].LastSeen = 0
 		}
-		// The route sorts by heartbeat, so a heartbeat alone can also move a row.
 		slices.SortStableFunc(rows, func(a, b goingRosterRow) int { return cmp.Compare(a.SessionID, b.SessionID) })
 	}
 	return reflect.DeepEqual(prior, now)
@@ -94,7 +89,6 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 		return answer, nil
 	}
 	if answer.Cut {
-		// This is an unfiltered prefix from the agents route, not a roster the viewer may read.
 		answer.Body = nil
 		return answer, nil
 	}
@@ -170,7 +164,6 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
 	slots := maxSessions - len(kept)
 	if slots > 0 && len(listed) > slots {
-		// Select members by a stable key, then retain the agents route's order among them.
 		slices.SortStableFunc(listed, func(a, b agentResponse) int { return cmp.Compare(a.SessionID, b.SessionID) })
 		listed = listed[:slots]
 		slices.SortStableFunc(listed, func(a, b agentResponse) int {

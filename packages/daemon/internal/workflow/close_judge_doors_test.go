@@ -36,9 +36,6 @@ import (
 func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	t.Parallel()
 
-	// The automatic close in a tree that does not linger (closeOnChecks's arrive and leave), on a
-	// read of the checks: a check with no result, a check whose basis is no merge of the issue
-	// (Unread), then every check passing.
 	t.Run("a/a read: no result, then a basis of no merge, then all pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -53,8 +50,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The production term: a read of passing checks while the production check the read opens is
-	// still open, then the check's pass, whose close queues the read that closes the issue.
 	t.Run("a/an open production check, then its pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)
@@ -69,9 +64,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The defect term: a read of passing checks while a reported defect is open (the merger's
-	// completion is owed, so the defect starts no change), then the owner's withdrawal, which judges
-	// the close (waitNamesDefects, judgeCloseNoting with the withdrawal).
 	t.Run("a/an open defect, then its withdrawal", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -86,8 +78,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The term of the issues beneath: a read of passing checks while a child runs, the child's leave
-	// (a person's icebox), whose loop over the ancestors judges the root, then a read after it.
 	t.Run("a/an issue beneath, its leave, then all pass", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -102,8 +92,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// The controller's tick judges each issue in verifying on the read it holds
-	// (judgeEachOnChecks): with a check that has no result, it closes nothing.
 	t.Run("a/the controller's tick", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -116,8 +104,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitRoot)
 	})
 
-	// D16 door 7: the owning architect's done on a merged child is set back and judges the close
-	// (setBackAndJudge), which a check with no result keeps waiting.
 	t.Run("a/the owning architect's done on a merged child", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -133,7 +119,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitChild)
 	})
 
-	// The automatic close in a lingering tree (closeOnChecks's closeLingeringMember).
 	t.Run("a/the close of a lingering tree's member", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -147,12 +132,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		closedOnChecks(t, rig, waitChild)
 	})
 
-	// The merge of a tree that does not linger (the table's one row out of merging) and of a
-	// lingering one (takeMerge's own move): it enters verifying even where a read stamped after the
-	// merge already passes every check, and closes nothing itself. The controller's tick after it
-	// judges that read and closes the issue through the judge (closeOnChecks), which marks the close
-	// on its checks. Against the merge's old row into done, guarded on that same predicate read at
-	// the merge, the second case fails.
 	for _, tree := range []struct {
 		name    string
 		key     string
@@ -190,9 +169,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		})
 	}
 
-	// D16 door 6: a person's done closes an issue whose close still waits, as a person's act: the
-	// person wrote it in Dispatch, so the daemon writes no done, and nothing marks a close on the
-	// checks.
 	t.Run("b/a person's done", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, "")
@@ -206,10 +182,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		}
 	})
 
-	// A person's backlog, icebox or triage of a root or a child whose close waits in verifying takes
-	// it out of the workflow (beginLinger for the root, leave for the child), with no judge: the
-	// record stands at done under the status the person wrote, no done is written, and nothing marks
-	// a close on the checks, so the act records no pass.
 	for _, status := range []string{"backlog", "icebox", "triage"} {
 		t.Run("b/a person's "+status+" of a root", func(t *testing.T) {
 			t.Parallel()
@@ -233,9 +205,6 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 	}
 }
 
-// holdsItsWait fails the test unless key stands in verifying with the status testing, no done
-// written for it and no close on its checks marked: what a door leaves where the close of a merged
-// issue waits for something.
 func holdsItsWait(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
 	rig.stands(key, phase.Verifying, "testing")
@@ -245,8 +214,6 @@ func holdsItsWait(t *testing.T, rig *waitRig, key string) {
 	notClosedByItself(t, rig, key)
 }
 
-// endedByAnAct fails the test unless key stands at done with no done written by the daemon and no
-// close on its checks marked: what a person's own status leaves.
 func endedByAnAct(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
 	if got := issueAt(t, rig.pool, key); got != phase.Done {
@@ -258,8 +225,6 @@ func endedByAnAct(t *testing.T, rig *waitRig, key string) {
 	notClosedByItself(t, rig, key)
 }
 
-// notClosedByItself fails the test unless key carries no mark of a close on its checks
-// (issues.closed_on_checks_at), which closeOnChecks alone writes.
 func notClosedByItself(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
 	if at := rig.issue(key).ClosedOnChecksAt; at != nil {
@@ -267,9 +232,6 @@ func notClosedByItself(t *testing.T, rig *waitRig, key string) {
 	}
 }
 
-// readStampedAfter stores, as key's newest read of its checks, one that began an hour after the
-// clock's moment and answered answer: a merge applied before that moment counts it, since a read
-// counts where it began after the entry into verifying (record.CloseFacts' freshAnswer).
 func readStampedAfter(t *testing.T, rig *waitRig, key string, answer record.CheckReadAnswer) {
 	t.Helper()
 	encoded, err := json.Marshal(answer)
@@ -286,7 +248,6 @@ func readStampedAfter(t *testing.T, rig *waitRig, key string, answer record.Chec
 	})
 }
 
-// seedLingeringWaitRoot records the rig's root closed, its tree lingering for an hour.
 func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
 	until := rig.now.Add(time.Hour)
@@ -294,9 +255,6 @@ func seedLingeringWaitRoot(t *testing.T, rig *waitRig) {
 		Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)
 }
 
-// The census covers workflow, admission's issue writer, and the workflow core's adapter.
-// Classes: (a) the automatic close through judgeCloseNoting, (b) a leave through an authorized
-// status or close_root, and (n) a site that does not close an issue in verifying.
 var closeDoorSites = map[string]string{
 	"judgeClose: judgeCloseNoting":                              "a: common close judge",
 	"waitNamesDefects: judgeCloseNoting":                        "a: judge reached after a defect withdrawal",
@@ -322,19 +280,15 @@ var closeDoorSites = map[string]string{
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
-	// (b) A leave: a status out of the workflow written in Dispatch (dispatchIssue), by a person
-	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
-	// close does not wait (owningArchitectsMove); and close_root.
-	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
-	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
-	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
-	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",
-	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
-	"endTasks: moveTask(to, leaveState(s.walk, status))": "b: move to done on leave or verifying when a change ends",
-	"endTasks: OwnState = s.issue.OwnState":              "b: take the state computed by moveTask",
-	"endTasks: OwnState = record.IssueStateNone":         "b: clear each task scope's own state before its move recomputes it",
-	`closeRoot: leave("done")`:                           "b: a root close is refused after the merge",
-	// (n) No write of done for an issue in verifying.
+	"dispatchIssue: leave(fact.Status)":                         "b: after the writer and wait checks",
+	"leaveSteps: endTaskWithLeave":                              "b: end a child's task",
+	"beginLinger: endTaskWithLeave":                             "b: end the root's task",
+	"leaveUnderOperator: endTaskWithLeave":                      "b: leave a root of the operator's tree",
+	"endTaskWithLeave: endTasks(phase.Done, status)":            "b: end the tasks on leave",
+	"endTasks: moveTask(to, leaveState(s.walk, status))":        "b: move to done on leave or verifying when a change ends",
+	"endTasks: OwnState = s.issue.OwnState":                     "b: take the state computed by moveTask",
+	"endTasks: OwnState = record.IssueStateNone":                "b: clear each task scope's own state before its move recomputes it",
+	`closeRoot: leave("done")`:                                  "b: a root close is refused after the merge",
 	"LeaveUnslotted: leave(root.Status)":                        "n: cannot leave an unslotted root in verifying",
 	"endChange: endTasks(phase.Verifying, record.DoneStatus)":   "n: put the issue back in verifying",
 	"finishAttested: moveTask(phase.Done, record.TaskDone)":     "n: mark a task done at the merge gate, never close from verifying",
@@ -428,13 +382,11 @@ func (c Core) saveTasks() error {
 	})
 }
 
-// classifySites consumes one classification per actual occurrence.
 func classifySites(sites []string) (unclassified, stale []string) {
 	unused := make(map[string]int, len(closeDoorSites))
 	for site := range closeDoorSites {
 		unused[site] = 1
 	}
-	// The close selects and applies its row. The task move assigns the state with and without plan rows.
 	unused["closeOnChecks: TriggerChecksPassed"]++
 	unused["moveTask: OwnState = own"]++
 	for _, site := range sites {
@@ -452,9 +404,6 @@ func classifySites(sites []string) (unclassified, stale []string) {
 	return unclassified, stale
 }
 
-// doneSites reads each of sources (a path to its source, "" to read the file at the path) and
-// answers each write in it that can stand an issue in done, as "function: write", sorted, with the
-// package's directory before the function for a file outside this package.
 func doneSites(t *testing.T, sources map[string]string) []string {
 	t.Helper()
 	fset := gotoken.NewFileSet()
@@ -491,7 +440,6 @@ func doneSites(t *testing.T, sources map[string]string) []string {
 	return sites
 }
 
-// doneSite is the write node is, where it is one that can stand an issue in done, and "" otherwise.
 func doneSite(node ast.Node, coreWriter bool) string {
 	arg := func(call *ast.CallExpr, at int) string {
 		if at < len(call.Args) {
@@ -581,7 +529,6 @@ func TestTheOnlyRowOutOfVerifyingIsTheCloseOnTheChecks(t *testing.T) {
 func TestTheLastNonMergingTaskCannotCloseAfterAnEarlierMerge(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	// Seed the two task walks directly. seedRoot would add a third, default task at merging.
 	const status = "testing"
 	seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot,
 		Project: "LEGION", Title: "root", Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})

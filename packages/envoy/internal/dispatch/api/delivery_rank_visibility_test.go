@@ -39,7 +39,6 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 	}
 	defer tx.Rollback(t.Context())
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	// A group admits full members alone, so the restricted member is named on BRK and OTH directly.
 	if _, _, err := access.PutGroup(t.Context(), tx, rig.deps.Events, "rank-readers", brokerTestPerson, []string{groupMember}, by); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +82,6 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 		{"across", "/delivery-rank", deliveryRankOrderRequest{Issues: []string{a1, b1, b2}}},
 		{"project", "/projects/" + brokerTestProject + "/delivery-rank", deliveryRankRequest{Returned: []string{}, Starting: []string{b2, b1}}},
 	}
-	// Record actual answers before either unreadable issue exists.
 	absent := make(map[string]map[string]any, len(routes))
 	for _, route := range routes {
 		response := rig.send(t, scopedToken, http.MethodPost, "/api/v2"+route.path, route.body)
@@ -145,7 +143,6 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 					} {
 						t.Run(caller.name, func(t *testing.T) {
 							response := caller.send(t, "/api/"+version+route.path, route.body)
-							// A token that names PRIV alone may not request BRK's per-project decision.
 							if route.name == "project" && caller.name == "authorized_private_project_token" {
 								assertRankRouteRefusal(t, response, http.StatusForbidden, "PROJECT_SCOPE")
 								return
@@ -168,7 +165,6 @@ func TestDeliveryRankRoutesUseTheCallersVisibleProjects(t *testing.T) {
 					}
 				})
 			}
-			// A person's unscoped credential cannot distinguish an unreadable project from a missing project.
 			for _, project := range []string{privateTestProject, missingProject} {
 				response := browser(stranger)(t, "/api/"+version+"/projects/"+project+"/delivery-rank", deliveryRankRequest{Returned: []string{}, Starting: []string{}})
 				assertRankRouteRefusal(t, response, http.StatusNotFound, "PROJECT_NOT_FOUND")
@@ -204,7 +200,6 @@ func TestDeliveryRankRoutesRestrictPublicInputsToTheCredentialList(t *testing.T)
 	for key, rank := range map[string]string{h: "a", b1: "m", b2: "z"} {
 		setBoardRank(t, rig.database, key, rank)
 	}
-	// The person owns both public projects, but the restricted person's credential lists only BRK.
 	seedExec(t, rig.database, "the public projects' owner", `update projects set owner = $1 where key = any($2)`, brokerTestPerson, []string{brokerTestProject, privateTestProject})
 	seedExec(t, rig.database, "a restricted project owner", `update people set member_kind = 'restricted' where email = $1`, brokerTestPerson)
 	for _, version := range []string{"v1", "v2"} {
