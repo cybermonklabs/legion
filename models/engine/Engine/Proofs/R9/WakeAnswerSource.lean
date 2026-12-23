@@ -57,7 +57,7 @@ private theorem nativeExtendsSources {s t : RuleRunner.State} {p e}
     | skip
   case ingress => cases ‹RuleRunner.Ingress› <;> exact sourcesSame rfl
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact sourcesSame rfl
-  case queueExpired => exact sourcesSame (failedWorkerKeepsSources ..)
+  case expireQueue => exact sourcesSame (failedWorkerKeepsSources ..)
   case duties => exact dutyStepExtendsSources (by assumption)
   case creditWrongDelivery => exact dutyStepExtendsSources (by assumption)
   case dutyInput =>
