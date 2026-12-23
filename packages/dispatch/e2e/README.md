@@ -328,7 +328,7 @@ Decision-block and record headers use CSS layout and need no frame wait.
 Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
-It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
+It also checks an insert held past the page's 15-second try and then refused (case i). A refused insert makes no model call.
 It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; `bun run e2e:ask-card` does not run it.
 The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries.
 Each row asserts the fault's own evidence before the outcome: an answer within 150 seconds of the first press, visible defining words until then, no pending-change card for Define, no send under its key after the answer or the bound, and the case's definition, failure reason, model-call count and stored-row count.
@@ -342,7 +342,7 @@ The rows use their own timeout and `SLOW(>=2s)` comments because their real faul
 `e2e/model-aid-latency.e2e.ts` measures how soon Rewrite and Define show a person their words, from the key that pressed to the first frame that shows them, on fresh asks whose record is about 13,000 tokens.
 It runs three cases without retries: Rewrite with a live asking session, Rewrite with an unresponsive asking session, and Define.
 With the stand-in model, each call and each first visible answer must arrive within 1,000 ms of the press and reply respectively.
-With a caller-supplied model, Rewrite's first-word p90 is at most 5 s and both aids' whole-answer p90 is at most 20 s.
+With a caller-supplied model, both aids' first-word p90 is at most 5 s, and whole-answer p90 is at most 20 s.
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
 Run it against an already built dashboard from `packages/dispatch`:
 
@@ -519,7 +519,7 @@ The reset before each row (`resetDatabase`, `e2e/reset.ts`) restores both proces
 `stopProcess` sends SIGTERM, and SIGKILL 10 s later if the process still runs, and lets in-flight answers drain, so the server stores what it holds; `killProcess` uses `POST /kill/{a|b}`, marks the exit as expected, sends SIGKILL to that exact process group and waits for its exit without draining, as a crash ends a process, so a row can end a process before it stores an edit it applied and relayed.
 Both tell the proxy to route around the process before signaling it, and both leave its kept socket available for `startProcess` or the next reset's restore.
 A SIGKILLed process runs no deregister, so its registry row would stay for the prune loop's ten minutes; a row that kills a process deletes its registry rows as its own deregister would, so the next multiprocess row finds two registered live processes: `deregisterKilledProcess` (`e2e/process-control.ts`) names the killed process from its last registration line, and the Define row's `forgetKilledProcess` (`e2e/define-faults.ts`) from the heartbeat that stopped.
-`e2e/define-lost-answer.multiprocess.e2e.ts` pins the browser to A with `dispatch-e2e-process`, holds the committed Define's answer in a `request_keys` update trigger, proves the row committed without answering, kills A, drops the trigger and requires B to return that definition without another model call (check df2038f1, case g), then starts A again.
+`e2e/define-lost-answer.multiprocess.e2e.ts` pins a Define to one of two processes and stops it before the POST answer or while the model call is held. A surviving process can finish the same definition; a third stopped attempt produces a saved failure. Neither case records a second Define use.
 The full lane's multiprocess job runs it with the other `*.multiprocess.e2e.ts` specs, and the before-merge proof of check df2038f1 also runs it by name over an already-built dashboard: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 It writes and attaches the same timeline and final page screenshot, and observes the same 150-second answer bound and post-answer send window, as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.

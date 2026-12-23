@@ -321,10 +321,9 @@ tree_files(
 )
 
 # keep
-tree_files(
+workspace_sources(
     name = "squawk_migrations_files",
-    srcs = [":tree"],
-    name_suffixes = [".up.sql"],
+    kind = "migrations",
 )
 
 # keep
@@ -359,22 +358,13 @@ with_tools_test(
 )
 
 # keep
-tree_files(
-    name = "edited_migrations_files",
-    srcs = [":tree"],
-    directories = [
-        "packages/envoy/internal/cipher/store/migrations",
-        "packages/envoy/internal/dispatch/store/migrations",
-        "packages/envoy/internal/dispatch/telemetry/schema",
-    ],
-)
-
-# keep
 sh_binary(
     name = "edited_migrations_command",
     srcs = ["//bazel/sh:checkout.sh"],
     data = [
-        ":edited_migrations_files",
+        "//packages/envoy/internal/cipher/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/telemetry:files_schema_all",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
 )
