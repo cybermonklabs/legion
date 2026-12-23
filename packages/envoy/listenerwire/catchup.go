@@ -443,9 +443,11 @@ func EncodeCatchupServedMarker(marker CatchupServedMarker) ([]byte, error) {
 }
 
 // DecodeCatchupConfirmation is the confirmation record that raw, a message of
-// native.CatchupVisibilitySubject, holds. It reads the form before any other check, its byte bound
-// included, and answers an error wrapping ErrCatchupUnknownForm for any form other than
-// CatchupConfirmationRecordForm, and one that does not wrap it for every other refusal.
+// native.CatchupVisibilitySubject in ENVOY_CONTROL, holds: a record naming ENVOY_CONTROL's identity
+// and a copy on its pass subject, native.ControlPassSubject. It reads the form before any other
+// check, its byte bound included, and answers an error wrapping ErrCatchupUnknownForm for any form
+// other than CatchupConfirmationRecordForm, form 2 among them, and one that does not wrap it for
+// every other refusal.
 func DecodeCatchupConfirmation(raw []byte) (CatchupVisibilityConfirmation, error) {
 	return DecodeCatchup[CatchupVisibilityConfirmation](raw)
 }

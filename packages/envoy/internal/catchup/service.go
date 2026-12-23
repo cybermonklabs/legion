@@ -625,12 +625,13 @@ type storeRead struct {
 // waiting for each until it exists (awaitStore): ENVOY_MAILBOXES, whose identity and tail every
 // capture reads; ENVOY_NOTIFICATIONS, whose source limit sets the stored-read page bound
 // (takePageBytes), with the server's max_payload as the source limit of a stream that sets none,
-// and its durable catchup-retirements (retirementsDurable); the bucket envoy_context_records, which
-// holds every context's record and head; ENVOY_CATCHUP_REQUESTS and its durable, which the queue's
-// consumption pulls and whose AckWait, at most topology.CatchupRequestsAckWait, paces each run's
-// in-progress acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
-// envoy_sender_budget, whose stream must allow the per-message TTL every write of a sender's budget
-// record carries.
+// and its durable catchup-retirements (retirementsDurable); ENVOY_CONTROL, which holds the pass
+// records' leading copies beside catch-up's witnesses and confirmation records; the bucket
+// envoy_context_records, which holds every context's record and head; ENVOY_CATCHUP_REQUESTS and
+// its durable, which the queue's consumption pulls and whose AckWait, at most
+// topology.CatchupRequestsAckWait, paces each run's in-progress acknowledgements; and the buckets
+// envoy_transfers, envoy_session_positions and envoy_sender_budget, whose stream must allow the
+// per-message TTL every write of a sender's budget record carries.
 func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 	exists := func(stream string) func(context.Context) error {
 		return func(ctx context.Context) error {
@@ -650,6 +651,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 		{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 			return retirementsDurable(ctx, store)
 		}},
+		{"stream " + native.ControlStream, exists(native.ControlStream)},
 		{"bucket " + native.ContextRecordsBucket, exists(contextRecordsStream)},
 		{"stream " + topology.CatchupRequestsStream, exists(topology.CatchupRequestsStream)},
 		{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {

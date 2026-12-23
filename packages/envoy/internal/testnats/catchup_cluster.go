@@ -332,11 +332,12 @@ const catchupPing = "$SRV.PING.envoy-catchup"
 // CatchupStorageGrant is the grant the catch-up cluster's callout gives a storage user
 // (natscred.CatchupStoreUser): it publishes the live subjects, the queue subjects of
 // topology.CatchupRequestsStream with the acknowledgements of its durable, the
-// context and dead-letter records, the dead-letter notice on a sender's direct subject, the
-// JetStream API calls catch-up makes on its stores and the KV subjects it writes, and envoy_fanout's
-// stream message get alone, through which it reads fan-out's readiness entry, and subscribes
-// to JetStream's answers and under notifications.: a stored read's event-driven wait subscribes the
-// one subject it reads, never a wildcard, so a publish there tells it to read the store again.
+// context and dead-letter records, the dead-letter notice on a sender's direct subject, catch-up's
+// witness and confirmation record in ENVOY_CONTROL, the JetStream API calls catch-up makes on its
+// stores and the KV subjects it writes, and envoy_fanout's stream message get alone, through which
+// it reads fan-out's readiness entry, and subscribes to JetStream's answers and under
+// notifications.: a stored read's event-driven wait subscribes the one subject it reads, never a
+// wildcard, so a publish there tells it to read the store again.
 func CatchupStorageGrant() Grant {
 	return Grant{
 		Publish: GrantRules{Allow: []string{
@@ -357,6 +358,8 @@ func CatchupStorageGrant() Grant {
 			// The dead-letter notice goes to the sender's direct subject,
 			// notifications.agent.<project>.<sender sid>.
 			contracts.AgentSubject("*", "*"),
+			native.CatchupWitnessSubject,
+			native.CatchupVisibilitySubject,
 			// The JetStream API calls of internal/bus that catch-up makes, stream by stream: a
 			// stream's state (StreamStatus, and a stored publish's read of the stream it expects)
 			// is STREAM.INFO, and a message read (LastBySubject, NextBySubject, MessageAt) is
@@ -369,6 +372,11 @@ func CatchupStorageGrant() Grant {
 			"$JS.API.CONSUMER.MSG.NEXT." + notificationsStream + "." + topology.CatchupRetirementsDurable,
 			"$JS.API.STREAM.INFO." + native.MailboxStream,
 			"$JS.API.STREAM.MSG.GET." + native.MailboxStream,
+			// ENVOY_CONTROL is read at its leader alone, for the walk of the copies and the
+			// witness's and the confirmation record's reads: no direct get of it, which any replica
+			// of the stream answers.
+			"$JS.API.STREAM.INFO." + native.ControlStream,
+			"$JS.API.STREAM.MSG.GET." + native.ControlStream,
 			// A capture's reader (bus.Client.OpenReader) is an ephemeral consumer of a name of its
 			// own: created with its one filter in the subject, or with more filters without it,
 			// read, pulled from and deleted.

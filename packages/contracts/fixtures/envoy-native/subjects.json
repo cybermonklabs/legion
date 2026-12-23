@@ -11,8 +11,8 @@
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
-    "notifications.envoy.catchup.visibility",
-    "notifications.envoy.catchup.witness",
+    "notifications.envoy.control.catchup.visibility",
+    "notifications.envoy.control.catchup.witness",
     "notifications.envoy.retire.>"
   ],
   "builders": [
@@ -196,12 +196,12 @@
     {
       "fn": "catchupVisibilitySubject",
       "args": [],
-      "want": "notifications.envoy.catchup.visibility"
+      "want": "notifications.envoy.control.catchup.visibility"
     },
     {
       "fn": "catchupWitnessSubject",
       "args": [],
-      "want": "notifications.envoy.catchup.witness"
+      "want": "notifications.envoy.control.catchup.witness"
     },
     {
       "fn": "sessionServiceSubject",

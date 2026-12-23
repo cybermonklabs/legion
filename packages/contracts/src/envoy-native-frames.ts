@@ -55,6 +55,9 @@ import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 /** The stream that holds every native mailbox copy and republishes the session mailboxes. */
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
+/** The control stream: the leading copies of fan-out's pass records, and catch-up's witnesses and
+ *  confirmation records beside them. */
+export const ENVOY_CONTROL_STREAM = "ENVOY_CONTROL";
 
 // The headers NATS sets on a republished message, which a service frame sets itself.
 export const NATS_STREAM_HEADER = "Nats-Stream";

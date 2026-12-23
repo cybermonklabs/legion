@@ -175,10 +175,10 @@ func init() {
 			}
 			return RoleProject(rest[0]), ""
 		}},
-		// The native families of the source and mailbox streams (native.Families), and the
-		// transfer keys, which are no notification topic: each names no project, so every reader
-		// that serves a session refuses them. A role mailbox holds its project as a token of its
-		// own, but no session reads that subject.
+		// The native families of the source, mailbox and control streams (native.Families), and
+		// the transfer keys, which are no notification topic: each names no project, so every
+		// reader that serves a session refuses them. A role mailbox holds its project as a token of
+		// its own, but no session reads that subject.
 		{family: native.SessionMailboxPrefix + ">", read: noProject},
 		{family: native.RoleMailboxPrefix + ">", read: noProject},
 		{family: native.MailboxFencePrefix + ">", read: noProject},

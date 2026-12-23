@@ -1596,25 +1596,25 @@ export const CATCHUP_SHAPES = {
   CatchupVisibilityConfirmation: {
     kind: "confirmation_record",
     maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
-    doc: "Catch-up's confirmation record, on notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the pass record it confirms under the identity it names and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older pass record of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    doc: "Catch-up's confirmation record, on notifications.envoy.control.catchup.visibility of ENVOY_CONTROL (CatchupVisibilitySubject), which a replica stores on its pinned connection only after it read the copy of the pass record it confirms, on ENVOY_CONTROL's pass subject (ControlPassSubject), under the identity of ENVOY_CONTROL it names, and then waited the L and the margin M it names on its own monotonic clock: no frame or stored-read answer that catch-up decided under an older copy of that identity is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Form 3 keeps form 2's fields, and form 2 named a pass record of ENVOY_NOTIFICATIONS, so a reader of either form cannot take one for the other. Its encoding is at most CatchupClosingRecordMaxBytes.",
     fields: [
       {
         name: "stream_id",
         go: "StreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.",
+        doc: "The identity of ENVOY_CONTROL under which the writer read the copy it confirms.",
       },
       {
         name: "confirmed",
         go: "Confirmed",
         type: seq(1),
-        doc: "The sequence of the pass record it confirms.",
+        doc: "The sequence in ENVOY_CONTROL of the copy of the pass record it confirms.",
       },
       {
         name: "confirmed_at",
         go: "ConfirmedAt",
         type: { of: "time" },
-        doc: "That pass record's stored time, by the stream leader's clock, for people to read: nothing decides on it.",
+        doc: "That copy's stored time, by ENVOY_CONTROL's leader's clock, for people to read: nothing decides on it.",
       },
       {
         name: "sending_life_ms",
@@ -1645,19 +1645,19 @@ export const CATCHUP_SHAPES = {
   CatchupWitness: {
     kind: "record_part",
     maxBytes: CATCHUP_CLOSING_RECORD_MAX_BYTES,
-    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the pass subject's last sequence it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
+    doc: "Catch-up's witness of a new sending connection, on notifications.envoy.control.catchup.witness of ENVOY_CONTROL (CatchupWitnessSubject), which a replica stores on its pinned connection, expecting the last sequence of ENVOY_CONTROL's pass subject (ControlPassSubject) it read, before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes.",
     fields: [
       {
         name: "stream_id",
         go: "StreamID",
         type: { of: "stream_id" },
-        doc: "The identity of ENVOY_NOTIFICATIONS the replica read before the witness.",
+        doc: "The identity of ENVOY_CONTROL the replica read before the witness.",
       },
       {
         name: "pass_seq",
         go: "PassSeq",
         type: seq(),
-        doc: "The pass subject's last sequence the witness expects, 0 where that subject holds no record.",
+        doc: "The last sequence of ENVOY_CONTROL's pass subject the witness expects, 0 where that subject holds no record.",
       },
       {
         name: "connection",

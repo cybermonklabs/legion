@@ -834,9 +834,9 @@ test("the longest served marker encodes in CATCHUP_SERVED_MARKER_MAX_BYTES, and 
 
 /** A row of a closing record's committed vectors, whose case names its part in the test below:
  *  the longest legal value, that value written with white space to one byte past
- *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 2 alone
- *  (unknown_form) or beside a field of the wrong type (unknown_form_wrong_type), or of form 2
- *  beside one (wrong_type). */
+ *  CATCHUP_CLOSING_RECORD_MAX_BYTES, and a confirmation record of a form other than 3, form 2 and
+ *  form 4 among them, alone (unknown_form) or beside a field of the wrong type
+ *  (unknown_form_wrong_type), or of form 3 beside one (wrong_type). */
 interface ClosingRow extends VectorRow {
   case?: string;
 }
@@ -845,8 +845,8 @@ interface ClosingRow extends VectorRow {
 // too: the longest legal confirmation record and witness, each field at its longest, are the files'
 // longest rows and encode at 322 and 183 bytes, within CATCHUP_CLOSING_RECORD_MAX_BYTES, 512; that
 // longest written with white space to one byte past the bound is refused; and a confirmation
-// record's decoder reads its form first, so a form other than 2 is CatchupUnknownFormError whatever
-// else the record breaks, and every other refusal, a form-2 record with a field of the wrong type
+// record's decoder reads its form first, so a form other than 3 is CatchupUnknownFormError whatever
+// else the record breaks, and every other refusal, a form-3 record with a field of the wrong type
 // among them, is not. L, CATCHUP_SENDING_LIFE_MS, is ten minutes.
 test("the closing records encode within their stated bytes, and a confirmation's form is read first", () => {
   expect(CATCHUP_CLOSING_RECORD_MAX_BYTES).toBe(512);
@@ -1743,5 +1743,57 @@ test("every committed authority chain message names its row's sequence, and each
       names: BigInt(want.names),
     });
     if (!link.validation) expect(link.record).toEqual(decodeCatchup(type, body));
+  }
+});
+
+interface CopyPassPair {
+  name: string;
+  copy: { seq: number; body: string };
+  pass: { seq: number; body: string };
+}
+
+// Fan-out stores each pass first as its leading copy on ENVOY_CONTROL's pass subject, then as the
+// pass record in ENVOY_NOTIFICATIONS, and the two carry the same decided fields byte for byte and
+// differ only in predecessor_seq, each naming the message before it on its own stream's pass
+// subject. Each committed pair's two bodies hold the same fields with the same values but
+// predecessor_seq, which differs, and decodeCatchupChained reads each at its own sequence as a
+// record equal to the other's but for predecessor_seq. listenerwire/catchup_live_test.go runs the
+// same pairs.
+test("a leading copy and its pass record decode to the same decided fields", () => {
+  const file = JSON.parse(
+    readFileSync(
+      path.join(
+        import.meta.dir,
+        "../../envoy/listenerwire/testdata/catchup/CatchupAuthorityChain.json"
+      ),
+      "utf8"
+    )
+  ) as { pairs?: CopyPassPair[] };
+  const pairs = file.pairs ?? [];
+  expect(pairs.length).toBeGreaterThan(0);
+  for (const { name, copy, pass } of pairs) {
+    const [copyFields, passFields] = [copy, pass].map(
+      (message) => JSON.parse(message.body) as Record<string, unknown>
+    );
+    const fieldNames = Object.keys(copyFields ?? {}).sort();
+    expect({ name, fields: Object.keys(passFields ?? {}).sort() }).toEqual({
+      name,
+      fields: fieldNames,
+    });
+    for (const field of fieldNames) {
+      const same = JSON.stringify(copyFields?.[field]) === JSON.stringify(passFields?.[field]);
+      expect({ name, field, same }).toEqual({ name, field, same: field !== "predecessor_seq" });
+    }
+    const [copyLink, passLink] = [copy, pass].map((message) =>
+      decodeCatchupChained("CatchupPassRecord", BigInt(message.seq), [], message.body)
+    );
+    if (copyLink?.validation !== false || passLink?.validation !== false) {
+      throw new Error(`${name}: a message of the pair reads as a validation record`);
+    }
+    expect(copyLink.record.predecessor_seq).not.toBe(passLink.record.predecessor_seq);
+    expect({ name, decided: { ...copyLink.record, predecessor_seq: 0 } }).toEqual({
+      name,
+      decided: { ...passLink.record, predecessor_seq: 0 },
+    });
   }
 });

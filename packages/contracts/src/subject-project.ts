@@ -172,7 +172,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
       project: rest.length === 4 ? projectOfToken(rest[0]) : roleProject(rest[0] ?? ""),
     }),
   },
-  // The native families of the source and mailbox streams (envoyNativeFamilies), and the
+  // The native families of the source, mailbox and control streams (envoyNativeFamilies), and the
   // transfer keys, which are no notification topic: each names no project, so every reader that
   // serves a session refuses them. A role mailbox holds its project as a token of its own, but no
   // session reads that subject.

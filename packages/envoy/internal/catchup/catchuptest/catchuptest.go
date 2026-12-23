@@ -34,6 +34,11 @@ import (
 // ContextCap is the context cap of the program's environment Environ writes.
 const ContextCap = 4
 
+// controlSubjects is what ENVOY_CONTROL captures: every subject under notifications.envoy.control.,
+// native.ControlPassSubject, native.CatchupVisibilitySubject and native.CatchupWitnessSubject among
+// them.
+const controlSubjects = "notifications.envoy.control.>"
+
 // Stores are the declarations of every store the catch-up service reads at start, in the order it
 // reads them, as fresh values a test may change before it makes them (Create):
 //
@@ -42,11 +47,16 @@ const ContextCap = 4
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
 //     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences, the agent-input cut, the
-//     partition owners' retirement requests, and catch-up's confirmation record and witness), with
-//     its identity under the same key, and no max_msg_size, so its source limit is the server's
-//     max_payload; and its durable catchup-retirements, as topology declares it and storage
-//     provisions it.
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
+//     partition owners' retirement requests), with its identity under the same key, and no
+//     max_msg_size, so its source limit is the server's max_payload; and its durable
+//     catchup-retirements, as topology declares it and storage provisions it. None of its
+//     subjects falls under notifications.envoy.control., which ENVOY_CONTROL captures.
+//   - ENVOY_CONTROL, a test fixture of fan-out's control store: every subject under
+//     notifications.envoy.control., the leading copies of the pass records and catch-up's
+//     confirmation record and witness among them, kept for 48 hours, with no per-message TTL,
+//     deletes and purges denied, new messages discarded once full, and its identity under the same
+//     key.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
 //     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, its
 //     identity under the same key, and atomic batches allowed (allowAtomicPublish, which Create
@@ -65,8 +75,6 @@ func Stores() []topology.Store {
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
-		native.CatchupVisibilitySubject,
-		native.CatchupWitnessSubject,
 		topology.CatchupRetirementsSubjects,
 	)
 	return []topology.Store{
@@ -96,6 +104,22 @@ func Stores() []topology.Store {
 			Consumers: []topology.Consumer{topology.CatchupRetirementsFixedSettings()},
 			Owner:     "test fixture",
 			Source:    "internal/bus StreamCarriedSubjects, with the native families the parent design stores in ENVOY_NOTIFICATIONS; its durable from topology",
+		},
+		{
+			Stream: &natsgo.StreamConfig{
+				Name:       native.ControlStream,
+				Subjects:   []string{controlSubjects},
+				Retention:  natsgo.LimitsPolicy,
+				MaxAge:     48 * time.Hour,
+				Discard:    natsgo.DiscardNew,
+				DenyDelete: true,
+				DenyPurge:  true,
+				Storage:    natsgo.FileStorage,
+				Replicas:   3,
+				Metadata:   map[string]string{bus.StreamIDMetadataKey: id.New()},
+			},
+			Owner:  "test fixture",
+			Source: "INFRA-8633's spec v18, \"The control store\": ENVOY_CONTROL captures notifications.envoy.control.>, keeps each message 48 hours, allows no per-message TTL, denies deletes and purges, discards new messages once full, and names its identity",
 		},
 		{
 			Stream: &natsgo.StreamConfig{

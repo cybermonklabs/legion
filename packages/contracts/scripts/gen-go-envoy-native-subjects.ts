@@ -23,6 +23,7 @@ import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_CONTEXT_SYNC_TOKEN,
+  ENVOY_CONTROL_PASS_SUBJECT,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
@@ -67,11 +68,12 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up, role service and reply
-// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT,
-// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
+// catch-up, role service and reply prefixes, the sync token and subject of the context records,
+// and the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
+// ENVOY_CONTROL_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT,
+// ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
@@ -79,6 +81,7 @@ const (
 	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
+	ControlPassSubject = ${JSON.stringify(ENVOY_CONTROL_PASS_SUBJECT)}
 	AuthorityIndexSubject = ${JSON.stringify(ENVOY_AUTHORITY_INDEX_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
 	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}

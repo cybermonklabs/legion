@@ -410,7 +410,7 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 // own that contracts.SubjectProject names as it is and reads as no project.
 func TestCatchupVisibilitySubjectVectors(t *testing.T) {
 	t.Parallel()
-	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", native.CatchupVisibilitySubject)
+	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.control.catchup.visibility", native.CatchupVisibilitySubject)
 }
 
 // The authority index subject is one literal subject with no token after it, a family of its own

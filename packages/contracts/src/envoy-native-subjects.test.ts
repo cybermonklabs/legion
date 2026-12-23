@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
+import { ENVOY_CONTROL_STREAM } from "./envoy-native-frames";
 import {
   legacyPositionKeySubject,
   nativePositionDirectGetSubject,
@@ -22,6 +23,7 @@ import {
   ENVOY_CATCHUP_VISIBILITY_SUBJECT,
   ENVOY_CATCHUP_WITNESS_SUBJECT,
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
+  ENVOY_CONTROL_PASS_SUBJECT,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
@@ -313,10 +315,30 @@ describe("TestCatchupVisibilitySubjectVectors", () => {
   test("the builder's subject is its vector's, and its own row answers no project", () => {
     literalFamilyVectors(
       "catchupVisibilitySubject",
-      "notifications.envoy.catchup.visibility",
+      "notifications.envoy.control.catchup.visibility",
       ENVOY_CATCHUP_VISIBILITY_SUBJECT
     );
   });
+});
+
+// Catch-up's confirmation record and witness live in ENVOY_CONTROL, beside the leading copies of
+// fan-out's pass records on their own pass subject there, and neither closing subject answers a
+// project.
+test("the closing subjects and the leading copies' pass subject are ENVOY_CONTROL's", () => {
+  expect({
+    visibility: ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+    witness: ENVOY_CATCHUP_WITNESS_SUBJECT,
+    pass: ENVOY_CONTROL_PASS_SUBJECT,
+    stream: ENVOY_CONTROL_STREAM,
+  }).toEqual({
+    visibility: "notifications.envoy.control.catchup.visibility",
+    witness: "notifications.envoy.control.catchup.witness",
+    pass: "notifications.envoy.control.fanout.pass",
+    stream: "ENVOY_CONTROL",
+  });
+  for (const subject of [ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT]) {
+    expect({ subject, read: subjectProject(subject) }).toEqual({ subject, read: NO_PROJECT_READ });
+  }
 });
 
 // The authority index subject is one literal subject with no token after it, a family of its own

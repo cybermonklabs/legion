@@ -300,9 +300,9 @@ func DaemonReplyPrefix(token string) (string, error) {
 	return DaemonInboxPrefix + token, nil
 }
 
-// Families is every native family of the source and mailbox streams, each as the pattern naming
-// all of it: a prefix and '>', or one literal subject. contracts.SubjectProject has a row for each,
-// answering no project (the bus census holds it to this list). Each call returns a fresh slice.
+// Families is every native family of the source, mailbox and control streams, each as the pattern
+// naming all of it: a prefix and '>', or one literal subject. contracts.SubjectProject has a row for
+// each, answering no project (the bus census holds it to this list). Each call returns a fresh slice.
 func Families() []string {
 	return []string{
 		SessionMailboxPrefix + ">",

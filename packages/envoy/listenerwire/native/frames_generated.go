@@ -51,6 +51,10 @@ const (
 // mailboxes.
 const MailboxStream = "ENVOY_MAILBOXES"
 
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = "ENVOY_CONTROL"
+
 // The headers of native mailbox copies and of the frames a client takes them in (header.go,
 // frame.go).
 const (

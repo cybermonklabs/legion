@@ -355,7 +355,7 @@ export const CATCHUP_CONTEXT_VALUE_VERSION = 2;
 
 /** The form catch-up's confirmation record carries first. A decoder reads it before any other
  *  check and refuses any other as an unknown form (`CatchupUnknownFormError`). */
-export const CATCHUP_CONFIRMATION_RECORD_FORM = 2;
+export const CATCHUP_CONFIRMATION_RECORD_FORM = 3;
 
 /** The largest predecessor progress, the value of `p.<pred>`: its protocol, a native stream
  *  identity and two sequences at the native JSON integer maximum. */

@@ -223,7 +223,7 @@ const (
 	CatchupContextValueVersion     = 2
 	CatchupBudgetRecordVersion     = 1
 	CatchupSlotRecordVersion       = 1
-	CatchupConfirmationRecordForm  = 2
+	CatchupConfirmationRecordForm  = 3
 	CatchupUnavailableRetryAfterMs = 1000
 )
 
@@ -1445,22 +1445,24 @@ type CatchupServedMarker struct {
 }
 
 // CatchupVisibilityConfirmation is catch-up's confirmation record, on
-// notifications.envoy.catchup.visibility of ENVOY_NOTIFICATIONS (CatchupVisibilitySubject), which a
-// replica stores on its pinned connection only after it read the pass record it confirms under the
-// identity it names and then waited the L and the margin M it names on its own monotonic clock: no
-// frame or stored-read answer that catch-up decided under an older pass record of that identity is
-// handed to NATS after the record exists. Dispatch's switch reads only confirmed. Its encoding is
-// at most CatchupClosingRecordMaxBytes. Compatibility: it carries form,
-// CatchupConfirmationRecordForm, first; a decoder reads the form before any other check, its byte
-// bound included, refuses another form with ErrCatchupUnknownForm, and refuses a field it does not
-// know; a record that gains a field takes a new form.
+// notifications.envoy.control.catchup.visibility of ENVOY_CONTROL (CatchupVisibilitySubject), which
+// a replica stores on its pinned connection only after it read the copy of the pass record it
+// confirms, on ENVOY_CONTROL's pass subject (ControlPassSubject), under the identity of
+// ENVOY_CONTROL it names, and then waited the L and the margin M it names on its own monotonic
+// clock: no frame or stored-read answer that catch-up decided under an older copy of that identity
+// is handed to NATS after the record exists. Dispatch's switch reads only confirmed. Form 3 keeps
+// form 2's fields, and form 2 named a pass record of ENVOY_NOTIFICATIONS, so a reader of either
+// form cannot take one for the other. Its encoding is at most CatchupClosingRecordMaxBytes.
+// Compatibility: it carries form, CatchupConfirmationRecordForm, first; a decoder reads the form
+// before any other check, its byte bound included, refuses another form with ErrCatchupUnknownForm,
+// and refuses a field it does not know; a record that gains a field takes a new form.
 type CatchupVisibilityConfirmation struct {
-	// The identity of ENVOY_NOTIFICATIONS under which the writer read the pass record it confirms.
+	// The identity of ENVOY_CONTROL under which the writer read the copy it confirms.
 	StreamID string `json:"stream_id"`
-	// The sequence of the pass record it confirms.
+	// The sequence in ENVOY_CONTROL of the copy of the pass record it confirms.
 	Confirmed uint64 `json:"confirmed"`
-	// That pass record's stored time, by the stream leader's clock, for people to read: nothing
-	// decides on it.
+	// That copy's stored time, by ENVOY_CONTROL's leader's clock, for people to read: nothing decides
+	// on it.
 	ConfirmedAt time.Time `json:"confirmed_at"`
 	// The L its writer used, in milliseconds.
 	SendingLifeMs uint64 `json:"sending_life_ms"`
@@ -1473,16 +1475,17 @@ type CatchupVisibilityConfirmation struct {
 }
 
 // CatchupWitness is catch-up's witness of a new sending connection, on
-// notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS (CatchupWitnessSubject), which a
-// replica stores on its pinned connection, expecting the pass subject's last sequence it read,
-// before that connection sends. It is a JSON object of its fields, with no protocol, and a decoder
-// refuses any other field. Its encoding is at most CatchupClosingRecordMaxBytes. Compatibility:
-// that of the record, context value, budget record or slot record that holds it, which refuses a
-// field it does not know.
+// notifications.envoy.control.catchup.witness of ENVOY_CONTROL (CatchupWitnessSubject), which a
+// replica stores on its pinned connection, expecting the last sequence of ENVOY_CONTROL's pass
+// subject (ControlPassSubject) it read, before that connection sends. It is a JSON object of its
+// fields, with no protocol, and a decoder refuses any other field. Its encoding is at most
+// CatchupClosingRecordMaxBytes. Compatibility: that of the record, context value, budget record or
+// slot record that holds it, which refuses a field it does not know.
 type CatchupWitness struct {
-	// The identity of ENVOY_NOTIFICATIONS the replica read before the witness.
+	// The identity of ENVOY_CONTROL the replica read before the witness.
 	StreamID string `json:"stream_id"`
-	// The pass subject's last sequence the witness expects, 0 where that subject holds no record.
+	// The last sequence of ENVOY_CONTROL's pass subject the witness expects, 0 where that subject
+	// holds no record.
 	PassSeq uint64 `json:"pass_seq"`
 	// The new sending connection's id, 128 random bits.
 	Connection string `json:"connection"`

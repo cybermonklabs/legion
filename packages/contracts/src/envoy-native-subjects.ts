@@ -45,6 +45,9 @@ export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 /** The authority writer's pass record, one subject for every pass. */
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** The pass subject of ENVOY_CONTROL, where fan-out stores each pass record's leading copy before
+ *  the pass record itself, one subject for every pass. */
+export const ENVOY_CONTROL_PASS_SUBJECT = "notifications.envoy.control.fanout.pass" as const;
 /** The authority index subject, whose one record fan-out's owner of partition 0 writes: one literal
  *  subject of ENVOY_NOTIFICATIONS, with no token after it, a family that answers no project. */
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
@@ -82,11 +85,12 @@ export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
  *  ENVOY_NOTIFICATIONS that answers no project. */
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 /** The catch-up visibility subject, whose one record catch-up writes: one literal subject of
- *  ENVOY_NOTIFICATIONS, with no token after it, a named control family that answers no project. */
-export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
-/** Catch-up's witness of a new sending connection (CatchupWitness), one subject for every
- *  replica's witness. */
-export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.catchup.witness" as const;
+ *  ENVOY_CONTROL, with no token after it, a named control family that answers no project. */
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
+  "notifications.envoy.control.catchup.visibility" as const;
+/** Catch-up's witness of a new sending connection (CatchupWitness), one subject of ENVOY_CONTROL
+ *  for every replica's witness. */
+export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -476,9 +480,9 @@ export function daemonReplyPrefix(token: string): string {
   return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
 }
 
-/** Every native family of the source and mailbox streams, each as the pattern naming all of it
- *  (a prefix and `>`) or as the one literal subject it is: `subjectProject` has a row for each,
- *  answering no project. */
+/** Every native family of the source, mailbox and control streams, each as the pattern naming all
+ *  of it (a prefix and `>`) or as the one literal subject it is: `subjectProject` has a row for
+ *  each, answering no project. */
 export function envoyNativeFamilies(): string[] {
   return [
     `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
