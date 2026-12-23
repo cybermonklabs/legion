@@ -55,31 +55,12 @@ func (w *world) laneBlockWake(t *testing.T, brokerWake string, n int) uint64 {
 	return w.publishMsg(t, &natsgo.Msg{Subject: brokerWake, Header: natsgo.Header{native.HeaderNatsMsgID: {fmt.Sprintf("brokerwake.%032x", n)}}, Data: []byte("wake")})
 }
 
-// laneBlockStreams is a world whose ENVOY_NOTIFICATIONS also carries the broker's wake lane and the
-// notice lane, which the rig's subjects leave out.
-func laneBlockStreams(t *testing.T) *world {
-	t.Helper()
-	w := startWorld(t)
-	ctx := testnats.Context(t)
-	js := w.ops.JetStream(bus.Stream)
-	notifications, err := js.Stream(ctx, bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	config := notifications.CachedInfo().Config
-	config.Subjects = append(config.Subjects, native.BrokerWakePrefix+">", native.NoticePrefix+">")
-	if _, err := js.UpdateStream(ctx, config); err != nil {
-		t.Fatalf("add the two lanes to %s: %v", bus.Stream, err)
-	}
-	return w
-}
-
-// laneBlockWorld is laneBlockStreams' world with laneBlockSession's context registered in a core of
-// one partition, and fan-out's connection to member 0 through a proxy, whose client
-// DecideLaneSource reads blocks on.
+// laneBlockWorld is a world with laneBlockSession's context registered in a core of one partition,
+// and fan-out's connection to member 0 through a proxy, whose client DecideLaneSource reads blocks
+// on.
 func laneBlockWorld(t *testing.T) (*world, *protocol.Partition, store.LaneBlocks, *testnats.Proxy) {
 	t.Helper()
-	w := laneBlockStreams(t)
+	w := startWorld(t)
 	conn, proxy := w.rig.ConnectFanout(t, 0)
 	core := coreOf(t)
 	mailboxWrites(t, core, w.contextRecord(t, laneBlockSession, laneBlockContext, registrationOf()))
@@ -172,7 +153,7 @@ func TestAPlantedLaneAnswerIsRefusedOnItsRawHeaderBlock(t *testing.T) {
 // the registration; once the read is answered, the backfill copies the wake alone, before the
 // registration's marker, and the planted answer nowhere.
 func TestABackfillDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
-	w := laneBlockStreams(t)
+	w := startWorld(t)
 	ctx := testnats.Context(t)
 	owner, _, proxy := w.acquire(t, 0, config(0, holderA))
 	cw := writerOf(t, owner, 0)
@@ -219,8 +200,8 @@ func TestABackfillDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
 // the mailbox holds w2's copy again, after the restore's gap marker and before rebuild_complete, and
 // no copy of the planted answer.
 func TestARebuildAfterAMailboxRestoreDecidesALaneSourceOnItsRawHeaderBlock(t *testing.T) {
-	w := laneBlockStreams(t)
-	r := &restoreRig{world: w, records: map[uint64]protocol.ContextRecord{}}
+	r := startRestoreRig(t)
+	w := r.world
 	o := confirmingOwnerIn(t, w, reconnecting()...)
 	ctx := testnats.Context(t)
 	o.decideThrough(t, o.c.Register())
