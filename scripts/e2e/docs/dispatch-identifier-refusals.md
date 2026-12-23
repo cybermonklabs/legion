@@ -2013,6 +2013,16 @@ Each Dispatch process of the image's role leaves `processes/Rehearsal-<pid>.json
 The test's results are provisional until the launcher reads the `rehearsal` container's `imageID` from the running pod, as it reads the recovery container's, and, once the Job ends, finds it the platform digest of `--recovery-image`, or `--recovery-index-digest`; it reads it while the pod runs because MultiKueue removes the worker's copy of the Job, and its pod, once the Job completes.
 A run whose container status cannot be read, or whose `imageID` is neither, fails.
 
+Neither container can read the other's state, so the two talk through files in the pod's shared `/coord`.
+Once its builds are done, the harness writes the drive's budget to `/coord/rehearsal-start`: the Job's deadline less the seconds the harness has run and 300 s, since that deadline counts from before the harness starts.
+The drive's wrapper runs the test binary with that budget as its `-test.timeout`, so a drive that runs too long ends itself, its log naming each test it was running, before the Job's deadline stops the pod.
+The wrapper writes the test's exit status to `/coord/rehearsal.rc` as the test binary ends and, however the wrapper itself ends, its own status to `/coord/rehearsal.exit`.
+The harness's wait ends on the rc; it fails by name when the exit record comes with no rc, and when neither has come 60 s after the budget.
+On the pod's `TERM`, and once the harness has ended (`/coord/harness-done`), the wrapper sends the running test `SIGQUIT`, on which the Go runtime writes every goroutine's stack to the log and exits 2.
+However the harness ends, on a pass, a failure or the Job's deadline, it waits up to 60 s for the exit record and copies the drive's `out` directory, `go-test.log`, `image-binding.json` and the three records into `rehearsal/` of the evidence; the pod's 150 s termination grace holds that wait, the recovery container's and the upload.
+With every part the drive runs each R4 case in one test binary, one case at a time, so `--deadline` defaults to 28800 s, against 7200 s for every other run, and the `rehearsal` container gets 24Gi, against 8Gi with `--rehearsal-parts inventory`.
+In the census at `3d119549` the R4 cases ran 5843 s and 7869 s of test time in its two R4 shards, and the test process alone held 16.25 GiB in `r4/refusal/id-ambiguous-deleted-by`.
+
 `IDENTIFIER_REFUSALS_REHEARSAL_SOURCE_ONLY=1` runs the drive against a source-built target role, labelled `Rehearsal-source-only-control`, to show that its expectations reject a build that converts.
 It never counts as an image run.
 `--rehearsal-parts inventory` leaves the R4 cases and [the owner tree step](#the-owner-tree-step) out, and the run is no proof.

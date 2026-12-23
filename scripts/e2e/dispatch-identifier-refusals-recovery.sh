@@ -19,7 +19,8 @@ usage: scripts/e2e/dispatch-identifier-refusals-recovery.sh
   --out gs://<bucket>/<prefix>
   [--kubeconfig <manager kubeconfig>] [--worker-kubeconfig <worker kubeconfig>]
   [--harness-image <ref>@sha256:<64 hex>] [--go-image <ref>@sha256:<64 hex>]
-  [--postgres-image <ref>@sha256:<64 hex>] [--deadline <seconds, default 7200>]
+  [--postgres-image <ref>@sha256:<64 hex>]
+  [--deadline <seconds, default 7200, or 28800 with --role rehearsal and every part>]
   [--dry-run]
 
 Runs TestIdentifierRefusalsRecoveryLive from the head checkout against the unmodified
@@ -87,6 +88,7 @@ harness_main() {
     for f in /coord/recovery-*; do
       [ ! -f "$f" ] || cp "$f" /work/out/ || rc=1
     done
+    [ ! -f /coord/rehearsal-start ] || drive_evidence /coord /work/rehearsal /work/out/rehearsal || rc=1
     printf '%s\n' "$rc" > /work/out/harness.rc
     printf '%s\n' "${NOTICE:-exact-image recovery exercise}" > /work/out/ROLE.txt
     if ! tar -C /work/out -czf /work/evidence.tar.gz .; then
@@ -266,7 +268,7 @@ harness_main() {
 # the image, hands the image's container the start, judges the drive's record, and with every part
 # runs the owner tree step (lib/owner-tree-tests.ts).
 rehearse() {
-  local rc log=/work/rehearsal/go-test.log missing build
+  local rc log=/work/rehearsal/go-test.log missing build budget waited=0
   mkdir -p /work/rehearsal/out /work/rehearsal/home /work/rehearsal/tmp /work/tools
   say "rehearsal: fetching B $BASE_COMMIT, the image's source $RECOVERY_COMMIT, the enforcement commit $ENFORCEMENT_COMMIT and the pre-first-stage seed $PRESTAGE_COMMIT"
   fetch_source "$BASE_COMMIT" /work/base
@@ -313,14 +315,28 @@ rehearse() {
   sha256sum /work/bin-b /work/bin-b-listener /work/bin-w-listener /work/bin-prestage /work/bin-issuer /work/rehearsal/dispatch.test \
     > /work/out/rehearsal-binaries.sha256
   printf '%s' "$REHEARSAL_HISTORY" > /work/rehearsal/history.json
-  touch /coord/rehearsal-start
-  say "rehearsal: the image's own container runs the drive (provisional until the launcher reads its imageID)"
-  until [ -f /coord/rehearsal.rc ]; do sleep 5; done
+  # The drive's test binary times out, writing where each test stands, before the Job's deadline
+  # stops the pod: that deadline counts from before the harness starts (by 40 to 55 s on
+  # builds-linux), and the 300 s left over hold the harness's reading of the drive and the upload.
+  budget=$((DEADLINE - SECONDS - 300))
+  [ "$budget" -gt 0 ] || { say "rehearsal: the Job's deadline of ${DEADLINE}s leaves the drive no time after the harness's ${SECONDS}s"; exit 1; }
+  printf '%s\n' "$budget" > /coord/rehearsal-start.tmp
+  mv /coord/rehearsal-start.tmp /coord/rehearsal-start
+  say "rehearsal: the image's own container runs the drive for at most ${budget}s (provisional until the launcher reads its imageID)"
+  # The wrapper starts the test within its 2 s poll of the start record and writes the rc as the
+  # test binary ends, so 60 s past the budget the drive has ended or cannot be read.
+  drive_wait /coord "$((budget + 60))" || waited=$?
+  [ ! -f "$log" ] || while IFS= read -r line; do say "rehearsal: $line"; done < "$log"
+  [ "$waited" -eq 0 ] || exit 1
   rc=$(cat /coord/rehearsal.rc)
-  cp -r /work/rehearsal/out /work/out/rehearsal
-  cp /work/rehearsal/image-binding.json "$log" /work/out/rehearsal/ 2> /dev/null || true
-  while IFS= read -r line; do say "rehearsal: $line"; done < "$log"
-  [ "$rc" = 0 ] || { say "rehearsal: the drive exited $rc"; exit 1; }
+  if [ "$rc" != 0 ]; then
+    if grep -q '^panic: test timed out after ' "$log"; then
+      say "rehearsal: the drive's test ran out its budget of ${budget}s and exited $rc"
+    else
+      say "rehearsal: the drive exited $rc"
+    fi
+    exit 1
+  fi
   missing=$(go_tests_passed "$log" TestIdentifierRefusalsRehearsalLive $REHEARSAL_CONTROLS) ||
     { say "rehearsal: no --- PASS line for $missing"; exit 1; }
   if grep -Eq -- '^[[:space:]]*--- (FAIL|SKIP):|^FAIL([[:space:]]|$)' "$log"; then
@@ -345,6 +361,44 @@ rehearse() {
   [ "$rc" = 0 ] || { say "rehearsal: the owner tree step exited $rc"; exit 1; }
 }
 
+# drive_wait COORD BOUND returns once the drive's wrapper has written its test's status to
+# COORD/rehearsal.rc. Neither container can read the other's state but through such records, so
+# it fails by name when the wrapper's exit record, COORD/rehearsal.exit, which the wrapper writes
+# after any rc, comes with none, and when BOUND seconds pass with neither.
+drive_wait() {
+  local coord=$1 bound=$2 end=$((SECONDS + $2))
+  until [ -f "$coord/rehearsal.rc" ]; do
+    if [ -f "$coord/rehearsal.exit" ] && [ ! -f "$coord/rehearsal.rc" ]; then
+      say "rehearsal: the drive's container ended with status $(cat "$coord/rehearsal.exit") and wrote no rc"
+      return 1
+    fi
+    if [ "$SECONDS" -ge "$end" ]; then
+      say "rehearsal: the drive wrote neither its rc nor its exit record in ${bound}s"
+      return 1
+    fi
+    sleep 5
+  done
+}
+
+# drive_evidence COORD FROM TO puts the drive's output in the evidence directory TO however the
+# harness ended: FROM's out directory, go-test.log and image-binding.json, and COORD's start, rc
+# and exit records. The harness's end (harness-done, or the pod's TERM) makes the wrapper stop its
+# test and write its exit record, so it first waits up to 60 s for that record, as finish waits
+# for the recovery container's stop.
+drive_evidence() {
+  local coord=$1 from=$2 to=$3 waited f status=0
+  for waited in {1..60}; do
+    [ -f "$coord/rehearsal.exit" ] && break
+    sleep 1
+  done
+  [ -f "$coord/rehearsal.exit" ] || { say "rehearsal: the drive's container wrote no exit record in ${waited}s after the harness ended"; status=1; }
+  mkdir -p "$to" && cp -R "$from/out/." "$to/" || status=1
+  for f in "$from/go-test.log" "$from/image-binding.json" "$coord/rehearsal-start" "$coord/rehearsal.rc" "$coord/rehearsal.exit"; do
+    [ ! -f "$f" ] || cp "$f" "$to/" || status=1
+  done
+  return "$status"
+}
+
 recovery_image='' recovery_commit='' recovery_index_digest='' image_evidence='' index_manifest=''
 selection_record='' selection_record_sha256=''
 head_commit='' role=recovery fill_pass=natural namespace='' kubeconfig='' worker_kubeconfig='' node_selector='' out=''
@@ -354,7 +408,7 @@ harness_image='ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3
 go_image='ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb'
 postgres_image='ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7'
 warning_commit=6cece6d2631cdcae657df24b08c873a9acc6e08d
-deadline=7200 dry_run=0 notice='' banner=''
+deadline='' dry_run=0 notice='' banner=''
 labels=() annotations=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -405,7 +459,9 @@ case "$role" in
     notice=$banner
     rehearsal_parts=${rehearsal_parts:-all}
     case "$rehearsal_parts" in
-      all) ;;
+      # The drive runs every R4 case in one test binary, one case at a time: in the census at
+      # 3d119549 they ran 5843 s and 7869 s of test time in its two R4 shards.
+      all) deadline=${deadline:-28800} ;;
       inventory) notice="$notice; NON-PROOF: --rehearsal-parts inventory runs no R4 case" ;;
       *) refuse "--rehearsal-parts must be all or inventory" ;;
     esac
@@ -418,6 +474,7 @@ case "$fill_pass" in
   negative-control) notice="${notice:+$notice; }NEGATIVE CONTROL, NEVER A PROOF: H leaves the display tree fill owed and the image's pass of it is forced" ;;
   *) refuse "--fill-pass must be natural, forced, forced-retention or negative-control" ;;
 esac
+deadline=${deadline:-7200}
 set -e
 set -o pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -648,7 +705,7 @@ export BASE_COMMIT=$base_commit ENFORCEMENT_COMMIT=$enforcement_commit TARGET_CO
 export REHEARSAL_PARTS=$rehearsal_parts REHEARSAL_HISTORY=$rehearsal_history REHEARSAL_HISTORY_SHA256=$rehearsal_history_sha256
 IMAGE_EVIDENCE=$(cat "$work/image-evidence.json")
 MEMBERSHIP_EVIDENCE=$(cat "$work/index-membership.json")
-HARNESS_COMMAND="$(declare -f harness_main rehearse)"$'\nharness_main\n'
+HARNESS_COMMAND="$(declare -f harness_main rehearse drive_wait drive_evidence)"$'\nharness_main\n'
 LABELS_JSON=$(jq -cn '$ARGS.positional' --args ${labels[@]+"${labels[@]}"})
 ANNOTATIONS_JSON=$(jq -cn '$ARGS.positional' --args ${annotations[@]+"${annotations[@]}"})
 export IMAGE_EVIDENCE MEMBERSHIP_EVIDENCE HARNESS_COMMAND LABELS_JSON ANNOTATIONS_JSON
@@ -752,7 +809,8 @@ if retention:
     inputs['base_commit'] = e['BASE_COMMIT']
 (p / 'inputs.json').write_text(json.dumps(inputs, indent=2) + '\n')
 env = {k: e[k] for k in ('RECOVERY_ROLE', 'FILL_PASS', 'RECOVERY_IMAGE', 'RECOVERY_COMMIT', 'RECOVERY_INDEX_DIGEST', 'HEAD_COMMIT',
-                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'BANNER', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256')}
+                         'WARNING_COMMIT', 'OUT_URI', 'NOTICE', 'BANNER', 'IMAGE_EVIDENCE', 'MEMBERSHIP_EVIDENCE', 'SELECTION_RECORD_SHA256',
+                         'DEADLINE')}
 if retention:
     env['BASE_COMMIT'] = e['BASE_COMMIT']
 # The record's exact bytes, so that the test's digest of the file it reads is the one recorded here.
@@ -798,28 +856,67 @@ if rehearsal:
     # The image's container runs the test binary the harness compiled, so each Dispatch process of
     # the rehearsal role is the image's own executable, a child the test reads through /proc. Its
     # binding names the image, its digests, its source, this container and the pod.
+    # The wrapper writes the test's status to rehearsal.rc as the test binary ends and, however it
+    # ends itself, its own status to rehearsal.exit, the record the harness's wait ends on when no
+    # rc comes. On the pod's TERM, and once the harness is done, it sends the running test SIGQUIT
+    # once, on which the Go runtime writes every goroutine's stack to the log and exits 2.
     drive_script = r'''set -eu
+test_pid='' stopping='' quit_sent=''
+trap 'status=$?; printf "%s\n" "$status" > /coord/rehearsal.exit.tmp; mv /coord/rehearsal.exit.tmp /coord/rehearsal.exit' EXIT
+stop() {
+  stopping=1
+  if [ -n "$test_pid" ] && [ -z "$quit_sent" ]; then
+    quit_sent=1
+    kill -QUIT "$test_pid" 2>/dev/null || true
+  fi
+}
+trap stop TERM INT HUP
 until [ -f /coord/rehearsal-start ]; do
-  if [ -f /coord/harness-done ]; then exit 0; fi
+  if [ -f /coord/harness-done ] || [ -n "$stopping" ]; then exit 0; fi
   sleep 2
 done
+budget=$(cat /coord/rehearsal-start)
+case "$budget" in
+  '' | *[!0-9]* | 0*) echo "rehearsal-start holds no whole number of seconds above 0: $budget" >&2; exit 1 ;;
+esac
 printf '{"image":"%s","platform_digest":"%s","index_digest":"%s","source_commit":"%s","container":"rehearsal","pod_uid":"%s"}\n' \
   "$IDENTIFIER_REFUSALS_RECOVERY_IMAGE" "${IDENTIFIER_REFUSALS_RECOVERY_IMAGE##*@}" "$IDENTIFIER_REFUSALS_RECOVERY_INDEX_DIGEST" \
   "$IDENTIFIER_REFUSALS_E2E_DISPATCH_COMMIT" "$POD_UID" > /work/rehearsal/image-binding.json
 cd /work/head/packages/envoy/cmd/dispatch
-rc=0
-/work/rehearsal/dispatch.test -test.run "$REHEARSAL_RUN" -test.count=1 -test.v -test.timeout=10h > /work/rehearsal/go-test.log 2>&1 || rc=$?
+/work/rehearsal/dispatch.test -test.run "$REHEARSAL_RUN" -test.count=1 -test.v -test.timeout="${budget}s" > /work/rehearsal/go-test.log 2>&1 &
+test_pid=$!
+[ -z "$stopping" ] || stop
+(
+  trap - EXIT TERM INT HUP
+  until [ -f /coord/harness-done ]; do sleep 2; done
+  kill -TERM $$
+) &
+watcher=$!
+rc=''
+until [ -n "$rc" ]; do
+  if wait "$test_pid"; then rc=0; else rc=$?; fi
+  # A trapped signal ends the wait with a status over 128 while the test runs on.
+  if kill -0 "$test_pid" 2>/dev/null; then rc=''; fi
+done
+kill "$watcher" 2>/dev/null || true
 printf '%s\n' "$rc" > /coord/rehearsal.rc.tmp
 mv /coord/rehearsal.rc.tmp /coord/rehearsal.rc
 '''
+    # With every part the drive runs the R4 cases, whose test process alone held 16.25 GiB in
+    # r4/refusal/id-ambiguous-deleted-by in the census at 3d119549 (its mem: lines); the inventory
+    # rows and the first R4 cases held the drive's container under 1.6 GiB.
+    drive_memory = '8Gi' if e['REHEARSAL_PARTS'] == 'inventory' else '24Gi'
     containers.append({'name': 'rehearsal', 'image': e['RECOVERY_IMAGE'],
                        'securityContext': dict(security, runAsNonRoot=True, runAsUser=1000, runAsGroup=1000),
                        'env': [{'name': k, 'value': v} for k, v in drive.items()] + [pod_uid],
                        'volumeMounts': [mount('work', '/work'), mount('toolchain', '/toolchain'), mount('coord', '/coord')],
-                       'command': ['/bin/sh', '-c', drive_script], 'resources': resources('3', '6', '8Gi', '4Gi')})
+                       'command': ['/bin/sh', '-c', drive_script], 'resources': resources('3', '6', drive_memory, '4Gi')})
 pod = {
     'restartPolicy': 'Never', 'automountServiceAccountToken': False, 'enableServiceLinks': False,
-    'runtimeClassName': 'gvisor', 'activeDeadlineSeconds': int(e['DEADLINE']), 'terminationGracePeriodSeconds': 30,
+    'runtimeClassName': 'gvisor', 'activeDeadlineSeconds': int(e['DEADLINE']),
+    # At the Job's deadline the pod's TERM leaves the harness this long for finish: its waits for
+    # the recovery and drive containers to stop, each at most 60 s, and the evidence upload.
+    'terminationGracePeriodSeconds': 150,
     'nodeSelector': pairs(e['NODE_SELECTOR'].split(','), '--node-selector pair'),
     'volumes': [
         {'name': 'work', 'emptyDir': {'sizeLimit': '28Gi' if rehearsal else '8Gi'}},
