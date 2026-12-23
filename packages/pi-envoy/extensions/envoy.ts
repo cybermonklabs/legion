@@ -527,7 +527,7 @@ function withoutRetiredControllerStart(messages: readonly unknown[]): unknown[] 
       item !== null &&
       "role" in item &&
       item.role === "user" &&
-      messageTag(item) === LEGACY_CONTROLLER_START_TAG
+      storedTag(item) === LEGACY_CONTROLLER_START_TAG
     ) {
       kept ??= messages.slice(0, index);
     } else {
@@ -3627,7 +3627,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     daemonRpc: boolean,
     dispatch: boolean
   ): LegionTurnOrigin | undefined => {
-    if (!dispatch && turn.role === "user" && turn.tag === LEGACY_CONTROLLER_START_TAG) {
+    if (!dispatch && turn.role === "user" && storedTag(turn) === LEGACY_CONTROLLER_START_TAG) {
       return "legion-controller";
     }
     const origin = agentStreamUserOrigins
