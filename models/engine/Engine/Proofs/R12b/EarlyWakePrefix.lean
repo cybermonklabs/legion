@@ -53,6 +53,36 @@ theorem wakePrefixEnds (merge : OpaqueMerge.State) (drops : Bool) :
 
 /-- The first common edge after the answered wait is a real wake in both
 variants. The original clears the registered wait and the mutant does not. -/
+theorem wakePrefixComparison (merge : OpaqueMerge.State) :
+    let good := wakePrefix merge false
+    let bad := wakePrefix merge true
+    (∀ n ≤ 13, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
+    (∀ n < 13, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
+    good.event 13 = wake ∧ bad.event 13 = wake ∧
+    (world (good.state 12)).dispatch.personAnswers 2 = some () ∧
+    (world (good.state 12)).agents.personWaitIntents 0 = some 2 ∧
+    (world (good.state 12)).daemon.personWaits 0 = none ∧
+    CurrentWait (good.state 13) ⟨0, 0⟩ 2 ∧ CurrentWait (bad.state 13) ⟨0, 0⟩ 2 ∧
+    (world (good.state 14)).daemon.personWaits 0 = none ∧ (fleet (good.state 14)).hasAdmittedSlot ⟨0, 0⟩ ∧
+    (world (bad.state 14)).daemon.personWaits 0 = some 2 ∧ (fleet (bad.state 14)).hasAdmittedSlot ⟨0, 0⟩ := by
+  obtain ⟨_, _, _, _, _, _, _, answered, written, absent, _, registered, answerAtWait, held⟩ :=
+    authoredAnswerBeforeRegistration merge false
+  obtain ⟨_, _, removed, goodSlot, waiting, badSlot⟩ :=
+    answeredWaitWakeResults ((earlyPrefix merge false).state 13) ⟨0, 0⟩ 2 registered answerAtWait held
+      rfl rfl rfl ⟨_, rfl, rfl, rfl, rfl, rfl⟩
+  refine ⟨?_, ?_, rfl, rfl, answered, written, absent, registered, registered,
+    removed, goodSlot, waiting, badSlot⟩
+  · intro n early
+    have notAfter : n ≠ 14 := by omega
+    exact ⟨by simpa only [wakePrefix, withWake, ite_eq_right notAfter] using (earlyPrefixSameHistory merge n).1,
+      by simp only [wakePrefix, withWake, ite_eq_right notAfter] <;> rfl⟩
+  · intro n early
+    have notFork : n ≠ 13 := by omega
+    obtain ⟨_, sameOwner, sameEvent⟩ := earlyPrefixSameHistory merge n
+    exact ⟨by simpa only [wakePrefix, withWake, ite_eq_right notFork] using sameOwner,
+      by simpa only [wakePrefix, withWake, ite_eq_right notFork] using sameEvent,
+      by simp only [wakePrefix, withWake, ite_eq_right notFork] <;> rfl⟩
+
 theorem authoredWakeComparisonPrefix (merge : OpaqueMerge.State) :
     ∃ (good : Prefix Original 14) (bad : Prefix dropsWakeRules 14),
       (∀ n ≤ 13, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
@@ -63,25 +93,10 @@ theorem authoredWakeComparisonPrefix (merge : OpaqueMerge.State) :
       (world (good.state 12)).daemon.personWaits 0 = none ∧
       CurrentWait (good.state 13) ⟨0, 0⟩ 2 ∧ CurrentWait (bad.state 13) ⟨0, 0⟩ 2 ∧
       (world (good.state 14)).daemon.personWaits 0 = none ∧ (fleet (good.state 14)).hasAdmittedSlot ⟨0, 0⟩ ∧
-      (world (bad.state 14)).daemon.personWaits 0 = some 2 ∧ (fleet (bad.state 14)).hasAdmittedSlot ⟨0, 0⟩ := by
-  obtain ⟨g, b, gWake, bWake, removed, goodSlot, waiting, badSlot⟩ := authoredEarlyAnswerWakeFork merge
-  let good := withWake (earlyPrefix merge false) g gWake rfl (Or.inr (Or.inl trivial))
-  let bad := withWake (earlyPrefix merge true) b bWake rfl (Or.inr (Or.inl trivial))
-  obtain ⟨_, _, _, _, _, _, _, answered, written, absent, _, registered, _, _⟩ :=
-    authoredAnswerBeforeRegistration merge false
-  refine ⟨good, bad, ?_, ?_, rfl, rfl, answered, written, absent, registered, registered,
-    removed, goodSlot, waiting, badSlot⟩
-  · intro n early
-    have notAfter : n ≠ 14 := by omega
-    exact ⟨by simpa only [good, bad, withWake, ite_eq_right notAfter] using (earlyPrefixSameHistory merge n).1,
-      by simp only [good, bad, withWake, ite_eq_right notAfter] <;> rfl⟩
-  · intro n early
-    have notFork : n ≠ 13 := by omega
-    obtain ⟨_, sameOwner, sameEvent⟩ := earlyPrefixSameHistory merge n
-    exact ⟨by simpa only [good, bad, withWake, ite_eq_right notFork] using sameOwner,
-      by simpa only [good, bad, withWake, ite_eq_right notFork] using sameEvent,
-      by simp only [good, bad, withWake, ite_eq_right notFork] <;> rfl⟩
+      (world (bad.state 14)).daemon.personWaits 0 = some 2 ∧ (fleet (bad.state 14)).hasAdmittedSlot ⟨0, 0⟩ :=
+  ⟨wakePrefix merge false, wakePrefix merge true, wakePrefixComparison merge⟩
 
 #print axioms authoredWakeComparisonPrefix
+#print axioms wakePrefixComparison
 
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace

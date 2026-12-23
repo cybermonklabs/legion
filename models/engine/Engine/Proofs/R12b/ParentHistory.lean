@@ -510,6 +510,33 @@ theorem oneSlotOpensIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityCo
   exact ⟨.openChoice _ key 8 0 {} rfl (choiceSeed merge) (idleAtChoice merge) ⟨rfl, rfl⟩ rfl,
     rfl, current, rfl⟩
 
+private def idleRead (s : RuleRunner.State) : NativeDuties.State :=
+  { s.native.duties with reads := put s.native.duties.reads (.work 8, 3) (some key) }
+
+def readIdleChoice (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := openedChoice merge
+  { s with native := s.native.captureDutyInput (idleRead s) s.native.finalization (.work 8) 3 s.fleet.now }
+
+/-- Native receipt of the competing idle choice is distinct from a receipt
+of the overdue child duty. It leaves the accepted child wait untouched. -/
+theorem oneSlotReadsIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (openedChoice merge) .daemon (.dutyInput (.work 8) 3) (readIdleChoice merge) ∧
+    (readIdleChoice merge).native.duties.reads (.work 8, 3) = some key ∧
+    (readIdleChoice merge).native.firstDeliveryAt (.work 8, 3) = some 1 ∧
+    duty.current (world (readIdleChoice merge)) ∧ (fleet (readIdleChoice merge)).engine.owed duty = none := by
+  let s := openedChoice merge
+  have delivery : NativeDuties.Step s.native.duties s.fleet s.native.finalization .daemon
+      (.delivery (.work 8) 3) (idleRead s) s.fleet s.native.finalization :=
+    .delivery _ _ _ _ _ key ⟨choiceDebt, rfl, rfl, rfl⟩
+      ⟨parent, rfl, rfl, Or.inl rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, trivial⟩
+  have reader : s.nativeDutyReader key (.work 8) 3 :=
+    Or.inl ⟨⟨parent, rfl, rfl, rfl, rfl, rfl⟩, Or.inl rfl⟩
+  exact ⟨.dutyInput _ (.deliver delivery) (by intro _ impossible; cases impossible) (s.intakeOfReader _ _ _ reader),
+    rfl, rfl, (oneSlotOpensIdleChoice merge v).2.2.1, rfl⟩
+
+#print axioms readIdleChoice
+#print axioms oneSlotReadsIdleChoice
+
 #print axioms oneSlotOpensIdleChoice
 
 #print axioms laterMutantEnqueueOmitsDuty

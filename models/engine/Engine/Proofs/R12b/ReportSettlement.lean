@@ -160,6 +160,39 @@ noncomputable def reportPolicy (merge : OpaqueMerge.State) (faulty : Bool) : Pol
   · exact Settled.policyWithRelease (cutQuiet merge true) .orphanReport
       (fun _ => Settled.emptyReleaseQuiet rfl _) (fun _ => RetryTrace.committedCursorOffersExcluded (id := 5) rfl)
 
+private theorem shutdownAfterEnd (merge : OpaqueMerge.State) (faulty : Bool) :
+    RetryTrace.Shutdown (rules faulty) (recordedAfterArchitectEnd merge faulty) := by
+  constructor
+  · cases faulty <;> constructor <;> first
+    | rfl
+    | exact (fun h => by cases h)
+    | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
+  · cases faulty <;> exact List.mem_cons_self ..
+  · cases faulty <;> rfl
+  · cases faulty <;> rfl
+  · cases faulty <;> intro h <;> cases h
+  · cases faulty <;> intro h <;> cases h
+  · intro n before notApply
+    cases faulty <;> rcases n with _ | _ | _ | _ | _ | later <;>
+      first | exact (show True from trivial) | omega
+  · cases faulty <;> exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)
+
+/-- Both report-after-end arms subsequently consume a real issue stop and
+settle the grant and stop replies. The architect end is not that stop. -/
+noncomputable def configuredReportAfterEndShutdown (merge : OpaqueMerge.State) (faulty : Bool) :
+    Prefix (rules faulty) 40 :=
+  appendPrefix (reportAfterEndPrefix merge faulty) (RetryTrace.suffix (shutdownAfterEnd merge faulty))
+    (reportAfterEndPrefixEnds merge faulty).symm (by cases faulty <;> rfl)
+
+theorem configuredReportAfterEndShutdownEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (configuredReportAfterEndShutdown merge faulty).state 40 =
+      RootShutdown.released (recordedAfterArchitectEnd merge faulty) :=
+  (appendPrefixEnd (reportAfterEndPrefix merge faulty) (RetryTrace.suffix (shutdownAfterEnd merge faulty)) _ _).1.trans
+    (RetryTrace.suffixEnds (shutdownAfterEnd merge faulty))
+
+#print axioms configuredReportAfterEndShutdown
+#print axioms configuredReportAfterEndShutdownEnds
+
 #print axioms cutQuiet
 #print axioms reportPolicy
 

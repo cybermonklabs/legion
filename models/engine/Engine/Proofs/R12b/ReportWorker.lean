@@ -490,8 +490,9 @@ theorem queuedAfterArchitectEnd (merge : OpaqueMerge.State) :
     (world (reportAfterArchitectEnd merge)).dispatch.recordedReports 7 = none := by
   refine ⟨?_, rfl, rfl, rfl, rfl⟩
   rintro ⟨id, a, found, _, architect, live⟩
-  change put (put (put (fun _ : SessionId => (none : Option Attempt)) 3
-    (some ⟨key, .architect, .running⟩)) 9 (some ⟨key, .worker, .running⟩))
+  change put (put (put (put (put (fun _ : SessionId => (none : Option Attempt))
+    3 (some ⟨key, .architect, .pending⟩)) 3 (some ⟨key, .architect, .running⟩))
+    9 (some ⟨key, .worker, .pending⟩)) 9 (some ⟨key, .worker, .running⟩))
     3 (some ⟨key, .architect, .ended⟩) id = some a at found
   by_cases h3 : id = 3
   · subst id
@@ -510,7 +511,6 @@ theorem queuedAfterArchitectEnd (merge : OpaqueMerge.State) :
 private theorem endedCommitCaptured (merge : OpaqueMerge.State) :
     Original.permitsDrainFleet (reportAfterArchitectEnd merge) (.base (.work (.answer 6)))
       (reportAnswerFleet (reportAfterArchitectEnd merge) reportProbe 1) := by
-  let s := reportAfterArchitectEnd merge
   refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
   · rintro i ⟨kind, id⟩ wrote
@@ -526,9 +526,8 @@ private theorem endedCommitCaptured (merge : OpaqueMerge.State) :
       have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
       exact ⟨issue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
-    · have queuedRequest : s.fleet.fleet.workRequests 6 = some (.deliver 7) := rfl
-      have unequal : decide (7 = id) = false := decide_eq_false (Ne.symm atId)
-      simp only [NativeDrain.captureCommit, queuedRequest, unequal, Bool.false_and] at wrote
+    · change (decide (7 = id) && _ && _) = true at wrote
+      rw [show decide (7 = id) = false from decide_eq_false (Ne.symm atId)] at wrote
       cases wrote
 
 def recordedAfterArchitectEnd (merge : OpaqueMerge.State) (faulty : Bool) : RuleRunner.State :=
