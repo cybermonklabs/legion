@@ -310,18 +310,22 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 		repo string
 	}
 	var records map[source]cistore.VerificationResult
-	keepRecord := func(ref cistore.CheckRunRef, order cistore.VerificationUpdate) {
+	var generations map[string]uint64
+	keepRecord := func(ref cistore.CheckRunRef, order cistore.VerificationUpdate) bool {
 		if ref.Name != checknames.DispatchVerificationCheck || order.Repo == "" {
-			return
+			return false
 		}
 		if records == nil {
 			records = make(map[source]cistore.VerificationResult)
+			generations = make(map[string]uint64)
 		}
+		generations[order.Repo] = max(generations[order.Repo], order.Generation)
 		k := source{ref.ID, order.Repo}
 		prior, found := records[k]
 		if !found || cmp.Or(order.CompareRecordGeneration(prior.Order), order.Compare(prior.Order, ref.Conclusion, prior.Run.Conclusion)) > 0 {
 			records[k] = cistore.VerificationResult{Run: ref, Order: order}
 		}
+		return true
 	}
 	for _, alt := range held.VerificationAlternates {
 		_, ref := keyOf(alt.Run)
@@ -329,17 +333,31 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 	}
 	for _, ref := range heldRuns {
 		k, ref := keyOf(ref)
+		if keepRecord(ref, held.VerificationUpdates[ref.ID]) {
+			continue
+		}
 		if kept, found := runs[k]; !found || ref.ID > kept.ID {
 			runs[k] = ref
 		}
-		keepRecord(ref, held.VerificationUpdates[ref.ID])
 	}
 	for _, ref := range incomingRuns {
 		k, ref := keyOf(ref)
+		if keepRecord(ref, incoming.VerificationUpdates[ref.ID]) {
+			continue
+		}
 		if kept, found := runs[k]; !found || ref.ID > kept.ID || ref.ID == kept.ID && incomingNewer {
 			runs[k] = ref
 		}
-		keepRecord(ref, incoming.VerificationUpdates[ref.ID])
+	}
+	for source, result := range records {
+		if result.Order.CompareRecordGeneration(cistore.VerificationUpdate{Generation: generations[source.repo]}) < 0 {
+			delete(records, source)
+			continue
+		}
+		k, ref := keyOf(result.Run)
+		if kept, found := runs[k]; !found || ref.ID > kept.ID {
+			runs[k] = ref
+		}
 	}
 	if len(runs) == 0 {
 		return nil, nil, nil
@@ -369,7 +387,7 @@ func mergeWindowAppRuns(held, incoming cistore.Summary, incomingNewer bool) ([]c
 	}
 	var alternates []cistore.VerificationResult
 	for _, result := range records {
-		if winner, ok := winners[result.Run.ID]; ok && result.Order.Repo != winner.Order.Repo {
+		if winner, ok := winners[result.Run.ID]; !ok || result.Order.Repo != winner.Order.Repo {
 			alternates = append(alternates, result)
 		}
 	}

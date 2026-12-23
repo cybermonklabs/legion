@@ -224,6 +224,14 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 			check(t, "success", "o/r", states[:]...)
 		}
 	})
+	t.Run("older_generation_with_a_different_run", func(t *testing.T) {
+		stale := record("R", "success", "", 1, 30)
+		run := stale.Checks[name]
+		run.CheckRunID = 300
+		stale.Checks[name] = run
+		check(t, "failure", "o/R", stale, datedFailure)
+		check(t, "failure", "o/R", datedFailure, stale)
+	})
 	t.Run("unmarked", func(t *testing.T) {
 		running, complete := clockAhead, datedFailure
 		running.Checks, complete.Checks = maps.Clone(running.Checks), maps.Clone(complete.Checks)
