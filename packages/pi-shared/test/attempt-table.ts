@@ -233,6 +233,9 @@ export const ATTEMPT_EVENTS = {
     "The broker sends again the oldest frame of attempt 1 no ACK reached it for, under that frame's own Envoy event id, in the live process.",
   "redeliver-unnamed":
     "The relay delivers a frame of attempt 1 that carries no Envoy event id, in the live process.",
+  "handed-save-held":
+    "The disk holds every save of the session's turn file in flight, the hand-over's save of the Send's handed record first, until they land.",
+  "handed-save-lands": "The saves of the session's turn file the disk held land.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1740,6 +1743,8 @@ export const ORDER_EVENTS = [
   "request-not-sent",
   "broker-redeliver",
   "redeliver-unnamed",
+  "handed-save-held",
+  "handed-save-lands",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1806,6 +1811,8 @@ export const ORDER_DRIVERS = {
       "request-not-sent",
       "broker-redeliver",
       "redeliver-unnamed",
+      "handed-save-held",
+      "handed-save-lands",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -2026,6 +2033,9 @@ export interface AttemptModel {
   /** A Stop's bridge removed the line of the Send while its cannot-tell reply was on its way to
    *  Dispatch: the bridge's late withdrawal reply follows once that post's answer comes back. */
   withdrawnLateOwed: boolean;
+  /** The frame is handing the Send over, and its save of the handed record has not landed: no host
+   *  has the Send yet, so a Stop meanwhile withdraws it (`stopMayWithdraw`). */
+  handSaving: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2080,6 +2090,9 @@ export interface OrderModelState extends AttemptModel {
   /** The disk refuses the turn file's saves (`stop-save-fails`): the Stop answers only once a save
    *  of its records lands (`saves-land`). */
   savesRefused: boolean;
+  /** The disk holds the turn file's saves in flight (`handed-save-held`) until they land
+   *  (`handed-save-lands`). */
+  savesHeld: boolean;
   /** Claude Code's bridge: the restore's read of the transcript failed (`restart-read-fails`), so a
    *  frame of a restored Send waits for a later read, which a recovery pass makes first. */
   restoreReadPending: boolean;
@@ -2127,6 +2140,7 @@ function initialAttempt(): AttemptModel {
     stopCovered: false,
     earlierOfferUnknown: false,
     withdrawnLateOwed: false,
+    handSaving: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2144,6 +2158,7 @@ export function initialOrderState(): OrderModelState {
     boundPassed: false,
     unansweredWrites: 0,
     savesRefused: false,
+    savesHeld: false,
     restoreReadPending: false,
     lineUnreached: false,
     brokerRedeliveries: 0,
@@ -2564,6 +2579,10 @@ function acceptAnswer(
     attempt.frameHolds = request.entry === "frame";
     // A recovery handoff owns the attempt until its queue call returns.
     if (request.entry === "pass") attempt.owner = true;
+    if (state.savesHeld && attempt === state && request.entry === "frame") {
+      attempt.ready = false;
+      attempt.handSaving = true;
+    }
   }
 }
 /** One attempt's step of a pass: none while an earlier pass's step waits queued on it
@@ -2966,6 +2985,22 @@ export function nextOrderSteps(
   } else if (named && secondStopReaches(state, variant))
     candidates.push({ event: "stop", generation, occurrence: 2 });
   if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
+  if (
+    variant.host === "claude" &&
+    variant.kind === "plain" &&
+    (variant.mode === "bridge" || variant.mode === "mod-prompt") &&
+    generation === 0 &&
+    !state.savesHeld &&
+    !state.savesRefused &&
+    state.stops.length === 0 &&
+    !state.ready &&
+    state.requests.some(
+      (request) =>
+        attemptOf(state, request) === state && request.id.route === "accept" && request.committed
+    )
+  )
+    candidates.push({ event: "handed-save-held", generation, occurrence: 1 });
+  if (state.savesHeld) candidates.push({ event: "handed-save-lands", generation, occurrence: 1 });
   if (state.framed && !state.relayAckCommitted && state.brokerRedeliveries === 0)
     candidates.push({ event: "broker-redeliver", generation, occurrence: 1 });
   if (
@@ -2992,7 +3027,12 @@ export function nextOrderSteps(
     candidates.push({ event: "unsaved-write", generation, occurrence: 1 });
   if (state.handoffs[generation] < driver.handoffCompletionsPerGeneration[generation])
     candidates.push({ event: "handoff-complete", generation, occurrence: 1 });
-  if (state.stopAnswerPending && state.stopGeneration === generation && !state.savesRefused)
+  if (
+    state.stopAnswerPending &&
+    state.stopGeneration === generation &&
+    !state.savesRefused &&
+    !state.savesHeld
+  )
     candidates.push({ event: "stop-answer", generation, occurrence: 1 });
   // Dispatch takes the person's retry at any point after the first frame: `retryMessageDelivery`
   // refuses only a deleted message. The agent's own reply is a bound: a plain Send's, once
@@ -3443,6 +3483,18 @@ export function advanceOrderState(
     case "saves-land":
       state.savesRefused = false;
       break;
+    case "handed-save-held":
+      state.savesHeld = true;
+      break;
+    case "handed-save-lands":
+      state.savesHeld = false;
+      if (state.handSaving) {
+        state.handSaving = false;
+        // The frame reads the record again once its save lands, and hands over no Send a Stop
+        // withdrew meanwhile.
+        if (!state.withdrawn) state.ready = true;
+      }
+      break;
     case "stop-answer":
       // Dispatch withdraws each attempt the answer names, skipping one the session answered with a
       // reply or a command outcome (`recordWithdrawals`).
@@ -3571,7 +3623,9 @@ export function orderArrivals(state: OrderModelState): string[] {
     const pressed = state.stops.filter((stop) => stop === generation).length;
     // The latest Stop answers only once a save of its records lands.
     const answered =
-      state.savesRefused && generation === state.stopGeneration ? pressed - 1 : pressed;
+      (state.savesRefused || state.savesHeld) && generation === state.stopGeneration
+        ? pressed - 1
+        : pressed;
     for (let ordinal = 1; ordinal <= answered; ordinal++)
       arrived.push(`${generation}/stop-answer/${ordinal}`);
   }
@@ -4077,6 +4131,10 @@ const effects: Record<OrderEvent, string> = {
     "Route the broker's redelivery under the event id of the frame it sends again: beside the mod, one that handed a Send over may hand it over again, which the mod writes once.",
   "redeliver-unnamed":
     "Read a frame with no event id as a new delivery: beside the mod it hands a Send handed over before a restart over no second time, and past the bound posts the cannot-tell reply.",
+  "handed-save-held":
+    "Hold the frame's hand-over until its save of the handed record lands, and a Stop's answer until its records' save lands after it.",
+  "handed-save-lands":
+    "Land the held saves: the frame reads the record again and hands the Send over only if it is still handed, so a Stop that withdrew it during the save leaves it unwritten.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {

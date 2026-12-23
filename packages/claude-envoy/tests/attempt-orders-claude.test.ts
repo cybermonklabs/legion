@@ -576,6 +576,43 @@ for (const [name, labels] of [
   })
 }
 
+// A frame hands a Send over only once its save of the handed record lands, and no host has the
+// Send before then, so a Stop while that save is held withdraws it by its record and names it. The
+// frame reads the record again once the save lands, finds the withdrawal, and writes nothing; with
+// no Stop, it hands the Send over then, which is written once. Control: a frame that does not
+// read the record again after its handed save.
+for (const mode of ["bridge", "mod-prompt"] as const) {
+  for (const [name, labels, observed, inputs] of [
+    [
+      "a Stop while the save is held withdraws the Send, which the frame then writes nothing of",
+      ["stop@0.1", "handed-save-lands@0.1", "stop-answer@0.1"],
+      { sees: "not-run", written: 0, dispatch: { stored: "withdrawn" } },
+      0,
+    ],
+    [
+      "with no Stop the frame hands the Send over once the save lands",
+      ["handed-save-lands@0.1", "write@0.1"],
+      { written: 1, dispatch: { writeReceipt: "written" } },
+      1,
+    ],
+  ] as const) {
+    test(`a hand-over whose save of the handed record the disk holds: ${name} (${mode})`, async () => {
+      const variant = { kind: "plain", mode } as const
+      const order = labelledOrder({ host: "claude", ...variant }, [
+        "frame@0.1",
+        "accept(0/accept/1)",
+        "handed-save-held@0.1",
+        "answer(0/accept/1)",
+        ...labels,
+      ])
+      const driver = await ClaudeOrderDriver.start(variant, directory)
+      const result = await runOrder(order, driver)
+      expect(result.observed).toMatchObject(observed)
+      expect(driver.nativeInputs).toHaveLength(inputs)
+    })
+  }
+}
+
 // Beside the mod, a Send handed over with its handoff record written whose write request never
 // reaches the mod was written by nothing, so the plugin clears that record before it saves the
 // refusal, and the next frame records the hand-over again and hands the Send over, which the mod

@@ -1337,6 +1337,10 @@ export interface HostDriver {
   stopSaveFails?(): Promise<void>;
   /** Take the session's saves again, so the Stop's next save lands. A named event. */
   savesLand?(): Promise<void>;
+  /** Hold every save of the session's state in flight until `handedSaveLands`. A named event. */
+  handedSaveHeld?(): Promise<void>;
+  /** Land the saves `handedSaveHeld` held. A named event. */
+  handedSaveLands?(): Promise<void>;
   /** Restart as `restartWithinBound` does, where the restore's read of the host's transcript
    *  fails and the next read succeeds. A named event. */
   restartReadFails?(): Promise<void>;
@@ -1518,6 +1522,14 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
         case "saves-land":
           if (driver.savesLand === undefined) throw new Error("The host has no saves that land");
           await driver.savesLand();
+          break;
+        case "handed-save-held":
+          if (driver.handedSaveHeld === undefined) throw new Error("The host has no held save");
+          await driver.handedSaveHeld();
+          break;
+        case "handed-save-lands":
+          if (driver.handedSaveLands === undefined) throw new Error("The host has no held save");
+          await driver.handedSaveLands();
           break;
         case "restart-read-fails":
           if (driver.restartReadFails === undefined)

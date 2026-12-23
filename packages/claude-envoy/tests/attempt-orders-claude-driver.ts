@@ -57,7 +57,7 @@
  * the flush's and settlement's rules (`turnsUntilQuiet`, `WriteChainWatch`, `Continuations`).
  */
 
-import { jest, setSystemTime } from "bun:test"
+import { jest, mock, setSystemTime } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import {
@@ -122,6 +122,7 @@ import {
 import { ModRequestNotSentError, ModRequestUnansweredError } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
+import * as sessionState from "../src/session-state"
 import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-router"
 import {
@@ -168,6 +169,19 @@ const BRIDGE_WITHDREW = `withdrawn by a stop of turn ${TURN}`
 const RELEASED_BRIDGE_NOT_TAKEN = "Claude Code ended the step without taking the delivery"
 /** The notice Claude Code is still taking while a slash Send waits behind it in the queue. */
 const QUEUE_NOTICE = "Envoy: an earlier notice this session is still taking"
+
+const nativeSessionState = { ...sessionState }
+/** The turn file whose saves the disk holds in flight, and when they land (`handedSaveHeld`). */
+let heldSaves: { readonly file: string; readonly landed: Promise<void> } | undefined
+// Holds a save of the turn file in flight where an order asks; outside such an order, and outside
+// this driver, it is the real write.
+mock.module("../src/session-state", () => ({
+  ...nativeSessionState,
+  writeDurableStateFile: async (file: string, contents: string) => {
+    if (heldSaves !== undefined && file === heldSaves.file) await heldSaves.landed
+    await nativeSessionState.writeDurableStateFile(file, contents)
+  },
+}))
 
 /** A frame of `attempt` of the person's Send, as the relay hands it to the channel. The person's
  *  Send steers, and their retry is an Aside: Dispatch keys a send by message and mode, so only a
@@ -615,6 +629,7 @@ export class ClaudeOrderDriver implements HostDriver {
   /** A directory takes the turn file's path, so no save renames a file over it
    *  (`stopSaveFails`). */
   #savesRefused = false
+  #saveLanding: (() => void) | undefined
   /** The next process's restore read of the transcript fails (`restartReadFails`). */
   #readFails = false
   /** The reads of the transcript a restore or a recovery pass has under way, whose file I/O takes
@@ -960,6 +975,23 @@ export class ClaudeOrderDriver implements HostDriver {
     return this.stop()
   }
 
+  /** The disk holds every save of the turn file in flight, the hand-over's save of the handed
+   *  record first, until `handedSaveLands`. */
+  handedSaveHeld(): Promise<void> {
+    const landed = Promise.withResolvers<void>()
+    this.#saveLanding = landed.resolve
+    heldSaves = { file: userTurnStateFile(this.#directory, SESSION), landed: landed.promise }
+    return Promise.resolve()
+  }
+
+  /** The saves the disk held land. */
+  handedSaveLands(): Promise<void> {
+    heldSaves = undefined
+    this.#saveLanding?.()
+    this.#saveLanding = undefined
+    return Promise.resolve()
+  }
+
   /** The disk takes the turn file's saves again, and the clock runs to the Stop's next save. */
   savesLand(): Promise<void> {
     rmSync(userTurnStateFile(this.#directory, SESSION), { recursive: true })
@@ -1248,12 +1280,13 @@ export class ClaudeOrderDriver implements HostDriver {
     await turnsUntilQuiet(
       () => this.#progress(),
       () =>
-        this.#writes.settled(this.#live.state.idle()) &&
+        // A save the disk holds waits for an order's step, as the Stop's does after it.
+        (this.#writes.settled(this.#live.state.idle()) || this.#saveLanding !== undefined) &&
         this.#live.transcriptSync.inFlight() === 0 &&
         this.#readsInFlight === 0 &&
         (this.#bridge?.settled() ?? true) &&
         // A Stop whose save failed waits for its retry on a timer the fake clock holds.
-        (this.#stopping === undefined || this.#savesRefused),
+        (this.#stopping === undefined || this.#savesRefused || this.#saveLanding !== undefined),
       "the Claude Code session to reach its next external gate",
       () => this.#describe(),
     )
@@ -1373,6 +1406,7 @@ export class ClaudeOrderDriver implements HostDriver {
   }
 
   async close(): Promise<void> {
+    await this.handedSaveLands()
     for (const process of this.#processes) {
       process.dead = true
       process.lifetime.abort()
