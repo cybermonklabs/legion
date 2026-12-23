@@ -53,13 +53,12 @@ var resultsHeadsReads = []resultsHeadsRead{
 }
 
 // answeredReads is the functions and methods besides the reads' own that take the request's
-// answers: the one that passes them to a read's statement as its parameters
-// (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
-// merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// answers: readMerged passes them to a statement as its parameters. The branch reads, which
+// read no pull_request_heads row, read a merge the request's read-throughs learned as the yes a
+// writer's store of it would have written (Branches.PrefetchDefaultBranchCommit,
+// Branches.ApplyCommitOnBranch).
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
-	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
 	"Branches.PrefetchDefaultBranchCommit",
@@ -130,18 +129,35 @@ func TestEachHeadsReadOnTheResultsPathIsOneStatement(t *testing.T) {
 	})
 }
 
-// TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement holds the two statements
-// HeadsAttributedTo sends, which it names as variables for the keyed-write guard, to the two forms
-// newHeadsStatement makes of its read, so a change to how a read's WITH list is laid reaches them as
-// it reaches every other read of the results path.
+// These reads name both SQL forms at their call sites. Each must keep the same WITH list
+// construction and statement body as the forms shared by the results path.
 func TestTheHeadsAttributedReadsAreTheFormsOfTheirHeadsStatement(t *testing.T) {
 	t.Parallel()
-	read := newHeadsStatement(linkedPullRequestTerms(), headsAttributedQuery, 1, "")
-	if headsAttributedWriterRead != read.writer {
-		t.Errorf("headsAttributedWriterRead is\n%s\nwant newHeadsStatement's writer form\n%s", headsAttributedWriterRead, read.writer)
-	}
-	if headsAttributedAnsweredRead != read.answered {
-		t.Errorf("headsAttributedAnsweredRead is\n%s\nwant newHeadsStatement's answered form\n%s", headsAttributedAnsweredRead, read.answered)
+	linked := linkedPullRequestTerms()
+	for _, read := range []struct {
+		name, terms, statement, keeps, writer, answered string
+
+		args int
+	}{
+		{"attributed", linked, headsAttributedQuery, "", headsAttributedWriterRead, headsAttributedAnsweredRead, 1},
+		{"newest", "", newestPullRequestHeadQuery, "", newestPullRequestHeadWriterRead, newestPullRequestHeadAnsweredRead, 1},
+		{"stored at", "", headStoredAtQuery, headStoredAtAnswers, headStoredAtWriterRead, headStoredAtAnsweredRead, 3},
+		{"merge of issue", "", mergeOfIssueQuery, "", mergeOfIssueWriterRead, mergeOfIssueAnsweredRead, 1},
+		{"linked merge", linked, mergeInQuery, "", mergeInWriterRead, mergeInAnsweredRead, 2},
+		{"landing", "", landingQuery, "", landingWriterRead, landingAnsweredRead, 2},
+		{"merged pull request", "", mergedPullRequestOfQuery, "", mergedPullRequestWriterRead, mergedPullRequestAnsweredRead, 2},
+		{"head for refresh", "", headForRefreshQuery, "", headForRefreshWriterRead, headForRefreshAnsweredRead, 2},
+	} {
+		with := "with recursive "
+		if read.terms != "" {
+			with += read.terms + ",\n\t"
+		}
+		if want := with + storedHeadsRelation + "\n" + read.statement; read.writer != want {
+			t.Errorf("%s writer SQL is\n%s\nwant\n%s", read.name, read.writer, want)
+		}
+		if want := with + answeredHeadsRelation(read.args+1, read.keeps) + "\n" + read.statement; read.answered != want {
+			t.Errorf("%s answered SQL is\n%s\nwant\n%s", read.name, read.answered, want)
+		}
 	}
 }
 
