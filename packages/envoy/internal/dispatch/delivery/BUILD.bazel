@@ -159,6 +159,7 @@ go_test(
         "ci_event_intake_watch_test.go",
         "ci_merged_head_hold_test.go",
         "ci_merged_heads_test.go",
+        "ci_position_hold_test.go",
         "ci_record_marks_test.go",
         "ci_results_test.go",
         "citation_boundary_test.go",
