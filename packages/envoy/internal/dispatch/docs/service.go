@@ -938,7 +938,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 // ctx, and is cancelled once ctx ends; either way Drain returns only after the queue's worker
 // has, so nothing of it outlives the store's pools, which its caller closes next.
 func (s *Service) Drain(ctx context.Context) error {
-	// Last, whichever way Drain returns: closing a room may yet have something to send. The
 	defer func() {
 		_ = s.awarenessRelay.Close()
 		s.roomSyncSender.close()

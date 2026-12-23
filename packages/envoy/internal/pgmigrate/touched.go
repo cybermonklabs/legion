@@ -41,7 +41,7 @@ var touchedTablePatterns = []struct {
 	// drop trigger takes ACCESS EXCLUSIVE on that table, create trigger SHARE ROW EXCLUSIVE.
 	{regexp.MustCompile(`(?is)\bdrop\s+trigger\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`), 0, nil},
 	// The table may carry an alias (update comments c set …), as 0043 and 0044 write it.
-	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s*\*)?(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
+	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s*\*\s*|\s+)(?:(?:as\s+)?[\w"]+\s+)?set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
@@ -54,13 +54,21 @@ var touchedTablePatterns = []struct {
 // touchedTablePatterns leaves out: a table created from a query (create table … as, with any of
 // its column names, access method, storage parameters, on commit action and tablespace, and
 // select … into) is a new table, so its creation locks no table a migration waits on, and no
-// migration of the repository runs a merge into or a copy … from. The create table … as form
-// takes its statement whole, so that noData can leave out one that writes no row.
-var rowWritingPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?is)\bmerge\s+into\s+(?:only\s+)?([\w."]+)`),
-	regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`),
-	regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?(?:\s+using\s+\w+)?(?:\s+with\s*\([^;)]*\)|\s+without\s+oids)?(?:\s+on\s+commit\s+(?:drop|delete\s+rows|preserve\s+rows))?(?:\s+tablespace\s+[\w"]+)?\s+as\b[^;]*?(?:;|$)`),
-	regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`),
+// migration of the repository runs a merge into or a copy … from. A statement a form matches
+// writes rows unless its unless matches it too: the create table … as form takes its statement
+// whole, so that noData leaves out one that writes no row.
+var rowWritingPatterns = []extraPattern{
+	{pattern: regexp.MustCompile(`(?is)\bmerge\s+into\s+(?:only\s+)?([\w."]+)`)},
+	{pattern: regexp.MustCompile(`(?is)\bcopy\s+([\w."]+)(?:\s*\([\w\s,"]*\))?\s+from\b`)},
+	{pattern: regexp.MustCompile(`(?is)\bcreate\s+(?:(?:global|local)\s+)?(?:(?:temp|temporary|unlogged)\s+)?table\s+(?:if\s+not\s+exists\s+)?([\w."]+)(?:\s*\([\w\s,"]*\))?(?:\s+using\s+[\w"]+)?(?:\s+with\s*\([^;)]*\)|\s+without\s+oids)?(?:\s+on\s+commit\s+(?:drop|delete\s+rows|preserve\s+rows))?(?:\s+tablespace\s+[\w"]+)?\s+as\b[^;]*?(?:;|$)`), unless: noData},
+	{pattern: regexp.MustCompile(`(?is)\bselect\b[^;]*?\binto\s+(?:(?:temp|temporary|unlogged)\s+)?(?:table\s+)?([\w."]+)`)},
+}
+
+// extraPattern is a statement form that names a table in its first group, but not in a statement
+// unless matches.
+type extraPattern struct {
+	pattern *regexp.Regexp
+	unless  *regexp.Regexp
 }
 
 // touchedIndexPatterns name the index a drop index drops or an alter index alters, whose table
@@ -79,10 +87,8 @@ var touchedIndexPatterns = []*regexp.Regexp{
 // trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
 // and lock table, and the table a foreign key references. A table a statement only reads (insert
 // … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
-// comments, its string literals or the body of a function it defines as a literal ($$ … $$ or
-// '…'), and a dollar-quoted DO block's body and an SQL-standard function body (begin atomic … end)
-// as statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
+// EXCLUSIVE holder. It reads the statements the migration runs, as readMigration gives them, and
+// lowercases and strips a public. qualifier and quotes. The forms are the ones
 // the repository's migrations use. It is not the runner's first lock, which FirstLockTables
 // answers from the same touches; firstLockNames says what the first lock leaves out and adds.
 func TouchedTables(sql string) []string {
@@ -93,10 +99,8 @@ func TouchedTables(sql string) []string {
 // writes: the targets of insert into, update and delete from (TouchedTables' writes), and of the
 // forms that touchedTablePatterns leaves out (rowWritingPatterns): merge into, copy … from, and a
 // table created from a query, by create table … as (but one created with no data) or
-// select … into. It reads the migration as TouchedTables does: a write in a function's body
-// quoted as a literal ($$ … $$ or '…') or in dynamic SQL is not named, the statements of an
-// SQL-standard body (begin atomic … end) are read as the migration's own, the stricter reading,
-// and in a do block select … into names the variable it fills.
+// select … into. It reads the statements readMigration gives, as TouchedTables does, so a write
+// in dynamic SQL is not named, and in a do block select … into names the variable it fills.
 func RowWrittenTables(sql string) []string {
 	writes := func(t touch) bool { return t.writes == writesRows }
 	return tableNames(sql, writes, rowWritingPatterns)
@@ -104,7 +108,7 @@ func RowWrittenTables(sql string) []string {
 
 // tableNames names, sorted and once each, the tables of the touches keep keeps among the statements
 // sql's migration runs (readMigration), and the tables each of extra's forms names there.
-func tableNames(sql string, keep func(touch) bool, extra []*regexp.Regexp) []string {
+func tableNames(sql string, keep func(touch) bool, extra []extraPattern) []string {
 	code := readMigration(sql)
 	var names []string
 	for _, touch := range matchedTouches(code) {
@@ -112,9 +116,9 @@ func tableNames(sql string, keep func(touch) bool, extra []*regexp.Regexp) []str
 			names = append(names, touch.name)
 		}
 	}
-	for _, pattern := range extra {
-		for _, match := range pattern.FindAllStringSubmatch(code, -1) {
-			if !noData.MatchString(match[0]) {
+	for _, form := range extra {
+		for _, match := range form.pattern.FindAllStringSubmatch(code, -1) {
+			if form.unless == nil || !form.unless.MatchString(match[0]) {
 				names = append(names, namesIn(match[1])...)
 			}
 		}
@@ -233,8 +237,10 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	return keys, nil
 }
 
-// readMigration is the text of the statements a migration runs, a DO block's body among them, with
-// each comment a space and each literal empty.
+// readMigration is the text of the statements a migration runs, with each comment a space and each
+// literal empty. The statements of a dollar-quoted DO block's body and of an SQL-standard function
+// body (begin atomic … end) are read as the migration's own; a function's body quoted as a literal
+// ($$ … $$ or '…') is a literal, so a statement in it names nothing.
 func readMigration(sql string) string {
 	var code strings.Builder
 	statement := "" // the first word of the statement being read

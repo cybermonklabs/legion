@@ -17,33 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RoomAppendsPoolSize bounds the connections the document rooms' browser updates are stored on
-// (RoomAppendsPurpose). appendRoomTx takes one for each transaction it runs, a room's batch of
-// browser updates and the append of its parked bytes among them, and a room's load can open one
-// ahead of its first batch (warmRoomAppends). A room's queued browser updates are stored together,
-// in one transaction, so a room holds a connection for its batch's few round trips, and a handful
-// of connections serve many rooms writing at once. Eight is twice the rooms pool (RoomsPoolSize)
-// and a seventh of the shared one (store.SharedPoolSize): every connection here is one more in the
-// server's total against the database's limit, so it is small on purpose, and a room that finds
-// all eight held waits until one is given back.
-//
-// It cannot deadlock. A batch holds its connection and the document's advisory lock and takes no
-// other connection (poolguard.HoldsConnection stays on its context, so a read of the shared pool under
-// it is refused), and no holder of a document lock ever waits for a connection of this pool:
-// settlements, live writes and the other withRoomLock callers take theirs where they always have,
-// so every holder of a lock a batch can wait on finishes without one of these connections.
-const RoomAppendsPoolSize = 8
-
-// RoomAppendsPurpose is where a document room stores its browser updates: a batch of one room's
-// queued updates takes a connection here, holds it and the document's advisory lock for one
-// transaction, and gives it back (RoomAppendsPoolSize says why that cannot deadlock). On a pool of
-// their own the appends wait for no request and hold no connection a request could use, and a
-// request waits for none of them. Its connections name themselves dispatch-room-appends in
-// pg_stat_activity. A test process's connection budget keeps it at one connection at least: a
-// batch takes no other connection, and no holder of a document's lock waits for one of these
-// (store.Purpose.MinSize).
-var RoomAppendsPurpose = store.Purpose{Name: "document room appends", Size: RoomAppendsPoolSize, MinSize: 1, ApplicationName: "dispatch-room-appends"}
-
 const roomAppendLinger = 50 * time.Millisecond
 
 const (

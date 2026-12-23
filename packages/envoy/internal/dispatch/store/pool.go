@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -280,11 +281,12 @@ type Purpose struct {
 type PurposePool struct {
 	base *Pool
 	spec Purpose
-	// mu guards the open against the close: one lock, so an Open that loses the race to Close
-	// is told the pool is closed rather than opening one nothing will ever close.
+	// mu guards the open against the close's read of pool, so an Open under way when the close
+	// marks the pool closed has opened it before the close takes it. closed is read under mu and
+	// marked without it, so a close marks each of an owner's pools closed without waiting on any.
 	mu     sync.Mutex
 	pool   *pgxpool.Pool
-	closed bool
+	closed atomic.Bool
 }
 
 // NewPurposePool declares spec's pool beside base. It opens nothing: the pool opens at its first
@@ -300,7 +302,7 @@ func NewPurposePool(base *Pool, spec Purpose) *PurposePool {
 func (p *PurposePool) Open() (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed {
+	if p.closed.Load() {
 		return nil, ErrPoolClosed
 	}
 	if p.pool != nil {
@@ -356,35 +358,32 @@ func (p *PurposePool) Close() {
 }
 
 // ClosePurposePools closes pools and returns once every connection of each in use has come back.
-// Every pool refuses before any close begins: Open answers ErrPoolClosed for each of them, and only
-// then do the opened pools' closes run, at once, each refusing an Acquire as it begins
-// (pgxpool.Pool.Close), also one on a pool its caller opened earlier. So while one pool's close
-// waits for a held connection the others take no new work: a shutdown that closes an owner's pools
-// starts nothing it would then wait for.
+// It marks every pool closed before it waits on any, so Open answers ErrPoolClosed for each of them
+// from then on, also while an Open of one is still under way. Then each pool closes on its own,
+// all at once: it takes the pool an Open made, once that Open has returned, and closes it,
+// refusing an Acquire as the close begins (pgxpool.Pool.Close), also one on a pool its caller
+// opened earlier. So while one pool's Open or close is under way the others take no new work: a
+// shutdown that closes an owner's pools starts nothing it would then wait for. A pool never
+// opened, or one an earlier close marked, has nothing to close.
 func ClosePurposePools(pools ...*PurposePool) {
-	opened := make([]*pgxpool.Pool, 0, len(pools))
+	marked := make([]*PurposePool, 0, len(pools))
 	for _, p := range pools {
-		if pool := p.refuse(); pool != nil {
-			opened = append(opened, pool)
+		if p.closed.CompareAndSwap(false, true) {
+			marked = append(marked, p)
 		}
 	}
 	var closing sync.WaitGroup
-	for _, pool := range opened {
-		closing.Go(pool.Close)
+	for _, p := range marked {
+		closing.Go(func() {
+			p.mu.Lock()
+			pool := p.pool
+			p.mu.Unlock()
+			if pool != nil {
+				pool.Close()
+			}
+		})
 	}
 	closing.Wait()
-}
-
-// refuse marks p closed, so that Open refuses from now on, and answers the pool its close waits
-// on: nil where it never opened or an earlier close took it.
-func (p *PurposePool) refuse() *pgxpool.Pool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed {
-		return nil
-	}
-	p.closed = true
-	return p.pool
 }
 
 // SharedPurpose is the shared pool in the terms a test process's connection budget scales pools

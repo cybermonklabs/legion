@@ -1,5 +1,6 @@
-// Package lanestest gives a test the GitHub GraphQL lanes of one process (Lanes). It is a package of
-// its own because it imports ratelimit, whose own tests import ratelimittest.
+// Package lanestest gives a test the GitHub GraphQL lanes of one process (Lanes) and the rate-limit
+// ledger that takes its slots through them (Limits). It is a package of its own because it imports
+// ratelimit, whose own tests import ratelimittest.
 package lanestest
 
 import (

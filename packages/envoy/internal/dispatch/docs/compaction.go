@@ -10,29 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// CompactionPoolSize bounds the pool a document's compaction reads and writes through
-// (CompactionPurpose). A compaction holds one connection at a time - its read transaction, then,
-// after a fold that holds none, its write under the document's lock - so one would serve one
-// compaction; two let a second compaction (a room closing while another compacts) read while the
-// first writes.
-const CompactionPoolSize = 2
-
-// CompactionPurpose is where a document's compaction takes its connections: the repeatable-read
-// transaction it reads the rows to fold in, and the connection it holds the document's advisory
-// lock on while it writes the fold back. Compaction is housekeeping. On the shared pool its write
-// would hold a connection every request reads through while it waits for the document's lock, and
-// on the rooms pool (RoomsPurpose) its read would queue a room's load behind a log it is folding;
-// on a pool of its own it takes neither. Like the rooms pool it is outside the nested-acquire
-// guard, because a separate pool cannot close the cycle the guard prevents. Its connections name
-// themselves dispatch-compaction in pg_stat_activity, as the room pools' do, so a reader of the
-// database's sessions - the load harness's count of the shared pool's share among them - tells a
-// compaction from a request. A test process's connection budget keeps it at one connection at
-// least, which serves one compaction (store.Purpose.MinSize).
-var CompactionPurpose = store.Purpose{Name: "document compaction", Size: CompactionPoolSize, MinSize: 1, ApplicationName: "dispatch-compaction"}
 
 const compactTail = 2 * time.Minute
 

@@ -53,6 +53,7 @@ go_library(
         "decision_writes.go",
         "decisions_part.go",
         "deleted_socket.go",
+        "document_pools.go",
         "edit_notices.go",
         "edits.go",
         "flush.go",

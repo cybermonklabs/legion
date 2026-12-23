@@ -23,56 +23,6 @@ import (
 
 const misreadWarning = "dispatch: a document's stored updates do not fold into a state that reads back as them"
 
-// RoomsPoolSize bounds the connections document loads use (RoomsPurpose). Loading takes no lock
-// and always finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
-// concurrently. Measured on the real server, eight cold rooms loading at once are no faster at
-// eight connections than at one, so this is small on purpose.
-const RoomsPoolSize = 4
-
-// RoomsPurpose is where a document load takes its connection. A load runs while the request that
-// triggered it holds an open transaction on the shared pool - it happens when an anchored write
-// stamps its mark in a room nobody has opened yet - and it is deliberately not part of that
-// transaction, because the loaded room outlives the request and must not roll back with it. A
-// second connection from the shared pool is exactly what deadlocks it (poolguard.ErrNestedAcquire), so
-// the loads have their own, opened on demand and closed with the store that loads through them
-// (documentPools): one per store, not one per caller who wants to read a document. Its connections
-// name themselves dispatch-rooms in pg_stat_activity, so a reader of the database's sessions can
-// tell a document load from a request. A test process's connection budget keeps it at one
-// connection at least, since a load takes no lock and always finishes (store.Purpose.MinSize).
-var RoomsPurpose = store.Purpose{Name: "document rooms", Size: RoomsPoolSize, MinSize: 1, ApplicationName: "dispatch-rooms"}
-
-// documentPools are the purpose pools a document store works through beside the shared pool: its
-// loads' (RoomsPurpose), its rooms' browser updates' (RoomAppendsPurpose) and its compactions'
-// (CompactionPurpose). Each opens at its first use. Whoever builds the store closes them
-// (PgVersioned.Close); a Service closes those of the store it builds (Service.ClosePools).
-type documentPools struct {
-	rooms       *store.PurposePool
-	roomAppends *store.PurposePool
-	compaction  *store.PurposePool
-}
-
-// newDocumentPools declares the document pools beside database's pool, each at the size budget
-// gives it, opening none. A store over no database, a test's service that opens no document,
-// declares them over none.
-func newDocumentPools(database *store.Store, budget store.Budget) documentPools {
-	var base *store.Pool
-	if database != nil {
-		base = database.Pool
-	}
-	return documentPools{
-		rooms:       store.NewPurposePool(base, budget.Of(RoomsPurpose)),
-		roomAppends: store.NewPurposePool(base, budget.Of(RoomAppendsPurpose)),
-		compaction:  store.NewPurposePool(base, budget.Of(CompactionPurpose)),
-	}
-}
-
-// close closes the three pools together (store.ClosePurposePools): none takes a load, an append or
-// a compaction once the close begins, and it returns once every connection of each in use has come
-// back.
-func (d documentPools) close() {
-	store.ClosePurposePools(d.compaction, d.roomAppends, d.rooms)
-}
-
 // PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
 type PgVersioned struct {
 	store                *store.Store

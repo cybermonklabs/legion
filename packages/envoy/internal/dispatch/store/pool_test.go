@@ -596,6 +596,62 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	}
 }
 
+// An owner's pools all refuse from the moment their close begins, also while an Open of one of them
+// is still under way: ClosePurposePools marks each closed before it waits on any, so a load that
+// asks for the rooms pool while the appends pool is being opened is refused, rather than started
+// under a shutdown that would then wait for it, and each pool closes on its own, so the close of the
+// rooms pool a caller opened earlier begins without waiting for that Open. The close returns once
+// that Open has.
+func TestAnOwnersPoolsRefuseWhileAnOpenOfOneIsUnderWay(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	appends := NewPurposePool(database.Pool, testRoomAppendsPurpose)
+	rooms := NewPurposePool(database.Pool, testRoomsPurpose)
+	t.Cleanup(func() { ClosePurposePools(appends, rooms) })
+	opened, err := rooms.Open()
+	if err != nil {
+		t.Fatalf("open the rooms pool: %v", err)
+	}
+	// Holding the appends pool's lock stands for an Open of it under way.
+	appends.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			appends.mu.Unlock()
+		}
+	}()
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		ClosePurposePools(appends, rooms)
+	}()
+	testwait.Until(t, "the rooms pool to refuse while an Open of the appends pool is under way", func() (error, bool) {
+		_, err := rooms.Open()
+		return err, errors.Is(err, ErrPoolClosed)
+	})
+	testwait.Until(t, "the close of the opened rooms pool to begin while an Open of the appends pool is under way", func() (error, bool) {
+		conn, err := opened.Acquire(ctx)
+		if err == nil {
+			conn.Release()
+		}
+		return err, err != nil
+	})
+	select {
+	case <-closed:
+		t.Fatal("ClosePurposePools returned while an Open of one of its pools was under way")
+	default:
+	}
+
+	appends.mu.Unlock()
+	locked = false
+	testwait.Receive(t, "ClosePurposePools to return once the Open under way returned", closed)
+	if _, err := appends.Open(); !errors.Is(err, ErrPoolClosed) {
+		t.Fatalf("an Open of the appends pool after its close: %v, want ErrPoolClosed", err)
+	}
+}
+
 // The event log's safe horizon observes on a pool of its own: with every shared connection held,
 // as under request load, an observation - the shape of the batch events.Horizon sends, one short
 // transaction that takes a transaction id and then reads pg_locks for the event writers - and the

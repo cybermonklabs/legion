@@ -97,10 +97,9 @@ var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+e
 // it does. The forward text of every file (Migration.SQL) is read for a row write, a baseline's
 // included; a baseline creates and indexes each table the files it covers create, so it is left
 // out of the creators and the touches (Migration.Baseline). A rollback script (Migration.Down) is
-// no migration a runner applies, and is not read. Both readers read the statements of a
-// dollar-quoted do block and of an SQL-standard function body (begin atomic … end) as
-// statements, and neither reads a do block quoted another way, a function's body quoted as a
-// literal or a statement run as dynamic SQL, so a copy written in one is the reviewer's to find.
+// no migration a runner applies, and is not read. Both readers match statement forms in the text of
+// the statements pgmigrate's readMigration gives, so a write spelled in a form they do not match,
+// written in a literal readMigration leaves empty or run as dynamic SQL is the reviewer's to find.
 func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	t.Parallel()
 	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
