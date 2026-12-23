@@ -723,57 +723,57 @@ private def ParentPoint (bad : Bool) (n : Nat) : Prop :=
   FiniteInputs.WirePoint parentServiceScript n (parentServiceOwner n)
     (parentServiceEvent bad n) (parentServiceTag n)
 
-local macro "normalize_parent_wire" : tactic =>
-  `(tactic| simp [ParentPoint, parentServiceOwner, parentServiceEvent, parentServiceTag, parentControlOwner,
-    parentControlEvent, parentForkOwner, parentForkEvent, parentServiceScript, parentControlInput,
-    architectTapeOwner, architectTapeEvent, RuleRunner.grantLaunchOwner, FiniteInputs.launchEventEq,
-    grantAndStopTag, grantAndStopOwner, grantAndStopEvent, edge])
-
 local macro "check_parent_fields" : tactic =>
   `(tactic| simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
-    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand, parentServiceScript,
-    parentControlInput])
+    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand,
+    parentServiceScript, parentControlInput, edge])
 
-local macro "solve_parent_wire" : tactic =>
-  `(tactic| (normalize_parent_wire; constructor <;> check_parent_fields))
-
-local macro "parent_sample" name:ident index:num : command =>
+local macro "parent_sample" name:ident index:num "(" part:term ")" "(" label:term ")" "(" tag:term ")" : command =>
   `(set_option linter.unusedSimpArgs false in
     private theorem $name (bad : Bool) : ParentPoint bad $index := by
-      cases bad <;> solve_parent_wire
+      change FiniteInputs.WirePoint parentServiceScript $index $part $label $tag
+      constructor <;> check_parent_fields
       all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed))
 
-parent_sample wire0 0
-parent_sample wire1 1
-parent_sample wire2 2
-parent_sample wire3 3
-parent_sample wire4 4
-parent_sample wire5 5
-parent_sample wire6 6
-parent_sample wire7 7
-parent_sample wire8 8
-parent_sample wire9 9
-parent_sample wire10 10
-parent_sample wire11 11
-parent_sample wire12 12
-parent_sample wire13 13
-parent_sample wire14 14
-parent_sample wire15 15
-parent_sample wire16 16
-parent_sample wire17 17
-parent_sample wire18 18
-parent_sample wire19 19
-parent_sample wire20 20
-parent_sample wire21 21
-parent_sample wire22 22
-parent_sample wire23 23
-parent_sample wire24 24
-parent_sample wire25 25
-parent_sample wire26 26
-parent_sample wire27 27
-parent_sample wire28 28
-parent_sample wire29 29
-parent_sample wire30 30
+parent_sample wire0 0 (.dispatch) (.fleet (.base (.engine (.engine (.create 0))))) (none)
+parent_sample wire1 1 (.dispatch) (.eligibility RuleRunner.grantLaunchVerdict) (none)
+parent_sample wire2 2 (.daemon) (.fleet (.base (.admission (.reserve 3)))) (none)
+parent_sample wire3 3 (.dispatch) (.fleet (.base (.admission (.reply 3)))) (none)
+parent_sample wire4 4 (.daemon) (.fleet (.start root 3)) (none)
+parent_sample wire5 5 (.daemon) (.fleet (.send 3)) (none)
+parent_sample wire6 6 (.daemon) (.ingress (.ready 3)) (none)
+parent_sample wire7 7 (.daemon) (.acceptReady 3) (none)
+parent_sample wire8 8 (.dispatch) (.fleet (edge (.engine (.create 1)))) (none)
+parent_sample wire9 9 (.dispatch) (.fleet (edge (.engine (.create 2)))) (none)
+parent_sample wire10 10 (.daemon) (.fleet (edge (.eligibleChild child))) (none)
+parent_sample wire11 11 (.daemon) (.fleet .tick) (none)
+parent_sample wire12 12 (.daemon) (.fleet (edge (.enqueue duty))) (none)
+parent_sample wire13 13 (.dispatch) (.fleet (edge (.commit duty))) (none)
+parent_sample wire14 14 (.daemon) (.dutyInput (.parent duty) 3) (none)
+parent_sample wire15 15 (.agent) (.fleet (edge (.decide duty))) (none)
+parent_sample wire16 16 (.dispatch) (.fleet (edge (.commitParentChoice duty))) (none)
+parent_sample wire17 17 (.dispatch) (.fleet (edge (.engine (.reparented 1)))) (none)
+
+set_option linter.unusedSimpArgs false in
+private theorem wire18 (bad : Bool) : ParentPoint bad 18 := by
+  cases bad
+  · change FiniteInputs.WirePoint parentServiceScript 18 .dispatch (.fleet (edge (.cancelParentChoice duty))) none
+    constructor <;> check_parent_fields
+  · change FiniteInputs.WirePoint parentServiceScript 18 .dispatch (.fleet (edge (.commitParentEffect duty))) none
+    constructor <;> check_parent_fields
+
+parent_sample wire19 19 (.agent) (.fleet (.base (.terminal (.submit 2)))) (none)
+parent_sample wire20 20 (.dispatch) (.fleet (.base (.terminal (.answer 2)))) (none)
+parent_sample wire21 21 (.daemon) (.ingress (.stopFeed parentStopReceipt)) (none)
+parent_sample wire22 22 (.daemon) (.applyStop parentStopReceipt) (none)
+parent_sample wire23 23 (.dispatch) (.fleet (.base (.admission (.stopWaiting 2)))) (none)
+parent_sample wire24 24 (.daemon) (.fleet (.base (.admission (.release 3)))) (none)
+parent_sample wire25 25 (.dispatch) (.sender (.offer (.grant 3))) (some (.offer (.grant 3)))
+parent_sample wire26 26 (.daemon) (.sender (.arrive (.grant 3))) (some (.arrive (.grant 3)))
+parent_sample wire27 27 (.daemon) (.sender (.receive (.grant 3))) (some (.receive (.grant 3)))
+parent_sample wire28 28 (.dispatch) (.sender (.offer (.terminal 2))) (some (.offer (.terminal 2)))
+parent_sample wire29 29 (.agent) (.sender (.arrive (.terminal 2))) (some (.arrive (.terminal 2)))
+parent_sample wire30 30 (.agent) (.sender (.receive (.terminal 2))) (some (.receive (.terminal 2)))
 
 private theorem parentWireLaunch (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad n := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
