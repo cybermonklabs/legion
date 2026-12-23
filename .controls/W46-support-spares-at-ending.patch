@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -508,7 +508,7 @@
+   completeness: readonly string[],
+   endedOn: MarkEndEntry | null
+ ): Readiness | null {
+-  if (markClass === "estimate" || markClass === "invalid") return "no element paint";
++  if (markClass === "invalid") return "no element paint";
+   if (markClass !== "native") return null;
+   const complete =
+     atMark?.visible === true &&

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -214,7 +214,7 @@
+   if (query === undefined || query.state.data !== undefined) return request();
+   // A read already out or answered at the press is not the open's to time. Once the open
+   // starts its cold read, every retry while it still has no answer belongs to that same press.
+-  if (open.press.attempted ? open.timed !== queryHash : !cold || !open.canTimeRead(queryHash)) {
++  if (open.press.attempted || !cold || !open.canTimeRead(queryHash)) {
+     return request();
+   }
+   open.timed = queryHash;

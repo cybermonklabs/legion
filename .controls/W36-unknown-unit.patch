@@ -1,0 +1,16 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1173,10 +1173,9 @@
+             const wanted = target[unit];
+             if (wanted === undefined) return [];
+             const measured: unknown = size[unit];
+-            if (typeof measured !== "number" || !Number.isFinite(measured)) {
+-              return [{ list, size: null, target: wanted, unit }];
+-            }
+-            return measured < wanted ? [{ list, size: measured, target: wanted, unit }] : [];
++            return (measured as number) < wanted
++              ? [{ list, size: measured as number, target: wanted, unit }]
++              : [];
+           })
+         )
+       : [];

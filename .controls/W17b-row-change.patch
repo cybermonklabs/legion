@@ -1,0 +1,23 @@
+--- a/packages/dispatch/e2e/inbox-document-place.e2e.ts
++++ b/packages/dispatch/e2e/inbox-document-place.e2e.ts
+@@ -2720,6 +2720,9 @@
+     const page = await alice.newPage();
+     const retiredOne = await seedRetiredDecision(page, "stale-retired");
+     const live = await seedDecision("stale-live");
++    // The Inbox lands on a row of no document, so no readiness answer is held before the retired
++    // one's read: the live one's own answer, read first, would serve a read the two shared.
++    const landing = await seedLanding();
+     const held = await holdComputedGets(
+       page,
+       `**/api/v2/artifacts/${retiredOne.artifactId}/blocks/${retiredOne.blockId}/readiness*`
+@@ -2727,8 +2730,8 @@
+     const cancelled = watchCancelledReadiness(page, retiredOne);
+     await enableOpenMarks(page);
+     await holdReadMarks(page);
+-    await page.goto(`/?item=${encodeURIComponent(live.row)}`);
+-    await expect(page.locator(`[data-inbox-row="${live.row}"]`)).toHaveAttribute(
++    await page.goto(`/?item=${encodeURIComponent(landing)}`);
++    await expect(page.locator(`[data-inbox-row="${landing}"]`)).toHaveAttribute(
+       "data-inbox-selected",
+       "true"
+     );

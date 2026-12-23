@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/shell/useDwell.ts
++++ b/packages/dispatch/web/src/features/shell/useDwell.ts
+@@ -34,7 +34,6 @@
+  *  three-quarters of that box filled by it. The second test walks for its box, so it runs only
+  *  when the first has failed - which is the tall element it exists for. */
+ function readable(entry: IntersectionObserverEntry): boolean {
+-  if (!entry.isIntersecting) return false;
+   if (entry.intersectionRect.height >= DWELL_THRESHOLD * entry.boundingClientRect.height) {
+     return true;
+   }

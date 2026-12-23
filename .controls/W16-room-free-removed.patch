@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..d5e8683aec 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -591,12 +591,7 @@ export function useEarlyDecisionReads({
+   }, [asksAgain, readAskAgain]);
+   // A retired document whose disposition and block the readiness gives is drawn with no room,
+   // so nothing it draws waits for the settle that keeps a held key from opening rooms.
+-  const roomFree =
+-    decision !== undefined &&
+-    readinessAnswer !== undefined &&
+-    (retirementOf(readinessAnswer) === "writable" ||
+-      retirementOf(readinessAnswer) === "read_only") &&
+-    readinessNode(readinessAnswer) !== undefined;
++  const roomFree = false;
+   return { decisionAsk, readiness, readinessAnswer, roomFree };
+ }
+ 
