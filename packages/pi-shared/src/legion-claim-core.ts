@@ -86,7 +86,6 @@ export interface LegionClaimHost {
   readonly log: (line: string) => void;
   /** What `stop` does, as a log line names it: `exiting so the daemon launches it again`. */
   readonly stopping: string;
-  /** Stops the agent; registration failure waits for the stop before startup can proceed. */
   readonly stop: (stage: "registering" | "registered") => void | Promise<void>;
 }
 
@@ -122,7 +121,6 @@ export interface LegionClaimBoot {
   readonly claimed: Promise<void>;
 }
 
-// Leave room in Oh My Pi's 30 s session_start handler for the exit pass (HOST_STOP_GRACE_MS).
 const REGISTER_RETRY_BUDGET_MS = 20_000;
 
 async function registerWhileDaemonStarts(
@@ -135,8 +133,6 @@ async function registerWhileDaemonStarts(
     try {
       return await host.daemon.register(host.registration, signal);
     } catch (error) {
-      // A lost response may have spent the boot token. Only repeat a request that never reached
-      // the daemon.
       if (signal.aborted || !(error instanceof LegionRegistrationNotSentError)) throw error;
       if (!waiting) {
         host.log("claims/register could not reach the daemon; waiting for it to answer");
@@ -173,10 +169,6 @@ async function registerWhileDaemonStarts(
  * The ready carries no capability report. The session measures its capability rows later, on the
  * interval it runs while it is idle (`packages/pi-legion/src/capability-schedule.ts`).
  *
- * A failed boot stops the agent so it cannot take a turn without its claim.
- * A claim the listener refuses also stops the agent, after the daemon may have delivered a task:
- * the relaunch re-sends a delivery that is pending and unconfirmed.
- * When the host's signal has aborted, its own shutdown already owns the exit.
  */
 export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClaimBoot> {
   const { daemon } = host;

@@ -16,7 +16,6 @@ export const HOST_STOP_GRACE_MS = 5_000;
 export interface HostStopExit {
   /** Ends the process with the code it is given. */
   readonly exitProcess: (code: number) => never;
-  /** The host's shutdown wait, or undefined if the caller is not running a shutdown pass. */
   readonly hostStop: () => Promise<void> | undefined;
 }
 
@@ -52,7 +51,6 @@ export function ompHostStop(): Promise<void> | undefined {
   return begun ? postmortem.cleanup() : undefined;
 }
 
-/** Starts the host's real exit pass, including exit-only callbacks. */
 export function quitOmpHost(code: number): Promise<void> {
   return postmortem.quit(code, { drainStdout: false });
 }

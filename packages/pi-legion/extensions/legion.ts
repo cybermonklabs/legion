@@ -532,7 +532,6 @@ export default function legionExtension(pi: PiApi): void {
     cyberPolicyRefusal,
   });
 
-  // A worker whose registration failed must deregister its Envoy session before it can exit.
   const claimSession = createClaimSession({
     daemon: roleDaemon,
     persistedTranscript,
@@ -887,8 +886,6 @@ export default function legionExtension(pi: PiApi): void {
     // activity period below is not the ladder's to set.
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
-    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
-    // Tool calls still require the session's registered claim.
     registerLegionTool();
     await activateLegionTool();
     // The controller registers through the controller session and gets the `legion` tool's
@@ -959,7 +956,6 @@ export default function legionExtension(pi: PiApi): void {
        * readings above run on.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
-       * a handler and throw at factory time.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       if (capabilityClaim !== undefined) {

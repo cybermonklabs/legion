@@ -989,7 +989,6 @@ export function createLegionDaemonClient(
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         ...(signal === undefined ? {} : { signal }),
-        // A refusal from a redirect target would say nothing about the first recipient.
         ...(registering ? { redirect: "manual" } : {}),
       });
     } catch (error) {

@@ -90,8 +90,6 @@ export function attributionInputs(
  *
  * The transcript is recorded as the bootstrapped session before the registration; the jj
  * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
- * A registration failure waits for the host's exit pass rather than cutting off Envoy
- * deregistration. In RPC mode a SIGTERM may have started that pass without a `session_shutdown`.
  */
 export function createClaimSession(
   deps: HostStopExit & {
@@ -172,7 +170,6 @@ export function createClaimSession(
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
-      // A shutdown the session already observed owns the exit.
       stop: (stage) => {
         if (stopped.signal.aborted) return;
         if (stage === "registered") return exitAfterHostStop(deps, 1);

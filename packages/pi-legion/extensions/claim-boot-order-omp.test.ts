@@ -651,7 +651,6 @@ test.skipIf(skip)(
     try {
       await settled("the daemon to accept ready", readyAccepted.promise);
       await settled("Oh My Pi to release the startup handler", startupTimedOut.promise);
-      // The daemon accepted readiness and can send the task while its HTTP reply is in flight.
       worker.deliver(TASK);
       const turn = await worker.nextTurn("the daemon's task after startup timed out");
       const tools = z.array(z.object({ name: z.string() })).parse(turn.request.body.tools);
