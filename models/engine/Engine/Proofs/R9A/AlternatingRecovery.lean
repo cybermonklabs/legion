@@ -2468,10 +2468,9 @@ private theorem delayedArrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} 
   change (p.join t rfl rfl rfl).senderEvent n = _ at taken
   by_cases early : n < 16
   · rw [((p.joinBefore t rfl rfl rfl).2 n early).2.2] at taken
-    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> try (solve | cases taken)
-    · exact ⟨rfl, rfl⟩
-    · change (none : Option RuleRunner.SenderAction) = some (.arrive req) at taken
-      cases taken
+    change prefixSenderEvent n = some (.arrive req) at taken
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n
+    all_goals first | exact ⟨rfl, (RuleRunner.SenderAction.arrive.inj (Option.some.inj taken)).symm⟩ | cases taken
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
     rw [p.joinSenderEventAtTail t rfl rfl rfl k] at taken
     cases taken
@@ -2748,6 +2747,8 @@ private theorem delayedFinalizationEmpty (merge : OpaqueMerge.State) (n : Nat) :
 private theorem delayedNoCandidate (merge : OpaqueMerge.State) (n : Nat) (key : EscalationKey) (owed : Nat) :
     ¬ ((backoffTail merge).state n).native.choice.candidate key owed := by
   have same := congrArg (fun f : QuietFiles => f.choice.candidate key owed) (backoffTailFiles merge n)
+  change ((backoffTail merge).state n).native.choice.candidate key owed =
+    (backoffReleased merge).native.choice.candidate key owed at same
   rw [same]
   intro candidate
   exact releasedHasNoCandidate merge key owed candidate
@@ -2862,9 +2863,8 @@ private theorem delayedRequestService (merge : OpaqueMerge.State) (p : Part) (e 
   rintro n _ _ rfl step
   have absent := delayedRequestAbsent merge n
   cases step
-  have known : ((backoffTail merge).state n).request = some _ := by assumption
-  rw [absent] at known
-  cases known
+  expose_names
+  cases absent.symm.trans tracked
 
 private theorem delayedDrainBoot (merge : OpaqueMerge.State) (issue : Nat) :
     Services (backoffTail merge) .dispatch (· = .drain (.boot issue)) := by

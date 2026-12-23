@@ -334,6 +334,13 @@ theorem delayedBackoffRefutesReleaseGap (merge : OpaqueMerge.State) :
     delayedBackoffBoot merge, delayedBackoffCausal merge, delayedBackoffTemporal merge,
     delayedBackoffFailsRawReleaseGap merge _⟩
 
+theorem notCertifiedReleaseGap : ¬ CertifiedOriginal Temporal (fun r b => ReleaseGap r b) := by
+  intro certified
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  obtain ⟨r, input, boot, causal, temporal, missing⟩ := delayedBackoffRefutesReleaseGap merge
+  exact missing (certified r input boot causal temporal)
+
+#print axioms notCertifiedReleaseGap
 #print axioms delayedBackoffTemporal
 #print axioms delayedBackoffRefutesReleaseGap
 
