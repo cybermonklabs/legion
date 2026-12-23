@@ -86,9 +86,10 @@ var runtimeControls = map[string]runtimeControl{
 	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
 	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
 	// The gate reads a check run the window's view holds failed as one that passed.
-	"snapshot-failed-is-pass": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
-	"unnamed-check-nowhere":   {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
-	"named-check-everywhere":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"snapshot-failed-is-pass":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
+	"unnamed-check-nowhere":    {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	"named-check-everywhere":   {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	"legacy-engine-acceptance": {"engine-acceptance", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "if engine {", "if false && engine {"}}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top

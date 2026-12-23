@@ -395,3 +395,56 @@ for (const [file, source] of [
     }
   });
 }
+
+test("a review handle pins an opaque round and the exact pull request heads", async () => {
+  const records = await Bun.file(
+    new URL("../fixtures/engine-requests/records.json", import.meta.url)
+  ).json();
+  const validateRuntime = validator("engine-records", "EngineRuntimeHandle");
+  const [old, pinned] = records.EngineRuntimeHandle;
+  expect(validateRuntime(old)).toBe(true);
+  expect(pinned.review_round.pull_requests[0]).toEqual({
+    repo: "example/widgets",
+    number: 27,
+    head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  });
+  expect(validateRuntime(pinned), ajv.errorsText(validateRuntime.errors)).toBe(true);
+  expect(
+    validateRuntime({ ...pinned, review_round: { ...pinned.review_round, pull_requests: [] } })
+  ).toBe(false);
+});
+
+test("reviewers and testers require a checkout commit", async () => {
+  const requests = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const action = requests.EngineWorkDecisionRequest[0].actions.find(
+    (row: { kind: string }) => row.kind === "session_request"
+  );
+  const validate = validator("engine-requests", "EngineSessionRequestAction");
+  const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  for (const role of ["reviewer", "tester"]) {
+    expect(
+      validate({ ...action, role, checkout: { ...action.checkout, commit } }),
+      ajv.errorsText(validate.errors)
+    ).toBe(true);
+    expect(validate({ ...action, role, checkout: { ...action.checkout, commit: null } })).toBe(
+      false
+    );
+  }
+  expect(
+    validate({ ...action, role: "implementer", checkout: { ...action.checkout, commit: null } })
+  ).toBe(true);
+});
+
+test("an uncounted acceptance has a nullable evidence ID", () => {
+  const validate = validator("engine-requests", "EngineHTTPAnswer");
+  expect(
+    validate({
+      ...admission,
+      request_kind: "acceptance",
+      result: { evidence_id: null, standing: "unread" },
+    }),
+    ajv.errorsText(validate.errors)
+  ).toBe(true);
+});

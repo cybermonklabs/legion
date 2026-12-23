@@ -1,0 +1,60 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "admitted_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "closed_at": {
+      "type": "string"
+    },
+    "failed_reports": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkReport"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "plan_revision": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "ratings": {
+      "items": {
+        "$ref": "#/components/schemas/EngineReportRating"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkSessionRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue_key",
+    "plan_revision",
+    "ratings",
+    "admitted_at",
+    "closed_at",
+    "failed_reports",
+    "session_requests"
+  ],
+  "type": "object"
+}

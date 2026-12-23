@@ -61,6 +61,7 @@ CHECKOUT_BUILDS = [
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotResultsReadsRuntime",
+    "TestMergeBotStagesAndLandsOnlyTheCurrentEngineAcceptance",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
 ]

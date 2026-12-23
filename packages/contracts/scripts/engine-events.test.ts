@@ -156,7 +156,23 @@ test("the engine subject includes engine facts and not architect-only events", (
       }
     }
   }
-  expect(architectOnly.size).toBe(9);
+  expect(architectOnly.size).toBe(8);
+});
+
+test("the engine session fact only carries request identity and state", () => {
+  const validate = validatorFor("session.fact_recorded.engine");
+  const [unbound, running] = fixtures["session.fact_recorded.engine"];
+  for (const [payload, expected] of [
+    [unbound.payload, true],
+    [running.payload, true],
+    [{ state: "running" }, false],
+    [{ request_id: null }, false],
+    [{ ...running.payload, repo: "example/project" }, false],
+    [{ ...running.payload, request_id: "not a UUID" }, false],
+    [{ ...running.payload, state: "assigned" }, false],
+  ] as const) {
+    expect(validate({ ...running, payload }), ajv.errorsText(validate.errors)).toBe(expected);
+  }
 });
 
 test("the replay header requires an issue epoch and a known mode", () => {

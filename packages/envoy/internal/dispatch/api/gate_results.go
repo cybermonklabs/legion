@@ -124,6 +124,16 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 }
 
 func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, base string, number int, headBranch string) (bool, error) {
+	standing, engine, err := g.engineAcceptanceAt(ctx, issueKey, head, repo, base, number)
+	if err != nil {
+		return false, err
+	}
+	if engine {
+		if standing == "unread" {
+			return false, fmt.Errorf("acceptance standing of %s#%d could not be read", repo, number)
+		}
+		return standing == "holds", nil
+	}
 	q := g.s.deps.Store.Pool
 	step, found, err := workflowstore.AcceptanceForPR(ctx, q, issueKey, repo, number, headBranch)
 	if err != nil || !found {

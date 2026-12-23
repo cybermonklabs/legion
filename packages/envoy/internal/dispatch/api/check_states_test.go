@@ -198,7 +198,7 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	return newCheckStatesSettler(r.served.deps, leases, checkStatesTestSchedule, checkStatesHooks{})
+	return newCheckStatesSettler(r.served, leases, checkStatesTestSchedule, checkStatesHooks{})
 }
 
 // fileIssue files one more issue of project ACME, with no Verification document, and answers it.

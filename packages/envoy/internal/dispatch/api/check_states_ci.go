@@ -56,6 +56,7 @@ type checkStatePullRequest struct {
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult
+	url    string
 }
 
 // ciExpiry keeps a deadline for each stored row, even when two rows share one CI record.
@@ -232,7 +233,11 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 			// and the event, whose cases are a closed list, names it failure.
 			ci.Case = ciCaseFailure
 		}
-		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
+		link := ""
+		if run != nil {
+			link = run.htmlURL
+		}
+		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result, url: link}
 	}
 	return answers, expiry, nil
 }

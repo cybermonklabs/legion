@@ -146,6 +146,7 @@ type runtimeScenario struct {
 	Pulls int
 	// OneIssue declares ACME-1 in every pull request body, so all of them claim that issue.
 	OneIssue bool
+	EngineAcceptanceTwin bool
 	// Verification is ACME-1's Verification document, which the real CLI writes once the server
 	// is healthy and before any pull request is published; none where it is "".
 	Verification string
@@ -338,11 +339,16 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
+	var oldSecondHead string
 	for i := range pulls {
 		file := runtimePullFile(i + 1)
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, h.headRef(1)
+		}
+		if scenario.EngineAcceptanceTwin && i == 1 {
+			oldSecondHead = h.origin.Commit(t, h.work, parent, "accepted version", map[string]string{file: "accepted then changed\n"})
+			parent = oldSecondHead
 		}
 		head := h.origin.Commit(t, h.work, parent, fmt.Sprintf("member %d", i+1), map[string]string{file: fmt.Sprintf("changed %d\n", i+1)})
 		h.pulls = append(h.pulls, runtimePull{Number: i + 1, Head: head, BaseRef: baseRef, Files: []string{file}})
@@ -499,6 +505,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
 	h.acceptPulls()
+	if scenario.EngineAcceptanceTwin {
+		h.seedEngineAcceptanceTwin(oldSecondHead)
+	}
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
@@ -753,11 +762,15 @@ func (h *mergeBotRuntime) stagings() []mergebot.Staging {
 	return rows
 }
 func (h *mergeBotRuntime) awaitStaging(name string, ready func(mergebot.Staging) bool) mergebot.Staging {
+	return h.awaitStagingMembers(name, h.visible, ready)
+}
+
+func (h *mergeBotRuntime) awaitStagingMembers(name string, members int, ready func(mergebot.Staging) bool) mergebot.Staging {
 	var got mergebot.Staging
 	testwait.Until(h.t, name, func() (withOutput[string], bool) {
 		rows := h.stagings()
 		for _, s := range rows {
-			if len(s.Members) == h.visible {
+			if len(s.Members) == members {
 				got = s
 				return readWith(fmt.Sprintf("%+v", s), h.process.Output), ready(s)
 			}

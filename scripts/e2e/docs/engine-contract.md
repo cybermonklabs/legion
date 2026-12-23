@@ -36,6 +36,11 @@ It refuses an invalid token.
 Dispatch accepts the runtime credential for a work-record read.
 The case prints `SKIP` with a reason if the build does not serve the route.
 
+### `acceptance` and `review-receipt`
+
+Dispatch keeps acceptance after a base-only merge, marks it stale after an ordinary push, and records a superseded review round and its replacement.
+The engine feed reports the running session request by ID and state, without the review subject or report text.
+
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.
 

@@ -10,6 +10,9 @@
     "evidence_id": {
       "type": "string"
     },
+    "pull_request": {
+      "type": "integer"
+    },
     "receipt_revision": {
       "format": "int64",
       "type": "integer"
