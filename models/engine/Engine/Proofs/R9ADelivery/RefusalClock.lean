@@ -40,14 +40,6 @@ private theorem terminalKeepsReply {w t : TerminalState} {p e} (edge : TerminalS
 private theorem fleetKeepsReply {f g : Fleet.State} {p e} (edge : Fleet.Step f p e g) (a : RefusalAddress)
     (had : HasReply f a) : HasReply g a := by
   cases edge <;> try exact had
-  case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> try exact had
-    case answer =>
-      simp only [Fleet.State.applyAdmission, Admission.State.answer]
-      split <;> try exact had
-      split <;> try exact had
-      split <;> exact had
-    all_goals contradiction
   case work =>
     cases a with
     | work id => exact workKeepsReply (by assumption) id had
@@ -91,13 +83,13 @@ private theorem newRefusalFreshReply {f g : Fleet.State} {p e} (edge : Fleet.Ste
     {address key} (new : TimedFleet.newRefusal e g = some (address, key)) : ¬ HasReply f address ∧ HasReply g address := by
   rcases newRefusalIndex new with ⟨id, rfl, rfl⟩ | ⟨id, rfl, rfl⟩ | ⟨obligation, id, rfl, rfl⟩
   · cases edge
-    cases ‹TerminalStep _ _ _ _› <;> expose_names <;> simp [HasReply, Fleet.State.applyTerminal, put, pending]
+    cases ‹TerminalStep _ _ _ _› <;> simp [HasReply, Fleet.State.applyTerminal, put] <;> assumption
   · cases edge
-    cases ‹WorkStep _ _ _ _› <;> expose_names <;> simp [HasReply, Fleet.State.applyWork, WorkState.refuse, put, pending]
+    cases ‹WorkStep _ _ _ _› <;> simp [HasReply, Fleet.State.applyWork, WorkState.refuse, put] <;> assumption
   · cases edge
     cases ‹WorkStep _ _ _ _›
-    expose_names
-    simp [HasReply, Fleet.State.applyWork, WorkState.rejectDecision, put, pending]
+    simp [HasReply, Fleet.State.applyWork, WorkState.rejectDecision, put]
+    assumption
 
 private theorem afterBaseKeepsRefusal {f : TimedFleet.State} {g : Fleet.State} {p e}
     (edge : Fleet.Step f.fleet p e g) : KeepsRefusals f (f.afterBase e g) := by

@@ -119,7 +119,7 @@ private theorem retireReaderFrame (f : TimedFleet.State) (id : SessionId) (a : A
     have eq := Option.some.inj (found.symm.trans live.2)
     subst a
     exact Or.inr (Or.inl (NativeTiming.retireOlderExactly _ _ _).1)
-  · exact Or.inl ⟨live.1, by simpa [NativeTiming.retireOlder, NativeTiming.mapDaemon, put, same] using live.2⟩
+  · exact Or.inl ⟨live.1, ((NativeTiming.retireOlderExactly f id a).2.2.2.2.2.2 reader same).trans live.2⟩
 
 private theorem stepReaderFrame {s t : RuleRunner.State} {p e} (step : RuleRunner.Step Original s p e t) :
     ReaderFrame (world s) (world t) := by
@@ -145,17 +145,43 @@ private theorem stepReaderFrame {s t : RuleRunner.State} {p e} (step : RuleRunne
     have ready := coreReaderFrame ‹Move _ .daemon (.receiveRunning _) _› key id reader
     unfold world NativeTiming.acceptReady
     split <;> exact ready
+  case applyStop =>
+    expose_names
+    have row := NativeTiming.applyStopExactly s.fleet (Original.stopFromView s stop) id
+      ⟨key, .architect, .running⟩ reader.2
+    split at row
+    · exact Or.inr (Or.inl row)
+    · exact Or.inl ⟨reader.1, row⟩
   case expireQueue =>
     expose_names
-    have different : id ≠ id_1 := by intro same; subst id; cases pending.2.2.symm.trans reader.2
-    exact Or.inl ⟨reader.1, by simpa [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put, different] using reader.2⟩
+    have different : id ≠ id_1 := by
+      intro same
+      subst id
+      have impossible := congrArg Attempt.phase (Option.some.inj (pending.2.2.symm.trans reader.2))
+      cases impossible
+    refine Or.inl ⟨reader.1, ?_⟩
+    change put (world s).daemon.attempts id_1 (some ⟨ticket.key, ticket.role, .ended⟩) id = _
+    simpa [put, different] using reader.2
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> try exact Or.inl reader
     case exhaust =>
-      exact coreReaderFrame (NativeWorker.Step.exhaustProjects (by assumption)) key id reader
+      expose_names
+      exact coreReaderFrame (Move.endAttempt _ id_1 ⟨key_1, .worker, .running⟩ running
+        (by decide)) key id reader
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl reader
-  case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
-    first | exact Or.inl reader | exact timedReaderFrame (by assumption) key id reader
+  case drain =>
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;>
+      try solve | exact Or.inl reader | exact timedReaderFrame (by assumption) key id reader
+    case cancelStart =>
+      expose_names
+      have different : id ≠ id_1 := by
+        intro same
+        subst id
+        have impossible := congrArg Attempt.phase (Option.some.inj (pending.2.2.symm.trans reader.2))
+        cases impossible
+      refine Or.inl ⟨reader.1, ?_⟩
+      change put (world s).daemon.attempts id_1 (some ⟨ticket.key, ticket.role, .ended⟩) id = _
+      simpa [put, different] using reader.2
   case dutyInput => cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
     first | exact Or.inl reader | exact dutiesReaderFrame (by assumption) key id reader
   case duties => exact dutiesReaderFrame (by assumption) key id reader

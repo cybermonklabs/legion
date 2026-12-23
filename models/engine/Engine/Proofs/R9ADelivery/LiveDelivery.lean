@@ -71,7 +71,7 @@ private theorem stableUnreadReaderSettles (r : Runner Original) (input : InputTr
   have openHere : DutyOpen (r.state m) key duty := Classical.byContradiction (fun no => closed ⟨m, after, no⟩)
   exact ⟨m, afterward, lawfulExactOffer r boot openHere current reader accountable intake quiet⟩
 
-private theorem firstFailure {holds : Nat → Prop} {start finish : Nat}
+theorem firstFailure {holds : Nat → Prop} {start finish : Nat}
     (later : start ≤ finish) (no : ¬ holds finish) :
     ∃ m ≥ start, ¬ holds m ∧ ∀ k, start ≤ k → k < m → holds k := by
   induction finish using Nat.strongRecOn with
@@ -81,6 +81,8 @@ private theorem firstFailure {holds : Nat → Prop} {start finish : Nat}
       exact prior k earlier after missing
     · exact ⟨finish, later, no, fun k after earlier =>
         Classical.byContradiction (fun missing => before ⟨k, after, earlier, missing⟩)⟩
+
+#print axioms firstFailure
 
 /-- If no delivery outcome occurs, there is a first cut where the exact
 native reader's intake is not available. The cut can be the initial cut
@@ -537,8 +539,10 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
       ⟨id, .start, .a2, ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch⟩) :
     DeliveryOutcome r (project r input) n key duty ∨
       DepartedDuty r (project r input) n key duty id ∨
-      ∃ m ≥ n, ∃ target, IssueFenceAt r key.issue
-        ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target := by
+      ∃ m ≥ n,
+        (∀ j, n ≤ j → j ≤ m → ActiveDeliveryReader (r.state j) key id) ∧
+        ∃ target, IssueFenceAt r key.issue
+          ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch m .a2 target := by
   by_cases settled : DeliveryOutcome r (project r input) n key duty
   · exact Or.inl settled
   have keepsRun := R9A.noReplacementKeepsCurrent r n key current
@@ -546,7 +550,7 @@ theorem nativeReaderDeliveryOrDepartureOrFence (r : Runner Original) (input : In
   rcases nativeDeliveryOrFirstInterruption r input boot causal daemon n key duty id current running native stamped with
     settled | ⟨m, later, accountable, switch | ⟨gone, owns⟩⟩
   · exact Or.inl settled
-  · exact Or.inr (Or.inr ⟨m, later, switch⟩)
+  · exact Or.inr (Or.inr ⟨m, later, fun j lo hi => (accountable j lo hi).2, switch⟩)
   · have prior := (accountable m later (Nat.le_refl _)).1
     have ended := architectLossEndsExactAttempt r boot m key id prior gone
     have after := Nat.le_trans later (Nat.le_succ m)

@@ -12,14 +12,6 @@ private theorem fleetOwed {f g : Fleet.State} {p e} (step : Fleet.Step f p e g) 
   intro id d prior
   cases step <;> try exact prior
   case engine => exact Engine.V7.Step.parentOwedSticks (by assumption) prior
-  case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> try exact prior
-    case answer =>
-      simp only [Fleet.State.applyAdmission, Admission.State.answer]
-      split <;> try exact prior
-      split <;> try exact prior
-      split <;> exact prior
-    all_goals contradiction
   case work =>
     cases ‹WorkStep _ _ _ _› <;>
       first | exact prior | exact Engine.V7.Step.parentOwedSticks (by assumption) prior | contradiction

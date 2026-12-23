@@ -135,4 +135,44 @@ theorem firstFenceAfterNativeWindow (r : Runner Original) {limits : Limits}
 #print axioms firstFenceWithStableNativePrefix
 #print axioms firstFenceAfterNativeWindow
 
+private theorem nativeFenceStartsDrainFrame {d d' : NativeDrain.State} {f g : TimedFleet.State} {p issue target owner}
+    (step : NativeDrain.Step d f p (.fence issue target) d' g)
+    (prior : (d.ledger f issue).phase = .active owner) : (d'.ledger g issue).phase = .draining owner target := by
+  cases step
+  expose_names
+  have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans prior)
+  subst owner
+  simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+
+private theorem attachedFenceStartsDrainFrame {rules : Rules} {s t : RuleRunner.State} {p issue target owner limits}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
+    (attached : s.modeIssue = some issue) (configured : s.native.limits = some limits)
+    (prior : (s.native.drain.ledger s.fleet issue).phase = .active owner) :
+    (t.native.drain.ledger t.fleet issue).phase = .draining owner target := by
+  have agree := step.attachedControlAgreesAtPhaseEdge configured attached rfl
+  have priorMode := agree.1.symm.trans prior
+  cases step
+  expose_names
+  have boundIssue := Option.some.inj (bound.symm.trans attached)
+  subst issue
+  cases move
+  expose_names
+  have same := OpaqueModeDrain.Phase.active.inj (active.symm.trans priorMode)
+  subst owner
+  simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
+    NativeDrain.State.setControl, NativeDrain.State.ledger, OpaqueModeDrain.State.fence, configured, put]
+
+/-- The actual issue-local fence starts the old owner's drain. Both the
+native and attached route update the same ledger phase. -/
+theorem fenceStartsExactDrain (r : Runner Original) {limits : Limits} {issue epoch fence : Nat}
+    {owner target : OpaqueModeDrain.Mode}
+    (configured : (r.state fence).native.limits = some limits)
+    (actual : IssueFenceAt r issue epoch fence owner target) :
+    IssueDrainPhase (r.state (fence + 1)) issue owner target := by
+  rcases actual.2.2 with edge | ⟨attachment, edge⟩
+  · exact nativeFenceStartsDrainFrame (r.nativeStepAt fence _ edge (by intro _ h; cases h)).drainEffect actual.1
+  · exact attachedFenceStartsDrainFrame (r.nativeStepAt fence _ edge (by intro _ h; cases h)) attachment configured actual.1
+
+#print axioms fenceStartsExactDrain
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
