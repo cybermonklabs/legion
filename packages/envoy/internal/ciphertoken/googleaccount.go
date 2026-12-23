@@ -149,11 +149,13 @@ func (g *GoogleAccount) read() (string, error) {
 	if g.ServiceAccount != "" {
 		return g.mint()
 	}
-	read := g.metadataToken
-	if read == nil {
-		read = googleidentity.Token
+	var token string
+	var err error
+	if g.metadataToken != nil {
+		token, err = g.metadataToken(context.Background(), g.Audience)
+	} else {
+		token, err = googleidentity.Token(context.Background(), g.Audience)
 	}
-	token, err := read(context.Background(), g.Audience)
 	if err != nil {
 		return "", fmt.Errorf("brokertoken: read this machine's Google identity token for %s: %w", g.Audience, err)
 	}

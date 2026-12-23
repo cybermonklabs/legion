@@ -867,18 +867,18 @@ const (
 )
 
 func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Conn) (bool, error) {
-	version, err := c.versionRead()(ctx, conn)
+	version, err := c.connectedServerVersion(ctx, conn)
 	if err != nil {
 		return false, err
 	}
 	return serverDefaultsAnUnsetCap(version), nil
 }
 
-func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
-		return natsversion.ConnectedVersion
+func (c *Client) connectedServerVersion(ctx context.Context, conn *nats.Conn) (string, error) {
+	if c.connectedVersion != nil {
+		return c.connectedVersion(ctx, conn)
 	}
-	return c.connectedVersion
+	return natsversion.ConnectedVersion(ctx, conn)
 }
 
 func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {

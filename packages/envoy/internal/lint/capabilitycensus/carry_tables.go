@@ -70,6 +70,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.closureBudget.Query":                                 "5f72903054c4bbce",
 			"api.closureBudget.QueryRow":                              "539ba26d35ed9ad4",
 			"api.closureBudget.spend":                                 "7128463373402055",
+			"api.conflictIssueProject":                                "5584d420a42da51c",
 			"api.credentialProvesSession":                             "c8f5f9f6f193f003",
 			"api.issueWritePlanOfPatch":                               "5421dd0f2ca4c461",
 			"api.issueWriteStep.changesParent":                        "d2295fe2f4b1064d",
@@ -89,7 +90,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"api.refusedRow.Scan":                                     "b506e80239cf61e3",
 			"api.seenBy":                                              "78cc3cafad1c3800",
 			"api.seenByViewer":                                        "cc458832e7d472cb",
-			"api.seenConflictIssues":                                  "1f22634c4e0b0d34",
+			"api.seenConflictIssues":                                  "b2799377d3559771",
 			"api.server.authorizeChildStatus":                         "c1d9493fe4a17ff5",
 			"api.server.judgeIssueWrite":                              "3babe7c3940d3e75",
 			"api.server.patchStatusRights":                            "03779f6207fd3af4",
@@ -114,6 +115,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"boardrank.readRun":                                       "85bec7a1266186b5",
 			"boardrank.scanPosition":                                  "b2f5a4bf51656a3b",
 			"bus.consumerReplyWitness.Value":                          "da0b5ac055f3ebef",
+			"inbox.Record.Scan":                                       "0b8685037a107dd2",
 			"poolguard.Check":                                         "4991905434ae0223",
 			"poolguard.Hold":                                          "d91f19b0448e6988",
 			"poolguard.HoldsPooledConnection":                         "79b0a47d8b7b88f8",
@@ -143,7 +145,6 @@ var carryTranslations = map[SiteKey]Translation{
 			"the function literal #1 in api.closedUnderTheRule":       "42029463c0c8cd31",
 			"the function literal #1 in api.openBelow":                "a7431b9ee51bee39",
 			"the function literal #1 in api.seenByViewer":             "3722eda2cbdc0575",
-			"the function literal #1 in api.seenConflictIssues":       "2e2ac278e6d6b9b7",
 			"the function literal #1 in api.server.writeIssueAttempt": "93a4d293bc1bc1e4",
 			"the function literal #1 in boardrank.readRun":            "bd8563e005a4303f",
 			"the function literal #1 in store.Pool.queryAtCut":        "0403150d542d70a2",
@@ -212,6 +213,7 @@ var carryTranslations = map[SiteKey]Translation{
 			"docs.LoggedError":                                   "3d5b2b6bbcbefaa2",
 			"docs.Service.Join":                                  "8668e9e132cb631c",
 			"docs.withLedger":                                    "00cf7c921499231b",
+			"inbox.Record.Scan":                                  "0b8685037a107dd2",
 			"poolguard.Check":                                    "4991905434ae0223",
 			"poolguard.HoldsPooledConnection":                    "79b0a47d8b7b88f8",
 			"store.Pool.QueryRow":                                "9ee6db83bf0751f0",
@@ -315,7 +317,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.definitionJoins", Form: "specform.ExtractStoredDocument", Ordinal: 1}:                                             {Reason: "a version the parser refuses, or whose declared schema version this build does not read (specform.UnreadableError), is kept in unread as an unread approved version; any other error is wrapped with %w and returned", Code: "369c6abd1387f2e1"},
 	{Function: "docs.openApprovalAskAmong", Form: "docs.ScanAsk", Ordinal: 1}:                                                         {Reason: "no open approval ask is answered nil; any other error is wrapped with %w and returned", Code: "1cd33314e72ca893"},
 	{Function: "docs.newestReview", Form: "err == nil", Ordinal: 1}:                                                                   {Reason: "a review the read finds is answered, none is answered nil (no review), and any other error is wrapped with %w and returned", Code: "4024fc2bff0f8c23"},
-	{Function: "itemblocks.ReadCarried", Form: "err != nil", Ordinal: 1}:                                                              {Reason: "an offset the body cannot give is the edit's own CarriedError, naming the span's field, with the error's text", Code: "1fbe24136b0a0d08"},
+	{Function: "itemblocks.ReadCarried", Form: "err != nil", Ordinal: 1}:                                                              {Reason: "an offset the body cannot give is the edit's own CarriedError, naming the span's field, with the error's text", Code: "c7e186c74d6bd613"},
 	{Function: "itemblocks.split", Form: "pmdoc.ParseWithSourceStarts", Ordinal: 1}:                                                   {Reason: "a body the parser cannot read is split at blank lines instead (byBlankLines), so the split answers no error", Code: "19e808d0deafd460"},
 	{Function: "refs.scanItemState", Form: "pgx.Row.Scan", Ordinal: 1}:                                                                {Reason: "each branch makes the function's one read; its error is tested after both: no row is an item with no state yet, and any other error is wrapped with %w and returned", Code: "87137a1c8e98dd64"},
 	{Function: "refs.scanItemState", Form: "pgx.Row.Scan", Ordinal: 2}:                                                                {Reason: "each branch makes the function's one read; its error is tested after both: no row is an item with no state yet, and any other error is wrapped with %w and returned", Code: "87137a1c8e98dd64"},
@@ -454,4 +456,8 @@ var carryRewrites = map[SiteKey]CarryEntry{
 var carryContexts = map[string]CarryEntry{
 	"api.withHidden": {Reason: "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
 		"does not see: two lists of strings, which hold no error, no code and no at-call", Code: "66c6d2ed5aa3e442"},
+	"api.withReadViewer": {Reason: "the value it derives the context with is the *lazyViewer it is handed, which it marks read, so requestViewer " +
+		"resolves nothing more for it and answers its viewer and its error as its caller built them: snapshotViewerOf and withHeldViewer build it " +
+		"with a viewer and no error, and withRequestViewer, for a caller other than the one the context carries, with errViewerCallerMismatch, an " +
+		"errors.New text writeHandlerError maps to none of its codes; so it holds no code, no at-call and no error a writer maps", Code: "cb31de0703fd8fa5"},
 }

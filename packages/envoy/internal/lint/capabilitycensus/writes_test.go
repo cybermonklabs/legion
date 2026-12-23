@@ -112,6 +112,9 @@ const settleRows = "internal/dispatch/api/rows_settle.go"
 // judge calls it, and a transaction's begin and commit its Census.Resolution entries name pass in
 // the resolution's own function and report in one a judge reaches too. Such an entry holds while
 // the handler's walk reaches its statement, and is stale where a judge alone reaches it. A
+// statement that takes a lock beside its one write passes under an entry of that write's table and
+// columns (tieSession's insert in its with), and reports, its entry stale, where it writes another
+// table (tieOtherSession). A
 // third-party call whose entry follows into the module's implementation is walked into it, and one
 // whose entry follows an interface of its own module into each type of the module that implements
 // it, so a write either makes there reports. A followed function of the program no summary keeps
@@ -155,6 +158,9 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 	entry := func(function, form string) ResolutionWrite {
 		return ResolutionWrite{Site: SiteKey{Function: function, Form: form, Ordinal: 1}}
 	}
+	tie := func(function string) ResolutionWrite {
+		return ResolutionWrite{Site: SiteKey{Function: function, Form: "Exec", Ordinal: 1}, Table: "ties", Columns: []string{"login", "session_id"}}
+	}
 	resultOnly := maps.Clone(Stops.ResultOnly)
 	resultOnly["api.noteStep io.Writer.Write"] = "a test entry"
 	census := held(t, Census{StatusAnswerers: answerers, ResultOnly: resultOnly, Mappings: []Mapping{noRowsMapping},
@@ -178,7 +184,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 		},
 		Resolution: []ResolutionWrite{
 			entry("api.endSession", "BeginTx"), entry("api.endSession", "Commit"), entry("api.endSignIn", "BeginTx"), entry("api.endSignIn", "Commit"),
-			entry("api.endJudgedSession", "BeginTx"), entry("api.endJudgedSession", "Commit"),
+			entry("api.endJudgedSession", "BeginTx"), entry("api.endJudgedSession", "Commit"), tie("api.tieSession"), tie("api.tieOtherSession"),
 		},
 		Implementers: map[string][]string{"journal.Pacer": {"journal.filePacer", "journal.lostPacer"}},
 	}, "writesettle")
@@ -187,6 +193,8 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 			"Census.Resolution names its BeginTx 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
 		reported("internal/dispatch/api/capability.go", 1, "writes", "api.endJudgedSession",
 			"Census.Resolution names its Commit 1, which the walk from the capability route's handler does not reach as a statement that writes nothing"),
+		reported("internal/dispatch/api/capability.go", 1, "writes", "api.tieOtherSession",
+			"Census.Resolution names its Exec 1, which the walk from the capability route's handler does not reach as a statement that writes ties (login, session_id)"),
 		reported("internal/dispatch/api/rows_gate.go", 79, "writes", "api.stashRow.Scan",
 			`it sends "insert into stash_reads (key) values ($1)", a write off the check's read-only transaction`),
 		reported("internal/dispatch/api/rows_journal.go", 18, "writes", "api.journalStep", "it calls os.WriteFile through journal.fileSink.Take, outside the module"),
@@ -195,6 +203,7 @@ func TestTheResolutionAloneReachesWhatItsListAdmits(t *testing.T) {
 		reported(settleRows, 116, "writes", "api.auditHook.Fire", `it sends "insert into hook_audits (fired_at) values (now())", a write off the check's read-only transaction`),
 		reported(settleRows, 155, "writes", "api.endJudgedSession", "it begins a transaction beside the capability route's own read-only one"),
 		reported(settleRows, 159, "writes", "api.endJudgedSession", "it commits a transaction"),
+		reported(settleRows, 173, "writes", "api.tieOtherSession", `it sends "with locked as (select pg_advisory_xact_lock_shared(1)), written as (insert into other_ties`),
 		reported(settleRows, 25, "writes", "api.server.judgeSteps", "it calls api.server.refreshSignIn, which Census.ResolutionCalls admits only on the walk from the capability route's handler"),
 		reported(settleRows, 35, "writes", "api.server.judgeSteps",
 			"it calls example.com/strategy.Strategy.Check, which Census.ThirdParty follows into settings.lockName, a function outside package api's closure"),

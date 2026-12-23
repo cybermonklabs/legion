@@ -16,7 +16,7 @@ func (s *server) resolveCaller(ctx context.Context, pool *pgxpool.Pool) error {
 	if err := endSession(ctx, pool); err != nil {
 		return err
 	}
-	return endSignIn(ctx, pool)
+	return firstError(endSignIn(ctx, pool), tieSession(ctx, pool), tieOtherSession(ctx, pool))
 }
 
 // judgeSteps reaches from a judge what the resolution's list admits on the handler's walk alone,
@@ -157,4 +157,21 @@ func endJudgedSession(ctx context.Context) error {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// tieSession takes a shared lock beside its write of ties, in one statement the resolution's list
+// names by that table and its columns.
+func tieSession(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `with locked as (select pg_advisory_xact_lock_shared(1)),
+		written as (insert into ties (session_id, login) select $1, $2 from locked returning 1)
+		select count(*) from written`, "", "")
+	return err
+}
+
+// tieOtherSession takes the same lock beside a write of another table than its entry names.
+func tieOtherSession(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `with locked as (select pg_advisory_xact_lock_shared(1)),
+		written as (insert into other_ties (session_id, login) select $1, $2 from locked returning 1)
+		select count(*) from written`, "", "")
+	return err
 }

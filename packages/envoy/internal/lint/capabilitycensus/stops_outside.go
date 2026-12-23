@@ -21,7 +21,7 @@ var callbacks = map[string]Callback{
 			"docs.servicePersistenceAdapter.StoreUpdate",
 		},
 		Code: map[string]string{
-			"the function literal #5 in docs.Service.onLoadDocument": "6aeb36b32b67d843",
+			"the function literal #5 in docs.Service.onLoadDocument": "6d229accb2b28f4a",
 			"the function literal #6 in docs.Service.onLoadDocument": "9e70e2c6d7476861",
 		},
 		Reason: "Apply hands its callback transact, which runs the function it is handed inside the room's Doc.Transact (ygo " +
@@ -91,6 +91,7 @@ var resultOnly = map[string]string{
 	"time.Now":                         "it reads the clock",
 	"time.Since":                       "it reads the clock",
 	"time.Parse":                       "it parses its argument",
+	"time.ParseInLocation":             "it parses its argument in the location it is handed",
 	"time.Unix":                        "it builds a time from its arguments",
 	"time.UnixMilli":                   "it builds a time from its argument",
 	"runtime.Callers":                  "it reads the calling goroutine's stack into the slice it is given",
@@ -186,6 +187,12 @@ var resultOnly = map[string]string{
 	"auth.mac io.Writer.Write":                   "it writes into the HMAC the function builds (hmac.New, session.go), which hashes and stores nothing",
 	"api.boundaryMask.Write io.Writer.Write": "it writes into the digest bodyDigest wraps it around (request_keys.go), a hash of the keyed body, " +
 		"which stores nothing",
+	"githubrate.graphQLQuotaInput.Read io.Reader.Read": "it reads the reader readGraphQLQuotaEnvelope wraps, cut at the read-ahead bound: the read end of " +
+		"the in-process pipe a GitHub GraphQL answer's body feeds (observeQuotaBody, through gzip.NewReader for a gzip answer), or a bytes.Reader " +
+		"over a refusal's buffered body (classifyGraphQLQuotaFailure, graphql_quota.go)",
+	"api.withReadViewer sync/atomic.Bool.Store": "it marks read, in the process's memory, the lazyViewer the call is handed, which its caller made " +
+		"for that context alone (withHeldViewer, the judge's held viewer; snapshotViewerOf; withRequestViewer, graph_reader.go), before it puts it on " +
+		"the context it answers",
 	"api.acquireGzip compress/gzip.Writer.Reset":            "it points a pooled compressor at the response it compresses, the route's own answer",
 	"api.compressingWriter.pass compress/gzip.Writer.Write": "it compresses the route's own answer into the response",
 	"api.drainingWriter.begin io.CopyN":                     "it drains the request's own body into io.Discard (body_drain.go)",
@@ -324,6 +331,20 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
 	"golang.org/x/sync/singleflight.Group.DoChan": {Module: syncModule, Version: syncVersion,
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
+	// What inbox.Record.Scan reads of a composite record a statement answered (rows.go).
+	pgxModule + "/pgtype.NewCompositeBinaryScanner": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it reads the field count of the binary composite it is handed into the scanner it answers (composite.go)"},
+	pgxModule + "/pgtype.CompositeBinaryScanner.FieldCount": {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Next": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it reads the next field's OID and bytes from the composite the scanner holds (composite.go)"},
+	pgxModule + "/pgtype.CompositeBinaryScanner.OID":   {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Bytes": {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
+	pgxModule + "/pgtype.CompositeBinaryScanner.Err":   {Module: pgxModule, Version: pgxVersion, Reason: pgtypeCompositeReason},
+	pgxModule + "/pgtype.Map.PlanScan": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it picks a scan plan by the field's OID and the target's type, through the map's codecs, which the store registers from pgtype's own " +
+			"(store.scanTimestampsInUTC), and pgtype's own wrap functions, keeping the map's type cache in the process's memory (pgtype.go planScan)"},
+	pgxModule + "/pgtype.ScanPlan.Scan": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it decodes the field's bytes into the target it is handed, with a plan Map.PlanScan made of pgtype's own codecs"},
 	// What the pool's tracer reads of a connection pgx hands it, and its close of one
 	// (store.argumentReleaser, large_arguments.go), which the walk enters at each statement.
 	pgxModule + ".Conn.PgConn":   {Module: pgxModule, Version: pgxVersion, Reason: "it answers the low-level connection the connection holds (conn.go)"},
@@ -373,6 +394,9 @@ const (
 	anthropicModule         = "github.com/anthropics/anthropic-sdk-go"
 	anthropicVersion        = "v1.84.0"
 )
+
+// pgtypeCompositeReason is why the walk passes a getter of pgtype's composite scanner.
+const pgtypeCompositeReason = "it answers what the scanner read of the composite it holds (composite.go)"
 
 // goldmarkChanges are goldmark's methods and functions, by their package within the module, that
 // change only the tree, the parser context or the reader the caller built, or visit a tree with

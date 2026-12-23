@@ -18,6 +18,12 @@ var depsFields = map[string]string{
 		"startup.roleHolderDeps(database) that calls outbox.SelectWriteDestinations with the write's event ids; it reads stored events " +
 		"and current routing without publishing. writeRecipients retains the returned items and sets answer.Known = false on its error, " +
 		"without refusing the write (write_recipients.go)",
+	"api.Deps.BeforeDeliveryCommit": "appContextOptions (cmd/dispatch/startup_services.go) stores beforeDeliveryCommit(boot.DeliveryCommit) " +
+		"(boot_config_delivery.go): nil unless the test-only DISPATCH_TEST_DELIVERY_COMMIT, which needs DISPATCH_TEST_HOOKS=1 " +
+		"(testHookDeliveryCommit), names hold, whose function logs a line, waits for the request's context to end and answers its error, or " +
+		"rollback, whose function answers an error. register wraps it as server.beforeDeliveryCommit, which each delivery write calls in its " +
+		"transaction before its commit and whose error it returns, so the write rolls back (delivery_intents.go, messages.go, broadcasts.go, " +
+		"comment_create.go, comment_actions.go)",
 	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
 		"the request's address, returns no error and refuses nothing",
 	"outbox.Deps.Listen": "startupState.startOutbox (cmd/dispatch/startup_outbox.go) stores database.Pool.Listener, which obtains a " +
@@ -32,6 +38,7 @@ var depsFields = map[string]string{
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":          "28c029a555e67594",
 	"api.Deps.ResolveWriteDestinations": "ef75a7a20d1dcffa",
+	"api.Deps.BeforeDeliveryCommit":     "657d79afa72cff47",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
 	"outbox.Deps.Listen":                "7af09510f0611c41",
 	"pglisten.Hub.Dial":                 "ef75a7a20d1dcffa",
@@ -107,6 +114,7 @@ var testSeams = map[string]string{
 	"bus.window.pinCountRead":                      "only test files of internal/bus set it",
 	"cipherclient.Config.After":                    "only tests set it, cipherclient's and internal/cipher/helper's; New reads nil as time.After",
 	"cipherclient.SignInAuthority.now":             "only test files of internal/cipherclient set it",
+	"ciphertoken.GoogleAccount.metadataToken":      "only test files of internal/ciphertoken set it; GoogleAccount.read reads nil as googleidentity.Token",
 	"ciphertoken.Options.Now":                      "only tests set it; main leaves it nil, which New reads as time.Now",
 	"ciphertoken.Options.WaitArm":                  "only tests set it; main leaves it nil",
 	"docs.PgVersioned.afterAppendCommit":           "only test files of internal/dispatch/docs set it",
@@ -178,7 +186,9 @@ var testSeams = map[string]string{
 	"docs.roomSync.listening":                      "only test files of internal/dispatch/docs set it",
 	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
 	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
-	"oidc.Keys.Now":                                "only test files of internal/oidc set it; NewKeysAt leaves it nil, which Keys.now reads as time.Now",
+	"modelpace.Config.Now":                         "only tests set it; main leaves it nil, which New reads as time.Now",
+	"modelpace.Config.Sleep":                       "only tests set it; main leaves it nil, which New reads as the real clock's Sleep",
+	"oidc.Keys.Now":                                "only test files of internal/oidc set it; keysWithArm leaves it nil, which Keys.now reads as time.Now",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
@@ -252,12 +262,15 @@ var unreadDeletes = map[string]UnreadDelete{
 
 // resolutionWrites are the caller resolution's writes (Census.Resolution), as the trace test of
 // package api lists them (callerResolutionWrites, capability_check_test.go): a token's use, a
-// broker caller's spent proof, a signed-in person's own row, and the end of a lapsed sign-in,
-// whose transaction (PgPeopleStore.EndSubject) locks the person's row, advances its sessions'
-// generation and forgets its confirmation.
+// broker caller's spent proof and its session's tie to its person (access.TieSession, whose one
+// statement takes the person's shared owner lock and announces a tie it writes), a signed-in
+// person's own row, and the end of a lapsed sign-in, whose transaction
+// (PgPeopleStore.EndSubject) locks the person's row, advances its sessions' generation and forgets
+// its confirmation.
 var resolutionWrites = []ResolutionWrite{
-	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
-	{Site: SiteKey{Function: "api.server.personalTokenActor", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
+	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_read_tokens", Columns: []string{"last_used_at"}},
+	{Site: SiteKey{Function: "api.server.lookUpPersonalToken", Form: "Exec", Ordinal: 1}, Table: "agent_tokens", Columns: []string{"last_used_at"}},
+	{Site: SiteKey{Function: "access.TieSession", Form: "QueryRow", Ordinal: 1}, Table: "session_owners", Columns: []string{"login", "session_id"}},
 	{Site: SiteKey{Function: "dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed", Form: "QueryRow", Ordinal: 1}, Table: "dpop_proofs",
 		Columns: []string{"expires_at", "htu", "jti"}},
 	{Site: SiteKey{Function: "peoplestore.PgPeopleStore.Record", Form: "Exec", Ordinal: 1}, Table: "people", Columns: []string{"email"}},
@@ -287,7 +300,7 @@ var outboundReads = map[string]string{
 	"ciphertoken.Verifier.introspect": "it reads Dispatch's own projected account token (Options.Account, ciphertoken.AccountToken, a file read; " +
 		"cmd/dispatch/startup_auth.go) and POSTs the presented token to the secrets broker's introspection endpoint (introspect.go), which answers " +
 		"the token's state and changes nothing",
-	"oidc.Keys.read": "it GETs the issuer's JSON Web Key Set at the Keys' jwksURI with its HTTPClient, a plain &http.Client{} (NewKeysAt, keys.go; " +
+	"oidc.Keys.read": "it GETs the issuer's JSON Web Key Set at the Keys' jwksURI with its HTTPClient, a plain &http.Client{} (keysWithArm, keys.go; " +
 		"no caller replaces it), and parses the set it answers into the keys Key selects from, changing nothing",
 }
 
@@ -387,6 +400,10 @@ const (
 // parentStatusRuleMethod is why the walk follows a call of a method of ParentStatusRule into it.
 const parentStatusRuleMethod = "ParentStatusRule is a struct of package api (parent_status_rule.go), so the call runs its own method"
 
+// identityCacheMethod is why the walk follows a call of a method of Deps.IdentityCache into it.
+const identityCacheMethod = "IdentityCache is a *identity.Cache, a struct, which main builds on the real clock (identity.NewCache(clock.Real()), " +
+	"cmd/dispatch/startup_services.go) and NewDeps keeps, so the call runs its own method"
+
 // depsCalls are the calls of a Deps field the walk of the capability route's writes passes, each
 // a read or followed into the implementations main wires in (Census.Calls).
 var depsCalls = map[SiteKey]Call{
@@ -394,6 +411,18 @@ var depsCalls = map[SiteKey]Call{
 		Followed: []string{"identity.CookieIdentity.Login", "identity.HeaderIdentity.Login", "identity.IAPIdentity.Login", "identity.NoBrowserIdentity.Login"},
 		Reason: "main wires the identity requestIdentityFor builds (cmd/dispatch/signin.go), one of identity's CookieIdentity, HeaderIdentity, " +
 			"IAPIdentity and NoBrowserIdentity, each a value whose Login the walk judges",
+	},
+	{Function: "api.server.personalTokenActor", Form: "Token", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.Token"}, Reason: identityCacheMethod,
+	},
+	{Function: "api.server.personalTokenActor", Form: "JoinToken", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.JoinToken"}, Reason: identityCacheMethod,
+	},
+	{Function: "api.server.personalTokenActor", Form: "Reached", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.Reached"}, Reason: identityCacheMethod,
+	},
+	{Function: "api.server.lookUpPersonalToken", Form: "KeepToken", Ordinal: 1}: {
+		Followed: []string{"identity.Cache.KeepToken"}, Reason: identityCacheMethod,
 	},
 	{Function: "api.server.brokerTokenActor", Form: "Verify", Ordinal: 1}: {
 		Followed: []string{"ciphertoken.Verifier.Verify"},

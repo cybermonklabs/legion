@@ -26,7 +26,6 @@ func drawnBodyReferenceImages(markdown string) map[int]struct{} {
 }
 
 type referenceImageRead struct {
-	unvisitedDisplay
 	back   []int
 	body   int
 	mark   int
@@ -36,6 +35,9 @@ type referenceImageRead struct {
 func (r *referenceImageRead) spans(body int, _ []textRange) {
 	r.body = body
 }
+
+// parsed leaves the tree as it is: the images are those of the tree the read draws.
+func (*referenceImageRead) parsed(ast.Node, []byte, int) {}
 
 func (r *referenceImageRead) drawn(root ast.Node, source []byte, offset int) {
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {

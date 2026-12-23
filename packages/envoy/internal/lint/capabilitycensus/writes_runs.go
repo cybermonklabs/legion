@@ -238,6 +238,10 @@ var methodsRun = map[string]runEntry{
 	pgxModule + ".RowToAddrOfStructByName":    {runs: slices.Concat(scanRuns, pgxRowRead), reason: rowToReason},
 	pgxModule + ".RowToAddrOfStructByNameLax": {runs: slices.Concat(scanRuns, pgxRowRead), reason: rowToReason},
 	pgxModule + ".RowToAddrOfStructByPos":     {runs: slices.Concat(scanRuns, pgxRowRead), reason: rowToReason},
+	pgxModule + "/pgtype.Map.PlanScan": {reason: "it picks a plan by the target's type through type assertions and reflection, the map's codecs' PlanScan and " +
+		"its wrap functions, all pgtype's own, and calls no method of the target (pgtype.go planScan)"},
+	pgxModule + "/pgtype.ScanPlan.Scan": {runs: scanRuns, reason: "a plan of pgtype's own codecs decodes the field into the target it is handed as a row's " +
+		"scan does (scanRuns)"},
 	pgxModule + "/pgconn.SafeToRetry": {runs: slices.Concat(errorsMethods, named("SafeToRetry")),
 		reason: "it matches the error it is handed with errors.As, which runs each error's As and Unwrap, and runs the match's SafeToRetry"},
 	pgxModule + "/pgconn.Timeout": {runs: errorsMethods, reason: "it matches the error it is handed with errors.Is and errors.As, which run each error's Is, As and Unwrap"},

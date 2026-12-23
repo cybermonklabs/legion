@@ -214,7 +214,7 @@ func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text 
 				"begins and ends its own transaction alone"
 		}
 	case read.locks || slices.ContainsFunc(read.calls, lockingFunction):
-		if !w.admits(statement, at, "", nil) {
+		if !w.admitsTaking(statement, at, text) {
 			fault, advice = "it sends "+what+", which takes a lock, notifies, moves a sequence or sets the session, as a read-only transaction still lets it",
 				"a judge takes no lock and changes nothing another transaction sees"
 		}
@@ -247,6 +247,18 @@ func (w *writesWalk) judgeRead(statement writeStatement, at reading, what, text 
 		w.report(at.fn, at.at, fault, advice)
 	}
 	return fault != ""
+}
+
+// admitsTaking reports whether Census.Resolution admits statement, whose text takes a lock,
+// notifies, moves a sequence or sets the session, on this reading: as an entry of no table where
+// the text writes nothing, and where it writes, only as the entry of the one table it writes and
+// the columns it writes there (loneWrite), whose statement takes the lock with its write.
+func (w *writesWalk) admitsTaking(statement writeStatement, at reading, text string) bool {
+	if !keyedwrite.Writes(text) {
+		return w.admits(statement, at, "", nil)
+	}
+	relations := w.relations(text)
+	return !runtimeTable(at.fn, text) && relations.table != "" && w.admits(statement, at, relations.table, relations.columns)
 }
 
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
@@ -635,8 +647,9 @@ func lockingFunction(name string) bool {
 // names (a RangeVar), a write's own among them, but where a common table expression stands for the
 // name: one with no schema, within the with that defines it, past the expressions before it in a
 // list that is not recursive. table and columns are the one table a lone insert or update that
-// writes nothing else writes, and the columns it writes, sorted, as the trace test of package api
-// reads them; "" for any other text.
+// writes nothing else writes, the statement itself or the one expression of its select's with
+// that writes, and the columns it writes, sorted, as the trace test of package api reads them; ""
+// for any other text.
 type sqlRelations struct {
 	parsed, unnamed bool
 	writes, reads   []string
@@ -779,12 +792,26 @@ func resolutionTable(write ResolutionWrite) string {
 
 // loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
 // one insert, with the columns it lists and those its on conflict's update sets, or one update,
-// with those it sets; "" for any other tree.
+// with those it sets, or one select whose with holds such an insert or update as its one
+// expression that writes; "" for any other tree.
 func loneWrite(tree *pg_query.ParseResult, read sqlRelations) (string, []string) {
 	if len(tree.GetStmts()) != 1 || read.unnamed || len(read.writes) != 1 {
 		return "", nil
 	}
 	statement := tree.GetStmts()[0].GetStmt()
+	if with := statement.GetSelectStmt().GetWithClause(); with != nil {
+		var writes []*pg_query.Node
+		for _, each := range with.GetCtes() {
+			query := each.GetCommonTableExpr().GetCtequery()
+			if query.GetInsertStmt() != nil || query.GetUpdateStmt() != nil || query.GetDeleteStmt() != nil || query.GetMergeStmt() != nil {
+				writes = append(writes, query)
+			}
+		}
+		if len(writes) != 1 {
+			return "", nil
+		}
+		statement = writes[0]
+	}
 	var targets []*pg_query.Node
 	switch {
 	case statement.GetInsertStmt() != nil:

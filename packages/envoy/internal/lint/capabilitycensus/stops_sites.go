@@ -8,7 +8,9 @@ package capabilitycensus
 
 // walkStops are the functions of the server the walk does not enter, but the writers.
 var walkStops = map[string]WalkStop{
-	"api.checkGoingArguments":       {Kind: Holds, Reason: "the tool schema judges the call's shape, which the capability route refuses 400 INVALID_BODY before any step"},
+	"api.checkGoingArguments": {Kind: Holds, Reason: "the tool schema judges a going call's arguments: the capability route refuses a step whose " +
+		"arguments it refuses 400 INVALID_BODY before any step, and a command-bar agent's candidate read (goingReadCandidates), a GET no step " +
+		"stands for, refuses them before it reads"},
 	"api.server.keyedWrites":        {Kind: Holds, Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
 	"api.server.refuseChangedLogin": {Kind: Holds, Reason: "it judges the request's Dispatch-Login header, which no step sends"},
 	"api.server.withinGoingRun":     {Kind: Holds, Reason: "a step is judged as the call made for no going run"},
@@ -52,6 +54,10 @@ var walkStops = map[string]WalkStop{
 	"api.decodeV2Body":       {Kind: Holds, Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
 	"api.builtDisplayTree":   {Kind: Drops, Reason: "it answers a text's display tree and drops any refusal of pmdoc.DisplayJSONOf's parse, so no refusal beneath it reaches an answer"},
 	"api.judgedDisplayExact": {Kind: Drops, Reason: "it answers whether the parse takes a text whole and drops any refusal of pmdoc.DisplayExact's parse, so no refusal beneath it reaches an answer"},
+	"pmdoc.ReadBodyReferences": {Kind: Drops, Reason: "it answers the body's references and no error: text.ExtractAtWithReferenceImages drops " +
+		"extractSpans' error, and the display read drawnBodyReferenceImages makes (readForDisplay, displayDocument) answers markdown its parse or " +
+		"render refuses as literal text, the whole document's or the refused block's (displaySpanNodes), and a panic as the literal document, so " +
+		"no refusal beneath it reaches an answer"},
 	"api.server.storeDisplayTreesIn": {Kind: Drops, Reason: "it hands the store of the display trees of the texts a committed write stored to storeTreesDetached, " +
 		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
 	"api.server.storeEventDisplayTrees": {Kind: Drops, Reason: "it hands the store of the display trees of the texts the published events carry to storeTreesDetached, " +
@@ -93,7 +99,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
-	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 21, Reason: unreadOriginsReason}},
+	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 20, Reason: unreadOriginsReason}},
 	"api.server.writeIssue":                 {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
 	"api.writeReasoningNodes": {
 		"NODE_GONE": {Count: 1, Reason: "the store's write finds the document a lens stands on removed while the write waited for the issue's owner lock (graphstore.NoDocumentRowError), another writer's change, which no read can judge"},
@@ -166,26 +172,23 @@ var siteStops = map[string]map[string]SiteStop{
 	// The functions that hand a writer errors of origins the census cannot read, each origin held
 	// by its pin and its kind's reason.
 	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.answerMessageDelivery":            {"": {Count: 15, Reason: unreadOriginsReason}},
+	"api.server.answerMessageDelivery":            {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
 	"api.server.changeIssueStatusFrom":            {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.claimCycle":                       {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.commentActionAs":                  {"": {Count: 21, Reason: unreadOriginsReason}},
+	"api.server.commentActionAs":                  {"": {Count: 20, Reason: unreadOriginsReason}},
 	"api.server.deleteCommentAs":                  {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.deleteMessageAs":                  {"": {Count: 5, Reason: unreadOriginsReason}},
-	"api.server.documentOwnerForHandler":          {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.editCommentAs":                    {"": {Count: 8, Reason: unreadOriginsReason}},
+	"api.server.editCommentAs":                    {"": {Count: 7, Reason: unreadOriginsReason}},
 	"api.server.editMessageAs":                    {"": {Count: 6, Reason: unreadOriginsReason}},
 	"api.server.handAskOn":                        {"": {Count: 5, Reason: unreadOriginsReason}},
 	"api.server.invokeLensFrom":                   {"": {Count: 2, Reason: unreadOriginsReason}},
 	"api.server.lockedCommentForCorrection":       {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.lockedMessageForCorrection":       {"": {Count: 3, Reason: unreadOriginsReason}},
-	"api.server.openArtifactWrite":                {"": {Count: 5, Reason: unreadOriginsReason}},
+	"api.server.lockedMessageForCorrection":       {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.openArtifactWrite":                {"": {Count: 3, Reason: unreadOriginsReason}},
 	"api.server.openAsk":                          {"": {Count: 14, Reason: unreadOriginsReason}},
 	"api.server.postIssueMessage":                 {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.putAskStateV2":                    {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.putCommentStateV2":                {"": {Count: 2, Reason: unreadOriginsReason}},
-	"api.server.putUploadedFile":                  {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.readResultRequest":                {"": {Count: 3, Reason: unreadOriginsReason}},
 	"api.server.recordAnswer":                     {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.recordCheckResultFrom":            {"": {Count: 1, Reason: unreadOriginsReason}},
@@ -195,16 +198,14 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.server.recordResolution":                 {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.removeArtifact":                   {"": {Count: 10, Reason: unreadOriginsReason}},
 	"api.server.reopenCommentAs":                  {"": {Count: 7, Reason: unreadOriginsReason}},
-	"api.server.requestApproval":                  {"": {Count: 14, Reason: unreadOriginsReason}},
-	"api.server.requireArtifactV2":                {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.requestApproval":                  {"": {Count: 12, Reason: unreadOriginsReason}},
 	"api.server.respondWithExistingExternalIssue": {"": {Count: 1, Reason: unreadOriginsReason}},
-	"api.server.restoreArtifact":                  {"": {Count: 1, Reason: unreadOriginsReason}},
 	"api.server.retractCheckResultAs": {
 		"":                 {Count: 3, Reason: unreadOriginsReason},
 		"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason},
 	},
 	"api.server.rewordAsk": {
-		"": {Count: 7, Reason: unreadOriginsReason},
+		"": {Count: 6, Reason: unreadOriginsReason},
 		"ASK_ID_INPUT": {Count: 1, Reason: "on PATCH /api/v2/asks/{id} the read check before it (requireReadAskV2's rowOfNoProjectReadable) answers an " +
 			"id that is no uuid as an id no ask has, so this 400 is never that route's answer; judgeStep answers such an id TARGET_NOT_READABLE (heldV2)"},
 	},
@@ -238,7 +239,6 @@ var siteStops = map[string]map[string]SiteStop{
 			"answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 		"NOT_FOUND": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: "the upload gate's not-found of its issue on /api/v1, pgx.ErrNoRows, is the target's " +
 			"answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
-		"": {Count: 1, Code: "dcb63dd5be2a4af7", Reason: unreadOriginsReason},
 	},
 	"the function literal #1 in api.server.gateApproveOnlyAskAnswer": {
 		"NOT_FOUND": {Count: 1, Code: "4469d6470cce6e28", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
@@ -248,10 +248,8 @@ var siteStops = map[string]map[string]SiteStop{
 			"ask has (askNotFoundV2); readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE where it is " +
 			"missing or unreadable"},
 	},
-	"the function literal #1 in api.server.gateDelegatedWrite": {"": {Count: 2, Code: "ee42c46004cec660", Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.readV2Body":         {"": {Count: 1, Code: "2ab4e288b41c0ff6", Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.readV2Upload":       {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
-	"the function literal #1 in api.server.resolveIDPrefixes":  {"": {Count: 1, Code: "d2169beb36bbff6d", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Body":   {"": {Count: 1, Code: "2ab4e288b41c0ff6", Reason: unreadOriginsReason}},
+	"the function literal #1 in api.server.readV2Upload": {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
 }
 
 // unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
@@ -293,10 +291,6 @@ var unreadOrigins = map[string]string{
 		"writeHandlerError maps neither",
 	"call crypto/rsa.SignPKCS1v15": "crypto/rsa's own errors of a signature by the private key githubappjwt's keySigner holds, a function of the " +
 		"standard library that runs no code of the module, which writeHandlerError maps none of",
-	"call docs.ApprovalAskSummary": "its one error is a fmt.Errorf text with no %w (an approval ask whose question the approval route did not " +
-		"write), which writeHandlerError maps none of",
-	"call docs.EncodeApproval": "its one error is json.Marshal's of a model.AskApproval in a fmt.Errorf %w: json.Marshal's own errors and " +
-		"AskApproval.MarshalJSON's, json.Marshal of its own shape again, which writeHandlerError maps none of",
 	"call encoding/json.Decoder.Decode": "a json.Decoder over a bytes.Reader or a strings.Reader (replaceFieldsRefusal, interactionFrames), which " +
 		"answer no error but io.EOF, into api's jsonMember, whose UnmarshalJSON answers nil, or model.GraphFrame, which has none: encoding/json's " +
 		"own errors, which writeHandlerError maps none of",
@@ -358,15 +352,11 @@ var unreadOrigins = map[string]string{
 	"call mime/multipart.FileHeader.Open": "the os error of opening an upload's spooled file part (readUpload), which writeHandlerError maps none of",
 	"call mime/multipart.Reader.ReadForm": "the error of reading a multipart body, which readUpload hands on only where it holds an *fs.PathError, " +
 		"the os error of its spool file, and otherwise answers as limit.TooLarge, CAP_EXCEEDED or an INVALID_BODY text that formats it with %v",
-	"call model.DeletedPostMark": "encoding/json's error of a model.Actor in a fmt.Errorf text: model imports only oauthwire, contracts, text and " +
-		"fold, and model.Actor has no UnmarshalJSON, so writeHandlerError maps none of it",
 	"call net/http.Client.Do": "net/http's error of envoy's listener call (roundTrip), over a clone of Go's own transport (listenerTransport; nothing " +
 		"outside tests calls WithHTTPClient): the standard library's net, tls, x509 and context errors, which writeHandlerError maps none of (a " +
 		"context's end answers 500)",
 	"call net/http.Request.MultipartReader": "net/http's refusal of a body that is no multipart body (ErrNotMultipart, ErrMissingBoundary), " +
 		"which readUpload formats with %v into its INVALID_BODY refusal and writeHandlerError maps none of",
-	"call text.WriteOffset16": "its errors are fmt.Errorf texts with no %w (a byte offset outside the body or inside a character), which " +
-		"writeHandlerError maps none of",
 	"field docs.askedRead.err": "the error of the read askedFrom's callers, askedText and askedTexts, run themselves before they call it: " +
 		"storedText's (ask_text.go:207), coldRead's (:128) or coldReadAt's (:166): " + countedWhereMade,
 	"field docs.batchTree.err": "pmdoc.ValidateDocument's refusal of the batch's tree, ErrSchema refusals and unknownElementError: " + pmdocMapped,

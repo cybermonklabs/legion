@@ -248,10 +248,10 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"(artifactIsUntouched), and no statement deletes an ask (Census.Undeleted); and " + newerContentReason,
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.removeArtifact":    "c6b9ec4d8e88be44",
-				"api.server.openArtifactWrite": "0a3a0dd19a95a2c7",
-				"api.artifactIsUntouched":      "50a9dc0a4371b7ad",
-				"api.artifactRemovalClears":    "27a2cd911c150f24",
+				"api.server.removeArtifact":    "04fe60d94bba1607",
+				"api.server.openArtifactWrite": "e4c6af8ffefa18b9",
+				"api.artifactIsUntouched":      "f970104474d95a24",
+				"api.artifactRemovalClears":    "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":    "3003f11fa9f8d0c7",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
@@ -273,9 +273,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 			Code: map[string]string{
 				"api.artifactMetadata":            "e93c46fce1444de1",
 				"api.SpecForm.readSpecForm":       "0e311898903bc2a7",
-				"api.artifactIsUntouched":         "50a9dc0a4371b7ad",
+				"api.artifactIsUntouched":         "f970104474d95a24",
 				"api.server.openRestoredRequests": "c8725ca3094009ea",
-				"api.server.removeArtifact":       "c6b9ec4d8e88be44",
+				"api.server.removeArtifact":       "04fe60d94bba1607",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}},
 		}},
@@ -290,20 +290,20 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "73e76cb368f5a872",
-				"api.server.prepareRestoration":    "78252c9abb6a44d2",
+				"api.server.writeIssueAttempt":     "889674f35af058f4",
+				"api.server.prepareRestoration":    "761b652900b187d0",
 				"api.server.planReopenAbove":       "8df44dd40d7e4c1d",
-				"api.lockPatchOwnersAndParent":     "5bf2b1ae2b1a0596",
+				"api.lockPatchOwnersAndParent":     "bfdc2608e64f520e",
 				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
 				"docs.latestVersion":               "36c13917e50767c8",
-				"api.server.removeArtifact":        "c6b9ec4d8e88be44",
-				"api.server.openArtifactWrite":     "0a3a0dd19a95a2c7",
-				"api.artifactRemovalClears":        "27a2cd911c150f24",
+				"api.server.removeArtifact":        "04fe60d94bba1607",
+				"api.server.openArtifactWrite":     "e4c6af8ffefa18b9",
+				"api.artifactRemovalClears":        "57b4d8d22edc77c4",
 				"versions.DeleteVersionsOf":        "3003f11fa9f8d0c7",
-				"api.server.createIssueFrom":       "2f6c53ce31b0e711",
+				"api.server.createIssueFrom":       "7199f275d7b780d8",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
-				"api.server.storeArtifact":         "5719834d3babb674",
+				"api.server.storeArtifact":         "2182f2c1c68f5ba5",
 			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Inserters: map[string][]string{"artifacts": {"api.server.createIssueFrom", "docs.QueueNewArtifact", "main.seedRun.writeDocument",
@@ -323,10 +323,10 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"api.specFormRestoreReason":            "ec58de006b622acf",
 				"api.specFormRefusal.heldToAskReaders": "d9f821f8c4ccaca7",
 				"api.specFormRefusal.heldFrom":         "120e536bb822a998",
-				"api.specFormHeldFrom":                 "",
+				"api.specFormHeldFrom":                 "b60479c287fdf763",
 				"api.hiddenIssueKeys":                  "69e275ea7b69623b",
-				"api.seenIssueKeys":                    "",
-				"api.server.prepareRestoration":        "78252c9abb6a44d2",
+				"api.seenIssueKeys":                    "78c3d98b076af1df",
+				"api.server.prepareRestoration":        "761b652900b187d0",
 				"api.server.openRestoredRequests":      "c8725ca3094009ea",
 			},
 		}},
@@ -389,20 +389,11 @@ var commentNodeWrites = map[string]RouteStop{
 	"graphstore.CheckVisibilityAdmitted": {Kind: Holds, Reason: "commentStored's check of the comment's own node, whose visibility the going tool sets no input for"},
 }
 
-// messageCreateStops are the entries and rules of a message's create that no input of a step and
-// no row a write of this server stores can make refuse: the message's own node, and the send of a
-// targeted message's first attempt once the message's transaction has committed.
+// messageCreateStops are the entries of a message's create that no input of a step and no row a
+// write of this server stores can make refuse: the message's own node.
 var messageCreateStops = map[string]RouteStop{
 	"graphstore.QueueNodes":  {Kind: Holds, Reason: messageNodeReason},
 	"graphstore.QueueCaused": {Kind: Holds, Reason: messageNodeReason},
-	"graphstore.QueueReached": {Kind: Holds, Reason: "the node of the session the send of a targeted message's first attempt reached, " +
-		"which the send's settle writes once the message's transaction has committed"},
-	"api.server.recordPendingMessageDelivery": {Kind: Holds, Reason: "the claim of the send of a targeted message's first attempt once the " +
-		"message's transaction has committed, bound to attempt 1 (deliverMessageResuming): only an unbound Retry meets its 409 POST_DELETED; " +
-		"a keyed repeat's send (sendHeldMessageOn) carries no reply thread, so the claim re-reads the stored message's parent (loadMessageReplyThread), " +
-		"whose 400 MESSAGE_INPUT refuses only a parent the message's own insert validated, and no write of this server deletes a message or changes its " +
-		"issue_key, target or in_reply_to; bound to attempt 1, it updates and returns the attempt row it locked for update in the same transaction " +
-		"under the same predicate, or, where that attempt has no row, inserts it (Census.OneRow)"},
 }
 
 // messageReplyStops are the entries and rules of a delivery reply that no input of a step and no

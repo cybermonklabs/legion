@@ -446,9 +446,10 @@ func refuseOpenForeignChildren(ctx context.Context, q queryer, key, project, cal
 }
 
 func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
-	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
-	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
+	return seenByViewer(ctx, seenBy(ctx, caller, children, foreignChildProject), foreignChildProject)
 }
+
+func foreignChildProject(child foreignChildOpen) (string, bool) { return child.Project, child.private }
 
 type waitNode struct {
 	key  string

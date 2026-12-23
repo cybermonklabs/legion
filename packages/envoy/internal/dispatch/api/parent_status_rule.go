@@ -419,8 +419,11 @@ func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan,
 }
 
 func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
-	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
-	return seenByViewer(ctx, seenBy(ctx, caller, issues, projectOf), projectOf)
+	return seenByViewer(ctx, seenBy(ctx, caller, issues, conflictIssueProject), conflictIssueProject)
+}
+
+func conflictIssueProject(issue parentStatusConflictIssue) (string, bool) {
+	return issue.project, issue.private
 }
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
@@ -568,12 +571,13 @@ func previewReopenAbove(ctx context.Context, q queryer, writer issueWriter, rule
 	}
 	reopened := slices.Collect(rule.ancestorsToReopen(above, rows))
 	var entries []statusChangeEntry
-	projectOf := func(row issueWriteRow) (string, bool) { return row.project, row.private }
-	for _, row := range seenByViewer(ctx, seenBy(ctx, writer.callerProject, reopened, projectOf), projectOf) {
+	for _, row := range seenByViewer(ctx, seenBy(ctx, writer.callerProject, reopened, writeRowProject), writeRowProject) {
 		entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
 	}
 	return entries, nil
 }
+
+func writeRowProject(row issueWriteRow) (string, bool) { return row.project, row.private }
 
 func (s *server) planReopenAbove(
 	documentCtx context.Context, tx pgx.Tx, ledger *docs.Ledger, rule ParentStatusRule, cause string, chain []string,
