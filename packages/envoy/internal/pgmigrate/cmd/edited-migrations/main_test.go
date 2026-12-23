@@ -191,13 +191,7 @@ func TestANewStoreTheBaseHoldsElsewhereIsComparedOrRefused(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			saved := stores
 			t.Cleanup(func() { stores = saved })
-			stores = stores[:0:0]
-			stores = append(stores, struct {
-				name, dir, former string
-				rule              pgmigrate.EditRule
-				isNew, checkAdded bool
-				admitted          pgmigrate.AdmittedTexts
-			}{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true, false, nil})
+			stores = []migrationStore{{"events", "new/schema", row.former, pgmigrate.ReplacesRule, true}}
 			root := repository(t, map[string]string{"old/schema/0001_init.up.sql": text})
 			if err := os.MkdirAll(filepath.Join(root, "new", "schema"), 0o755); err != nil {
 				t.Fatal(err)
@@ -295,7 +289,7 @@ func TestCheckStoreLeavesHistoricalCensusFilesOutBeforeLoad(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repository, "migrations", "0001_first.up.sql"), []byte(sql), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check, err := checkStore(repository, base, "fixture", "migrations", "", pgmigrate.StatementRule, false, nil)
+	check, err := checkStore(repository, base, "fixture", "migrations", "", pgmigrate.StatementRule)
 	if err != nil {
 		t.Fatalf("checkStore with a historical census companion: %v", err)
 	}

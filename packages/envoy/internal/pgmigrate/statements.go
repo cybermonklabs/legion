@@ -54,7 +54,7 @@ type DML struct {
 type TableStatement struct {
 	Kind        TableKind
 	Table       RelationName // the table it acts on, for Touches alone
-	Column      string       // the column a column subcommand changes (drop column, set default, …), for Touches and bodyMove
+	Column      string       // the column a column subcommand changes (drop column, set default, …), for Touches and a refusal's form
 	Constraint  string       // the constraint a constraint subcommand adds, validates or renames, for Touches alone
 	RenamedTo   string       // the name a rename constraint gives the constraint, and so its index
 	Detached    RelationName // the partition a detach partition subcommand takes out of Table's tree
@@ -205,7 +205,7 @@ type AttachPartition struct {
 // UnclassifiedAlter is an ALTER TABLE subcommand not known to build no index and rewrite no table.
 type UnclassifiedAlter struct {
 	Table    RelationName
-	Words    string       // the subcommand's first three words, lower case, for an error and for bodyMove's no inherit
+	Words    string       // the subcommand's first three words, lower case, for an error
 	Inherits RelationName // the parent an inherit subcommand makes Table a child of
 }
 
@@ -507,128 +507,6 @@ func dataStatement(st Statement) bool {
 		return s.role && s.refusal == ""
 	}
 	return false
-}
-
-// bodyForm is st's form as a body refusal names it: bodyRebuild's or bodyMove's where either names
-// one, else the statement's kind and table.
-func bodyForm(st Statement) string {
-	if form := cmp.Or(bodyRebuild(st), bodyMove(st)); form != "" {
-		return form
-	}
-	switch s := st.(type) {
-	case AddColumn:
-		return "add column " + s.Column.Name + " on " + qualifiedName(s.Table)
-	case CreateTable:
-		return "create table " + qualifiedName(s.Table)
-	case TableStatement:
-		return s.Kind.String() + " on " + qualifiedName(s.Table)
-	case NoTable:
-		return s.Head
-	case Unclassified:
-		return cmp.Or(s.Head, "a statement the reader does not know")
-	}
-	return strings.TrimPrefix(fmt.Sprintf("%T", st), "pgmigrate.")
-}
-
-// bodyMove is st's form where it takes a relation away from its name or its tree, or drops a
-// column or a constraint, else "": a rename or a schema move, a drop (a schema's among them), a
-// detach partition, a no inherit, a drop column and a drop constraint.
-func bodyMove(st Statement) string {
-	names := func(relations []RelationName) string {
-		written := make([]string, len(relations))
-		for i, relation := range relations {
-			written[i] = qualifiedName(relation)
-		}
-		return strings.Join(written, ", ")
-	}
-	switch s := st.(type) {
-	case RenameRelation:
-		return "a rename or schema move of " + qualifiedName(s.Relation) + " to " + qualifiedName(s.To)
-	case IndexDropStatement:
-		return "drop index " + names(s.Indexes)
-	case NoTable:
-		switch s.DropKind {
-		case DropTable, DropView, DropMaterializedView, DropForeignTable, DropSequence, DropSchema:
-			return "drop " + s.DropKind.String() + " " + names(s.Dropped)
-		}
-	case TableStatement:
-		switch {
-		case s.Detached != (RelationName{}):
-			return "detach partition " + qualifiedName(s.Detached) + " from " + qualifiedName(s.Table)
-		case s.DropsColumn:
-			return "drop column " + s.Column + " on " + qualifiedName(s.Table)
-		}
-	case DropConstraint:
-		return "drop constraint " + s.Name + " on " + qualifiedName(s.Table)
-	case UnclassifiedAlter:
-		if strings.HasPrefix(s.Words, "no inherit ") {
-			return "alter table " + qualifiedName(s.Table) + " " + s.Words
-		}
-	}
-	return ""
-}
-
-// bodyRebuild is st's form where it builds an index, runs reindex or cluster, or changes a table or
-// an index by a form the guard refuses on a large table, else "": an index build, a reindex, a
-// cluster, an alter index other than of its storage parameters, a constraint a placeholder stands
-// for, and each alter table subcommand the guard's allow-list does not admit outright, an added
-// column only where it builds an index or its own text says it rewrites the table (columnRewrite).
-func bodyRebuild(st Statement) string {
-	switch s := st.(type) {
-	case IndexBuildStatement:
-		return buildForm(s)
-	case ReindexTable:
-		return "reindex table " + qualifiedName(s.Table)
-	case ReindexIndex:
-		return "reindex index " + qualifiedName(s.Index)
-	case ClusterTable:
-		return "cluster " + qualifiedName(s.Table)
-	case AlterIndexOther:
-		return "alter index " + qualifiedName(s.Index)
-	case AddIndexConstraint:
-		return "add " + s.Kind.String() + " constraint on " + qualifiedName(s.Table)
-	case PlaceholderConstraint:
-		return "add constraint " + s.Name + " " + s.Placeholder + " on " + qualifiedName(s.Table)
-	case TableRewrite:
-		return s.Kind.String() + " on " + qualifiedName(s.Table)
-	case AlterColumnType:
-		return "alter column " + s.Column + " type " + s.Type + " on " + qualifiedName(s.Table)
-	case AttachPartition:
-		return "attach partition " + qualifiedName(s.Partition)
-	case UnclassifiedAlter:
-		return "alter table " + qualifiedName(s.Table) + " " + s.Words
-	case AddColumn:
-		switch form := columnRewrite(s.Column); {
-		case s.Column.Unique:
-			return "add column " + s.Column.Name + " with an inline unique on " + qualifiedName(s.Table)
-		case form != "":
-			return "add column " + s.Column.Name + " " + form + " on " + qualifiedName(s.Table)
-		}
-	}
-	return ""
-}
-
-// columnRewrite is why the text of an added column says it rewrites its table, or builds a
-// primary key's index, else "": it is a primary key, stored generated, identity, of a serial type,
-// or has a default calling a function other than now, statement_timestamp and
-// transaction_timestamp. A domain type is no such form here: text cannot tell one from a base type.
-func columnRewrite(column AddedColumn) string {
-	switch {
-	case column.PrimaryKey:
-		return "a primary key"
-	case column.StoredGenerated:
-		return "stored generated"
-	case column.Identity:
-		return "an identity"
-	case slices.Contains([]string{"serial", "serial4", "bigserial", "serial8", "smallserial", "serial2"}, column.Type):
-		return "of the serial type " + column.Type
-	}
-	for _, call := range column.DefaultCalls {
-		if !slices.Contains([]string{"now", "statement_timestamp", "transaction_timestamp"}, call) {
-			return "with a default that calls " + call
-		}
-	}
-	return ""
 }
 
 // noBuildSubcommands is the closed list of ALTER TABLE subcommands the reader reads as
@@ -1026,8 +904,6 @@ type statementReader struct {
 	at      []int
 	current int
 	offset  int
-	// named holds, by statement, the functions it names in an expression (namedFunctions).
-	named map[int][]string
 }
 
 // statementRange is the statements from up to to of a reader.
@@ -1772,8 +1648,7 @@ func judged(st Statement) bool {
 }
 
 // emit adds st, read from the tokens of scope. In a template, a statement of a judged kind with a
-// placeholder in scope outside the names allowed is DynamicSQL. A statement keeps the functions it
-// names in an expression of scope (namedFunctions).
+// placeholder in scope outside the names allowed is DynamicSQL.
 func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 	if s.r.template && judged(st) {
 		for _, sp := range scope {
@@ -1785,84 +1660,11 @@ func (s *stmt) emit(st Statement, scope []span, allowed ...span) {
 		}
 	}
 	s.r.statements = append(s.r.statements, st)
-	if calls := s.namedFunctions(st, scope); len(calls) > 0 {
-		if s.r.named == nil {
-			s.r.named = map[int][]string{}
-		}
-		s.r.named[len(s.r.statements)-1] = calls
-	}
 }
-
-// callSkips are the words that a "(" follows other than as a call's name: a type's that takes a
-// modifier, an index method's, and a clause's that takes a list of columns or of options. An
-// alter column's using takes an expression, so an index method is known by its name, not by the
-// using before it.
-var callSkips = wordSet(`varying character char nchar national decimal dec float numeric bit time timestamp interval
-	varchar key include identity exclude set reset btree hash gist gin spgist brin hnsw ivfflat bloom`)
-
-// callFollows are the words after which a name followed by "(" is a relation's, a partition
-// strategy's or a type's, and no call.
-var callFollows = wordSet("on only into table references by as type exists update of")
 
 // operandWords are the words that are no reserved keyword and after which an operand stands: the
 // right side of like, ilike, similar to, escape, between, overlaps and at time zone.
 var operandWords = wordSet("like ilike similar escape between overlaps zone")
-
-// namedFunctions is each function outside pg_catalog, or of pg_catalog's that runs a query or
-// reads a relation given to it (queryFunctions), that st names in an expression of scope, where st
-// is a statement that holds an expression PostgreSQL stores and runs again, or runs inside the
-// statement: an index's expression or predicate, an exclusion element, a constraint, a default, a
-// generated column, a using, a set expression, and a partition's bound or key. A create table … as
-// and a select … into store their query nowhere. An unqualified name is outside pg_catalog where
-// pg_catalog holds no function of that name, since no migration defines a function under a
-// pg_catalog function's name (definitionRefusal). A name followed by "(" is no call where it is
-// syntax or a reserved word, a word of callSkips, follows :: or a word of callFollows, stands right
-// after an operand, as a column's type or an operator class does (juxtaposed), or is a typed
-// literal's type.
-func (s *stmt) namedFunctions(st Statement, scope []span) []string {
-	switch st := st.(type) {
-	case IndexBuildStatement, AddIndexConstraint, AddColumn, AlterColumnType, TableRewrite, AttachPartition, UnclassifiedAlter:
-	case TableStatement:
-		if st.Kind != TableSafeAlter {
-			return nil
-		}
-	case CreateTable:
-		if s.word(0) != "create" || s.find(0, "as") >= 0 {
-			return nil
-		}
-	default:
-		return nil
-	}
-	var calls []string
-	for _, sp := range scope {
-		for i := sp.from; i < sp.to; i++ {
-			if !isNamePart(s.toks[i].kind) || s.punct(i-1, ".") {
-				continue
-			}
-			n := s.name(i)
-			outside := n.name.Schema != "" && n.name.Schema != "pg_catalog" || n.name.Schema == "" && !catalogFunctionNames[n.name.Name]
-			if n.to < sp.to && s.punct(n.to, "(") && s.callAt(i, n) && (outside || queryFunctions[n.name.Name]) {
-				calls = append(calls, qualifiedName(n.name))
-			}
-			i = n.to - 1
-		}
-	}
-	return calls
-}
-
-// callAt says whether the name n at i, which "(" follows, is a call's (namedFunctions).
-func (s *stmt) callAt(i int, n nameRef) bool {
-	name := strings.ToLower(n.parts[len(n.parts)-1])
-	keyword := len(n.parts) == 1 && s.toks[i].kind == sqlWord
-	end := s.closing(n.to)
-	switch {
-	case n.name.Placeholder != "", s.punct(i-1, "::"), callFollows[s.word(i-1)], s.juxtaposed(i):
-		return false
-	case keyword && (reservedKeywords[name] || syntaxCalls[name] || callSkips[name]):
-		return false
-	}
-	return end+1 >= len(s.toks) || s.toks[end+1].kind != sqlString
-}
 
 // juxtaposed says whether the token at i stands right after an operand, with no operator or
 // keyword between: after a ) or a ], a literal, a parameter, a quoted name, or a word that is no

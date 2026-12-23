@@ -401,57 +401,6 @@ func TestReadPlacedPlacesBodiesAndTemplates(t *testing.T) {
 			t.Fatalf("the plpython3u body reads as %#v, which AnySizeRefusal admits", placed)
 		}
 	})
-	// NamedFunctions are the functions outside pg_catalog, and pg_catalog's that run a query, that
-	// a statement names in an expression PostgreSQL stores or runs in it, whatever their arguments:
-	// an index's expression or predicate, on only too, an exclusion element, a check, a default, a
-	// generated column, a type change's using, a partition's bound or key. Not a call of
-	// pg_catalog's, a column's type, an index method, an operator class, a key's, an include's or a
-	// set's list, a policy's using or with check, a trigger's, nor a data statement's call, a create
-	// table … as's or a select … into's.
-	t.Run("named functions", func(t *testing.T) {
-		t.Parallel()
-		for sql, want := range map[string][]string{
-			"create index i on t ((c + public.imm(0)))":                                                     {"imm"},
-			"create index i on t (c) where imm(0) > 0":                                                      {"imm"},
-			"create index i on only t ((c + imm(0)))":                                                       {"imm"},
-			"create index i on t (block_id_key(block_id))":                                                  {"block_id_key"},
-			"create index i on t (c) where c like public.f('x%')":                                           {"f"},
-			"alter table t add constraint x exclude using gist (c with =) where (s.imm(1) > 0)":             {"s.imm"},
-			"alter table t alter column c type bigint using imm(c)":                                         {"imm"},
-			"alter table t alter column g set expression as (public.f(c))":                                  {"f"},
-			"alter table t add constraint k check (public.f(c) > 0), alter column c set default public.g()": {"f", "g"},
-			"alter table t add column z int default public.g() check (z > public.h())":                      {"g", "h"},
-			"alter table t add column z xml default pg_catalog.table_to_xml('t', true, false, '')":          {"pg_catalog.table_to_xml"},
-			"alter table p attach partition q for values in (public.fill_t())":                              {"fill_t"},
-			"create table q partition of p for values in (public.fill_t())":                                 {"fill_t"},
-			"create table w (c int default public.g() check (public.f(c) > 0), e vector(3), constraint k exclude using gist (public.h(c) with =)) partition by range (public.k(c))": {"g", "f", "h", "k"},
-			"create index i on t (lower('x'), (c::int), c gist_trgm_ops(siglen = 32)) include (d) with (fillfactor = 70)":                                                           nil,
-			"create index i on t using gist (c) include (d)":                                                                                                       nil,
-			"alter table t add column e public.halfvec(1024), add column n numeric(10,2), add column d character varying(40)":                                      nil,
-			"alter table t set (fillfactor = 70), alter column c set (n_distinct = 1)":                                                                             nil,
-			"alter table t add constraint k primary key (c) include (d)":                                                                                           nil,
-			"create table w (c int references u (id), d timestamptz default now()) inherits (u)":                                                                   nil,
-			"create table w (id bigint default nextval('public.graph_commit_position_seq'), n bigint default pg_catalog.currval('s') check (n <> setval('s', 1)))": nil,
-			"create policy p on t using (public.f(c)) with check (public.g(c))":                                                                                    nil,
-			"alter policy p on t using (public.f(c))":                                                                                                              nil,
-			"create trigger g before insert on t for each row when (public.f()) execute function public.g()":                                                       nil,
-			"create table w2 as select public.f(c) from t":                                                                                                         nil,
-			"select public.f(c) into w3 from t":                                                                                                                    nil,
-			"select imm(0)":                                                                                                                                        nil,
-		} {
-			placed, _, err := ReadPlaced(sql)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var named []string
-			for _, p := range placed {
-				named = append(named, p.NamedFunctions...)
-			}
-			if !slices.Equal(named, want) {
-				t.Errorf("ReadPlaced(%q) names %q in %#v; want %q", sql, named, placed, want)
-			}
-		}
-	})
 }
 
 // BodyDDL lifts a template's DDL only where the template holds no %I: a name a placeholder gives

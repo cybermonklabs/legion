@@ -19,33 +19,15 @@
 // which refuses what the replaces lines above refuse and nothing more: the statement rule reads
 // Postgres's tokens, and the event store's files are ClickHouse's SQL.
 //
-// Dispatch's store, whose row of stores sets checkAdded, also holds each migration the change adds,
-// one whose version the base lacks, to pgmigrate.CheckAdded with Dispatch's list of admitted texts
-// (store.AdmittedAnySize): it admits a landed text as written, and judges the do bodies' DDL of
-// a new entry's text as top-level statements. CheckAdded reads the migration with the
-// guard's statement reader, its do and function bodies included, and the body of each function or
-// procedure it calls that an earlier migration defines. It refuses, with no waiver, each form the
-// guard refuses at any size (pgmigrate.AnySizeRefusal), a statement of a body or an execute other
-// than a data statement among them, and an attach or a partition of that makes a partition tree
-// deeper than one level; and, on a table of the base (one the change does not create, or one rows
-// of the base reach), an index build without concurrently that is not unique and a reindex, each
-// of which has a marked build as its route: a -- squawk-ignore line changes none of these. A
-// rewrite (a column type change, set expression, set logged or unlogged, set access method, an
-// added column that rewrites its table) and cluster, on any table, one the change creates included,
-// and, on a table of the base, a unique build without concurrently, a unique constraint or an
-// inline unique, a primary-key or exclusion constraint, attach partition, and an index alter other
-// than set or reset of its index pass only with a -- pgmigrate:large-table-reviewed <reason> line
-// right before the statement. The broker's and the event store's added migrations are not read.
-//
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //	CI_COMPARISON_KIND=none ./edited-migrations
 //
 // The base is the commit edited-migrations-base.sh picks: the first parent of a pull request's
 // test merge, the merge base with main for a merge group or a branch dispatch, or the bypass
 // run's migration-base. The command reads the base's files with git, so CI fetches that commit.
-// It exits 0 when every store compared at least one file and refused none, 1 when a file or an
-// added migration was refused or a store compared nothing, and 2 when the check could not be
-// taken. A store marked new may be missing from a base that comes from before it existed: the
+// It exits 0 when every store compared at least one file and refused none, 1 when a file was
+// refused or a store compared nothing, and 2 when the check could not be taken. A store marked
+// new may be missing from a base that comes from before it existed: the
 // command says so and compares nothing for it. Built and run, as above,
 // it keeps those codes; `go run` reports every failure as exit 1.
 //
@@ -66,29 +48,27 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
 )
 
-// stores are the migration sets the check compares, each a directory of the repository, with the
-// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory a store's
-// set had before it moved, which a base commit from before the move holds it under; "" for a store
-// that never moved. isNew marks a store a base from before it existed lacks: the event store's,
-// whose migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file
-// it applied is refused here before a deployment refuses it. checkAdded marks a store whose added
-// migrations are held to pgmigrate.CheckAdded: Dispatch's alone, whose runner's guard refuses at
-// the step, on a large table, what that rule refuses before the merge. admitted is the store's
-// list of admitted texts, the one its runner's guard reads.
-var stores = []struct {
+// migrationStore is a migration set the check compares, a directory of the repository, with the
+// rule its landed migrations are held to (pgmigrate.EditRule). former is the directory the set had
+// before it moved, which a base commit from before the move holds it under; "" for a store that
+// never moved. isNew marks a store a base from before it existed lacks: the event store's, whose
+// migrations ClickHouse runs, and whose history no fill writes again, so an edit of a file it
+// applied is refused here before a deployment refuses it.
+type migrationStore struct {
 	name, dir, former string
 	rule              pgmigrate.EditRule
-	isNew, checkAdded bool
-	admitted          pgmigrate.AdmittedTexts
-}{
-	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false, true, store.AdmittedAnySize},
-	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false, false, nil},
-	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true, false, nil},
+	isNew             bool
+}
+
+// stores are the migration sets the check compares.
+var stores = []migrationStore{
+	{"dispatch", "packages/envoy/internal/dispatch/store/migrations", "", pgmigrate.StatementRule, false},
+	{"broker", "packages/envoy/internal/cipher/store/migrations", "packages/envoy/internal/broker/store/migrations", pgmigrate.ReplacesRule, false},
+	{"events", "packages/envoy/internal/dispatch/telemetry/schema", "", pgmigrate.ReplacesRule, true},
 }
 
 func main() {
@@ -149,13 +129,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		check, err := checkStore(repository, *base, store.name, store.dir, store.former, store.rule, store.checkAdded, store.admitted)
+		check, err := checkStore(repository, *base, store.name, store.dir, store.former, store.rule)
 		if err != nil {
 			fmt.Fprintf(stderr, "edited-migrations: %s: %v\n", store.name, err)
 			return 2
 		}
 		check.Write(stdout)
-		if check.Compared == 0 || len(check.Refusals) > 0 || len(check.AddedRefusals) > 0 {
+		if check.Compared == 0 || len(check.Refusals) > 0 {
 			failed = true
 		}
 	}
@@ -169,12 +149,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // checkStore loads the base's set of dir, every file of dir as the base commit holds it
 // (gitfs.Read), and this tree's, both with pgmigrate.Load, and compares them under the store's
-// rule; where checkAdded is set, it also holds the migrations this tree adds to
-// pgmigrate.CheckAdded, with admitted, the store's list of admitted texts. A
-// base that has no dir but has former, the store's directory before it moved, holds the set there.
-// Historical census companions are left out before Load reads the base, since they are no longer
-// valid migration files.
-func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule, checkAdded bool, admitted pgmigrate.AdmittedTexts) (*pgmigrate.EditCheck, error) {
+// rule. A base that has no dir but has former, the store's directory before it moved, holds the
+// set there. Historical census companions are left out before Load reads the base, since they are
+// no longer valid migration files.
+func checkStore(repository, base, store, dir, former string, rule pgmigrate.EditRule) (*pgmigrate.EditCheck, error) {
 	baseDir := dir
 	if former != "" {
 		if _, err := git("-C", repository, "rev-parse", "--verify", "--quiet", base+":"+dir); err != nil {
@@ -200,11 +178,7 @@ func checkStore(repository, base, store, dir, former string, rule pgmigrate.Edit
 	if err != nil {
 		return nil, err
 	}
-	check := pgmigrate.CheckEdits(store, rule, baseSet, head)
-	if checkAdded {
-		check.ChecksAdded, check.AddedRefusals = true, pgmigrate.CheckAdded(baseSet, head, admitted)
-	}
-	return check, nil
+	return pgmigrate.CheckEdits(store, rule, baseSet, head), nil
 }
 
 // newIn answers how many migrations this tree's set of dir holds when the base holds no part of

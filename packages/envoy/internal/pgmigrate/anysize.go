@@ -21,21 +21,17 @@ import (
 // body and in a do body written in a '…' or E'…' literal (statementReader.bodyOffset). ValueArgs
 // says that each argument of a template's format call is a variable or a literal
 // (valueArguments), Using that the template's execute has a using clause, and Handled that a
-// PL/pgSQL block with an exception clause holds the statement, at any depth. NamedFunctions are the
-// functions outside pg_catalog, and pg_catalog's that run a query or read a relation given to them,
-// that the statement names in an expression PostgreSQL stores and runs again or runs inside the
-// statement (stmt.namedFunctions), which CheckAdded asks a reviewer to read.
+// PL/pgSQL block with an exception clause holds the statement, at any depth.
 type Placed struct {
-	Statement      Statement
-	InBody         bool
-	Function       bool
-	Template       bool
-	NameTemplate   bool
-	At             int
-	ValueArgs      bool
-	Using          bool
-	Handled        bool
-	NamedFunctions []string
+	Statement    Statement
+	InBody       bool
+	Function     bool
+	Template     bool
+	NameTemplate bool
+	At           int
+	ValueArgs    bool
+	Using        bool
+	Handled      bool
 }
 
 // ReadPlaced reads sql as ReadStatementsAndCalls does, each statement with its place.
@@ -57,7 +53,7 @@ func (r *statementReader) placed(offset int) []Placed {
 		}
 		placed[i] = Placed{Statement: st, InBody: within(r.bodies, i), Function: within(r.functions, i), Template: r.templated(i),
 			NameTemplate: within(r.nameTemplates, i), At: at, ValueArgs: within(r.valued, i), Using: within(r.usings, i),
-			Handled: within(r.handled, i), NamedFunctions: r.named[i]}
+			Handled: within(r.handled, i)}
 	}
 	return placed
 }
@@ -246,8 +242,8 @@ const fixNamedCall = "call the function by its name in the statement that needs 
 // functionObjectRefusal is the refusal of a statement that, as what says, makes or changes an
 // operator, an operator class or family, a cast, an aggregate or a type that names a function.
 // A later statement then runs that function without naming it, inside the statement and before
-// its build, where CheckAdded asks no reviewer to read it (Placed.NamedFunctions) and the guard's
-// measure before the statement cannot see what it writes.
+// its build, where neither a reviewer of the statement nor the guard's measure before the
+// statement sees what it writes.
 func functionObjectRefusal(what string) string {
 	return "a statement that " + what + ", so a later statement runs that function without naming it, inside the statement and before its build: " + fixNamedCall
 }
@@ -338,10 +334,10 @@ func definitionRefusal(what string, n RelationName) string {
 	return ""
 }
 
-// AnySizeRefusal is why the guard and CheckAdded refuse p at any size, on any table, or "" where no
-// rule of the list that needs no fact of a catalog meets it (store/README.md, "Migration
-// guardrails"): a statement neither follows has no place in the run's order, or can hide which
-// relation a later statement reaches. Each answer names the rule and its fix.
+// AnySizeRefusal is why the guard refuses p at any size, on any table, so CI's database refuses it
+// too, or "" where no rule of the list that needs no fact of a catalog meets it (store/README.md,
+// "Migration guardrails"): a statement neither follows has no place in the run's order, or can hide
+// which relation a later statement reaches. Each answer names the rule and its fix.
 func AnySizeRefusal(p Placed) string {
 	switch s := p.Statement.(type) {
 	case Unclassified:
@@ -494,10 +490,10 @@ func ReadInPart(st Statement) string {
 	return ""
 }
 
-// AdmittedText is a text that meets a rule of AnySizeRefusal and that the guard and CheckAdded
-// admit: a landed one, as written, or DDL that depends on data or on the server and so needs a do
-// body, whose pull request adds the entry beside its migration for the review to read, as a waiver
-// is, and which lifts only the refusal of that body's DDL (BodyDDL).
+// AdmittedText is a text that meets a rule of AnySizeRefusal and that the guard and the store's
+// rule for added migrations admit: a landed one, as written, or DDL that depends on data or on the
+// server and so needs a do body, whose pull request adds the entry beside its migration for the
+// review to read, as a waiver is, and which lifts only the refusal of that body's DDL (BodyDDL).
 type AdmittedText struct {
 	// Version is the version the text is admitted under, or 0 for a text admitted under any.
 	Version int
@@ -507,8 +503,8 @@ type AdmittedText struct {
 	// Reason says why the text needs a body and what each of its DDL statements changes, and that
 	// it builds no index on a table above the guard's bound.
 	Reason string
-	// Landed says that the text landed before these rules, so the guard and CheckAdded admit it as
-	// written and judge none of its statements.
+	// Landed says that the text landed before these rules, so the guard and the store's rule for
+	// added migrations admit it as written and judge none of its statements.
 	Landed bool
 }
 

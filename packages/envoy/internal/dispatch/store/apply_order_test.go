@@ -2075,15 +2075,27 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 	})
 }
 
-// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
-// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
-// where set, else the migrations this binary embeds, the tree the run tests. A commit either
-// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
-// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
-// commit id.
+// The base the run's tree lands onto and the run's head agree in both orders over the seed's rows
+// (applyOrderSets).
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
+	baseSet, base, headSet, head := applyOrderSets(t)
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
+	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
+	if result.difference != "" {
+		t.Error(result.difference)
+	}
+}
+
+// applyOrderSets is the base the run's tree lands onto and the run's head, each with a line naming
+// it for the log. The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change
+// base's migrations that @dispatch_migrations_base holds (changeBaseMigrations). The head is
+// DISPATCH_MIGRATION_HEAD where set, else the migrations this binary embeds, the tree the run
+// tests. A commit either variable names is read with git from the real checkout, not Bazel's
+// runfiles tree. Bazel passes neither, so its run reads declared inputs alone and its key holds the
+// two sets, not the base's commit id.
+func applyOrderSets(t *testing.T) (baseSet fs.FS, base string, headSet fs.FS, head string) {
+	t.Helper()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
@@ -2102,22 +2114,16 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		}
 		return set, commit + ", read with git"
 	}
-	var baseSet fs.FS
-	var base string
 	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
 		baseSet, base = migrationsAt("base", revision, true)
 	} else {
 		baseSet, base = changeBaseMigrations(t)
 	}
-	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
+	headSet, head = fs.FS(migrationFiles), "the migrations this binary embeds"
 	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
 		headSet, head = migrationsAt("head", revision, false)
 	}
-	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
-	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
-	if result.difference != "" {
-		t.Error(result.difference)
-	}
+	return baseSet, base, headSet, head
 }
 
 // applyOrderPackage is this package's directory below the repository's root, where a commit and
