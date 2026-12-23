@@ -1,8 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// lockListFloor is the version from which every pending migration, main's and this change's alike,
+// lists its locks in wantAboveAccessRead, so one a merge brings in without its entry fails whatever
+// the change base is. Below it, main's migrations hold an entry only where a reading of their locks
+// gave them one.
+const lockListFloor = 20261220000000
+
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation reads the older release's
 // up-migration identities from testdata/older_migrations.txt and body digests from
 // testdata/older_migration_bodies.txt. It keeps a migration in the initial fixture only when
@@ -26,12 +35,13 @@ import (
 // holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The three
-// restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
-// because a sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s.
+// that long reads hold. The held list is this test's own rule. A pending migration has an exact
+// list of locks above ACCESS SHARE where its version is lockListFloor or above, whichever side
+// wrote it, and where the change base does not hold it; a later migration added to migrations/
+// enters the selected set without an edit to this test and is held to the held-list check. The
+// three restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list
+// admits it, because a sample of the production database's locks found graph_edges with no holder
+// in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -245,6 +255,44 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261221131500_related_rows_by_key": {},
 		"20261221200000_meaning_walk_within": {},
+		// The search coverage parts hold the tables they recount in SHARE mode, under a lock_timeout
+		// of 500 ms; the change log's kind check is a catalog change under ACCESS EXCLUSIVE of
+		// delivery_changes_pending, which no long read holds; the embeddings claims' trigger takes
+		// SHARE ROW EXCLUSIVE on embeddings, under 500 ms; events' artifact-created index is a
+		// concurrent build.
+		"20261209031040_search_coverage_window_parts": {
+			"embeddings": {"ShareLock"},
+		},
+		"20261209040244_events_artifact_created": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261209104327_search_coverage_row_parts": {
+			"artifact_versions": {"ShareLock"},
+			"check_results":     {"ShareLock"},
+			"handoffs":          {"ShareLock"},
+		},
+		"20261209161923_document_search_fastupdate": {},
+		"20261209213003_embeddings_issue_owed":      {},
+		"20261210105529_delivery_change_log_pending": {
+			"delivery_changes_pending": {"AccessExclusiveLock"},
+		},
+		"20261211002449_user_threads_writer_read_mark":        {},
+		"20261211140312_embeddings_issue_spec_vectorless_row": {},
+		"20261215120225_meaning_vectors_owner_tries":          {},
+		"20261215130306_meaning_vectors_owner_repair_batches": {},
+		"20261216004846_search_items_bm25_manual_compaction":  {},
+		"20261216010614_meaning_vectors_partition_repairs":    {},
+		"20261216012128_search_index_rebuilds":                {},
+		"20261216173438_pg_prewarm":                           {},
+		"20261216173439_cache_replay":                         {},
+		"20261217104500_embeddings_claims": {
+			"embeddings": {"ShareRowExclusiveLock"},
+		},
+		"20261217104501_meaning_vectors_owed_copy":                {},
+		"20261217104502_embeddings_pending_head":                  {},
+		"20261218025452_meaning_vectors_repair_owner_window_read": {},
+		"20261218031417_meaning_vectors_default_writes":           {},
+		"20261220161500_meaning_vectors_repair_owner_seek":        {},
 		// Main's migrations that the merge brings in, which the older release's fixture does not keep
 		// either, so they run here as pending. The backlink counts' triggers and the merge bot's claims
 		// take SHARE ROW EXCLUSIVE on the table they trigger on or name; the commit-SHA checks drop and
@@ -400,10 +448,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		// EXCLUSIVE, under the 500 ms lock_timeout its file sets where it names one; each concurrent
 		// build takes SHARE UPDATE EXCLUSIVE, which no read or write of its table waits on; the
 		// nullable columns take ACCESS EXCLUSIVE for the catalog write alone; and the seed and the
-		// fill write rows of the new owed table and of legion_current.
-		"20261222175200_ask_rewrite_draft": {
-			"ask_rewrites": {"AccessExclusiveLock"},
-		},
+		// fill write rows of the new owed table and of legion_current. ask_rewrites and
+		// issue_task_progress_rules are newer than the older release, so the draft's columns and the
+		// rule's index lock no table that existed before.
+		"20261222175200_ask_rewrite_draft": {},
 		"20261222175300_server_processes_membership_notify": {
 			"server_processes": {"ShareRowExclusiveLock"},
 		},
@@ -416,11 +464,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222175303_build_announcements_unpublished": {
 			"server_build_announcements": {"ShareUpdateExclusiveLock"},
 		},
-		"20261222175304_task_progress_owed": {},
-		"20261222175305_issue_task_progress_rules_rule": {
-			"issue_task_progress_rules": {"ShareUpdateExclusiveLock"},
-		},
-		"20261222175306_task_progress_owe": {},
+		"20261222175304_task_progress_owed":             {},
+		"20261222175305_issue_task_progress_rules_rule": {},
+		"20261222175306_task_progress_owe":              {},
 		"20261222175307_task_progress_owe_versions": {
 			"artifact_versions": {"ShareRowExclusiveLock"},
 		},
@@ -448,13 +494,32 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261222194500_going_plans": {},
 	}
 
-	// Every migration of this change names its locks here, so a migration that a merge brings in
-	// without its entry fails here rather than passing with its locks unread.
-	for _, stem := range pendingStems {
-		if _, ok := wantAboveAccessRead[stem]; !ok {
-			t.Errorf("%s is among this change's migrations and wantAboveAccessRead has no entry for it", stem)
+	for _, m := range pending {
+		stem := strings.TrimSuffix(m.Name, ".up.sql")
+		if _, ok := wantAboveAccessRead[stem]; !ok && m.Version >= lockListFloor {
+			t.Errorf("%s is pending at or above version %d, and wantAboveAccessRead has no entry for it", stem, lockListFloor)
 		}
 	}
+	t.Run("each migration the change base does not hold has an entry", func(t *testing.T) {
+		base, from := changeBase(t)
+		for _, m := range pending {
+			stem := strings.TrimSuffix(m.Name, ".up.sql")
+			if _, ok := wantAboveAccessRead[stem]; ok {
+				continue
+			}
+			embedded, err := fs.ReadFile(migrationFiles, "migrations/"+m.Name)
+			if err != nil {
+				t.Fatalf("read the embedded %s: %v", m.Name, err)
+			}
+			held, err := fs.ReadFile(base, "migrations/"+m.Name)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("read %s at the change base (%s): %v", m.Name, from, err)
+			}
+			if err != nil || !bytes.Equal(held, embedded) {
+				t.Errorf("%s is this change's own against the change base (%s), and wantAboveAccessRead has no entry for it", stem, from)
+			}
+		}
+	})
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
 	for stem := range wantAboveAccessRead {

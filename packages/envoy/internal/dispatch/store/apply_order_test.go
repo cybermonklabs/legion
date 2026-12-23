@@ -1972,40 +1972,48 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 // commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	// This comparison reads the fetched commits, so every git child stands in the checkout
-	// rather than Bazel's runfiles directory and writes nothing there.
-	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
-		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
-		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
-		files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
-		if err != nil {
-			t.Fatalf("read the %s's migrations: %v", which, err)
-		}
-		if historical {
-			dropCensusCompanions(files)
-		}
-		set, err := fs.Sub(files, applyOrderPackage)
-		if err != nil {
-			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
-		}
-		return set, commit + ", read with git"
-	}
-	var baseSet fs.FS
-	var base string
-	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
-		baseSet, base = migrationsAt("base", revision, true)
-	} else {
-		baseSet, base = changeBaseMigrations(t)
-	}
+	baseSet, base := changeBase(t)
 	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
 	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
-		headSet, head = migrationsAt("head", revision, false)
+		headSet, head = migrationsAtRevision(t, "head", revision, false)
 	}
 	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
 	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
+}
+
+// changeBase is the migrations of the base the run's tree lands onto: DISPATCH_MIGRATION_BASE
+// where a caller sets it, else the change base's that @dispatch_migrations_base holds
+// (changeBaseMigrations).
+func changeBase(t *testing.T) (fs.FS, string) {
+	t.Helper()
+	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
+		return migrationsAtRevision(t, "base", revision, true)
+	}
+	return changeBaseMigrations(t)
+}
+
+// migrationsAtRevision is this package's migrations/ at revision. It reads the fetched commits, so
+// every git child stands in the checkout rather than Bazel's runfiles directory and writes nothing
+// there. A historical set leaves out the census companions an earlier loader accepted.
+func migrationsAtRevision(t *testing.T, which, revision string, historical bool) (fs.FS, string) {
+	t.Helper()
+	root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+	commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
+	files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
+	if err != nil {
+		t.Fatalf("read the %s's migrations: %v", which, err)
+	}
+	if historical {
+		dropCensusCompanions(files)
+	}
+	set, err := fs.Sub(files, applyOrderPackage)
+	if err != nil {
+		t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
+	}
+	return set, commit + ", read with git"
 }
 
 // applyOrderPackage is this package's directory below the repository's root, where a commit and
