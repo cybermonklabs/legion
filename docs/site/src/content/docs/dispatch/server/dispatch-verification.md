@@ -20,6 +20,8 @@ Set `ENVOY_VERIFICATION_APP_ID` to the same comma-separated list of GitHub App I
 For Dispatch, the component renders this setting from `verificationAppIds`.
 Use both App IDs during an App change.
 The record keeps each App's newest run, so a branch rule can still read the old App's result after the new App posts its run.
+When two records of the same head report that run, the window orders dated copies by GitHub time.
+An undated success cannot satisfy the pinned check, and an undated non-pass keeps it from passing until a newer result from its record replaces it.
 
 With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
 Dispatch applies the same rule when it recovers a run from GitHub.
@@ -28,6 +30,7 @@ When the list is unset or blank, both include every finished run of that name in
 Every write of the same `CheckRunID` preserves its stored mark, including an absent mark.
 At startup, the listener republishes a settled head with a stored mark when its last settlement used the other setting.
 On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
+A later unmarked completion recorded under another spelling of the repository can also replace the marked result for the pinned App.
 The setting does not change the CI snapshot or invalidate its verification.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
 When a stored marked run finishes, changes its terminal conclusion, or receives a later GitHub completion time, its record can move to a newer generation without changing the snapshot.

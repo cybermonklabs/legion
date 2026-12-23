@@ -291,11 +291,12 @@ In that case, a consumer reads `check_runs` as each App's newest run.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
-The optional `verification_updates` object maps each marked verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
+The optional `verification_updates` object maps each verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
+Completed unmarked copies can carry the same metadata after the App setting is unset, with `unmarked: true`.
 For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
-The window and the CI record reader then compare those current results using each observation's GitHub time when known, or its recorder update time otherwise.
-The recorder update time breaks ties.
-If neither time orders the results, a non-pass takes precedence over a pass, then the literal results break any remaining tie.
+The window and the CI record reader order dated copies by GitHub time, breaking ties by recorder time and then preferring a non-pass.
+Across records, an undated result that is not a pass blocks a dated success, and an undated marked success cannot establish a pass.
+A marked run with only undated copies has no usable conclusion for this read.
 A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
 None of these fields changes the CI snapshot or groups.
 
