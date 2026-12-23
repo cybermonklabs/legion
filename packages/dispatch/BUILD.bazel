@@ -946,7 +946,7 @@ tool_step_test(
     tools = ["postgresql_server"],
 )
 
-step_test(
+tool_step_test(
     name = "e2e_going_agent",
     timeout = "moderate",
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/going-card-ci.sh"],
