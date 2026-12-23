@@ -285,14 +285,7 @@ func (l *connLife) takeReport(reading *reportReading, status nats.Status, report
 // seen leaves its drop's report to end the life taken after it. It waits for the drain's
 // goroutine, which serves it between two reports and holds no lock of nats.go's, and costs a taker
 // one hand-off to that goroutine.
-func (l *connLife) settle() {
-	taken := make(chan struct{})
-	select {
-	case l.settles <- taken:
-		<-taken
-	case <-l.quit:
-	}
-}
+func (l *connLife) settle() {}
 
 // settled is the connection's current life once the drain has taken every report nats.go had sent
 // when settled was called (settle): a life no drop nats.go has already reported ends.
