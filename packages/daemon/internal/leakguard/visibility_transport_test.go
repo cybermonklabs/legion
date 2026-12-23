@@ -433,11 +433,12 @@ func TestTheGuardTellsAGhTLSHandshakeTimeoutsHost(t *testing.T) {
 // by a deadline of 2 s, which leaves less than curlReserve and so sets no bound of the guard's
 // own, or by its cancel, since neither leaves a bound for another read. Each caller's end comes
 // only once the stand-in gh has started, so it is a running gh the end stops on a loaded machine
-// too. In two cases the guard's bound is held (readHeld), and the test checks it is the whole
+// too. In two cases the guard's bound is held (readHolding), and the test checks it is the whole
 // ghReadBound under the caller's minute: over a gh that printed GitHub's status line, the test
 // passes it once the line is printed, and under the caller's cancel it never passes it. So neither
 // the stop after the line nor the caller's cancel races the guard's 8 s timer, however late a
-// loaded machine starts gh.
+// loaded machine starts gh. The stand-in gh sleeps past the caller's minute, so only a stop ends
+// it, and in those two cases the test requires gh's stop.
 func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t *testing.T) {
 	t.Parallel()
 	callersMinute := func(t *testing.T, _ string) context.Context { return bound(t) }
@@ -448,10 +449,10 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 		// context, given started.
 		prints string
 		caller func(t *testing.T, started string) context.Context
-		// held is whether the guard's bound on gh is held (readHeld) in place of its timer: the test
-		// passes it once the stand-in has printed where the case prints, and never where the caller
-		// ends the read. The other cases leave the guard its timers.
-		held bool
+		// hold is what the test makes of the guard's bound on gh (readHolding). A held bound is
+		// passed once the stand-in has written printed where the case prints anything, and never
+		// where it prints nothing. A case that names no hold leaves the guard its timers.
+		hold ghReadHold
 		// told and events are what the guard tells; a call that is not refused reads curl's
 		// private.
 		told    []string
@@ -462,7 +463,7 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 			name: "the guard's bound, before GitHub sent anything", caller: callersMinute,
 			told: []string{"api.github.com"}, events: []tlstimeout.Event{tlstimeout.GuardBound},
 		},
-		{name: "the guard's bound, after GitHub's status line", prints: "printf 'HTTP/2.0 200 OK\\r\\n'\n", caller: callersMinute, held: true, refused: true},
+		{name: "the guard's bound, after GitHub's status line", prints: "printf 'HTTP/2.0 200 OK\\r\\n'\n", caller: callersMinute, hold: heldWhole, refused: true},
 		{
 			name: "the guard's bound shortened by the caller's deadline",
 			caller: func(t *testing.T, _ string) context.Context {
@@ -477,32 +478,24 @@ func TestTheGuardTellsItsOwnBoundStoppingAGhReadThatHeardNothingAndNoOtherStop(t
 				return deadlineOnceWritten(t, started, 2*time.Second)
 			},
 		},
-		{name: "the caller's cancel", caller: cancelsOnceWritten, held: true, refused: true},
+		{name: "the caller's cancel", caller: cancelsOnceWritten, hold: heldWhole, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			started, printed := filepath.Join(dir, "started"), filepath.Join(dir, "printed")
-			rig := newTransportRig(t, ": > "+shQuote(started)+"\n"+tc.prints+": > "+shQuote(printed)+"\nexec sleep 30\n", noGraphQL, curlAnswers("private"), answersTheRefs)
+			rig := newTransportRig(t, ": > "+shQuote(started)+"\n"+tc.prints+": > "+shQuote(printed)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 			var told []string
 			var events []tlstimeout.Event
 			rig.guard.opts.OnTLSTimeout = func(host string, event tlstimeout.Event) { told, events = append(told, host), append(events, event) }
 			ctx := tc.caller(t, started)
-			read := func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) }
-			var visibility Visibility
-			var err error
-			if tc.held {
-				passAt := ""
-				if tc.prints != "" {
-					passAt = printed
-				}
-				got := readHeld(t, rig, passAt, "the stand-in gh's status line", read)
-				if got.bound != ghReadBound {
-					t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", got.bound, ghReadBound)
-				}
-				visibility, err = got.visibility, got.err
-			} else {
-				answered(t, "the visibility read whose gh stalls", func() { visibility, err = read() })
+			passAt := ""
+			if tc.prints != "" {
+				passAt = printed
+			}
+			visibility, err := readHolding(t, rig, tc.hold, passAt, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
+			if tc.hold == heldWhole && !errors.As(err, new(*stoppedError)) {
+				t.Errorf("read %q, %v; want the call refused with gh's stop", visibility, err)
 			}
 			switch {
 			case tc.refused && err == nil:
@@ -1000,7 +993,7 @@ func deadlineOnceWritten(t *testing.T, started string, d time.Duration) context.
 // caller cancels, or its deadline of 2 s, which leaves less than curlReserve and so sets no bound
 // of the guard's own, comes first. Each caller's context ends only once the stand-in gh has
 // started, so it is a running gh the end stops on a loaded machine too. Under the caller's minute
-// the guard's own bound is held and never passed (readHeld), since its 8 s timer would otherwise
+// the guard's own bound is held and never passed (readHolding), since its 8 s timer would otherwise
 // stop a gh that started late before the caller's cancel; under the 2 s deadline the guard must make
 // no bound of its own, and the test holds any it makes and fails the case.
 func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
@@ -1009,16 +1002,16 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 		name string
 		// caller is the caller's context, given the file the stand-in gh writes before it hangs.
 		caller func(t *testing.T, started string) context.Context
-		// bounds is whether the guard makes a bound of its own on gh's read: its whole ghReadBound
+		// hold is what the guard's bound on gh's read must be (readHolding): its whole ghReadBound
 		// under the caller's minute, and none under a deadline that leaves less than curlReserve.
-		bounds bool
+		hold ghReadHold
 		// stop checks what the failure says of gh's stop.
 		stop func(t *testing.T, err error)
 	}{
 		{
 			name:   "the caller cancels",
 			caller: cancelsOnceWritten,
-			bounds: true,
+			hold:   heldWhole,
 			stop: func(t *testing.T, err error) {
 				if want := "and was stopped by a cancel"; !strings.Contains(err.Error(), want) {
 					t.Errorf("the failure %q does not say %q", err, want)
@@ -1027,6 +1020,7 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 		},
 		{
 			name: "the caller's deadline comes first",
+			hold: noneMade,
 			caller: func(t *testing.T, started string) context.Context {
 				return deadlineOnceWritten(t, started, 2*time.Second)
 			},
@@ -1041,22 +1035,7 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 			started := filepath.Join(t.TempDir(), "started")
 			rig := newTransportRig(t, ": > "+shQuote(started)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 			ctx := tc.caller(t, started)
-			read := func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) }
-			var visibility Visibility
-			var err error
-			if tc.bounds {
-				got := readHeld(t, rig, "", "", read)
-				if got.bound != ghReadBound {
-					t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", got.bound, ghReadBound)
-				}
-				visibility, err = got.visibility, got.err
-			} else {
-				held := holdGhReadBound(rig)
-				answered(t, "the visibility read whose gh never answers", func() { visibility, err = read() })
-				if held.isMade() {
-					t.Errorf("the guard bounded gh's read at %s, want no bound of its own under a deadline that leaves less than curlReserve", held.bound)
-				}
-			}
+			visibility, err := readHolding(t, rig, tc.hold, "", "", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
 			if err == nil {
 				t.Fatalf("read %q, want the call refused", visibility)
 			}
@@ -1087,8 +1066,8 @@ func TestTransportPathLeavesTheCallersStopAnError(t *testing.T) {
 // curl's start (a stop of the hanging shell, a token read through the stand-in gh and a start of
 // curl) is the runner's, so curl's --max-time is read against two moments of the run: it is no more
 // than what the caller's deadline had left when the test passed the bound, and no less than what it
-// had left when the stand-in curl started, each less curlMargin. The caller's deadline stays real,
-// and the call answers inside it.
+// had left when the stand-in curl started, each less curlMargin. The call answers within the
+// caller's deadline.
 func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1106,7 +1085,7 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 			dir := t.TempDir()
 			started, curlStarted := filepath.Join(dir, "started"), filepath.Join(dir, "curl-started")
 			rig := newTransportRig(t, ": >"+shQuote(started)+"\nexec sleep 30\n", noGraphQL,
-				"date +%s.%N >"+shQuote(curlStarted)+"\n"+curlAnswers("private"), answersTheRefs)
+				"date +%s%N >"+shQuote(curlStarted)+"\n"+curlAnswers("private"), answersTheRefs)
 			rig.guard.ghReadBound, rig.guard.curlReserve = tc.ghBound, tc.reserve
 			ctx, cancel := context.WithTimeout(context.Background(), tc.caller)
 			t.Cleanup(cancel)
@@ -1141,11 +1120,11 @@ func TestTransportBoundStopsAHangingGhAndCurlAnswers(t *testing.T) {
 				t.Fatalf("curl ran with --max-time %q: %v", word, err)
 			}
 			text, err := os.ReadFile(curlStarted)
-			seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(string(text)), 64)
+			nanoseconds, parseErr := strconv.ParseInt(strings.TrimSpace(string(text)), 10, 64)
 			if err != nil || parseErr != nil {
-				t.Fatalf("the stand-in curl wrote %q as its start (%v, %v), want the seconds `date +%%s.%%N` writes", text, err, parseErr)
+				t.Fatalf("the stand-in curl wrote %q as its start (%v, %v), want the nanoseconds `date +%%s%%N` writes", text, err, parseErr)
 			}
-			atStop, atCurl := deadline.Sub(read.passedAt)-curlMargin, deadline.Sub(time.Unix(0, int64(seconds*1e9)))-curlMargin
+			atStop, atCurl := deadline.Sub(read.passedAt)-curlMargin, deadline.Sub(time.Unix(0, nanoseconds))-curlMargin
 			if maxTime < curlLeast || maxTime > atStop+maxTimeRounding || maxTime < atCurl-maxTimeRounding {
 				t.Errorf("curl ran with --max-time %s, want at least %s, at most the %s the caller's deadline had left less %s when gh was stopped, and at least the %s it had left less %s when curl started",
 					maxTime, curlLeast, atStop, curlMargin, atCurl, curlMargin)
@@ -1161,27 +1140,24 @@ const maxTimeRounding = 50 * time.Millisecond
 // A gh REST read that heard GitHub's status line and then hung is no transport failure when the
 // guard's own bound stops it: GitHub answered, so the call is refused as gh's stop, and neither
 // curl nor git runs. The bound is the guard's whole ghReadBound inside the caller's minute, held
-// (readHeld) and passed once the stand-in gh has printed the status line, so the stop comes after
-// it however late a loaded machine starts gh. The stop is the guard's own bound: the read answers
-// while the caller's minute is still live, and the stop names a bound no longer than ghReadBound.
+// (readWhole) and passed once the stand-in gh has printed the status line, so the stop comes after
+// it however late a loaded machine starts gh. The stop is that bound's: a stop by a bound and not
+// a cancel, with the caller's minute still live when the read answers. The bound the stop names is
+// not checked: a held bound passes when the test passes it (testwait.StandInDeadline), which is
+// past ghReadBound from gh's start where gh was slow to print the line.
 func TestTransportBoundRefusesAGhThatHeardGitHub(t *testing.T) {
 	t.Parallel()
 	heard := filepath.Join(t.TempDir(), "heard")
 	rig := newTransportRig(t, "printf 'HTTP/2.0 200 OK\\r\\n'\n: >"+shQuote(heard)+"\nexec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
 	ctx := bound(t)
-	read := readHeld(t, rig, heard, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
-	if read.bound != ghReadBound {
-		t.Errorf("the guard bounded gh's read at %s, want its whole ghReadBound, %s", read.bound, ghReadBound)
-	}
+	read := readWhole(t, rig, heard, "the stand-in gh's status line", func() (Visibility, error) { return rig.guard.Visibility(ctx, theRepo) })
 	if read.err == nil {
 		t.Fatalf("read %q, want the call refused", read.visibility)
 	}
 	if ended := ctx.Err(); ended != nil {
 		t.Errorf("the caller's context had ended (%v) when the read answered, want gh stopped by the guard's own bound before it", ended)
 	}
-	if got := stopBound(t, read.err); got > ghReadBound {
-		t.Errorf("gh was stopped by a bound of %s, want the guard's own %s", spoken(got), spoken(ghReadBound))
-	}
+	stopBound(t, read.err)
 	if _, graphql, curl, git := rig.runs(t); curl != 0 || graphql != 0 || git != 0 {
 		t.Errorf("curl ran %d times, GraphQL %d and git %d, want none", curl, graphql, git)
 	}
