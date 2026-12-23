@@ -3736,11 +3736,10 @@ export async function runEnvoyChannelServer(): Promise<void> {
           env: process.env,
           log: phaseLog,
         })
+  const { LEGION_ISSUE_MODE: issueMode } = process.env
   const toolDefinitions = [
     ...channelToolDefinitions(),
-    ...(daemon === undefined
-      ? []
-      : [legionToolDefinition(process.env.LEGION_ISSUE_MODE), phaseHookToolDefinition()]),
+    ...(daemon === undefined ? [] : [legionToolDefinition(issueMode), phaseHookToolDefinition()]),
   ]
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: toolDefinitions }))
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
