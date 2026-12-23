@@ -56,7 +56,7 @@ go_test(
     ],
 )
 
-# The GitHub proxy's contract e2e/__tests__/stub-recordings.test.ts of //packages/dispatch holds
+# The GitHub proxy's contract e2e/stub/recordings-contract.test.ts of //packages/dispatch holds
 # every committed GitHub entry to.
 # keep
 filegroup(

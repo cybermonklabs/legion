@@ -16,8 +16,8 @@ go_test(
     embed = [":commitid"],
 )
 
-# The file gen-go.ts --check compares with its render and the Bun tests of //packages/contracts
-# read, named in their data.
+# The file gen-go.ts --check compares with its render, named in //packages/contracts:check_go's data
+# (its _GO_READS).
 # keep
 filegroup(
     name = "reads_contracts",

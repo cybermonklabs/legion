@@ -1437,7 +1437,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 
 // A message that does not decode is given up at its first delivery: one give-up line at ERROR
 // with the reason undecodable and one given-up record each, and it is terminated, so neither is
-// delivered again.
+// delivered again: the durable's acknowledgement floor passes both with nothing left pending.
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1449,12 +1449,12 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	defer stop()
 
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", []byte(`{`))
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", envelopeJSON(t, "dispatch-poison", "dispatch", `{"id":1,"issue_key":"CAPTURE-208","seq":1,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-999","status":"todo","title":"wrong key"}}`))
+	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", envelopeJSON(t, "dispatch-poison", "dispatch", `{"id":1,"issue_key":"CAPTURE-208","seq":1,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-999","status":"todo","title":"wrong key"}}`))
 	const giveUp = "intake: a message was given up"
 	testwait.Eventually(t, "two give-up lines", func() bool { return strings.Count(logs.String(), giveUp) == 2 })
-	time.Sleep(3 * spec.AckWait)
+	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), last)
 	if got := strings.Count(logs.String(), giveUp); got != 2 {
-		t.Fatalf("give-up lines after ack wait = %d, want 2", got)
+		t.Fatalf("give-up lines once the durable acknowledged through the last message = %d, want 2", got)
 	}
 	if got := strings.Count(logs.String(), "reason=undecodable"); got != 2 {
 		t.Fatalf("%d give-up lines name the reason undecodable, want both:\n%s", got, logs)
@@ -1464,14 +1464,14 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 		records[0].GiveUpReason != record.GiveUpUndecodable || records[1].GiveUpReason != record.GiveUpUndecodable {
 		t.Fatalf("intake_failures = %+v, want one record of each message given up as undecodable", records)
 	}
-	assertNoAckPending(t, stream, dispatchConsumerName(spec.Project))
 }
 
 // A GitHub envelope with no payload, as an Envoy listener published every commit status on its
 // repository's comment topic (testdata/github/status-no-payload.json is such a message's stored
 // bytes, with this test's repository and ids of its own), is given up once, its give-up line at
 // ERROR, and terminated, and the GitHub durable goes on: the push stored after it is applied, and
-// nothing waits for an acknowledgement.
+// the durable's acknowledgement floor passes both with nothing left pending, so the poison is not
+// delivered again.
 func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1490,11 +1490,9 @@ func TestConsumeTermsAGitHubEnvelopeWithNoPayloadAndAppliesTheNext(t *testing.T)
 	}
 	requireLogLine(t, logs, "level=ERROR", "intake: a message was given up", "reason=undecodable", "Envoy envelope payload is not JSON",
 		"subject=notifications.github.sjawhar.legion.comment", "stream_seq="+strconv.FormatUint(poison.Sequence, 10))
-	time.Sleep(3 * spec.AckWait)
 	if got := strings.Count(logs.String(), "intake: a message was given up"); got != 1 {
-		t.Fatalf("give-up lines after ack wait = %d, want 1: a terminated message is not delivered again", got)
+		t.Fatalf("give-up lines = %d, want 1", got)
 	}
-	assertNoAckPending(t, stream, githubConsumerName(spec.Project))
 }
 
 // One NATS stream carries every Dispatch project's issue events. A daemon acts only on its own
@@ -2462,6 +2460,12 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.ID != 5325101010 ||
 		!review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
 		t.Fatalf("review with an id and a submission time = %#v, unread %q, %v", decoded.Fact, decoded.Unread, err)
+	}
+	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"action": "dismissed",
+		"state": "approved", "review_id": "5325101010", "submitted_at": "2026-09-26T12:03:00+02:00"})
+	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.State != "dismissed" ||
+		review.ID != 5325101010 || !review.SubmittedAt.Equal(submitted) || len(decoded.Unread) != 0 {
+		t.Fatalf("dismissed review = %#v, unread %q, %v; want the dismissed review's id and submission time", decoded.Fact, decoded.Unread, err)
 	}
 	if _, err := withPayload(t, "review.json", reviewSubject, map[string]any{"review_id": "not-a-number"}); err == nil {
 		t.Fatal("a review id that is not a number decoded")

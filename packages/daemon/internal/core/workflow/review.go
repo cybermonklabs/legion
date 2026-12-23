@@ -368,7 +368,7 @@ func (st *stepping) settleRound(ti int, row Row, before round, at core.Time, car
 		}
 		topic := ""
 		if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-			topic = roleTopicPrefix + reviewer
+			topic = core.RoleTopicPrefix + reviewer
 		}
 		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: t.At,
 			Summary: byCompletion, Why: r.reason, Topic: topic}})

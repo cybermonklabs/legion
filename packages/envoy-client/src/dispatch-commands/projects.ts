@@ -1,4 +1,4 @@
-import type { ArchitectureSource, CreatedProject, Project } from "@legion/contracts";
+import type { ArchitectureSource, CreatedProject } from "@legion/contracts";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -78,28 +78,6 @@ export async function projectsCommand(context: CommandContext): Promise<Dispatch
             .join("\n"),
     details: { projects },
   };
-}
-
-export async function projectUpdateCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor } = context;
-  const key = stringArg(args, "project");
-  let project: Project;
-  try {
-    project =
-      stringArg(args, "proven_sessions") === "on"
-        ? await client.turnOnProvenSessions(key, { actor })
-        : await client.turnOffProvenSessions(key);
-  } catch (error) {
-    throw refusalWithCode(error);
-  }
-  const setting = project.proven_sessions ? "on" : "off";
-  return withWriteRecipients(
-    {
-      text: `Project ${project.key} (${project.name}): proven sessions ${setting}.`,
-      details: { project: project.key, proven_sessions: project.proven_sessions },
-    },
-    project
-  );
 }
 
 export async function architectureSyncCommand(
