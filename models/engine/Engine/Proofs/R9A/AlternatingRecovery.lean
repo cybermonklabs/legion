@@ -4077,9 +4077,9 @@ theorem retryTailNativeServices (merge : OpaqueMerge.State)
   | choice key =>
     apply retryAbsentService merge
     rintro n _ _ ⟨owed, rfl⟩ move
-    have noCandidate := retryTailNoCandidate merge n key owed
+    have noCandidate := retryTailNoCandidate merge n key
     cases move
-    exact noCandidate (by assumption)
+    exact noCandidate _ (by assumption)
   | workerDue id since | workerExhaust id =>
     apply retryAbsentService merge
     rintro n _ _ rfl move

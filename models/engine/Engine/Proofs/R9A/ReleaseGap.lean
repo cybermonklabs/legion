@@ -183,11 +183,11 @@ private theorem pausedTimedFrame {s t : TimedFleet.State} {p e id ticket episode
       split <;> exact unsent
   case start =>
     cases ‹Fleet.Step _ _ _ _›
-    have gate : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot _ := by assumption
+    expose_names
     exact (closed gate.1).elim
   case worker =>
     cases ‹Fleet.Step _ _ _ _›
-    have gate : s.fleet.startsOpen ∧ s.fleet.hasAdmittedSlot _ := by assumption
+    expose_names
     exact (closed gate.1).elim
   case send =>
     cases ‹Fleet.Step _ _ _ _›
