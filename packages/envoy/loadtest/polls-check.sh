@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# polls-check.sh: run-step.sh --before-window hook for the polls steps (README.md "The polls run").
-#
-#   polls-check.sh <step_out_dir>
-#
-# Reads $LOADTEST_ROOT/polls-seed.json and $LOADTEST_ROOT/stack.json after `stack.sh reset` has
-# recreated database `dispatch` from `dispatch_seed` and started Dispatch. Verifies in Postgres:
-#   - block asks count on the seeded block specs
-#   - standing copied_from tuples count on the seeded copy documents
-#   - reply-chain comments grouped by chain depth (60 depth 1, 30 depth 5, 10 depth 50)
-#   - unanchored + anchored asks count and issue messages count
-# and reads each listed full-window session (plus a sample of empty-window sessions) over HTTP
-# through GET /api/v1/agents/{session_id}/answers?max_chars=8000, confirming total, item counts,
-# response sizes and max_chars=8000 truncation. Exits non-zero if any count is short.
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -41,7 +28,6 @@ uuid_array_sql() {
   " "$POLLS_SEED"
 }
 
-# 1. Block asks count across seeded block specs.
 want_block_asks=$(jq -er '[.block_docs[].blocks] | add' "$POLLS_SEED")
 block_docs_sql=$(uuid_array_sql '.qmap_doc_blocks')
 got_block_asks=$(sql_dispatch -At -c "
@@ -53,7 +39,6 @@ got_block_asks=$(sql_dispatch -At -c "
 ((got_block_asks >= want_block_asks)) ||
   die "block asks short: got $got_block_asks, want at least $want_block_asks"
 
-# 2. Standing copied_from tuples across seeded copy documents.
 want_copies=$(jq -er '.copied_docs | length' "$POLLS_SEED")
 copy_docs_sql=$(uuid_array_sql '.qmap_doc_copies')
 got_copies=$(sql_dispatch -At -c "
@@ -75,7 +60,6 @@ got_copies=$(sql_dispatch -At -c "
 ((got_copies >= want_copies)) ||
   die "copied_from tuples short: got $got_copies, want at least $want_copies"
 
-# 3. Reply-chain comments by depth via recursive CTE from each chain's deepest comment to its root.
 chain_leaves_sql=$(uuid_array_sql '.qmap_comment')
 depth_rows=$(sql_dispatch -At -c "
   with recursive walk(start_id, id, reply_to, depth, path) as (
@@ -111,22 +95,18 @@ while IFS=$'\t' read -r d want_cnt; do
     die "reply chains of depth $d short: got $have_cnt, want at least $want_cnt"
 done < <(jq -er '.reply_chains | group_by(.depth)[] | "\(.[0].depth)\t\(length)"' "$POLLS_SEED")
 
-# 4. Unanchored + anchored asks count.
 want_asks=$(jq -er '.qmap_ask | length' "$POLLS_SEED")
 asks_sql=$(uuid_array_sql '.qmap_ask')
 got_asks=$(sql_dispatch -At -c "select count(*) from asks where id = any($asks_sql)")
 ((got_asks >= want_asks)) ||
   die "asks count short: got $got_asks, want at least $want_asks"
 
-# 5. Issue messages count.
 want_messages=$(jq -er '.qmap_message | length' "$POLLS_SEED")
 messages_sql=$(uuid_array_sql '.qmap_message')
 got_messages=$(sql_dispatch -At -c "select count(*) from messages where id = any($messages_sql)")
 ((got_messages >= want_messages)) ||
   die "messages count short: got $got_messages, want at least $want_messages"
 
-# 6. Read every listed full-window session and a sample of empty-window sessions via the answers
-# route, keeping the bearer token in a 0600 temp file rather than curl's argv.
 hdr=$(mktemp)
 trap 'rm -f -- "$hdr"' EXIT
 chmod 600 "$hdr"

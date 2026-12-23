@@ -130,10 +130,6 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 	}
 }
 
-// INFRA-592. Every request records the connection it rode, so a write answered with a bare EOF
-// names whether that connection came out of the idle pool and how long it had sat there. The
-// round-22 run threw the trace's GotConnInfo away, so its four EOFs could not be told from a
-// dial that lost a race, and nothing on either side said which connection they had taken.
 func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"ok":true}`)
@@ -146,8 +142,6 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 	if !first.conn.got || first.conn.reused {
 		t.Fatalf("the first request's connection = %+v (%s), want one dialled for it", first.conn, first.conn)
 	}
-	// The first request read its whole answer, so its connection is back in the transport's
-	// idle pool and the second takes it from there.
 	second := a.call(ctx, "GET", "/ok", who{}, nil)
 	if !second.conn.got || !second.conn.reused || !second.conn.wasIdle {
 		t.Fatalf("the second request's connection = %+v (%s), want the first's, taken out of the idle pool", second.conn, second.conn)
@@ -187,7 +181,7 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 	tally.add(true, connectTimeout, 0, "", 5000)
 	tally.add(true, responseTimeout, 0, "", 30000)
 	tally.add(true, connReset, 200, "", 10)
-	tally.add(true, "", 0, "", 0) // an upload whose spec read answered without a token
+	tally.add(true, "", 0, "", 0)
 	s := tally.summary()
 	for code, want := range map[string]int{"OVERLOADED": 2, "DATABASE_BUSY": 1, "REQUEST_TIMEOUT": 1, "EDIT_QUEUE_FULL": 1} {
 		if s.Codes[code] != want {
@@ -202,16 +196,11 @@ func TestRefusalTallySplitsFailures(t *testing.T) {
 			t.Errorf("%s: %d (present %t), want %d", class, n, ok, want)
 		}
 	}
-	// The refusal latency is over the 429 and 503 answers only: 1, 2, 4, 900, 3000.
 	if s.RefusalMs.N != 5 || s.RefusalMs.P50 != 4 || s.RefusalMs.P99 != 900 {
 		t.Errorf("refusal ms %+v, want 5 values, p50 4, p99 900", s.RefusalMs)
 	}
 }
 
-// TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite: an upload's spec read answered 429 or
-// 503 is Dispatch refusing the upload, so the write counts as a refusal with that code and the
-// read's latency, never as a transport error; a read answered without the revision token stays a
-// transport error with no connection failure.
 func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 	answers := map[string]struct {
 		status int
@@ -269,10 +258,6 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 	}
 }
 
-// A write Dispatch answers with an outage status - a 408 a proxy in front of it answered, a 429, a
-// 5xx - is retried (callRetry), and the retry's answer is the call's: the first attempt said
-// nothing of the write (RFC 9110 sections 15.5.9 and 15.6, RFC 6585 section 4). A 400 is
-// Dispatch's answer and is not asked again.
 func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 	for _, tc := range []struct {
 		first    int

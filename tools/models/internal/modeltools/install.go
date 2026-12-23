@@ -1,4 +1,3 @@
-// Package modeltools runs the pinned model tools installer and validates its shell settings.
 package modeltools
 
 import (
@@ -6,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,10 +75,63 @@ func Install(ctx context.Context, root string, java bool, stdout, stderr io.Writ
 	return err
 }
 
-// Tools returns the validated settings emitted by the pinned installer.
 func Tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, error) {
+	if os.Getenv("QUINT_ROW") != "" {
+		values, _, err := declaredTools(java)
+		return values, err
+	}
 	values, _, err := tools(ctx, root, java, stderr)
 	return values, err
+}
+
+func declaredTools(java bool) (map[string]string, []string, error) {
+	order := []string{"QUINT", "QUINT_VERSION", "QUINT_HOME", "QUINT_EVALUATOR_VERSION"}
+	values := map[string]string{"QUINT": os.Getenv("QUINT"), "QUINT_HOME": os.Getenv("QUINT_HOME")}
+	rows := map[string]string{"QUINT_VERSION": "QUINT_ROW", "QUINT_EVALUATOR_VERSION": "QUINT_EVALUATOR_ROW"}
+	if java {
+		order = append(order, "JAVA_HOME", "APALACHE_VERSION")
+		values["JAVA_HOME"] = os.Getenv("JAVA_HOME")
+		rows["APALACHE_VERSION"] = "APALACHE_ROW"
+	}
+	for _, key := range slices.Sorted(maps.Keys(rows)) {
+		version, err := rowVersion(rows[key])
+		if err != nil {
+			return nil, nil, err
+		}
+		values[key] = version
+	}
+	for _, key := range order {
+		if values[key] == "" {
+			return nil, nil, fmt.Errorf("declared model tools: %s is unset", key)
+		}
+	}
+	files := []string{values["QUINT"], filepath.Join(values["QUINT_HOME"], "rust-evaluator-v"+values["QUINT_EVALUATOR_VERSION"], "quint_evaluator")}
+	if java {
+		files = append(files, filepath.Join(values["JAVA_HOME"], "bin", "java"),
+			filepath.Join(values["QUINT_HOME"], "apalache-dist-"+values["APALACHE_VERSION"], "apalache", "lib", "apalache.jar"))
+	}
+	for _, file := range files {
+		if !manifest.RegularFile(file) {
+			return nil, nil, fmt.Errorf("declared model tools: %s is not there", strconv.Quote(file))
+		}
+	}
+	return values, order, nil
+}
+
+func rowVersion(variable string) (string, error) {
+	path := os.Getenv(variable)
+	if path == "" {
+		return "", fmt.Errorf("declared model tools: %s is unset", variable)
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("declared model tools: read %s: %w", variable, err)
+	}
+	fields := strings.Fields(string(text))
+	if len(fields) < 3 {
+		return "", fmt.Errorf("declared model tools: %s (%s) is no `<row> <version> <digest>` line", variable, strconv.Quote(path))
+	}
+	return fields[1], nil
 }
 
 func tools(ctx context.Context, root string, java bool, stderr io.Writer) (map[string]string, []string, error) {

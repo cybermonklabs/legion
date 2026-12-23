@@ -45,14 +45,16 @@ scratch=$((${disk%Gi} - 2))Gi
 for pair in "${envs[@]}"; do
   [[ $pair =~ ^LEGION_[A-Z0-9_]+= ]] || refuse "invalid --env: $pair"
   case "${pair%%=*}" in
-    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_PREPUSH_STRACE|LEGION_TEST_NATS_IMAGE_HELPER)
-      refuse 'runner-owned names: LEGION_TEST_PG_DSN LEGION_E2E_PG_DSN LEGION_GO_JOB_ARTIFACTS LEGION_TEST_NATS_URL LEGION_TEST_NATS_MONITOR_URL LEGION_PREPUSH_STRACE LEGION_TEST_NATS_IMAGE_HELPER' ;;
+    LEGION_TEST_PG_DSN|LEGION_E2E_PG_DSN|LEGION_GO_JOB_ARTIFACTS|LEGION_TEST_NATS_URL|LEGION_TEST_NATS_MONITOR_URL|LEGION_TEST_NATS_IMAGE_HELPER|LEGION_PREPUSH_STRACE)
+      refuse "runner-owned name: ${pair%%=*}" ;;
   esac
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    .github/scripts/ci-targets/targets.py \
+    scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 daemon_go_pg_stat_tests() {
@@ -96,7 +98,9 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  patch=$(realpath "$patch")
+  # Pin selection, hashing and upload must read the same patch bytes.
+  cp -- "$patch" "$work/change.patch"
+  patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
 fi
 step_json='[]'
@@ -104,7 +108,15 @@ for step in "${steps[@]}"; do
   [[ $step != *$'\n'* && $step != *$'\r'* && $step == *:*:* && ${step//[^:]/} == '::' ]] || refuse "invalid step: $step"
   IFS=: read -r dir pkgs tests <<< "$step"
   [[ $dir =~ ^[A-Za-z0-9_./-]+$ && $dir != /* && /$dir/ != *'/../'* && -n $pkgs && -n $tests ]] || refuse "invalid step: $step"
-  dir=$(realpath -ms --relative-to="$root" -- "$root/$dir")
+  IFS=/ read -r -a components <<<"$dir"
+  dir=''
+  for component in "${components[@]}"; do
+    case "$component" in
+      ''|.) ;;
+      *) dir="${dir:+$dir/}$component" ;;
+    esac
+  done
+  dir=${dir:-.}
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" cat-file -e ":$dir/go.mod" 2>/dev/null || refuse "no go.mod at $dir in the tested tree"
   [[ $pkgs != ,* && $pkgs != *, && $pkgs != *,,* && $tests != ,* && $tests != *, && $tests != *,,* ]] || refuse "empty package or test in $step"
   IFS=, read -r -a package_list <<< "$pkgs"
@@ -198,7 +210,7 @@ input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
 env_json='{}'
 for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg key "${pair%%=*}" --arg value "${pair#*=}" '$env + {($key):$value}'); done
-prepush_strace=null nats_server=null jj=null
+prepush_strace=null nats_server=null jj_tool=null
 daemon_go_shared() {
   local object=$1 file=$2 policy=$3 info gen sha attempt custom_time tries=1
   local -a time_flags=()
@@ -241,27 +253,101 @@ daemon_go_recent_generation() {
   [ "$stamp_seconds" -ge "$requested_seconds" ]
 }
 # shellcheck disable=SC2329 # run by daemon_go_shared
+daemon_go_fetch_jj() {
+  # shellcheck disable=SC2016 # The nested shell expands $0 and $1.
+  CI_TOOLS_MANIFEST="$1" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$2"
+}
+
+# shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules proxy dir want work_file
-  mkdir -p "$tree" "$work/gomod/cache/download" || return 1
+  local tree=$work/modules cache cache_dir proxy dir want work_file use_dir graph_root
+  local -A staged_graphs=()
+  mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
-  proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+  cache=$(go env GOMODCACHE) || return 1
+  cache_dir=$(realpath -ms -- "$cache/cache") || return 1
+  proxy=$(go env GOPROXY) || return 1
+  proxy="file://$cache/cache/download,$proxy"
+  : > "$work/module-downloads.json" &&
+    : > "$work/graph-downloads.list" || return 1
   for dir in "${module_dirs[@]}"; do
-    GOWORK=auto GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+      go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
     if [ -n "$work_file" ] && [ "$work_file" != off ]; then
       want=$(go work edit -json "$work_file") || return 1
+      graph_root=$work_file
     else
       want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
+      graph_root="$tree/$dir/go.mod"
+    fi
+    if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
+      # Resolve older .mod files in this graph before combining files from all steps.
+      GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+        go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
+      : > "$work/module-replacements.json" || return 1
+      if [ "$graph_root" = "$work_file" ]; then
+        jq -r '.Use[]?.DiskPath' <<<"$want" > "$work/module-uses" || return 1
+        while IFS= read -r use_dir; do
+          [[ $use_dir = /* ]] || use_dir=${work_file%/*}/$use_dir
+          go mod edit -json "$use_dir/go.mod" >> "$work/module-replacements.json" || return 1
+        done < "$work/module-uses"
+      fi
+      printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
+      # Go checks go.work first, then takes the last matching workspace module.
+      jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
+        "$work/module-replacements.json" | python3 -c '
+import json, sys
+from pathlib import Path
+
+cache, graph = map(Path, sys.argv[1:])
+replacements = [{(a, av): (b, bv) for a, av, b, bv in table} for table in json.load(sys.stdin)]
+
+def effective(node):
+    for table in replacements:
+        target = table.get(node, table.get((node[0], "")))
+        if target is not None:
+            return target
+    return node
+
+def escape(value):
+    return "".join("!" + char.lower() if "A" <= char <= "Z" else char for char in value)
+
+nodes = {tuple(node.rsplit("@", 1)) for node in graph.read_text().split() if "@v" in node}
+for path, version in {effective(node) for node in nodes}:
+    if not version:
+        continue
+    name = f"download/{escape(path)}/@v/{escape(version)}.mod"
+    if (cache / name).is_file():
+        print(name)
+' "$cache_dir" "$work/module-graph" >> "$work/graph-downloads.list" || return 1
+      staged_graphs["$graph_root"]=true
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
-    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+    GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
+      go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
-  tar -C "$work/gomod/cache" -cf "$1" download
+  # Go uses the zip hash to reuse a cached zip without rehashing it.
+  {
+    jq -r --arg prefix "$cache_dir/" '
+      (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
+      | select(. != null)
+      | if startswith($prefix + "download/") then ltrimstr($prefix)
+        else error("Go returned a path outside its module download cache") end
+    ' "$work/module-downloads.json" &&
+    cat "$work/graph-downloads.list"
+  } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
+  tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
@@ -301,17 +387,21 @@ if [ "$dry" = false ]; then
     '{object:$object,generation:$generation,sha256:$sha256,inputs:$inputs}')
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$work/tested/" -- .github/ci-tools.yaml ||
     refuse 'the tree the Job tests holds no .github/ci-tools.yaml'
-  jj_digest=$(CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_digest jj' "$root/.github/scripts/ci-tools.sh") ||
-    refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
-  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse "the tree the Job tests pins no jj in .github/ci-tools.yaml"
+  ci_tools="$root/.github/scripts/ci-tools.sh"
+  manifest="$work/tested/.github/ci-tools.yaml"
+  jj_digest=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_digest jj' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu digest'
+  [[ $jj_digest =~ ^[0-9a-f]{64}$ ]] || refuse 'the tested tree has no valid CI Jujutsu digest'
+  jj_version=$(CI_TOOLS_MANIFEST="$manifest" bash -c '. "$0" && ci_tools_field jj version' "$ci_tools") ||
+    refuse 'the tested tree has no CI Jujutsu version'
+  [ -n "$jj_version" ] || refuse 'the tested tree has no CI Jujutsu version'
   jj_object="gs://$bucket/out/builds/$project/jj/$jj_digest/jj"
-  # shellcheck disable=SC2016,SC2329 # the child shell expands these words; daemon_go_shared calls it
-  daemon_go_jj() { CI_TOOLS_MANIFEST="$work/tested/.github/ci-tools.yaml" bash -c '. "$0" && ci_tools_fetch jj "$1"' "$root/.github/scripts/ci-tools.sh" "$1"; }
-  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_jj) ||
-    refuse "no copy of jj at $jj_object"
+  jj_copy=$(daemon_go_shared "$jj_object" "$work/jj" fixed daemon_go_fetch_jj "$manifest") ||
+    refuse "could not stage the tested tree's CI-pinned Jujutsu executable"
   read -r jj_gen jj_sha <<<"$jj_copy"
   [ "$jj_sha" = "$jj_digest" ] || refuse "$jj_object records sha256 $jj_sha, not $jj_digest, the jj binary the tested tree pins"
-  jj=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_sha" '{object:$object,generation:$generation,sha256:$sha256}')
+  jj_tool=$(jq -cn --arg object "$jj_object" --arg generation "$jj_gen" --arg sha256 "$jj_digest" --arg version "$jj_version" \
+    '{object:$object,generation:$generation,sha256:$sha256,version:$version}')
   if [ "$nats" = true ]; then
     [ "$(uname -m)" = x86_64 ] || refuse "the build nodes are x86_64, and this $(uname -m) machine would build another nats-server"
     nats_tree=$work/nats-tree
@@ -345,7 +435,7 @@ if not words or len(words) % 2 or any(word != "-c" for word in words[::2]):
 settings = dict(setting.split("=", 1) for setting in json.loads(sys.argv[2]) + words[1::2])
 print(json.dumps([name + "=" + value for name, value in settings.items()]))' "$root/bazel/postgres/BUILD.bazel" "$pg_settings") ||
   refuse 'cannot read the settings of //bazel/postgres:server_pg_stat'
-jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
+jq -c --arg run "$run" --arg job '' --arg ref "$ref" --arg patch_sha256 "$patch_sha" --arg image "$image" --arg timeout "$timeout" --argjson env "$env_json" --argjson race "$race" --argjson nats "$nats" --argjson postgres "$pg_settings" --argjson pg_stat "$pg_stat_settings" --argjson prepush_strace "$prepush_strace" --argjson nats_server "$nats_server" --argjson jj "$jj_tool" '{run:$run,job:$job,ref:$ref,patch_sha256:$patch_sha256,image:$image,env:$env,steps:.,timeout:$timeout,race:$race,nats:$nats,postgres_settings:$postgres,postgres_pg_stat_settings:$pg_stat,prepush_strace:$prepush_strace,nats_server:$nats_server,jj:$jj}' <<<"$step_json" > "$work/config.json"
 cp "$work/config.json" "$out/config.json"
 config_sha=$(sha256sum "$work/config.json" | cut -d ' ' -f1)
 main=none source_gen=none source_sha=none snapshot=none snapshot_gen=none snapshot_sha=none modules=none modules_gen=none modules_sha=none
@@ -560,13 +650,26 @@ while IFS= read -r step; do
     fi
   done <<<"$skip_details"
 done <<<"$check_steps"
+jq -r '.fixture_notice // empty' "$out/run.json"
+jq -r '
+  (.ci_only // [])[] |
+  ([
+    (.targets[].requires.tags[] |
+      if . == "requires-docker" then "Docker"
+      elif . == "requires-userns" then "an unprivileged user namespace"
+      else "the Bazel tag \(.)" end),
+    (.targets[].requires.services[] | "the Bazel service \(.)")
+  ] | unique | join(" and ")) as $need |
+  "CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
+' "$out/run.json"
+ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
-  case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
+  case "$job_verdict" in PASS|FAIL|SKIP|MISSING|NOT_RUN) ;; *) exit 3 ;; esac
   subtest_key=$number:$name
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
-    PASS) ;;
+    PASS|NOT_RUN) ;;
     SKIP)
       if [[ ${checked_envoy_steps[$number]:-} ]]; then
         [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
@@ -576,7 +679,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$ci_only_count" -gt 0 ]; }; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |
   if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
@@ -591,7 +694,10 @@ printf '%s\n' "$cache_report"
 mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
-  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  4)
+    printf 'VERDICT skip tests=%s' "$(IFS=,; echo "${skipped[*]}")"
+    if [ "$ci_only_count" -gt 0 ]; then printf ' not_run=%s' "$ci_only_count"; fi
+    printf '\n' ;;
   *) echo 'VERDICT fail' ;;
 esac
 finished=true

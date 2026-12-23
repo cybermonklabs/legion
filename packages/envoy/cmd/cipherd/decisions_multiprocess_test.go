@@ -1,23 +1,5 @@
 //go:build multiprocess
 
-// The decisions of a broker fleet, driven through built cmd/cipherd processes on one Postgres,
-// over HTTP alone: each process's API port, its approval page, its airlock proxy port and its
-// metrics port, and nothing of the broker's in-process. What every row reads is what the processes
-// left behind: the rows of the database they share, the lines of each process's own log and the
-// samples of each one's /metrics. A health answer proves nothing here.
-//
-// Each test has a fleet of its own (fleet): one database (storetest.URL), one memory secrets file,
-// one listed caller and one sign-in provider, every process of it started from the one binary the
-// package's build makes (buildBroker), and each process's clients pinned to its own bound address
-// while every URL they build, sign and send names the one public URL, as the load balancer in
-// front of a Deployment does (multiprocess_test.go's brokerFleet says why). The public URL is a
-// loopback one, fleetPublicURL, because a person signs in to the approval page here, and the
-// sign-in provider returns a person only to a loopback callback (ciphertest.SignInCallbacks).
-// Nothing listens at that address: every connection to it is pinned to a process.
-//
-// The rows add no setting of the broker's for a test to control. A process behind the committed
-// policy is made the way production makes one: another process starts with a newer store or a
-// higher profile generation and commits it, and nothing tells the first.
 package main
 
 import (
@@ -113,14 +95,12 @@ func newFleet(t *testing.T, binary string, secrets []fleetSecret, env ...string)
 	}
 	ciphertest.SignIn(f.issuer, f.issuer.PublishKey(t, "signin-key"))
 	f.env = append(append([]string{
-		// Sessions here are enrolled under machine logins, so the device grant is served.
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_DATABASE_URL=" + f.databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=" + fleetPublicURL,
 		"BROKER_SECRETS_STORE=memory",
 		"BROKER_MEMORY_SECRETS_FILE=" + f.secretsFile,
-		// The approval page signs a person in at this fleet's own provider.
 		"BROKER_SIGNIN_ISSUER=" + f.issuer.URL(),
 		"BROKER_SIGNIN_CLIENT_ID=" + ciphertest.SignInClientID,
 		"BROKER_SIGNIN_CLIENT_SECRET_FILE=" + signInClientSecretFile(t),
@@ -569,8 +549,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	old := f.start(t, "BROKER_PROFILES_FILE="+profilesFile(t, fenceProfilesWide))
 	login := f.login(t, old, ada)
 
-	// What the old process decides before the activation: a grant of FENCE_AUTO, and two requests
-	// of FENCE_PAGE waiting on ada, whose page she signs in to.
 	holder := login.session(t, old, "fence-holder")
 	held := old.ask(t, holder, "FENCE_AUTO", nil).granted(t, "the old process's automatic grant of FENCE_AUTO before the activation")
 	toApprove := old.ask(t, login.session(t, old, "fence-approve"), "FENCE_PAGE", nil)
@@ -592,7 +570,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 	}
 	before := f.rows(t)
 
-	// Every policy-sensitive operation of the old process refuses, and writes nothing.
 	if answer := browser.decide(t, approveRecord, true); !answer.stale() {
 		t.Errorf("ada's approval of %s on the old process answered %d %q %s; want 503 POLICY_STALE", approveRecord, answer.status, answer.location, answer.text)
 	}
@@ -617,8 +594,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 		t.Fatalf("the old process's refused operations wrote %+v over %+v; want no request, record event, grant, grant.used or grant.revoked row", after, before)
 	}
 
-	// A grant the current generation approves: nine hours of FENCE_LONG, which the old process's
-	// release and reuse would end for its one-hour max-grant.
 	long := login.session(t, current, "fence-long")
 	asked := current.ask(t, long, "FENCE_LONG", new(nineHours))
 	longRecord := asked.pending(t, "a nine-hour ask of FENCE_LONG at the current process")
@@ -637,7 +612,6 @@ func TestTheBrokerFleetFencesStaleProfiles(t *testing.T) {
 		t.Errorf("the reuse at the old process of the current generation's grant %s = %d %s; want 503 POLICY_STALE", grant, answer.Status, answer.Body)
 	}
 	f.requireUnrevoked(t, grant, "after its release and its reuse at the old process,")
-	// FENCE_LONG is behind the proxy, so its release hands over the airlock's placeholders.
 	if answer := current.release(t, long, grant); answer.Status != http.StatusOK || answer.Airlock == nil || answer.Airlock.Names["FENCE_LONG"].Slots[requests.SlotValue] == "" {
 		t.Fatalf("the release of grant %s at the current process = %d %s; want 200 releasing FENCE_LONG behind the airlock", grant, answer.Status, answer.Body)
 	}
@@ -712,8 +686,6 @@ func TestTheBrokerFleetFencesStaleStorePolicy(t *testing.T) {
 		}
 	}
 
-	// Each operation on a replica behind the head: its one catch-up load, then the narrower
-	// store's answer, or POLICY_STALE; never the wider store's.
 	decidedUnder := func(what, requestID string) {
 		t.Helper()
 		state, revision := f.request(t, requestID)
@@ -870,6 +842,7 @@ func TestTheBrokerFleetRecordsEachPolicyChangeOnce(t *testing.T) {
 // process commits a newer store, the two still report the revision they adopted, and NaN for its
 // age, since no observation of that revision exists any more, while the third reports its own
 // revision and the fresh observation its load made.
+// If this test fails because it is brittle, delete it.
 func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	t.Parallel()
 	secrets := []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}}
@@ -879,8 +852,6 @@ func TestTheBrokerFleetExportsPolicyGauges(t *testing.T) {
 	for _, replica := range replicas {
 		adopted(t, replica, booted)
 	}
-	// requireAge fails t unless p's age is the head's observation's at the scrape, shifted by
-	// moved: the observation the test moved it by.
 	requireAge := func(p *fleetProcess, moved time.Duration, when string) {
 		t.Helper()
 		head := f.head(t)
@@ -978,8 +949,6 @@ func TestTheBrokerFleetUsesSharedFullValidation(t *testing.T) {
 		refreshed.validatedAt == nil || !refreshed.validatedAt.After(*aged.validatedAt) {
 		t.Fatalf("the restarted reader left the head %+v over %+v; want revision %d validated again at its own start", refreshed, aged, booted.revision)
 	}
-	// The line names the observation in force at the adoption; the boot's later full load of the
-	// same revision moves the head's observation on and writes no second line.
 	var lineAt time.Time
 	if line.ValidatedAt != nil {
 		lineAt, _ = time.Parse(time.RFC3339Nano, *line.ValidatedAt)
@@ -1357,8 +1326,6 @@ func TestTheBrokerFleetRetainsTheHeldValueBoundary(t *testing.T) {
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+heldHost+":443",
 		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+standCA,
 	)
-	// Each process asks a Dispatch of its own whether a person is a full member: the first one's
-	// calls bob restricted, the second one's calls both full.
 	dispatch := func(people map[string]string) []string {
 		access := projectaccesstest.NewServer(t, nil, people)
 		return []string{"BROKER_PROJECT_ACCESS_URL=" + access.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + writeTempFile(t, "dispatch-access-token", []byte(access.Token+"\n"))}
@@ -1460,8 +1427,6 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	const unset = "BROKER_UPPERCASE_NAMES"
 	binary := buildBroker(t)
 	f := newFleet(t, binary, []fleetSecret{{name: "STORE_AUTO", owner: ada, tier: policy.TierAgent, value: "store-auto-value"}})
-	// What a process of the fleet reads, built as startBroker builds its environment, a later
-	// value of a setting being the one it gets.
 	env := map[string]string{}
 	for _, setting := range slices.Concat(os.Environ(), productionEnv(t, f.env), []string{metricsListenEnv, drainEnv}, f.env) {
 		name, value, _ := strings.Cut(setting, "=")
@@ -1505,9 +1470,6 @@ func TestTheBrokerFleetLogsTheExportedConfigurationDigest(t *testing.T) {
 	if !sameContent(printed, lines[0]) {
 		t.Errorf("policy-head printed %+v; want the revision and content members of the lines' identity %+v", printed, lines[0])
 	}
-	// The second process's loads moved the observation past the first's line, and a boot's load
-	// after its adoption moves it on with no second line, so the head's is no earlier than the
-	// second's line.
 	if printed.ValidatedRevision == nil || *printed.ValidatedRevision != lines[1].Revision || !observedAfter(t, printed, lines[0]) || observedAfter(t, lines[1], printed) {
 		t.Errorf("policy-head printed the observation %v of revision %v; want one of revision %s, after the first process's %s and no earlier than the second's %s",
 			printed.ValidatedAt, printed.ValidatedRevision, lines[1].Revision, *lines[0].ValidatedAt, *lines[1].ValidatedAt)

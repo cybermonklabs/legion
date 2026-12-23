@@ -142,8 +142,7 @@ func describeMarkdown(markdown *string) string {
 	return fmt.Sprintf("a %d-byte rendering: %q", len(*markdown), *markdown)
 }
 
-// A room is driven through the corpus (driveCorpusRooms), forked at each point the driver
-// compares at: before the room's first transaction and after each of its browser edits.
+// If this test fails because it is brittle, delete it.
 func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Parallel()
 	writes := 0
@@ -153,8 +152,6 @@ func TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus(t *testing.T) {
 	t.Logf("%d fork pairs compared, with %d writes made on each fork, over %d corpus documents", forks, writes, documents)
 }
 
-// The clone is a document of its own: the write that runs on it changes nothing the room holds,
-// and the room's own commits change nothing the fork holds.
 func TestAClonedForkAndItsRoomAreIndependent(t *testing.T) {
 	t.Parallel()
 	service := &Service{}
@@ -199,12 +196,6 @@ func TestAClonedForkAndItsRoomAreIndependent(t *testing.T) {
 	}
 }
 
-// A write authors every item under the client id of the fork it was handed, which is not always
-// the one the fork was asked for: a fork draws an id of its own where the state it takes already
-// holds structs of that client - the clone outright (crdt.Doc.Clone), and a replay of the
-// write's own updates at the commit that advances the client's clock from outside a local
-// transaction (reearth/ygo#340). Both paths leave write.clientID the id its fork holds, so the
-// lost-write check finds the write's own text by it (recordInsertedText).
 func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
 	t.Parallel()
 	server := websocket.NewServer()

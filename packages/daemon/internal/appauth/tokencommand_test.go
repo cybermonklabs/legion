@@ -259,8 +259,13 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 	}
 }
 
-// A daemon on the implement App's token_command of docs/deployment.md reads the release of the
-// profile it names as the role's tokens, one for each account: the release of every account the
+// implementTokenCommand is the implement App's token_command: the profile's release of every
+// account, or of LEGION_GITHUB_OWNER's alone, from the read profile under LEGION_GITHUB_READ_ONLY.
+const implementTokenCommand = `P=LEGION_IMPLEMENT_APP; [ -z "$LEGION_GITHUB_READ_ONLY" ] || P=LEGION_IMPLEMENT_APP_READ; set --; [ -z "$LEGION_GITHUB_OWNER" ] || set -- --target "$LEGION_GITHUB_OWNER"; agent-secrets "$P" --reason=legion-daemon-github-app-token "$@" -- printenv "$P"`
+
+// A daemon on the implement App's token_command, as docs/deployment.md gives it
+// (implementTokenCommand), reads the release of the profile it names as the role's tokens, one for
+// each account: the release of every account the
 // profile holds when it asks for no owner (InstalledOwners, AppLogin), the owner's entry of the
 // write profile for a Token and of the read profile for a ReadToken, each targeted
 // to its owner. An account outside the profile, which the broker refuses as a target,
@@ -270,7 +275,7 @@ func TestTokenModeReadsAProfileReleaseForEachAccount(t *testing.T) {
 	calls := stubAgentSecrets(t, []string{"acme", "example-user"}, now.Add(time.Hour))
 	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
 	tokens := New(config.GitHubApps{
-		Implement: config.GitHubApp{AppID: "12345", TokenCommand: deploymentDocTokenCommands(t)[Implement]},
+		Implement: config.GitHubApp{AppID: "12345", TokenCommand: implementTokenCommand},
 	}, Options{BaseURL: github.serve(t).URL, Now: func() time.Time { return now }, Stderr: &bytes.Buffer{}})
 	defer tokens.Close()
 

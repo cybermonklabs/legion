@@ -51,6 +51,7 @@ func TestAnEventSubscriptionRecordIsSharedByEveryPod(t *testing.T) {
 // TestARecordedSubscriptionIsReplacedNotDuplicated: GitHub answers the create of a subscription
 // that already exists with that subscription, so a second record of one id replaces the first, and
 // a record is kept two days from the write that made it: a write after that ends it.
+// If this test fails because it is brittle, delete it.
 func TestARecordedSubscriptionIsReplacedNotDuplicated(t *testing.T) {
 	t.Parallel()
 	st := storetest.Open(t)

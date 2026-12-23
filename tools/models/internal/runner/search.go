@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -32,15 +31,17 @@ type search struct {
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
+	if !s.java {
+		return "", nil
+	}
 	if s.apalache == "" {
-		out := s.Capture(ctx, checker.Command{Args: []string{"bash", "-c", `source "$1"; ci_tools_field apalache version`, "ci-tools", filepath.Join(s.Root, ".github/scripts/ci-tools.sh")}, Dir: s.Root, Env: s.env})
-		if out.Problem != "" {
-			return "", fmt.Errorf("%s", out.Problem)
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
-		if out.Incomplete() || out.Code != 0 || strings.TrimSpace(out.Text) == "" {
-			return "", fmt.Errorf("cannot read apalache.version from %s", manifest.ToolRows)
+		s.apalache = s.env["APALACHE_VERSION"]
+		if s.apalache == "" {
+			return "", fmt.Errorf("Apalache version is unset: run the Bazel formal-model target with the declared tools")
 		}
-		s.apalache = strings.TrimSpace(out.Text)
 	}
 	return s.apalache, nil
 }
@@ -71,7 +72,11 @@ func (s *session) newSearch(ctx context.Context, m manifest.Model, stage string,
 		b.Heap = "1G"
 	}
 	q.bounds = b
-	q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
+	if apalache == "" {
+		q.backend = fmt.Sprintf("TLC (quint %s)", s.env["QUINT_VERSION"])
+	} else {
+		q.backend = fmt.Sprintf("TLC (Apalache %s, quint %s)", apalache, s.env["QUINT_VERSION"])
+	}
 	q.limits = fmt.Sprintf("workers=%s heap=%s", b.Workers, b.Heap)
 	return q, nil
 }

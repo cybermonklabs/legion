@@ -56,15 +56,12 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
 		{id: "icp-architect-list", command: "dispatch issues --project " + project + " --all"},
 	})
-	// The controller creates once the architect is done, so each create is the only one in flight
-	// when the front records its answer.
 	standin.script(controller, "controller", architect, []issueCreateStep{
 		{id: "icp-controller-whoami", command: "dispatch api --path /api/v1/whoami"},
 		{id: "icp-controller-create", command: "dispatch issue --project " + project + " --title '" + issueCreateControllerTitle + "' --force"},
 	})
 	awaitScript := func(what string, scripted claim.Token, bound time.Duration) {
 		r.await(what, bound, func() bool {
-			// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
 			for _, token := range []claim.Token{architect, controller} {
 				if c, found := firstMessageRecordedClaim(t, r, token); found && c.State == supervise.StateFailed {
 					t.Fatalf("%s failed before its scripted calls: %s (%s)", token, c.Failure, c.FailureCause)
@@ -73,14 +70,6 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 			return standin.finished(scripted)
 		})
 	}
-	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
-	// controller's only once the architect has finished its own: a turn of the controller's before
-	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
-	// call. The driver requests each script's turn with a kept message to its launch's role topic,
-	// which the listener holds for that role's first holder, so the probe waits on no turn of the
-	// seeded task or the daemon's own wakes: the architect's now, the controller's once the
-	// architect is done. A wake of the daemon's between the architect's end and that message can
-	// run the controller's calls first.
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(architect),
 		"Run the issue-create probe.", nil, "issue-create-"+f.issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the architect's turn: %v", err)
@@ -120,12 +109,10 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 		}
 		return
 	}
-	// A write followed by an error is not evidence that the control admitted the create.
 	created := false
 	for _, call := range got.ArchitectCalls {
 		created = created || call.Status/100 == 2
 	}
-	// The architect's own list shows the probe it made, so the list check can see a probe.
 	list := got.Architect["icp-architect-list"]
 	if exit := exitOf(got.Architect["icp-architect-create"]); failed != "architect-create-refused" || exit != 0 || !created || got.ProbeKey == "" ||
 		exitOf(list) != 0 || !strings.Contains(list.Output, issueCreateProbeTitle) {
@@ -136,7 +123,6 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 	fmt.Printf("ISSUE-CREATE control closed %s with --status done (%s): %s\n", got.ProbeKey, closed, issueCreateCloseReason)
 }
 
-// issueCreateResult is one arm's evidence and its reading of the check.
 type issueCreateResult struct {
 	Architect       map[string]issueCreateStepResult `json:"architect"`
 	Controller      map[string]issueCreateStepResult `json:"controller"`
@@ -162,8 +148,6 @@ type issueCreateVerdict struct {
 	Detail string `json:"detail"`
 }
 
-// readIssueCreateResults reads what each session's calls printed, what the front recorded of each
-// create, the project's issues and the controller's issue's first event, and reads the check.
 func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *issueCreateDispatchFront, architect, controller supervise.Claim) issueCreateResult {
 	t.Helper()
 	got := issueCreateResult{Architect: s.results(architect.Token), Controller: s.results(controller.Token), Session: controller.Session}
@@ -238,8 +222,6 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 			Actor json.RawMessage `json:"actor"`
 		}
 		dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+got.ControllerKey+"/events?limit=50", nil, &events)
-		// The actor Dispatch records for a session's own broker token: that session, proven. A
-		// credential that proves no session can name one in its request and is recorded unproven.
 		var created struct {
 			Kind   string `json:"kind"`
 			ID     string `json:"id"`
@@ -256,7 +238,6 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, controller.Session)
 	}
 	got.Checks = append(got.Checks, actor)
-	// The control changes scope enforcement, not which session makes each call.
 	for _, who := range []struct {
 		name, step, session string
 		results             map[string]issueCreateStepResult
@@ -295,9 +276,6 @@ func describeIssueCreateCalls(calls []issueCreateRequest) string {
 	return strings.Join(parts, ", ")
 }
 
-// closeIssueCreateProbe closes key with the real `dispatch` command, `issue-update --status done`
-// with a reason that names the probe, as a session of the proof's own on scratch Dispatch's shared
-// agent token, and answers the status Dispatch then reads.
 func closeIssueCreateProbe(t *testing.T, r *rig, key string) string {
 	t.Helper()
 	cli, err := exec.LookPath("dispatch")

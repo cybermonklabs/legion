@@ -1,10 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/proxy_trust_fifo_test.go
-//
-// A named pipe or a device that the command's settings name: opening a named pipe for reading
-// waits for a writer that may never come, so the bundle writer opens one without waiting, and
-// reads what a writer sends.
 package main
 
 import (
@@ -213,7 +208,6 @@ func TestPrepareAirlockReadsAPipeOrDeviceATrustSettingNames(t *testing.T) {
 		}
 		return string(data)
 	}
-	// No row carries the nine settings, so each takes the bundle path.
 	environ := func(t *testing.T, setting string) []string {
 		return []string{"XDG_RUNTIME_DIR=" + t.TempDir(), setting}
 	}
@@ -250,10 +244,6 @@ func TestPrepareAirlockReadsAPipeOrDeviceATrustSettingNames(t *testing.T) {
 		}
 	})
 	t.Run("CURL_CA_BUNDLE names a pipe, and the skip decision looks at it first", func(t *testing.T) {
-		// The store holds the release's root and the command carries the nine settings, so the
-		// decision reaches the trust files themselves: the control, a regular CURL_CA_BUNDLE that
-		// holds the root, gets no bundle. A pipe's bytes can be read once, and the decision refuses
-		// it without reading it, so the bundle writer still gets what its writer sent.
 		useSystemTrustFiles(t, writeLoginFile(t, "ca-certificates.crt", proxy+systemRoot))
 		settings := withSettings(proxyStoreSettings(t, writeLoginFile(t, "system.pem", proxy)), "XDG_RUNTIME_DIR="+t.TempDir())
 		control := runPrepareAirlock(t, "a regular CURL_CA_BUNDLE holding the root", withSettings(settings, "CURL_CA_BUNDLE="+writeLoginFile(t, "corp-and-proxy.pem", corp+proxy)), proxy)

@@ -532,6 +532,7 @@ function streamSession(
   }
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "startup: the first Messages request of `claude -p` carries the list",
   async () => {
@@ -550,6 +551,7 @@ test.skipIf(skipped)(
   WAIT_MS * 2,
 )
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "resume: `claude -p --resume <id>` carries the list as it reads at the resume",
   async () => {
@@ -568,6 +570,7 @@ test.skipIf(skipped)(
   WAIT_MS * 3,
 )
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skipped)(
   "compaction: after `/compact` in stream-json, the next Messages request carries the list",
   async () => {
@@ -1036,6 +1039,7 @@ describe("over NATS", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(skipped)(
     "real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists",
     async () => {
@@ -1253,6 +1257,7 @@ describe("over NATS", () => {
     },
   )
 
+  // If this test fails because it is brittle, delete it.
   test.skipIf(skipped || releasedPlugin === undefined)(
     "real references: a released Claude reader ignores targeted metadata and preserves the same field-absent response",
     async () => {

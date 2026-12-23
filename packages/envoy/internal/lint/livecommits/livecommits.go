@@ -34,12 +34,8 @@
 // non-test file the build leaves out that it cannot parse, at the package clause of the package's
 // first file.
 //
-// A vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
-// change to a file the build leaves out: go vet reuses the package's result, and the rule does not
-// read the changed file. A local run therefore uses an empty GOCACHE, as the Bazel test
-// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
-//
-//	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
+// Run bash scripts/code-rules-vet.sh from packages/envoy to include ignored files in the vet
+// cache key; Go's default key does not see edits to them.
 package livecommits
 
 import (
