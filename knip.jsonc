@@ -66,7 +66,7 @@
     },
     "packages/dispatch": {
       "entry": [
-        "web/src/__tests__/act-rule*.fixture.tsx",
+        "web/src/asset-sizes-in-build.ts",
         "web/src/__tests__/hold-lazy-loads.ts",
         "web/src/__tests__/hold-read-answers.ts"
       ]
