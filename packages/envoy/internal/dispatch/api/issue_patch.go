@@ -1332,7 +1332,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	if held != nil {
 		closeFact = &held.fact
 		if closeFact.basis != nil {
-			if err := s.saveEngineCloseBasis(ctx, tx, closeFact.issue, actor, *closeFact.basis); err != nil {
+			if err := s.persistEngineCloseBasis(ctx, tx, closeFact.issue, actor, *closeFact.basis, false); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
