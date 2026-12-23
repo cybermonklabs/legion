@@ -643,3 +643,26 @@ func TestMergeWindowRunningHolderNamesOnlyPublicChecksOfAPrivateProject(t *testi
 		}
 	}
 }
+
+// A run of merge-bot that the rules take from an App other than the bot's own is a run of a
+// required check, so it starts a head's limit (spec R12, "The limit"; RequiredCheckStarted); a run
+// of the bot's own merge-bot, the bot's output, starts none. ci-ok, the head's other required
+// check, has no run and no evidence there.
+func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
+	t.Parallel()
+	required := []string{"ci-ok", checknames.MergeBotCheck}
+	for _, row := range []struct {
+		name    string
+		app     int64
+		started bool
+	}{
+		{"a run of merge-bot from GitHub Actions, which the rules take it from", holderActions, true},
+		{"control: a run of the bot's own merge-bot", mergewindow.MergeBotApp, false},
+	} {
+		runs := []mergewindow.CheckRun{{Name: checknames.MergeBotCheck, App: row.app, Conclusion: "failure", Failed: true}}
+		apps := map[string][]int64{"ci-ok": {holderActions}, checknames.MergeBotCheck: {row.app}}
+		if got := mergewindow.RequiredCheckStarted(runs, nil, required, apps); got != row.started {
+			t.Errorf("%s: RequiredCheckStarted = %t, want %t", row.name, got, row.started)
+		}
+	}
+}
