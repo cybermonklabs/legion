@@ -11,9 +11,8 @@
 // completed has its completion taken, and the daemon writes its review record.
 // scripts/e2e/late-completion.sh builds this driver with `-tags e2e`, starts the nats-server it
 // runs against and takes the PostgreSQL its caller names (LEGION_TEST_PG_DSN); its `--claude`
-// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way. The Bazel
-// step-models chain runs the Claude Code test on the target's own NATS and PostgreSQL, with
-// LEGION_E2E_NATS_URL unset.
+// opt-in runs TestLateCompletionsThroughTheRealClaudeLegionToolLive the same way.
+// daemon_late_completion_live_test runs it on its own NATS and PostgreSQL.
 //
 // The unit tests already hold each half: pi-shared's handoff-record.test.ts the commit the tool
 // sends for a phase its claim has left, and internal/api's handoff_test.go and
@@ -204,6 +203,11 @@ func TestLateCompletionsThroughTheRealClaudeLegionToolLive(t *testing.T) {
 	}
 	runOwnedOmpProof(t, func(homeRoot string) {
 		proveLateCompletionPairing(t, runtime.BackendClaude, homeRoot)
+		if receipt := os.Getenv("LEGION_E2E_LATE_COMPLETION_PASS_FILE"); receipt != "" && !t.Failed() {
+			if err := os.WriteFile(receipt, []byte("late completions passed every check\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	})
 }
 
@@ -287,11 +291,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if inputs != nil {
 		proof = newLiveProofWith(t, os.Getenv(liveNATSURLEnv), true, false)
 	} else if backend == runtime.BackendClaude && os.Getenv(liveNATSURLEnv) == "" {
-		// CI runs this test through Bazel, in daemon_step_models_chain_test, before
-		// TestStepModelsLive. The target's runner, step-models-chain-run.sh, makes that test's
-		// evidence directory and names daemon.log in it as LEGION_E2E_DAEMON_LOG. This proof's
-		// daemon, Dispatch and pane logs, which go beside the daemon log, get a directory of their
-		// own inside it, made before any of them opens a file.
+		// Keep the proof's daemon, Dispatch and pane logs beside one another.
+		// The caller's directory can hold other proofs, so give this one its own.
 		if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 			evidence := filepath.Join(filepath.Dir(daemonLog), "late-completion")
 			if err := os.MkdirAll(evidence, 0o700); err != nil {

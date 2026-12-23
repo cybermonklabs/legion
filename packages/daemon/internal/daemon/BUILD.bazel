@@ -1,7 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
 
@@ -588,14 +587,16 @@ go_test_part(
         anchored(PLUGIN_PACK),
     ],
     data = _PLUGIN_PACK_DATA,
-    deadline = 900,
+    deadline = 270,
     # Not daemon_test's env: the test binaries it names are no data of this part.
     env = {},
     env_inherit = [],
     # daemon_test's tags without cpu:16 or exclusive-if-local: no wall-clock bound of a race leg runs
     # here. x86_64: Oh My Pi has a Linux build for x86_64 alone.
     services = [],
+    size = "medium",
     tags = ["x86_64"],
+    timeout = "moderate",
     tools = [
         "bun",
         "bun_checkout",
@@ -619,77 +620,73 @@ go_tagged_inner(
     tag = "e2e",
 )
 
-_STEP_MODELS_CHAIN_DEADLINE = 2400
-
-# The inner and the legion and Dispatch binaries are built by Bazel. The test packs pi-envoy and
-# pi-legion, builds claude-envoy and runs the Dispatch CLI and comparator from its declared source
-# tree, with Bun's pinned install. Git and jj operate on scratch repositories, not the checkout.
-# The runner gives the Go test a private HOME and cache; testbin.OMPHome extracts the natives from
-# the pinned omp into that cache and links them into the pane homes. The host Git and shell
-# utilities come from the runner identified by LEGION_RUNNER_TOOLS. The real harnesses use loopback
-# model, GitHub and Envoy stand-ins and the test's own Dispatch, NATS and PostgreSQL.
-#
-# The runner gives the chain its own evidence directory in the undeclared outputs and fails
-# unless it wrote a nonempty passed.txt. The deadline includes tool setup and gives the Go test
-# a timeout that expires 5 s before TERM. The pinned Oh My Pi has only a Linux x86_64 build.
-# keep
-with_tools_test(
-    name = "daemon_step_models_chain_test",
-    args = [
-        "$(rootpath :daemon_step_models_chain_test_inner)",
-        "-test.run",
-        anchored(STEP_MODELS_CHAIN),
-        "-test.v",
-    ],
-    data = _PLUGIN_PACK_DATA + [
-        ":daemon_step_models_chain_test_inner",
-        ":test_files",
-        "//:bazel_pins",
-        "//:go_work",
-        "//packages/claude-envoy:tree",
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-        "//scripts:e2e/step-models-check.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
-        "//scripts/e2e/lib:step-models-check.ts",
-    ],
-    deadline = _STEP_MODELS_CHAIN_DEADLINE,
-    # Its live tests take testnats' pool, the target's nats_jetstream service, and its Postgres is
-    # the target's postgres service, a server of its own (bazel/postgres/pg_server.sh).
-    env = {
-        "GO_TEST_RUN_FROM_BAZEL": "1",
-        "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
-        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
-    },
-    services = [
-        "nats_jetstream",
-        "postgres",
-    ],
-    tags = ["x86_64"],
-    test = "step-models-chain-run.sh",
-    tools = [
-        "bun",
-        "bun_checkout",
-        "claude",
-        "jj",
-        "jq",
-        "omp",
-        "source_tree",
-        "tmux",
-    ],
-)
-
-# step-models-chain-run.sh over a stand-in inner test: a nonempty passed.txt passes, a missing or
-# empty one fails naming the file, an evidence directory the caller names does not count, an
-# inner that fails fails with its status and nothing checked, and evidence already in the outputs
-# fails before the inner runs.
-# keep
-harness_test(
-    name = "step_models_chain_run_test",
-    src = "step-models-chain-run.test.sh",
-    data = ["step-models-chain-run.sh"],
-)
+# The two proofs share one e2e binary but run independently on their own NATS and PostgreSQL.
+# Both run the packed plugins, the declared Claude Code, and the built legion and Dispatch
+# against loopback stand-ins. Only the step-models proof reads Dispatch with the comparator.
+# The runner retains each proof's evidence and refuses a run that wrote no pass receipt.
+[
+    with_tools_test(
+        name = name,
+        args = runner_args + [
+            "$(rootpath :daemon_step_models_chain_test_inner)",
+            "-test.run",
+            anchored(tests),
+            "-test.v",
+        ],
+        data = _PLUGIN_PACK_DATA + [
+            ":daemon_step_models_chain_test_inner",
+            ":test_files",
+            "//:bazel_pins",
+            "//:go_work",
+            "//packages/claude-envoy:tree",
+            "//packages/daemon/cmd/legion",
+            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        ] + proof_data,
+        deadline = 270,
+        env = {
+            "GO_TEST_RUN_FROM_BAZEL": "1",
+            "LEGION_TEST_BUILD_BAZEL": "1",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        },
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        size = "medium",
+        tags = ["x86_64"],
+        test = "step-models-chain-run.sh",
+        timeout = "moderate",
+        tools = [
+            "bun",
+            "bun_checkout",
+            "claude",
+            "jj",
+            "jq",
+            "omp",
+            "source_tree",
+            "tmux",
+        ],
+    )
+    for name, tests, runner_args, proof_data in [
+        (
+            "daemon_step_models_chain_test",
+            STEP_MODELS_CHAIN,
+            [],
+            [
+                "//scripts:e2e/step-models-check.sh",
+                "//scripts/e2e/lib:dispatch-read.sh",
+                "//scripts/e2e/lib:step-models-check.ts",
+            ],
+        ),
+        (
+            "daemon_late_completion_live_test",
+            ["TestLateCompletionsThroughTheRealClaudeLegionToolLive"],
+            ["--late-completion"],
+            [],
+        ),
+    ]
+]
 
 # The approved-version news drivers approved-version-news-runs.test.ts of //scripts/e2e/lib reads
 # and copies into a scratch checkout.

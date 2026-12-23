@@ -31,7 +31,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -299,24 +298,28 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
-	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			// Output keeps the script's stderr in the exit error alone; it holds the cause.
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
-			}
+	// The two pack commands stage separate copies. Wait for both to finish
+	// before installing into the one shared profile.
+	packages := [...]string{"pi-envoy", "pi-legion"}
+	var tarballs [len(packages)]string
+	var packErrors [len(packages)]error
+	var packs sync.WaitGroup
+	ctx := testwait.Context(t)
+	for i, pkg := range packages {
+		packs.Go(func() {
+			tarballs[i], packErrors[i] = packRelease(ctx, pkg, root, filepath.Join(work, "pack-"+pkg))
+		})
+	}
+	packs.Wait()
+	for i, pkg := range packages {
+		if err := packErrors[i]; err != nil {
 			t.Fatalf("pack %s: %v", pkg, err)
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
+		unpack := exec.Command("tar", "xzf", tarballs[i], "-C", dest, "--strip-components=1")
 		if out, err := unpack.CombinedOutput(); err != nil {
 			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
 		}

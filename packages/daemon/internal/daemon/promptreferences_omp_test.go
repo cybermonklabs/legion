@@ -31,15 +31,10 @@ import (
 // settings included, since a session drops a skill they disable or ignore. The profile's one model
 // is an operator's provider nothing listens on, so no credential the machine carries decides the
 // run (no probe here makes a model call). The Envoy plugin is the test fixture's, publishing the
-// interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi. Every
-// path the test hands Oh My Pi sits under testbin.OMPDir rather than the caller's TMPDIR: Bun,
-// which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
-// pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
-// load, and its error then names Bun's limit.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
-func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
-	omp := testbin.OMP(t)
+// interface as the real one does; checkRealPluginsOnTheRealOhMyPi loads the shipped plugin.
+// Paths sit under the suite's clean TMPDIR because Bun cannot load modules from paths holding
+// a '?' or a '\'.
+func checkPromptReferencesOnTheRealOhMyPi(t *testing.T, omp string) {
 	noAgent := "finds no task agent thermonuclear-deep-review (dispatched by dist/skills/legion-worker/SKILL.md)"
 	noRubric := "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md)"
 	for _, testCase := range []struct {
@@ -61,7 +56,8 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			settings: "skills:\n  ignoredSkills:\n    - thermonuclear-deep-review\n", refusal: noRubric},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := t.TempDir()
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			root, envoyRoot := referencePlugin(t, dir, testCase.agent, testCase.rubric), testEnvoyPlugin(t, dir, nil)
@@ -140,11 +136,9 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
 // reads are the ones the entries write.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
-func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	omp := testbin.OMP(t)
-	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
+func checkRealPluginsOnTheRealOhMyPi(t *testing.T, omp string, envoyRelease, legionRelease func() (string, error)) {
+	envoy := packedPlugin(t, "pi-envoy", envoyRelease)
+	legion := packedPlugin(t, "pi-legion", legionRelease)
 	for _, testCase := range []struct {
 		name      string
 		installed []string
@@ -157,7 +151,8 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := t.TempDir()
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			agentDir := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -273,9 +268,12 @@ func pluginDir(t *testing.T) string {
 // that holds a '?' or a '\' (Bun loads no module from the one and reads the other as a separator,
 // testbin.OMPDir), so Oh My Pi resolves none of the plugin's imports from the repository's
 // node_modules: a bundle missing a dependency fails here as it would where it is installed.
-func packedPlugin(t *testing.T, name string) string {
+func packedPlugin(t *testing.T, name string, release func() (string, error)) string {
 	t.Helper()
-	tarball := packedRelease(t, name)
+	tarball, err := release()
+	if err != nil {
+		t.Fatalf("pack %s: %v", name, err)
+	}
 	unpacked := filepath.Join(pluginDir(t), name)
 	mkdir(t, unpacked)
 	if output, err := exec.Command("tar", "xzf", tarball, "-C", unpacked, "--strip-components=1").CombinedOutput(); err != nil {
@@ -284,82 +282,22 @@ func packedPlugin(t *testing.T, name string) string {
 	return unpacked
 }
 
-// packedRelease is the tarball of packages/<name>, packed as the release packs it:
-// scripts/e2e/lib/pack-plugin.sh, the one pack step every branch-built install shares — the
-// committed manifest's `omp.extensions` rewritten to the one built bundle, pi-legion's
-// `legion.daemonApiVersion` written to this tree's contract, then `bun pm pack`, whose prepack
-// builds the bundle, writes the notices and stages the skills, and whose tarball carries whole
-// the community packages the manifest bundles. That script packs in a staged copy of the
-// checkout, so parallel pack calls never modify the source manifest.
-//
-// A pack is shared while at least one test holds it, since packing builds Bun bundles and
-// tarballs. It is packed into a directory of the test that made it (pluginDir), which testtmp
-// removes when that test ends, so no holder may outlive that test. None of its callers does: each
-// of them, or a subtest of it, calls testbin.OMPDir, which sets TMPDIR for the whole process
-// (t.Setenv), so they run serially and a parent test outlives its subtests. The last holder
-// removes the pack's directory as well.
-func packedRelease(t *testing.T, name string) string {
+// packedRelease packs a plugin using the release's pack script on first use.
+// The parent test owns the tarball directory and outlives all its readers.
+func packedRelease(t *testing.T, name string) func() (string, error) {
 	t.Helper()
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	// packs is unlocked by a defer, which runs even when pluginDir ends the test with t.Fatal.
-	held := func() *packedTarball {
-		t.Helper()
-		packs.Lock()
-		defer packs.Unlock()
-		held := packs.byName[name]
-		if held == nil {
-			dir := pluginDir(t)
-			held = &packedTarball{dir: dir, done: make(chan struct{})}
-			packs.byName[name] = held
-			go func() {
-				held.tarball, held.err = packRelease(name, repository, dir)
-				close(held.done)
-			}()
-		}
-		held.holders++
-		return held
-	}()
-	t.Cleanup(func() {
-		packs.Lock()
-		defer packs.Unlock()
-		if held.holders--; held.holders > 0 {
-			return
-		}
-		delete(packs.byName, name)
-		testwait.Receive(t, "the pack of "+name+" to end before its directory is removed", held.done)
-		if err := os.RemoveAll(held.dir); err != nil {
-			t.Errorf("remove the pack of %s: %v", name, err)
-		}
+	dir := pluginDir(t)
+	return sync.OnceValues(func() (string, error) {
+		return packRelease(testwait.Context(t), name, repository, dir)
 	})
-	testwait.Receive(t, "the pack of "+name, held.done)
-	if held.err != nil {
-		t.Fatalf("pack %s: %v", name, held.err)
-	}
-	return held.tarball
-}
-
-// packs are the packs this test process has made, by package name (packedRelease).
-var packs = struct {
-	sync.Mutex
-	byName map[string]*packedTarball
-}{byName: map[string]*packedTarball{}}
-
-// packedTarball is one package's pack: the directory it was packed into, the tarball in it, and
-// how many tests still hold it. done is closed once the pack has answered, so a second test
-// waits for the first test's pack rather than making one of its own.
-type packedTarball struct {
-	done         chan struct{}
-	dir, tarball string
-	err          error
-	holders      int
 }
 
 // packRelease packs packages/<name> into dir, which lies outside the checkout, as the script
 // requires: a tarball inside the checkout is one jj would snapshot. It answers the tarball in dir.
-// It takes no *testing.T, since it runs on a goroutine of its own, where a t.Fatal would end a
-// test that is not waiting on it.
-func packRelease(name, repository, dir string) (tarball string, err error) {
-	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
+func packRelease(ctx context.Context, name, repository, dir string) (tarball string, err error) {
+	pack := exec.CommandContext(ctx, "bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
+	pack.WaitDelay = time.Second
 	var stderr bytes.Buffer
 	pack.Stderr = &stderr
 	// The script's one line of standard output is the tarball's path; every step's own output is

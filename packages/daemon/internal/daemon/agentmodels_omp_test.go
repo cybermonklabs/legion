@@ -18,6 +18,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
+// The child tests give each Oh My Pi its own home, but share the clean temporary
+// root the gate uses for its probe modules and one immutable tarball per plugin.
+//
+//nolint:paralleltest // OMPDir sets TMPDIR for the whole process.
+func TestPluginPackOnTheRealOhMyPi(t *testing.T) {
+	omp := testbin.OMP(t)
+	testbin.OMPDir(t)
+	envoy, legion := packedRelease(t, "pi-envoy"), packedRelease(t, "pi-legion")
+	t.Run("TestTheAgentModelCheckOnTheRealOhMyPi", func(t *testing.T) {
+		t.Parallel()
+		checkAgentModelsOnTheRealOhMyPi(t, omp, envoy, legion)
+	})
+	t.Run("TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName", func(t *testing.T) {
+		t.Parallel()
+		checkImageProbeUsesDaemonPrompts(t, omp)
+	})
+	t.Run("TestThePromptReferenceProbeOnTheRealOhMyPi", func(t *testing.T) {
+		t.Parallel()
+		checkPromptReferencesOnTheRealOhMyPi(t, omp)
+	})
+	t.Run("TestTheRealPluginsOnTheRealOhMyPi", func(t *testing.T) {
+		t.Parallel()
+		checkRealPluginsOnTheRealOhMyPi(t, omp, envoy, legion)
+	})
+}
+
 // agentModelPlugin lays out a pi-legion under dir whose one skill dispatches three task agents
 // the plugin ships: oracle declaring its model as `@oracle`, reviewer as the list `["@review"]`, and
 // plain declaring none.
@@ -45,13 +71,9 @@ func agentModelPlugin(t *testing.T, dir string) string {
 // probe passes a route that gives every role Legion's shipped agents name a model, and a release
 // that ships one skill of the role table less is refused. The profile's providers listen nowhere,
 // so no model is called and no credential the machine carries decides the run. Each row's
-// directory, with its home and test plugins, sits under testbin.OMPDir, and the packed releases
-// under pluginDir (promptreferences_omp_test.go). Neither holds a '?' or a '\': Bun, which Oh My
-// Pi runs on, loads no module from a path holding a '?' and reads a '\' as a separator.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
-func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
-	omp := testbin.OMP(t)
+// directory and the packed releases have paths Bun can load thanks to the parent test's clean
+// TMPDIR and pluginDir (promptreferences_omp_test.go).
+func checkAgentModelsOnTheRealOhMyPi(t *testing.T, omp string, envoyRelease, legionRelease func() (string, error)) {
 	const models = "providers:\n" +
 		"  fake:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: static-key\n" +
 		"    models:\n      - id: m1\n        name: M1\n" +
@@ -60,8 +82,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		"  slowkey:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: \"!sleep 3; echo k\"\n" +
 		"    models:\n      - id: m4\n        name: M4\n"
 	const dispatched = "(dispatched by dist/skills/legion-worker/SKILL.md)"
-	packedRelease(t, "pi-legion")
-	packedRelease(t, "pi-envoy")
 	for _, testCase := range []struct {
 		name  string
 		roles string
@@ -114,7 +134,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				"the role skill table names it, and this plugin must ship it"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := t.TempDir()
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -129,7 +150,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 			var root, envoyRoot string
 			references, contract := promptrefs.New(), 3
 			if testCase.shipped {
-				root, envoyRoot = packedPlugin(t, "pi-legion"), packedPlugin(t, "pi-envoy")
+				root = packedPlugin(t, "pi-legion", legionRelease)
+				envoyRoot = packedPlugin(t, "pi-envoy", envoyRelease)
 				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
 				if testCase.missingSkill != "" {
 					skill := filepath.Join(root, testCase.missingSkill)
@@ -189,11 +211,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 // (ImageProbe.RoleReferences, `legion probe-image --role-references`): an agent only the daemon's
 // prompts dispatch, which the image's plugin lacks, is refused naming the daemon's prompt file,
 // though the image's own prompts never name it.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
-func TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName(t *testing.T) {
-	omp := testbin.OMP(t)
-	dir := testbin.OMPDir(t)
+func checkImageProbeUsesDaemonPrompts(t *testing.T, omp string) {
+	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	testbin.OMPHome(t, omp, home)
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")

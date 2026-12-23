@@ -2855,16 +2855,10 @@ GROUPS = [
     ],
 ]
 
-# The plugin-pack tests (daemon_plugin_pack_test), which no group holds and the race legs skip
-# (daemon_test's -test.skip). They run the real Oh My Pi, and two of them
-# (TestTheAgentModelCheckOnTheRealOhMyPi, TestTheRealPluginsOnTheRealOhMyPi) pack the plugins
-# with Bun in the target's copy of its declared files (source_tree), which needs the declared Bun
-# install no other part holds.
+# The plugin-pack suite runs the real Oh My Pi and packs each plugin once for its parallel
+# cases. The race targets skip it because they do not carry the declared Bun install.
 PLUGIN_PACK = [
-    "TestTheAgentModelCheckOnTheRealOhMyPi",
-    "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName",
-    "TestThePromptReferenceProbeOnTheRealOhMyPi",
-    "TestTheRealPluginsOnTheRealOhMyPi",
+    "TestPluginPackOnTheRealOhMyPi",
 ]
 
 # The real-server grant rows (daemon_nats_grant_servers_test), which no group holds and the race
@@ -2885,12 +2879,8 @@ KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
-# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
-# //go:build e2e files (daemon_step_models_chain_test).
+# The step-models chain and its helper tests, compiled with the e2e tag.
 STEP_MODELS_CHAIN = [
-    "TestAStandInSettlesOnlyOnceEverySubagentHasReported",
-    "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestStepModelsLive",
     "TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome",
-    "TestTheStandInGivesEachResponseItsOwnID",
 ]

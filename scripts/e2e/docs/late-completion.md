@@ -35,11 +35,11 @@ It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bu
 `--claude` also needs `LEGION_TEST_CLAUDE`, an executable Claude Code, and takes `LEGION_TEST_OMP` as `LEGION_OMP_PATH` only when `LEGION_OMP_PATH` is unset.
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
 The broker is the run's own.
-In CI, `ci.yaml`'s `test-x86_64` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
+In CI, `//packages/daemon/internal/daemon:daemon_late_completion_live_test` runs the Claude Code proof independently of the step-models chain.
 The target starts its own PostgreSQL store.
 The target's declared `omp` and `claude` tools name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE` (`bazel/tools/defs.bzl`), so no job installs either for it.
 With `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
-The target's runner, `packages/daemon/internal/daemon/step-models-chain-run.sh`, sets `LEGION_E2E_DAEMON_LOG` to a file in the evidence directory it makes for `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
+The runner keeps the logs and the proof's pass receipt under `late-completion-evidence` in the target's undeclared outputs. A skipped or missing Go test cannot write that receipt.
 The proof waits on no clock of its own beyond the 3 s it watches after each completion for a second request.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
 before them the script refuses an unknown argument or a missing option value with exit 2, a `--claude` run whose `LEGION_TEST_CLAUDE` names no executable, and a host with no `bun`, no `jj`, no `git` or no `node_modules`, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from.

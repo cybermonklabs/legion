@@ -1,34 +1,24 @@
 #!/usr/bin/env bash
-# The runner of //packages/daemon/internal/daemon:daemon_step_models_chain_test, which
-# bazel/tools/with-tools.sh runs under the target's deadline. with-tools.sh sets up the declared
-# tools and source tree with the pinned Bun install. This runner gives the e2e Go test that
-# checkout, the prebuilt legion runfile and an isolated home before running the chain.
-#
-# TestStepModelsLive writes its evidence to the directory LEGION_E2E_STEP_MODELS_EVIDENCE names,
-# and writes passed.txt there as its last act, only where it neither failed nor skipped
-# (step_models_live_test.go). Bazel passes a target whose test skipped or whose -test.run matched
-# no test, so this runner
-# - makes the directory step-models-evidence in $TEST_UNDECLARED_OUTPUTS_DIR, which the leg keeps
-#   with the target's other outputs, and exports it as LEGION_E2E_STEP_MODELS_EVIDENCE, with
-#   LEGION_E2E_DAEMON_LOG naming daemon.log in it. Bazel empties the outputs before each run, so
-#   the directory is new; where it is already there, it could hold an earlier
-#   run's passed.txt, so the runner fails and runs nothing;
-# - runs the inner with its arguments, and where the inner fails exits with its status and checks
-#   nothing;
-# - once the inner has passed, fails unless passed.txt is in that directory and is not empty.
-# The inner's TestMain checks passed.txt too where the variable is set (checkStepModelsEvidence,
-# main_test.go); this runner is what sets it, and its own check holds the target to the file
-# whatever the binary does.
+# Runs either live proof over the declared checkout and prebuilt legion binary.
+# A successful Go exit is not enough: it can mean no test matched or the test
+# skipped. Make a fresh evidence directory and require the proof's pass file.
 #
 # The inner runs with the test's own environment and working directory, the runfiles root, from
 # which the target's $(rootpath) arguments are found; rules_go's test main changes to the inner's
 # package directory itself (GO_TEST_RUN_FROM_BAZEL, which the target sets).
 #
 # Usage (the target's args):
-#   step-models-chain-run.sh <inner> [<argument>...]
+#   step-models-chain-run.sh [--late-completion] <inner> [<argument>...]
 set -euo pipefail
 
-usage='usage: step-models-chain-run.sh <inner> [<argument>...]'
+usage='usage: step-models-chain-run.sh [--late-completion] <inner> [<argument>...]'
+proof=TestStepModelsLive
+output_name=step-models-evidence
+if [ "${1:-}" = --late-completion ]; then
+  proof=TestLateCompletionsThroughTheRealClaudeLegionToolLive
+  output_name=late-completion-evidence
+  shift
+fi
 if [ "$#" -eq 0 ]; then
   echo "$usage" >&2
   exit 2
@@ -37,13 +27,19 @@ inner=$1
 shift
 
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR for a test}
-evidence=$outputs/step-models-evidence
+evidence=$outputs/$output_name
 mkdir -p "$outputs"
 if ! mkdir "$evidence"; then
   echo "step-models-chain-run.sh: $evidence is already there, and an earlier run's passed.txt in it would pass this run, so no test ran" >&2
   exit 1
 fi
-export LEGION_E2E_STEP_MODELS_EVIDENCE=$evidence
+unset LEGION_E2E_STEP_MODELS_EVIDENCE LEGION_E2E_LATE_COMPLETION_PASS_FILE
+passed=$evidence/passed.txt
+if [ "$proof" = TestStepModelsLive ]; then
+  export LEGION_E2E_STEP_MODELS_EVIDENCE=$evidence
+else
+  export LEGION_E2E_LATE_COMPLETION_PASS_FILE=$passed
+fi
 export LEGION_E2E_DAEMON_LOG=$evidence/daemon.log
 
 legion=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/${LEGION_TEST_BUILD_LEGION:?the target names the legion runfile}
@@ -65,13 +61,16 @@ if [ "$status" -ne 0 ]; then
   exit "$status"
 fi
 
-passed=$evidence/passed.txt
 if [ ! -f "$passed" ]; then
-  echo "step-models-chain-run.sh: the inner passed, and TestStepModelsLive wrote no $passed, so the step-models chain did not pass: it skipped, or -test.run did not match it" >&2
+  echo "step-models-chain-run.sh: the inner passed, and $proof wrote no $passed, so the live proof did not pass: it skipped, or -test.run did not match it" >&2
   exit 1
 fi
 if [ ! -s "$passed" ]; then
-  echo "step-models-chain-run.sh: the inner passed, and $passed is empty, so the step-models chain did not pass" >&2
+  echo "step-models-chain-run.sh: the inner passed, and $passed is empty, so the live proof did not pass" >&2
   exit 1
 fi
-echo "step-models-chain-run.sh: the step-models chain passed: $(cat "$passed")"
+if [ "$proof" = TestStepModelsLive ]; then
+  echo "step-models-chain-run.sh: the step-models chain passed: $(cat "$passed")"
+else
+  echo "step-models-chain-run.sh: $(cat "$passed")"
+fi
