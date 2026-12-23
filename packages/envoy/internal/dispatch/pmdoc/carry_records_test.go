@@ -6,12 +6,12 @@ import (
 	"testing"
 )
 
-// TestACarryWaitsForTheLayoutsMeasuredRecords holds the carry's readers to the layout's measured
-// records (MeasureBlocks), which hold the carry units: until they are measured, CarryStream answers
-// the whole rendering's path (causeBlocksNotMeasured), and CarryAskNodes and TypedFactsTree answer
-// false; once they are, each answers from the records, and the stream is the whole render's carry,
-// composed with no render and no parse.
-func TestACarryWaitsForTheLayoutsMeasuredRecords(t *testing.T) {
+// TestACarryAnswersFromTheRendersCensus holds the carry's readers to the carry units the render
+// recorded of each top-level block (the census, renderWithLayout): before any read measures the
+// layout's records, CarryStream answers the whole render's carry from them, composed with no render
+// and no parse, CarryAskNodes the asks' nodes and TypedFactsTree a tree; once MeasureBlocks has
+// measured the records, each answers the same from them.
+func TestACarryAnswersFromTheRendersCensus(t *testing.T) {
 	t.Parallel()
 	tree := parsedTree(t, "Intro with a call[^n].\n\n- one\n- two\n\n:::ask{#q1}\nWhich day?\n:::\n\n[^n]: A note.\n")
 	markdown, offsets, layout, err := RenderWithLayout(tree)
@@ -19,37 +19,30 @@ func TestACarryWaitsForTheLayoutsMeasuredRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q1": true}}
-	_, streamErr := layout.CarryStream(markdown, offsets, opts)
-	var whole *CarryWholeError
-	if !errors.As(streamErr, &whole) || whole.Cause != causeBlocksNotMeasured {
-		t.Fatalf("an unmeasured layout's carry answers %v, want CarryWholeError(%q)", streamErr, causeBlocksNotMeasured)
-	}
-	if nodes, ok := layout.CarryAskNodes(); ok || nodes != nil {
-		t.Fatalf("an unmeasured layout's ask nodes are %v (%v), want none and false", nodes, ok)
-	}
-	if _, ok := layout.TypedFactsTree(); ok {
-		t.Fatal("an unmeasured layout answers a typed-facts tree")
-	}
-
-	measureLayout(t, markdown, layout, tree)
 	neutral, took := NeutralCarry(tree, opts)
 	want, err := Render(neutral)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stream CarryStream
-	wholeRenders, blockRenders, parses := RenderActivityForTest(func() { stream, streamErr = layout.CarryStream(markdown, offsets, opts) })
-	if streamErr != nil || stream.String() != want || stream.Took != took {
-		t.Fatalf("a measured layout's carry is %q (took %v, %v), the whole render's %q (took %v)", stream.String(), stream.Took, streamErr, want, took)
-	}
-	if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
-		t.Fatalf("a measured layout's carry rendered %d documents and %d blocks and parsed %d", wholeRenders, blockRenders, parses)
-	}
-	if nodes, ok := layout.CarryAskNodes(); !ok || nodes["q1"] == nil {
-		t.Fatalf("a measured layout's ask nodes are %v (%v), want q1's", nodes, ok)
-	}
-	if _, ok := layout.TypedFactsTree(); !ok {
-		t.Fatal("a measured layout answers no typed-facts tree")
+	for _, measured := range []bool{false, true} {
+		if measured {
+			measureLayout(t, markdown, layout, tree)
+		}
+		if _, ok := layout.TypedFactsTree(); !ok {
+			t.Fatalf("measured %t: the layout answers no typed-facts tree", measured)
+		}
+		var stream CarryStream
+		var streamErr error
+		wholeRenders, blockRenders, parses := RenderActivityForTest(func() { stream, streamErr = layout.CarryStream(markdown, offsets, opts) })
+		if streamErr != nil || stream.String() != want || stream.Took != took {
+			t.Fatalf("measured %t: the layout's carry is %q (took %v, %v), the whole render's %q (took %v)", measured, stream.String(), stream.Took, streamErr, want, took)
+		}
+		if wholeRenders != 0 || blockRenders != 0 || parses != 0 {
+			t.Fatalf("measured %t: the layout's carry rendered %d documents and %d blocks and parsed %d", measured, wholeRenders, blockRenders, parses)
+		}
+		if nodes, ok := layout.CarryAskNodes(); !ok || nodes["q1"] == nil {
+			t.Fatalf("measured %t: the layout's ask nodes are %v (%v), want q1's", measured, nodes, ok)
+		}
 	}
 }
 

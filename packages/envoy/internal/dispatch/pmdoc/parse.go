@@ -982,16 +982,16 @@ func ReadBackBlock(block *Node) BlockReadBack {
 }
 
 // readBlockAlone is block's markdown read back on its own: the document it is read in (readAlone),
-// written spanless, and what that markdown reads back as (ParseRendering). err is the renderer's
-// refusal, or the parser's, a refusal of blocks nested past the bound told by how many blocks
-// block nests (renderedNesting).
+// written spanless, and what that markdown reads back as (ParseRendering's parse, which counts no
+// whole parse: the markdown is the one block's). err is the renderer's refusal, or the parser's, a
+// refusal of blocks nested past the bound told by how many blocks block nests (renderedNesting).
 func readBlockAlone(block *Node) (alone, back *Node, err error) {
 	alone = readAlone(block)
 	markdown, err := renderSpanless(alone)
 	if err != nil {
 		return alone, nil, err
 	}
-	if back, err = ParseRendering(markdown); err != nil {
+	if back, err = parseRenderingWithBlockIDs(markdown, mintBlockID); err != nil {
 		return alone, nil, renderedNesting(block, err)
 	}
 	return alone, back, nil

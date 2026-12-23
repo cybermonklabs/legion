@@ -91,22 +91,24 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 		}
 	}
 	// Before a read measures its records, the layout holds each block's end and flags and its own
-	// fields, beside the few bytes it keeps for the blocks that define a footnote label, charge span
-	// cells or hold text the renderer writes as it stands: what a room keeps of it.
-	unmeasured := 5*(int(unsafe.Sizeof(uint32(0)))+1) + int(unsafe.Sizeof(Layout{}))
+	// fields, and the carry census its render recorded of the two asks and the decision
+	// (AddedBytesForTest), beside the few bytes it keeps for the blocks that define a footnote
+	// label, charge span cells or hold text the renderer writes as it stands: what a room keeps of
+	// it.
+	// The units' facts, ask fact trees, variants and record (8,819 B) and the asks' wordings (428 B).
+	const carryUnits = 8819 + 428
+	unmeasured := 5*(int(unsafe.Sizeof(uint32(0)))+int(unsafe.Sizeof(blockFlags(0)))) + int(unsafe.Sizeof(Layout{})) + carryUnits
 	if size := layoutSize(layout); size < unmeasured || size > unmeasured+256 {
-		t.Errorf("the unmeasured layoutSize = %d, want %d and at most 256 bytes more: each block's end and flags and the layout's own fields", size, unmeasured)
+		t.Errorf("the unmeasured layoutSize = %d, want %d and at most 256 bytes more: each block's end and flags, the layout's own fields and the %d bytes of the census's carry units", size, unmeasured, carryUnits)
 	}
 	// Measured, it also holds each block's measure and the schema version it needs
 	// (layoutBlockBytes) and the ask attributes of each of the two blocks holding an ask block,
 	// beside the few bytes it keeps for the blocks that hold an element this build cannot create
-	// yet, which this fixture's typed blocks do, and the carry units of the two asks and the
-	// decision (AddedBytesForTest).
+	// yet, which this fixture's typed blocks do, and the carry units MeasureBlocks measured of the
+	// two asks and the decision beside the census, which it keeps.
 	measureLayout(t, markdown, layout, doc)
-	// The units' facts, ask fact trees, variants and record (8,819 B) and the asks' wordings (428 B).
-	const carryUnits = 8819 + 428
-	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{})) + carryUnits
+	want := 5*layoutBlockBytes + 2*int(unsafe.Sizeof(askBlockAttributes{})) + int(unsafe.Sizeof(Layout{})) + 2*carryUnits
 	if size := layoutSize(layout); size < want || size > want+256 {
-		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, the %d bytes of the carry units and their ask wordings, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes, carryUnits)
+		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the two ask blocks' attributes, the layout's own fields, the %d bytes of each of the census's and the measure's carry units and their ask wordings, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes, carryUnits)
 	}
 }
