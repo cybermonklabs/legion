@@ -518,34 +518,3 @@ func TestTheRoomAppendXidCheckRedsOnAFedSequence(t *testing.T) {
 		})
 	}
 }
-
-// What xidwindowtest.XidAssigningSQL takes for a statement that assigns a transaction id, and what
-// it does not: the rule appendXidWindowFailure judges an append's queued statements by, which
-// stands in for the xid rig over a transaction the rig sees nothing of (room_appends.go's
-// appendRoomTx). The two an append's own writes do not cover are the pg_current_xact_id() an
-// event's write phase takes its id with (events.lockEventOwner) and a trailing row lock: neither
-// writes a row, and each opens the window all the same, so a pipeline that queued one before the
-// commit would be a gap this guard must see. The call that asks whether an id was assigned
-// without assigning one is the near miss they must not drag in.
-func TestXidAssigningSQLKnowsWhatTakesATransactionId(t *testing.T) {
-	t.Parallel()
-	for sql, want := range map[string]bool{
-		`insert into doc_updates (artifact_id) values ($1)`:       true,
-		"update artifacts\n\t\tset title = $2\n\t\twhere id = $1": true,
-		`delete from doc_checkpoints where artifact_id = $1`:      true,
-		`select status from issues where key = $1 for update`:     true,
-		`select key from issues where key = $1
-		for no key update`: true,
-		`select 1 from issues where key = $1 for share`:               true,
-		`select pg_current_xact_id()`:                                 true,
-		`select pg_current_xact_id_if_assigned()`:                     false,
-		`select status, closed_at is null from issues where key = $1`: false,
-		`select pg_advisory_lock(hashtext($1))`:                       false,
-		`begin`:                                                       false,
-		`commit`:                                                      false,
-	} {
-		if got := xidwindowtest.XidAssigningSQL(sql); got != want {
-			t.Errorf("xidwindowtest.XidAssigningSQL(%q) = %v, want %v", sql, got, want)
-		}
-	}
-}

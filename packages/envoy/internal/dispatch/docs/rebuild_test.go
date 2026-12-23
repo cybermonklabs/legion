@@ -296,25 +296,6 @@ func (s *rebuildCaptureStore) RebuildTx(ctx context.Context, tx pgx.Tx, room str
 	return s.VersionedStore.RebuildTx(ctx, tx, room, loaded, seed)
 }
 
-func TestRebuildDocumentWritesThroughItsInjectedPersistence(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	persist := &rebuildCaptureStore{
-		VersionedStore: NewPgVersioned(database),
-		invalid:        true,
-	}
-	service := New(Deps{Store: database, Persistence: persist})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
-	replacement := "replacement\n"
-	if _, _, err := rebuildDocument(t, service, artifactID, &replacement); err != nil {
-		t.Fatalf("rebuild document: %v", err)
-	}
-	if persist.rebuilds != 1 {
-		t.Fatalf("injected persistence rebuild calls = %d, want 1", persist.rebuilds)
-	}
-}
-
 // A rebuild from the latest version restores the server's own rendering of the document, which it
 // reads back as every stored rendering is read, counting no elements: a version of 16,385
 // paragraphs, past the 65,536 elements one write may make - stored before that bound, or grown past

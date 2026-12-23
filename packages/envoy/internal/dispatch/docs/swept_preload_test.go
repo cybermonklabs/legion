@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	gws "github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -10,6 +9,8 @@ import (
 	"testing"
 	"time"
 	"weak"
+
+	gws "github.com/gorilla/websocket"
 
 	"github.com/reearth/ygo/persistence"
 	"github.com/sjawhar/envoy/internal/dispatch/events"

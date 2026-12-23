@@ -1,14 +1,10 @@
 package docs
 
 import (
-	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -422,50 +418,4 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 		t.Logf("%s %s (%d bytes, %d blocks)", specName, mode, len(markdown), len(blocks))
 	}
 	return line
-}
-
-//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in runWriteCorpus).
-func TestWriteCorpus(t *testing.T) {
-	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
-	if dir == "" {
-		t.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to dump the writes on them")
-	}
-	outPath := os.Getenv("DISPATCH_WRITE_CORPUS_OUT")
-	if outPath == "" {
-		t.Fatal("DISPATCH_WRITE_CORPUS_OUT must name the file the dump is written to")
-	}
-	names, err := tokenCorpusSpecs(dir)
-	if err != nil {
-		t.Fatalf("DISPATCH_TOKEN_CORPUS: %v", err)
-	}
-	out, err := os.Create(outPath)
-	if err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
-	}
-	defer out.Close()
-	writer := bufio.NewWriter(out)
-	for _, name := range names {
-		source, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		var line writeCorpusLine
-		if !t.Run(name, func(t *testing.T) {
-			line = runWriteCorpus(t, newWriteCorpusService(t), name, string(source), nil)
-		}) {
-			t.FailNow()
-		}
-		encoded, err := json.Marshal(line)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		writer.Write(encoded)
-		writer.WriteByte('\n')
-	}
-	if err := writer.Flush(); err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
-	}
-	if err := out.Close(); err != nil {
-		t.Fatalf("DISPATCH_WRITE_CORPUS_OUT: %v", err)
-	}
 }

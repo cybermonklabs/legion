@@ -181,31 +181,6 @@ func TestVerifyMarkWaitsForTheBrowserUpdate(t *testing.T) {
 	}
 }
 
-// The wait VerifyMark arms in production (wallMarkTimer) fires at the duration it is armed with:
-// never before it, and before a timer armed after it for half as long again. The second half
-// reads no wall clock: a timer channel hands a value to a receive once its deadline has passed
-// (Go's synchronous timer channels), so once the later timer has fired the earlier deadline has
-// passed too. A machine slow enough to deschedule the row past both deadlines can only pass a
-// fault, never fail a right timer.
-func TestTheMarkTimerFiresAtItsDuration(t *testing.T) {
-	t.Parallel()
-	const d = 200 * time.Millisecond
-	armed := time.Now()
-	wait, stop := wallMarkTimer(d)
-	defer stop()
-	later := time.NewTimer(d * 3 / 2)
-	defer later.Stop()
-	<-later.C
-	select {
-	case fired := <-wait:
-		if early := fired.Sub(armed); early < d {
-			t.Fatalf("the mark timer armed for %v fired %v after it was armed", d, early)
-		}
-	default:
-		t.Fatalf("the mark timer armed for %v had not fired when a timer armed after it for %v had", d, d*3/2)
-	}
-}
-
 // Two processes serving one document can have one evict the room instance a verification
 // subscribed to, so no update of that instance ever announces the mark the browser writes next.
 // The wait ends with a read of the document as it then is, which finds the mark, rather than

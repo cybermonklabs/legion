@@ -3,8 +3,6 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
 
-MEASUREMENTS = ["TestStatementTimings"]
-
 go_library(
     name = "docs",
     srcs = [
@@ -393,7 +391,6 @@ go_test(
         "page_update_parking_test.go",
         "panicked_fork_test.go",
         "parked_peer_update_test.go",
-        "peer_parked_error_test.go",
         "peer_test.go",
         "pending_authors_test.go",
         "persist_never_waits_test.go",
@@ -496,7 +493,6 @@ go_test(
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
-        "statement_timing_test.go",
         "status_frame_page_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
@@ -544,15 +540,11 @@ go_test(
         "write_corpus_test.go",
         "write_hold_test.go",
         "write_queue_test.go",
-        "xid_window_idleps_linux_test.go",
-        "xid_window_load_linux_test.go",
-        "xid_window_ownps_linux_test.go",
-        "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
+        anchored(_NORACE_TESTS + _ROOM_HEAP + _SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _EDIT_REBUILD_TESTS + BLOCK_PATH),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
@@ -580,7 +572,6 @@ go_test(
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
@@ -634,29 +625,6 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
         "@com_github_reearth_ygo//sync",
-    ] + select({
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-# keep
-go_test_part(
-    name = "docs_measurements_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

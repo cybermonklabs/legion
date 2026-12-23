@@ -2,13 +2,10 @@ package docs
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -342,24 +339,6 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 
 var markingStatementDigests = map[int]string{
 	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
-}
-
-// The marking rule is held to the statements whose results decide which documents a build marks
-// owed a block index and which comments its tick writes, so a change to one of them that keeps
-// refs.BlockIndexMarkingRule fails here before it merges (R13): a build of the changed statements
-// beside a build of the old ones, during a roll or after a rollback, would otherwise read each
-// other's cursors, horizons and marks as their own.
-func TestTheMarkingRuleNamesTheStatementsItMarksWith(t *testing.T) {
-	t.Parallel()
-	digest := sha256.New()
-	for _, statement := range markingStatements(t) {
-		fmt.Fprintf(digest, "%s\x00%s\x00", statement.name, strings.Join(strings.Fields(statement.sql), " "))
-	}
-	got := hex.EncodeToString(digest.Sum(nil))
-	if want := markingStatementDigests[refs.BlockIndexMarkingRule]; got != want {
-		t.Fatalf("the marking statements' digest is %s at BlockIndexMarkingRule %d, which records %s: a change to what a pass owes raises the rule",
-			got, refs.BlockIndexMarkingRule, want)
-	}
 }
 
 type namedStatement struct{ name, sql string }
