@@ -384,6 +384,12 @@ test.skipIf(skip)(
   async () => {
     const session = await startSession();
     const roleSend = personMessage("ROLE", "card");
+    await session.command({ type: "prompt", message: "Wait for the role's Send." });
+    const before = await session.nextTurn("the initial request before the role's Send");
+    expect(carriesAsNewInput(before.request, roleSend.body)).toBe(false);
+    before.reply([text("Waiting.")]);
+    await session.settled();
+
     await session.issueMessage("role-card", roleSend, { target: "role:reviewer" });
     const card = await session.nextTurn("the turn the role's card started");
     expect(carriesAsNewInput(card.request, roleSend.body)).toBe(true);
