@@ -709,4 +709,33 @@ theorem freshDeliveryOrSettledExecutionAtFence (r : Runner Original) (input : In
 
 #print axioms freshDeliveryOrSettledExecutionAtFence
 
+/-- The switch callback is used only for a fence of the exact sent grant,
+on a still-open duty of the same current run. -/
+theorem freshDeliveryOfTypedFenceService (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (daemon : DaemonService r)
+    (dispatch : DispatchService r)
+    (typed : ∀ n key duty old fence, n ≤ fence → DutyOpen (r.state n) key duty →
+      (timed (r.state fence)).current key → DutyOpen (r.state fence) key duty →
+      DutyFenceAt r key.issue old fence →
+      DeliveryOutcome r (project r input) n key duty ∨ DutyModeDispositionAt r n key duty old fence) :
+    FreshDelivery r (project r input) := by
+  intro n key duty first ready send id ticket sends belongs role _ _ available
+  subst key
+  by_cases delivered : DeliveryOutcome r (project r input) n ticket.key duty
+  · exact Or.inl delivered
+  rcases freshDeliveryOrSettledExecutionAtFence r input boot causal daemon dispatch first sends ready role available with
+    outcome | accepted | ⟨old, fence, execution⟩
+  · exact Or.inl outcome
+  · exact Or.inr (Or.inr accepted)
+  · have later : n ≤ fence := Nat.le_trans sends (Nat.le_of_lt execution.1)
+    have current := R9A.noReplacementKeepsCurrent r n ticket.key first.1.2.1
+      (fun m after exit => delivered (Or.inr ⟨m, after, Or.inr (Or.inl exit)⟩)) fence later
+    have opened : DutyOpen (r.state fence) ticket.key duty := Classical.byContradiction
+      (fun missing => delivered (Or.inr ⟨fence, later, Or.inr (Or.inr missing)⟩))
+    rcases typed n ticket.key duty old fence later first.1.1 current opened execution.2.1 with outcome | dutyExit
+    · exact Or.inl outcome
+    · exact Or.inr (Or.inl ⟨old, fence, dutyExit, execution⟩)
+
+#print axioms freshDeliveryOfTypedFenceService
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
