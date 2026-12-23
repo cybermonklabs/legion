@@ -112,6 +112,7 @@ go_test(
         "landing_export_test.go",
         "landing_log_test.go",
         "landing_merges_test.go",
+        "landing_reads_test.go",
         "landing_stops_test.go",
         "landing_test.go",
         "landing_workflows_test.go",

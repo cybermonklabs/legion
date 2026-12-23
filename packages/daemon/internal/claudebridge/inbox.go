@@ -24,6 +24,7 @@ type InboxDelivery struct {
 	Content string            `json:"content"`
 	Message string            `json:"message,omitempty"`
 	Blocks  []json.RawMessage `json:"blocks,omitempty"`
+	Carried string            `json:"carried,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -169,7 +170,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && (d.ID == "" || d.Content == ""):
 				refusal = malformedDelivery
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
 			case d.Kind == "turns" && d.ID == "":
 				refusal = "an inbox turns line has no id"
 			case d.Kind == "turns":
