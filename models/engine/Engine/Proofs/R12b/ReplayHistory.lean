@@ -57,14 +57,16 @@ private theorem readyConsumes (merge : OpaqueMerge.State) (v : GapControls.Varia
         intro effect found
         have same : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
         subst effect
-        exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+        exact ⟨active, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
       · simp [NativeDrain.captureCommit, Ne.symm exactId] at committed
-  exact .acceptReady s 3 launchTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl ready (by decide) fired
+  exact .acceptReady s 3 launchTicket _ rfl ⟨rfl, rfl, rfl⟩ rfl ready (show 0 < 1 by decide) fired
     (by intro _ bound; cases bound) drain
 
 private def offline (merge : OpaqueMerge.State) :=
   { caughtUp merge with connected := false }
-private def detached (merge : OpaqueMerge.State) := track (awake merge) (offline merge)
+private def detached (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := awake merge
+  { s with gap := some (offline merge), native := s.native.captureGap s.fleet .disconnect s.fleet }
 
 private theorem disconnect (merge : OpaqueMerge.State) (v : GapControls.Variant) :
     RuleRunner.Step (gapRules v) (awake merge) .daemon (.gap .disconnect) (detached merge) := by
@@ -498,5 +500,44 @@ def settlementPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
 #print axioms settlementPrefix
 
 #print axioms reconnectCanSettle
+
+theorem settledAttemptTable (merge : OpaqueMerge.State) (id : SessionId) :
+    (world (commonSettlement merge)).daemon.attempts id =
+      if id = 3 then some ⟨key, .architect, .ended⟩ else none := by
+  by_cases exactId : id = 3
+  · subst id
+    rfl
+  · change put (put (put (fun _ : SessionId => none) 3 (some _)) 3 (some awakeAttempt)) 3
+      (some { awakeAttempt with phase := .ended }) id = _
+    simp [put, exactId]
+
+def finalIssue : Issue := fresh.withStop nextKey (.person 0)
+
+theorem settledIssueTable (merge : OpaqueMerge.State) (i : IssueId) :
+    (world (commonSettlement merge)).dispatch.issues i =
+      if i = 0 then some finalIssue else none := by
+  by_cases exactIssue : i = 0
+  · subst i
+    rfl
+  · have notChild : (world (released merge false)).stopDescendant 0 i = false := by
+      have noParent : (world (released merge false)).dispatch.parents i = none := by
+        change put (fun _ : IssueId => none) 0 none i = none
+        simp [put]
+      simp [World.stopDescendant, noParent]
+    have found : (world (released merge false)).dispatch.issues i = none := otherIssueMissing merge i exactIssue
+    change ((world (released merge false)).stopFamily nextKey fresh (.person 0)).dispatch.issues i = _
+    simp [World.stopFamily, nextKey, put, exactIssue, notChild, found]
+
+theorem settlementNoLiveAttempt (merge : OpaqueMerge.State) (id : SessionId)
+    (attempt : Attempt) (found : (world (commonSettlement merge)).daemon.attempts id = some attempt) :
+    attempt.phase = .ended := by
+  rw [settledAttemptTable] at found
+  split at found
+  · exact congrArg Attempt.phase (Option.some.inj found).symm
+  · cases found
+
+#print axioms settledAttemptTable
+#print axioms settledIssueTable
+#print axioms settlementNoLiveAttempt
 
 end Engine.V7.Proofs.R12b.ReplayTrace
