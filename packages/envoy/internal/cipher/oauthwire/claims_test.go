@@ -19,6 +19,7 @@ var storedClaims = []string{
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
 	"introspectors", "person_pod",
+	"actor_uid", "owner", "binding_generation",
 }
 
 // claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
@@ -48,6 +49,12 @@ func claimRows() []claimRow {
 		typed: oauthwire.Claims{Session: "implementer-g1", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
 			Projects: []string{"ACME"}, LegacyProject: "ACME"},
 		stored: `{"session":"implementer-g1","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME"}`,
+	}, {
+		name:   "an actor token with a registered owner and generation",
+		claims: []string{"actor_uid", "owner", "binding_generation"},
+		typed: oauthwire.Claims{Session: "pilot-session", Person: "ada@example.com", ProjectScope: oauthwire.ProjectScopeNamed,
+			Projects: []string{"ACME"}, LegacyProject: "ACME", ActorUID: "actor-uid", Owner: "theorem-session", BindingGeneration: 3},
+		stored: `{"session":"pilot-session","person":"ada@example.com","service":"","project_scope":"named","projects":"ACME","project":"ACME","actor_uid":"actor-uid","owner":"theorem-session","binding_generation":3}`,
 	}, {
 		name:   "a read entry's token: an empty person and an empty list are held, not missing",
 		claims: []string{"person", "service", "projects"},
@@ -268,6 +275,9 @@ func malformedClaims() []malformedClaim {
 		{"introspectors", "a list rather than joined names", []any{"kubernetes:system:serviceaccount:example:dispatch"}},
 		{"introspectors", "a JSON null, which no writer stores and a bound row must not read past", nil},
 		{"person_pod", "a string rather than a Boolean", "true"},
+		{"actor_uid", "a number", 1.0},
+		{"owner", "a list", []any{"theorem-session"}},
+		{"binding_generation", "a fraction", 1.5},
 	}
 }
 
