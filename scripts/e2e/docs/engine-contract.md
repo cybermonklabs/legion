@@ -2,7 +2,7 @@
 
 Run one case against a scratch Dispatch, the pinned Envoy listener and a new NATS server.
 The proof does not start the daemon, an agent or a model.
-The combined engine-proof runner delegates `dispatch/<case>` to this script.
+This script is the Dispatch-only target for the combined engine runner's `dispatch/<case>` cases.
 
 ```sh
 LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
@@ -22,7 +22,8 @@ Set `ENGINE_CONTRACT_EVIDENCE_DIR` to keep output in a directory you choose, or 
 | `runtime-token` | Dispatch accepts the runtime credential for a work-record read. The verdict is `SKIP` with a reason on a build that does not serve the work-record route. |
 
 The tap uses a NATS user that can subscribe to `notifications.dispatch.>` but cannot publish.
-The verdict names `proof.log` and `tap.jsonl` is beside it for the two tap cases.
+The verdict names the evidence directory.
+The two tap cases keep `proof.log` and `tap.jsonl` there.
 Each line in `tap.jsonl` records `subject`, `event_id`, `event_seq`, `type`, sorted `payload_keys` and `payload`.
 For events from before the typed feed, `event_seq` is the event's legacy sequence on its issue, document or project.
 Do not compare those sequences across owners.

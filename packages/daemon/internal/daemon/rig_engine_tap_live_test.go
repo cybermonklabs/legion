@@ -32,6 +32,7 @@ func registerEngineContractCase(name string, run func(*testing.T)) {
 }
 
 func TestEngineContract(t *testing.T) {
+	// Not parallel: fixtureenv.Live replaces the test process's environment.
 	if os.Getenv(rigGrantsEnv) == "" || os.Getenv(testenvoy.PinnedListenerEnv) == "" {
 		t.Skip("run scripts/e2e/engine-contract.sh to build the pinned Envoy listener and grants")
 	}
