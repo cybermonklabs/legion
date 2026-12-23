@@ -149,6 +149,20 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 	if err != nil || bytes.Count(output, []byte("status=200")) != 3 || bytes.Contains(output, []byte("Public spec")) {
 		t.Fatalf("the standalone diagnostic returned %v, %s; want three statuses and no content", err, output)
 	}
+
+	// The same pod, account and issuer cannot trade a projection for the broker API
+	// audience in place of a projection for the exchange audience.
+	wrongAudience := mintPodToken(t, issuer, signing, account, "judge-check-api", "judge-pod")
+	if err := os.WriteFile(exchangeFile, []byte(wrongAudience), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused := exec.CommandContext(t.Context(), binary, judgeDispatchCheckCommand, "--issue", issue, "--ask", ask)
+	refused.Env = cmd.Env
+	output, err = refused.CombinedOutput()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || bytes.Count(output, []byte("status=0")) != 2 || bytes.Contains(output, []byte(wrongAudience)) {
+		t.Fatalf("the standalone diagnostic returned %v; want both reads refused before reaching Dispatch, with no credential in the output", err)
+	}
 }
 
 func TestLocalJudgeExchangeTurnsAnEndpointPanicIntoAnError(t *testing.T) {
