@@ -62,6 +62,7 @@ theorem prefixLabels (merge : OpaqueMerge.State) (n : Nat) (earlier : n < 24) :
     (run merge).owner n = tapeOwner n ∧ (run merge).event n = tapeEvent n ∧
       (run merge).senderEvent n = tapeTag n := by
   obtain ⟨p, e, a⟩ := ((tape merge).joinBefore (tail merge) rfl rfl rfl).2 n earlier
+  unfold run
   rw [p, e, a]
   tape_index n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 

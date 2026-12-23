@@ -9,6 +9,9 @@ open FairContinuation (NativeNeed SenderNeed temporalOfServices)
 
 private abbrev key := WakeFirstDrain.key
 
+attribute [local simp] timedEvent NativeDuties.Event.timedEvent DaemonTimed DispatchTimed DaemonHandler DispatchHandler
+attribute [local simp] RuleRunner.EligibilityVerdict.event
+
 private theorem onlyGapTimed {s t : RuleRunner.State} {part e label}
     (tracked : s.gap ≠ none) (step : RuleRunner.Step Original s part e t)
     (captured : timedEvent e = some label) (relevant : DaemonTimed label ∨ DispatchTimed label) :
@@ -16,20 +19,18 @@ private theorem onlyGapTimed {s t : RuleRunner.State} {part e label}
   cases step
   all_goals try exact (tracked (by assumption)).elim
   all_goals try cases captured
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try cases captured
     exact ⟨_, by assumption⟩
   case duties =>
-    cases ‹NativeDuties.Event› <;> try cases captured <;> simp_all [timedEvent,
-      NativeDuties.Event.timedEvent, DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
-    all_goals cases ‹NativeDuties.Duty› <;> simp_all [timedEvent, NativeDuties.Event.timedEvent,
-      DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
+    cases ‹NativeDuties.Event› <;> try cases captured <;> simp_all
+    all_goals cases ‹NativeDuties.Duty› <;> simp_all
   case dutyInput =>
-    cases ‹NativeDuties.Duty› <;> cases captured <;> simp_all [DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
-  case acceptReady => simp_all [DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
-  case recoverReady => simp_all [DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler]
-  case eligibility => simp_all [DaemonTimed, DispatchTimed, DaemonHandler, DispatchHandler,
-    RuleRunner.EligibilityVerdict.event]
+    cases ‹NativeDuties.Duty› <;> cases captured <;> simp_all
+  case acceptReady => simp_all
+  case recoverReady => simp_all
+  case eligibility => simp_all
 
 private theorem noDaemonTimed {merge clock epoch phase s t e label}
     (f : Frame merge s clock epoch phase) (tracked : ∃ c, s.gap = some c)
@@ -160,12 +161,16 @@ private theorem noNativeOther {merge clock epoch phase s t part emits}
     change emits = .recoverReady id at selection
     subst emits
     cases move
-    exact (missing (by rw [f.saved]; rfl) (by assumption)).elim
+    expose_names
+    rw [f.saved] at saved
+    cases saved
   | retireReady id =>
     change emits = .retireReady id at selection
     subst emits
     cases move
-    exact (missing (by rw [f.saved]; rfl) (by assumption)).elim
+    expose_names
+    rw [f.saved] at saved
+    cases saved
   | workerSource attempt since =>
     obtain ⟨owed, rfl⟩ := selection
     cases move
@@ -180,11 +185,17 @@ private theorem noNativeOther {merge clock epoch phase s t part emits}
   | finalized delivery result =>
     obtain ⟨owed, rfl⟩ := selection
     cases move
-    all_goals try contradiction
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
-    cases ‹NativeFinalization.Step _ _ _ _ _ _›
-    expose_names
-    exact (missing (by rw [f.finalization]; rfl) outcome).elim
+    case creditWrongDelivery =>
+      expose_names
+      simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+    case dropFinalization =>
+      expose_names
+      cases fault
+    case duties =>
+      cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      cases ‹NativeFinalization.Step _ _ _ _ _ _›
+      expose_names
+      exact (missing (by rw [f.finalization]; rfl) outcome).elim
   | publishFinal delivery result =>
     change emits = .finalization (.publish delivery result) at selection
     subst emits; cases move
@@ -268,7 +279,8 @@ private theorem tailSender (merge : OpaqueMerge.State) {p action} (need : Sender
   | terminal id => exact (recorded (by change ((tail merge).state m).fleet.fleet.finalRequests id = none; rw [f]; rfl)).elim
   | parent key => exact (recorded (by change ((tail merge).state m).fleet.fleet.engine.pending key = none; rw [f]; rfl)).elim
 
-private theorem tailDuty (merge : OpaqueMerge.State) (d : DutyId) (attempt : Nat) : DutyService (tail merge) d attempt := by
+private theorem tailDuty (merge : OpaqueMerge.State) (d : NativeDuties.Duty) (attempt : Nat) :
+    DutyService (tail merge) d attempt := by
   intro n recurrent
   obtain ⟨m, _, ⟨next, fleet, finalization, step, _, _⟩, _⟩ := recurrent n (Nat.le_refl n)
   obtain ⟨_, _, key, _, _, architect, _, _, rfl, _⟩ := step.deliveryExactly
