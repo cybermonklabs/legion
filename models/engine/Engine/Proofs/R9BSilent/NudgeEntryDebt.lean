@@ -28,7 +28,8 @@ private theorem installedEntryKeepsSource (before after : NativeDutyDrain.State)
       · cases found
       · split at found
         · have same : { prior with installed := some generation } = entry := Option.some.inj found
-          exact ⟨prior, rfl, congrArg NativeDutyDrain.InheritedWorkerNudge.source same⟩
+          have unchanged := congrArg NativeDutyDrain.InheritedWorkerNudge.source same
+          exact ⟨prior, rfl, unchanged⟩
         · exact ⟨prior, rfl, congrArg NativeDutyDrain.InheritedWorkerNudge.source (Option.some.inj found)⟩
 
 private theorem modeActionEntryOrigin (s : RuleRunner.State) (issue epoch query owed : Nat)
