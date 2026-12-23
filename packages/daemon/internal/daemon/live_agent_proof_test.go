@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -116,7 +117,7 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 			return held
 		}
 	}
-	r.t.Fatalf("the daemon holds no claim %s; it holds %d", token, len(list.Claims))
+	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
 	return api.OperatorClaim{}
 }
 
@@ -206,7 +207,7 @@ func (r *liveAgentProof) legionClaimsTry(args ...string) (string, error) {
 	r.t.Helper()
 	full := append([]string{"claims", args[0], "--port", strconv.Itoa(r.cfg.Port),
 		"--operator-token-file", r.cfg.OperatorTokenFile}, args[1:]...)
-	cmd := exec.Command(r.legion, full...)
+	cmd := exec.CommandContext(testwait.Context(r.t), r.legion, full...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.t.TempDir()}
 	out, err := cmd.CombinedOutput()
 	return strings.TrimRight(string(out), "\n"), err
@@ -288,10 +289,15 @@ func buildProofLegion(t *testing.T, root, work string) string {
 // downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
+	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	packProofPlugins(t, root, work, home, profile, omp)
+}
+
+func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		packed := filepath.Join(work, "pack-"+pkg)

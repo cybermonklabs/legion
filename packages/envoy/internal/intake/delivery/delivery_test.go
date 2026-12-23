@@ -124,7 +124,7 @@ func TestAStoredDeliveryReadsTheSameInTheProcessorAsTheReceiverWroteIt(t *testin
 			t.Parallel()
 			r := newRig(t)
 			written := r.write(t, row.d)
-			identity := intaketest.Identity(t, row.d.Route, row.d.SenderID, row.d.Digest)
+			identity := intaketest.Identity(t, row.d)
 			require.Equal(t, delivery.Subject(identity, row.d.Attempt), written.Subject, "the delivery's subject")
 			require.NotContains(t, written.Subject, row.d.SenderID, "the delivery's subject holds the sender's id")
 			require.Equal(t, delivery.MessageID(identity), written.Header.Get(natsgo.MsgIdHdr), "the delivery's message id")
@@ -190,11 +190,11 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			{"an event a header would change", inline, func(d *delivery.Delivery) { d.Event = "issue\ncomment" }},
 			{"a hook above what a header block holds", inline, func(d *delivery.Delivery) { d.Hook = strings.Repeat("5", 64<<10) }},
 			{"an inline body named as an object", inline, func(d *delivery.Delivery) {
-				d.Object = delivery.ObjectName(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), d.Attempt)
+				d.Object = delivery.ObjectName(intaketest.Identity(t, *d), d.Attempt)
 			}},
 			{"a large body with no object", large, func(d *delivery.Delivery) { d.Object = "" }},
 			{"a large body named as another attempt's object", large, func(d *delivery.Delivery) {
-				d.Object = delivery.ObjectName(intaketest.Identity(t, d.Route, d.SenderID, d.Digest), "another-attempt")
+				d.Object = delivery.ObjectName(intaketest.Identity(t, *d), "another-attempt")
 			}},
 		} {
 			d := row.of()
@@ -214,10 +214,12 @@ func TestADeliveryThatWouldNotReadBackWholeIsRefused(t *testing.T) {
 			{"a body its digest does not name", func(msg *natsgo.Msg) { msg.Data[len(msg.Data)-1] ^= 1 }},
 			{"a body longer than its size", func(msg *natsgo.Msg) { msg.Data = append(msg.Data, ' ') }},
 			{"a subject of another sender's token", func(msg *natsgo.Msg) {
-				msg.Subject = delivery.Subject(intaketest.Identity(t, d.Route, "another id", d.Digest), d.Attempt)
+				other := delivery.Delivery{Route: d.Route, SenderID: "another id", Digest: d.Digest}
+				msg.Subject = delivery.Subject(intaketest.Identity(t, other), d.Attempt)
 			}},
 			{"a subject of another route", func(msg *natsgo.Msg) {
-				msg.Subject = delivery.Subject(intaketest.Identity(t, delivery.Slack, d.SenderID, d.Digest), d.Attempt)
+				other := delivery.Delivery{Route: delivery.Slack, SenderID: d.SenderID, Digest: d.Digest}
+				msg.Subject = delivery.Subject(intaketest.Identity(t, other), d.Attempt)
 			}},
 			{"a subject outside the delivery subjects", func(msg *natsgo.Msg) {
 				msg.Subject = "envoy.intake.other.github." + bus.SenderToken(id) + "." + d.Attempt

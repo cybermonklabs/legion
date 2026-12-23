@@ -81,7 +81,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	client := connectDispatchPublisher(t, natsURL, proxy.URL())
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
-	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil)
+	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil, nil)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: identity})
 	t.Cleanup(func() {

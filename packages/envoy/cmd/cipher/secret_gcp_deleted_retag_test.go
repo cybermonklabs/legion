@@ -22,8 +22,9 @@ import (
 // broker's own Read still refuses the secret (gcp's TestTheCLIsWordsChangeNoAnswerOfRead).
 // Control: the same retag over a value the type's minter refuses is refused before any write, so
 // the value was read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAGCPRetagOfADeletedSecretChecksItsValueAsMainDid(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	rig := storeRigs["gcp"](t)
 	startSecretBrokerWith(t, rig.settings, rig.answer)
 	store := rig.store.(gcpTypeStore)

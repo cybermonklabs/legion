@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
@@ -269,7 +270,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -279,7 +280,7 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
+		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{}, nil)
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -339,9 +340,9 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
-// carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
-// project's one repository.
+// boardSummary is key as Dispatch's listing serves it (displaymodel.IssueSummary) at seq: in
+// status, carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and
+// on the project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
 		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}

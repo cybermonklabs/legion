@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A document can hold a version that stores no Markdown: a Markdown upload under the name of an
@@ -158,7 +159,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 		answered := decodeBody[artifactVersionText](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
-			rendered, _, err := docs.VersionBlocks(markdown)
+			rendered, _, err := docs.VersionBlocks(versions.Stored{Text: markdown})
 			if err != nil {
 				t.Fatalf("render the expected version blocks: %v", err)
 			}
@@ -228,7 +229,7 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", planFileType, planText)
 	second := "# Plan\n\n## Goal\n\nShip the service.\n"
 	convertThePlan(t, handler, issue.Key, plan, second)
-	if _, err := (&server{deps: deps}).documentMarkdownAt(t.Context(), plan, 1); err == nil || !strings.Contains(err.Error(), "version 1") {
+	if _, err := (&server{deps: deps}).documentVersionAt(t.Context(), plan, 1); err == nil || !strings.Contains(err.Error(), "version 1") {
 		t.Errorf("read footnotes' Markdown from the byte version: error=%v; want an error naming version 1", err)
 	}
 	third := "# Plan\n\n## Goal\n\nShip the service behind a flag.\n\n## Rollout\n\nOne region a day.\n"
