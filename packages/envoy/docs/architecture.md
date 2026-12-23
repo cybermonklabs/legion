@@ -1245,9 +1245,11 @@ session that holds it live, that names a `source_session`, or that asks for a ke
 (`keep_for`), whose target may then also be a holder that is not live. A
 sender that keeps a queue of its own and redelivers from it asks not to be kept (`keep: false` in
 the publish body) and gets the 404. The Legion daemon's notice queue does for every notice but a
-kept role message, which it publishes with `keep: true` (`publishKeptToRole`). The opt-out is the
-route's alone: a message published straight onto a role lane is always kept. Dispatch's
-role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
+kept role message, which it publishes with `keep: true` (`publishKeptToRole`).
+The opt-out is the route's alone: an envelope published straight onto a role lane carries no `keep` field.
+The lane keeps such a message when no live session holds its role or the role's claim cannot be read (`keepRoleLaneMessage`), unless the keep fails, the listener is an edge listener, or no claim can be keyed by the role (`keepForNextHolder`).
+It keeps nothing for a Legion role named under a project it does not work for, which it skips with the delivery exception `no_holder` (`resolveRoleForward`), nor for a message whose holder's session record cannot be read (`resolveCoreRoleHolder`).
+Dispatch's role-routed events do not cross the lane: the outbox keeps its own copies on the kept lane (below).
 
 Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) and a Legion daemon's own broker token
 (`daemonCaller`) may ask for a keep time of their own: `keep_for`, a Go duration of a whole number

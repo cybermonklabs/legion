@@ -50,7 +50,7 @@ Each item below names an operation and its required fields, then its behavior.
 - `insert` (`markdown`, exactly one of `after`, `before` or `into`)
 
   Insert blocks before or after the block an anchor names - a quote's or a heading's block, or `block:<id>` - beside it among the children of that block's own parent: the innermost typed block (a type the installed block schema declares, `pmdoc.IsTypedBlock` in `internal/dispatch/pmdoc/schema.go`), list item or blockquote holding it, or the document where none does.
-  Markdown anchored on a paragraph of a requirement is that requirement's, markdown anchored on a list item's text lands in that item, after or before its text, and markdown anchored on a quote's paragraph lands in the quote; markdown anchored on a typed block's or a quote's own block lands beside that block, one anchored on a list item's own block beside its list, and one anchored in a table after the whole table, while list content anchored inside a list joins that list.
+  Markdown anchored on a paragraph of a requirement is that requirement's, markdown anchored on a list item's text lands in that item, after or before its text, and markdown anchored on a quote's paragraph lands in the quote; markdown anchored on a typed block's or a quote's own block lands beside that block, one anchored on a list item's own block beside its list, and one anchored in a table beside the whole table, before it for `before` and after it for `after`, while list content anchored inside a list joins that list.
   Markdown that parent's content rule cannot hold there - a heading in a requirement, a paragraph after an ask's options, a heading before a list item's text - is `400 INSERT_DOES_NOT_FIT` with nothing written.
   Anchors also accept `heading:<exact heading text>` and `block:<id>`; `"start"` and `"end"` select document edges.
   Pipe-table row fragments at a table-cell target are the exception: they extend that table before or after the containing row.
@@ -75,7 +75,7 @@ Each item below names an operation and its required fields, then its behavior.
   Delete a row or column at a zero-based index in the table whose id `block` names, keeping the table's id.
   Dispatch refuses to remove cells with open asks or unresolved comments.
 
-The operations of one request apply in order, each reading the document as the operations before it left it, and none removes or changes a block it does not name.
+The operations of one request apply in order, each reading the document as the operations before it left it.
 A delete of a block removes all it holds but the blocks an earlier `insert` or `move` of the request wrote into it: list content an `insert` joined to a list it was anchored on, a paragraph it wrote into a typed block, or a list item a `move` put in a list or a block it landed in a typed block, stays where the deleted block stood, a list keeping it as a list of its own; a block an earlier `replace` wrote there goes with it.
 An operation whose `block` names a block an earlier `delete` by `block` removed, that block or one inside it, is `400 INVALID_OP` naming that delete; a `block:<id>` anchor naming such a block, and an operation whose block, text or heading is gone otherwise, are `404 TARGET_NOT_FOUND`, as a target the document never held is;
 either way, nothing in the request is written.

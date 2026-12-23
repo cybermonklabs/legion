@@ -747,14 +747,14 @@ expired copy held in these states logs at INFO (`dispatch outbox: an expired cop
 role's holder`); a mention's fallback copy held in them counts with the failures above, as
 `holder`. An event that reaches the dead-letter threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that its recipient may
-take first has been published, so the recipient takes them in order. The recipient is the
-mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
-role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
-session, or the role itself, and, where the listener keeps the copy, the first session that holds
-the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
-it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held` counts the copies
-the outbox holds for a mention whose send did not settle, and
+A copy of a comment's mention waits until every earlier event of the comment's owner, its issue or
+its document, that its recipient may take first has been published, so the recipient takes them in
+order. The recipient is the mentioned session, or, for a mention Dispatch publishes for a role no
+live session holds, that role: such a copy waits behind an earlier event the outbox still owes the
+owner's topics, any session, or the role itself, and, where the listener keeps the copy, the first
+session that holds the role live takes the role's kept copies in the order they were kept. The wait
+has no limit, so it shows. When NATS is configured, `envoy_dispatch_outbox_fallback_copies_held`
+counts the copies the outbox holds for a mention whose send did not settle, and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` is how long the oldest has waited.
 These gauges carry no label: an issue key is private,
 and anyone who reaches the port reads this endpoint. A copy that waits a minute logs one WARN
@@ -990,10 +990,15 @@ PASS/FAIL/UNKNOWN fixtures.
 Each server connected to NATS publishes its GitHub API use on Envoy's notification stream every minute, at each
 whole minute: one `github_rate` message for each scope of its set, also in a minute with no call.
 The set is each live installation the rate reading last listed (none until its first list; a list
-GitHub refuses keeps the installations listed before it), the App (its numeric id, `DISPATCH_APP_ID`;
-a server without it publishes no App message), the merge-group cancel's App
-where the cancel runs, and the server's none scope, which holds the calls under no installation and
-no App. An installation the next list leaves out gets one last message with `leaving` true. The
+that fails keeps the installations listed before it); each other installation that a client of the
+server minted a one-repository token of, or registered a secrets broker's token of, within the last
+`githubRateSeenWindow` (`cmd/dispatch/githubrate_events.go`), such as the merge-group cancel App's
+installations and the merge bot writer's; the App (its numeric id, `DISPATCH_APP_ID`; a server
+without it publishes no App message); the merge-group cancel's App where
+`DISPATCH_MERGE_GROUP_CANCELS` names an entry; and the server's none scope, which holds the calls
+under no installation and no App. An installation leaves the set once the last answered list does
+not name it and no client has minted or registered a token of it within `githubRateSeenWindow`;
+its last message has `leaving` true. The
 messages make no call to GitHub: the windows and calls are the server's own count, from GitHub's
 answers.
 

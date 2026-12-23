@@ -301,7 +301,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
 
 - **CI record fields across releases.**
-  A record's optional fields are the ones `cistore.Check`, `cistore.SettlementClaim` and `cistore.State` tag `omitempty` or `omitzero`, and a writer of an earlier release drops each one it does not know at its next write of the record.
+  A record's optional fields are the ones that `cistore.State` and the types it holds tag `omitempty` or `omitzero` (`packages/envoy/internal/cistore/cistore.go`), and a writer of an earlier release drops each one it does not know at its next write of the record.
   `settled_hash` is the snapshot of a published settlement that Dispatch verified (`cistore.State.SettledHash`).
   The writer takes a check's App from its observation and keeps its `merge_window` and `merge_bot` marks only while `check_run_id` is unchanged.
   A claim keeps its `id` while it stands.

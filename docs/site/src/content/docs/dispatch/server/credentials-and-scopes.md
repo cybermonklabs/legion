@@ -135,9 +135,9 @@ Keeping P0, lowering it, priorities `1` to `3` and a move that leaves each resol
 If no exception applies, Dispatch refuses a credential without `p0` with `403 OAUTH_SCOPE_REQUIRED` and `WWW-Authenticate: Bearer error="insufficient_scope", scope="p0"`.
 This refusal precedes the refusals that read the stored issue, such as `409 ISSUE_CLOSED`, and changes no issue field or event.
 A close whose priorities move between the `PATCH`'s first read and its owner's lock can settle the issue's documents and is then refused (`PATCH /api/v1/issues/{key}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A person's browser sign-in holds `person`, `approve`, `p0` and `issue-create`, every scope of `model.Scopes`.
-A personal token holds `p0` or `issue-create` only where its maker gave it, at the mint or at a later change of its scopes, and may hold either alone.
-A mint that names no scopes gives every scope its maker holds except `p0` and `issue-create`, for a browser and for a token alike; a browser's default remains `["person", "approve"]` (`defaultTokenScopes`).
+A person's browser sign-in holds every scope of `model.Scopes`, the OAuth scopes a person's own credential can hold.
+A personal token holds a scope that a mint must name (`contracts.DispatchExplicitOnlyScopes`) only where its maker gave it, at the mint or at a later change of its scopes, and may hold any one of them alone.
+A mint that names no scopes gives every scope its maker holds except the ones a mint must name, for a browser and for a token alike, so a browser's default is `["person", "approve"]` (`defaultTokenScopes`).
 A caller can grant only scopes it holds, even when editing a token that already holds them.
 A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked it on the machine-login page, which starts it unticked.
 The machine-login page starts a requested `issue-create` ticked.
@@ -147,7 +147,7 @@ With it on, issue creation requires `person` or `issue-create` within existing p
 Neither scope bypasses P0 or parent rules.
 Apart from Dispatch sign-ins and the token of the pod `BROKER_EXCHANGE_ISSUE_CREATE_PODS` names, no broker-issued token holds `issue-create`; only a Dispatch sign-in's may hold `p0`.
 No shared token or service-account token holds either.
-Personal tokens cannot combine `read` with `approve`, `p0` or `issue-create`; both token API versions refuse those combinations with `400 TOKEN_SCOPES_INPUT` before storage.
+A personal token that holds `read` holds no other scope but `person` (`model.ReadTokenScopes`); both token API versions refuse any other scope beside `read` with `400 TOKEN_SCOPES_INPUT` before storage.
 
 ## Read-only tokens
 
@@ -516,7 +516,8 @@ A deployment that holds no private project and no restricted member answers ever
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
   The class does not hold its rows to the projects a caller sees, which an outside collaborator needs.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
-  After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks the credential that opened it, a broker token or its browser credential, and, every `roomReadInterval`, whether that credential's caller still reads the room's document project (`documentSocketStillReadsRoom`).
+  After that, each socket's check (`whileCallerResolves`) asks again, every `CredentialCheck`, whether the credential that opened the socket still resolves: for the live socket, whichever credential opened it (`callerStillResolves`), and for the document socket, the broker-issued token or the browser's sign-in that opened it (`documentSocketStillResolves`).
+  Every `roomReadInterval`, the document socket's check also reads whether that credential still reads the project of the room's document (`documentSocketStillReadsRoom`).
   Neither re-checks the viewer the gate read.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.

@@ -288,8 +288,9 @@ var (
 	InvalidAnswer   = both("INVALID_ANSWER", http.StatusBadRequest)
 	InvalidArtifact = both("INVALID_ARTIFACT", http.StatusBadRequest)
 	InvalidAsk      = both("INVALID_ASK", http.StatusBadRequest)
-	// InvalidAskBlock refuses ask content that violates the document's ask-block rules, on
-	// a new document or a replacement, including a replacement that repairs [DocSchema].
+	// InvalidAskBlock refuses a document write whose ask content breaks the document's ask-block
+	// rules (docs.ErrInvalidAskBlock): a new document, a replacement, an edit, an accepted
+	// suggestion or a rebuild, a replacement that repairs [DocSchema] included.
 	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
 	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
 	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)

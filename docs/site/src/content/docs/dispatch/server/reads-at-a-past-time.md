@@ -167,7 +167,7 @@ At a cut, `GET /api/v1/asks/open` counts each `age_seconds` from the cut.
 Present-time `GET /api/v2/asks` also answers `as_of`, from `statement_timestamp()` in its repeatable-read transaction ([`listAsksV2`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/v2_asks.go)).
 That member adds no historical-cut support to the route.
 A build before historical reads already sent the v1 members.
-Only `Dispatch-As-Of` tells a client that Dispatch read at a cut.
+`Dispatch-As-Of` is what tells a client that Dispatch read at a cut, but `GET /api/v2/me/inbox` sends it on every answer, at the present as the time of that answer (`listMyInboxV2`), so there it marks a cut only on a request that sent `as_of` or carried a token's cut.
 
 **The error of a cut.**
 Nothing records when a transaction committed.

@@ -29,7 +29,7 @@ Any other value that is not a port 1-65535, or a port already taken, refuses sta
 The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
 A `gcp:Dispatch` deployment turns it on with the component's `pprofPort` input (`packages/envoy/infra/README.md`), which sets the variable on the `envoy-dispatch` container;
-setting it by hand on the Deployment rolls the pods and is reverted by the next update.
+setting or unsetting the input replaces the app's pods, as any change to its pod template does.
 To take a 30-second CPU profile of a pod:
 
 ```sh

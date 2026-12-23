@@ -1177,7 +1177,8 @@ write's key as its `key`.
 Before anything may have landed, a write that ends is told that event's own error: the refusal (a
 3xx included, which says nothing reached Dispatch), the transport's failure (a refused connection
 on every attempt is told as Dispatch being unreachable), the credential's, the deadline's or the
-stop's.
+stop's; where the deadline ends a wait that followed an answer, the write is told that answer's
+refusal.
 A credential whose trade goes on (the broker credential's fail-fast `TradeRetryingError`)
 is presented again on the write's pacing, and before anything may have landed a deadline or a stop
 that ends the wait after it ends the write with that credential's error (after a landing, the write
@@ -1691,10 +1692,10 @@ keeps holding the name. Any other holder refuses the trade, and the
 refusal says what holds the name (by kind, never another person's address) and what to do. A
 session that used a bearer did not trade at the broker, so you can resume it.
 
-Each person's trade costs one refresh at the issuer and one `launcher_credential.token_login`
-audit row at the broker. The broker writes that row for every person's ordinary trade, and it lets
-no such trade decline the launcher credential (`personDeclinesNothing`). A person's read trade
-declines it and writes no such row. The client also reads the issuer's discovery document once.
+Each person's trade costs one refresh at the issuer. The broker writes one
+`launcher_credential.token_login` audit row for each person's ordinary trade, and it lets no such
+trade decline the launcher credential (`personDeclinesNothing`). A person's read trade declines it,
+and the broker writes no such row for it. The client also reads the issuer's discovery document once.
 A broker access token lasts `BROKER_ACCESS_TOKEN_SECONDS` (900 seconds by default), and the client
 trades again once half the life the token had when it landed has passed (`renewalAt`), as the Go
 client does: that leaves its retry loop the other half to renew it through a machine that cannot
@@ -2294,9 +2295,10 @@ within `CLAUDE_OUTPUT_MAX` characters (`fitOutput`, `src/dispatch-cli.ts`). Past
 and its picture lines go whole to a file the output names; the text is cut first, then picture
 lines are dropped from the end with a line that says how many, and the follow notice and the CLI's
 other lines stay whole unless they alone pass the limit. Two outputs are never cut, on any host.
-A call whose whole output is one JSON object (a call with `--json`, which `printsJson` reads, and
-every `dispatch delivery-rank`) prints it whole, since a cut object is no JSON object, and the
-CLI's own lines, the follow notice among them, go to stderr. An answer written as bytes
+A call whose whole output is one JSON document (a call with `--json`, which `printsJson` reads,
+and each call of a command that `WHOLE_JSON_TOOLS` in `src/dispatch-cli.ts` names) prints it
+whole, since cut JSON does not parse, and the CLI's own lines, the follow notice among them, go to
+stderr. An answer written as bytes
 (`dispatch api`'s answer to a 2xx that is not Dispatch's JSON, above) takes stdout as it came, and
 the CLI's own lines go to stderr. A `409 PARENT_STATUS_CONFLICT`, whichever command Dispatch refused,
 prints the refusal, then each issue that holds the rule as `KEY [status] title`, then what to do

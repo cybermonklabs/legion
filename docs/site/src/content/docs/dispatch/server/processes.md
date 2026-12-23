@@ -64,7 +64,7 @@ A tab opened before the deploy needs a reload:
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
 The next start repairs them, and with `DISPATCH_MIGRATE_STEP=on` so do the next `envoy-dispatch migrate` run and each new server once it is ready ([The parent status repair](#parent-status-repair)).
 
-**The release that stores a message for a stopped session (INFRA-626) rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
+**The release that stores a message for a stopped session rolls, so for the length of the update an earlier server and a new server both take a model or thinking switch.**
 A switch is the live view's one-line `/model <value>` or `/effort <value>` message.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
 A new server sends that shape with `connected_only`, whatever the request says (`internal/dispatch/api/message_delivery.go`).
@@ -79,7 +79,7 @@ So that earlier server sends the switch as that release always did (above), and 
 After a rollback every press is sent that way until the deployment moves forward again.
 An earlier server's delivery sweep resumes an attempt without the flag, since that build does not read the column, so it can send a switch attempt a new server left pending the way the earlier release sends one (above).
 For example, a new server killed mid-send leaves the attempt unsettled while an earlier server still serves, in a rolling update or a rollback.
-The earlier server's sweep can send any such pending attempt once its claim lapses (`model.DeliveryClaimLapse`, and the sweep's one pass a minute in [`delivery_sweep.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/delivery_sweep.go)), unless a new server's sweep takes it first and sends it with the flag.
+The earlier server's sweep can send any such pending attempt once its claim lapses (`model.DeliveryClaimLapse`), unless a new server's outbox relay sends the attempt's intent first, with the flag; a new server that holds the publisher hold keeps that claim renewed meanwhile (`renewPendingIntentClaims`), and a new server's delivery sweep sends no delivery attempt.
 
 What the two processes share, and what each keeps to itself:
 
@@ -142,8 +142,8 @@ What the two processes share, and what each keeps to itself:
   A process with no GitHub App key runs the watch alone under a hold of its own, `dispatch-ci-record-watch`, taken on the delivery intake's reservation of the lease pool, so it adds no connection and never keeps a process with the key from the durable's hold.
 
 - A delivery a process left behind is sent by another.
-  No request of this build sends a delivery itself:
-  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that post something with the post and its event, the two Retries with the attempt they claim and no event — and the outbox's relay sends that intent after the commit (`api/relay_intent.go`, migration `20261222210717_delivery_intents`).
+  No request of this build sends a delivery attempt itself, though a Define's request sends its side question, which has no attempt, to the writer session (`sendSideQuestion` in `createDefinition`):
+  every delivery writer commits its attempt row `pending` and claimed beside one `delivery_intents` row, in its own transaction — the four that write a comment or a message with that write and its event, the two Retries with the attempt they claim, naming the event that created the post — and the outbox's relay sends that intent after the commit (`relayIntent` in `api/relay_intent.go`, which names the six writers, and migration `20261222210717_delivery_intents`).
   A broadcast's copies leave from the relay too, not from work behind the request.
   So an attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — is relayed by whichever process takes the publisher hold next, within six seconds of the killed process's last renewal, under its own attempt number and idempotency key, so the session is handed it once.
   No mention, direct message, broadcast copy or Retry is sent while no process holds the publisher hold: the relay and its claim renewal run only beside a held hold, a standby takes the hold only while its NATS client reads connected (`outbox/lease.go`, `standby`), and a holder gives it up 3 seconds after its NATS client loses its connection (`natsLossGrace`), although the relay itself sends over the listener's HTTP API.
@@ -151,8 +151,9 @@ What the two processes share, and what each keeps to itself:
   An attempt that a build from before the delivery intents left with no intent of its own is adopted by that relay's intent pass once its claim lapses, which writes the intent it owes under the attempt's claim and sends it with the attempt's own idempotency key (`adoptOldBuildAttempts`, `internal/dispatch/outbox`), not by the delivery sweep.
   The delivery sweep (`api/delivery_sweep.go`, `settleOwedDeliveries`, a pass of the [maintenance loop](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/maintenance.go), once a minute) sends no delivery attempt:
   it settles `failed` the owed attempts whose mention is gone and those whose document is gone, and settles superseded the pending attempts that no sender holds and that a later attempt of their mention has already delivered the comment in the place of.
-  An attempt it reads is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
+  An owed attempt it settles is one created between a claim lease and `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours) ago, past which a resend is no longer recognised as a repeat;
   an older one is left for a person's Retry.
+  A superseded attempt it settles whatever its age (`supersededCommentAttempt`).
   A Define's side question that a process left unsent, which has no attempt and no intent, is the one thing the sweep still sends: it is sent once under the definition's key within its 60-second wait.
   The first delivery-sweep pass after that wait clears a question still owed with no answer ([Rewrite and Define](/legion/dispatch/server/rewrite-and-define/)).
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
@@ -163,23 +164,24 @@ What the two processes share, and what each keeps to itself:
   While the active Envoy listener pod is replaced, its successor refuses connections, answers 502, 503 or 504, or does not hold the session yet.
   A send the listener answered "no live session" for is tried again by the relay, under the attempt it holds and the same idempotency key and renewing its claim before each try, while the next try still starts within 12 seconds of the relay's first try of that intent, and only then settles `failed` (`api/relay_intent.go`, `intentShouldRetry`, `listenerTakeoverWindow`).
   A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
-  Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
+  Every other failure but a `404 role_not_kept` (the item above) settles at once: no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session and a 400 among them (`intentShouldRetry`).
   An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   It records its last failure verbatim; without one, a tried intent reports that it may already have been delivered, and an untried one reports that it was not sent.
   The request waits none of that out:
-  a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
+  a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.
   A targeted message to such a session is queued instead at that moment:
   when neither the listener's registry nor its known-session store holds the session, the relay publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, or, for a stopped Legion agent whose project answers, hands the copy to the agent's daemon in place of the wake (the `queueForUnknownSession` comment), and the session reads the copy when it registers again under its id within the stream's 72 hours.
   When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
-  A process killed with a relay in flight leaves its intent to the next holder of the publisher hold, which takes it over once the claim that process left lapses.
+  A process killed with a relay in flight leaves its intent to the next holder of the publisher hold, which takes it over as soon as its pass reads it: the claim that process left on the attempt is the one the intent carries, so the next relay's re-take matches it without waiting for it to lapse (`intentClaimHeldHere`).
   If an earlier sender still holds the attempt, the relay schedules its next pass for that claim's lapse and sends nothing while the claim is live.
   A receipt timeout is a call the listener did not answer within 5 seconds of its start (`envoy.CallWindow`).
   A test process can end its listener calls at another moment with `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, an RFC 3339 moment or `none` for no end, for a test that holds a call at its stand-in listener until a fact it waits on; a deployment never sets it.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
-  an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
+  an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the moment the "snoozed_until must be in the future" check compares a snooze with (`snoozeAskIn`).
+  The delivery claims' lease, the route roster's age and the GitHub rate limits are read on that clock too.
 
 - Route status and the agents list come from one stored listener answer.
   Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list, and `GET /api/v1/agents` lists that row's sessions, so both processes read a route the same way, list the same agents, and a `route_status` page read on either is cut from the same answer.
@@ -290,7 +292,7 @@ What the two processes share, and what each keeps to itself:
   its state travels in the browser's [signed `dispatch_oauth_state` cookie](/legion/dispatch/server/identity/), not in a process, given the same `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` on every process.
 
 - `server.started` names the build every live process serves, once each time that build changes.
-  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders), `emits` the event kinds its build publishes for the Legion daemon's step and plan writes (`model.RecordEventTypes`: `step.recorded` and `plan.recorded`), and `emits_fields` the fields its build adds to events that existed before it, each `<event type>:<field>` (`model.RecordEventFields`, empty for this build);
+  A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders), `emits` the event kinds its build publishes for the Legion daemon's step and plan writes (`model.RecordEventTypes`), and `emits_fields` the fields its build adds to events that existed before it, each `<event type>:<field>` (`model.RecordEventFields`);
   a process whose heartbeat lapsed is no live process, so the fleet it reads can agree on another build's commit, and it inserts nothing for that commit, which it would otherwise name with its own build's kinds;
   any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>`, `started_at` the database's time of the announcement, and `emits` and `emits_fields` the row's lists, each left out where the row holds none and written as `[]` where the row holds an empty one.
   The row is the record a reader holds a build to, since a bus message can expire: a build whose row lists no `emits`, one of an earlier release or a later build without the events such as a revert, publishes neither event, and one whose row lists no `emits_fields` adds no field, so a reader that copies step and plan records reads from the table which announced builds publish the events, and with which fields, and opens and closes each window at the build's `announced_at`.
@@ -329,8 +331,9 @@ What the two processes share, and what each keeps to itself:
   They include each chunk's source map too: every web build writes a hidden map of each chunk, the Web Workers' bundles among them, into `dist/source-maps`, outside `dist/assets` (no chunk names its map), and the publish stores each map under `source-maps/<file name>`, linked to the build as its assets are, so the prune deletes a map once no build it keeps links it, as it deletes an asset.
   A chunk that a later build leaves unchanged keeps the map stored first, and the publish logs no collision for the later build's map of it.
   No map is served from the dist: `/source-maps` and every path below it answer `404` to every caller (see `internal/dispatch/routes` package documentation), and a signed-in caller reads a map at `GET /api/v2/source-maps/{file}` (see the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)).
-  A publish fails where the database refuses the write, or where the build holds a file over 8 MiB, a map among them, which CI's `bun run check:asset-sizes` in `packages/dispatch` refuses first:
+  A publish fails where the database refuses the write, or where the build holds a file over `routes.MaxRetainedAssetSize`, a map among them:
   `envoy-dispatch migrate` then exits 1, so the rollout does not start, and with the step off the process exits before it is ready, so a rolling update keeps the processes it would have replaced.
+  `bun web/src/asset-sizes-in-build.ts` in `packages/dispatch` refuses such a build's `web/dist` too, but only when someone runs it: no package script and no CI target runs it.
   A publish of a build already stored writes no bytes.
   The prune after each publish keeps every build a live server process serves and the 20 builds started most recently;
   a failed prune is logged and a step-off boot goes on, while `envoy-dispatch migrate` exits 1.
@@ -361,7 +364,7 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Being behind does not by itself refuse a browser's edit: an admitted edit is stored at the head, and the room's cursor takes it in when the catch-up fills the gap.
   It is accepted too when a compaction folded the rows the room holds, because the fold keeps every item the edit builds on.
   The append that stored the edit then closes the room at once (`closeRoomOnReplacedHistory`), and its browsers reconnect to a room reloaded at the head.
-  A write computed from the room's content (a settlement's repair, a live write's fork, a version's capture) still needs a room at the head (`ErrRoomBehindHead`).
+  A write computed from the room's content (a settlement's repair, a live write's fork) still needs a room at the head (`ErrRoomBehindHead`).
   A settlement catches its room up under the document's lock and then continues.
   A version whose room is behind is rendered from the stored document (`storedTree`).
 
@@ -797,7 +800,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds does not register, and `migrate` is the one that publishes the dashboard assets, in its last release pass (`runReleaseDashboard`).
   Run each from an image at or above the rollback floor.
-  No deployment step runs the removed migration census; no-flag `census` exits 2, while `census --store` remains the [graph-store census](/legion/dispatch/server/store-census/).
+  No component in this repository runs `census`.
+  With no flag it runs no migration census and exits 2, so a deployment stack that runs it that way as a step, as the deployment that `packages/envoy/infra/aws/testdata/oracle` records does, fails that step.
+  `census --store` is the [graph-store census](/legion/dispatch/server/store-census/).
   The deployment stack, outside this repository, runs `backfill-files` (`backfillFiles` in `cmd/dispatch/subcommands.go`) as a Job of its own.
   The stack starts that Job once the server has rolled out, and only when a file move or restore is set.
   That stack refuses the Job when the `gcp:Dispatch` input `replaceUnderHold` is set, since that input lets the apply finish without waiting for the rollout, as `packages/envoy/infra/README.md`, "gcp:Dispatch", says; no component in this repository starts that Job.

@@ -35,7 +35,8 @@
 // Both stores embed with all:, which includes names starting with an underscore or a dot.
 // An embedded editor swap file therefore fails the load until it is removed and the binary is
 // rebuilt. Symlinks, .git and names that Go's embed rules exclude never reach the loader;
-// the stores check those separately with pgmigratetest.CheckEmbedsEveryFile.
+// Dispatch's store checks for them with pgmigratetest.CheckEmbedsEveryFile
+// (TestEveryMigrationFileIsEmbedded), and no test of the broker's store does.
 //
 // # Baselines
 //
@@ -192,10 +193,14 @@
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
 // between that base and the group's head. On the bypass check's run at main's tip
-// (main-bypass-check.yaml, whose push can carry several commits) it is the commit main pointed at
-// before that push, passed as ci.yaml's migration-base input. A dispatch on main that names no base
-// fails the check; on a dispatch of another branch that names none, the base is the branch's merge
-// base with main.
+// (main-bypass-check.yaml, whose push can carry several commits) it is ci.yaml's migration-base
+// input. The bypass check sets that input to the head of the newest bypass run of ci.yaml that
+// started, where that head is an ancestor of the push's head other than that head, and otherwise
+// to the commit main pointed at before that push. A bypass run is a workflow_dispatch of ci.yaml
+// on main by github-actions[bot], the account the check dispatches as; one that started is in
+// progress or ended in success, failure or a timeout. A dispatch on main that names no base fails
+// the check; on a dispatch of another branch that names none, the base is the branch's merge base
+// with main.
 //
 // CI also runs .github/scripts/squawk-migrations.sh against that base. It selects only
 // added .up.sql files under packages/envoy migrations directories, outside testdata,

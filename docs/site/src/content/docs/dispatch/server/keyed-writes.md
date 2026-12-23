@@ -151,15 +151,15 @@ A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery poi
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.
 
 A delivery a dead process left owed is made whether anyone asks again or not.
-Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
+Every write that delivers to sessions commits each attempt claimed, with its delivery intent, and sends nothing; the outbox's relay sends the intent and settles the attempt, whatever the write's client does.
 The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
 A document that is no longer a project's owns no receipt, so that settle fails: the pass logs `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` for the attempt, and the attempt stays pending and out of every send batch until an operator restores its document or deletes its rows.
 The pass reads the attempts nothing can send oldest first, one batch (`deliverySweepBatch`) at a time, so where a read fills its batch, a pass can log one attempt more than once, or not reach it.
-It then sends each owed attempt: one that is still pending, that no sender holds (never claimed, or its claim lapsed), that is its message's latest attempt or its mention's with no later attempt but failed ones, and that was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`).
-It sends the exact attempt it found, under that attempt's own number and the idempotency key its write gives it, so the listener drops a frame that did land.
-It also sends the first attempt of a keyed send whose process died between committing its message and opening that attempt; only a process of an earlier release leaves such a send, since this release opens attempt 1 in the transaction that stores the message.
+The pass sends no attempt: each owed attempt is the outbox relay's to send, one still pending, that no sender holds, that is its message's latest attempt or its mention's with no later attempt but failed ones, and that was opened more than a claim lease ago (`model.DeliveryClaimLapse`) and inside the duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS` in `packages/contracts`).
+The relay sends that exact attempt, under its own number and its intent's idempotency key (`model.DeliveryIntent.DedupeID`), so the listener drops a frame that did land.
+A targeted message's first attempt is opened, with its delivery intent, in the transaction that stores the message (`createStoredMessage`), and the outbox's relay sends it.
 An attempt that cannot be sent never takes a place in a send batch.
 A session send records a delivery attempt for its stored message; the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) and [`message_delivery.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/message_delivery.go) define when it answers and how delivery continues.
 A broadcast answers once its messages are committed, with its deliveries behind the answer.
