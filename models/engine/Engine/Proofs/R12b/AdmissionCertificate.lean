@@ -58,6 +58,22 @@ theorem certifiedLostSlotRelease : r12_16_lostRelease (LostSlot.rules true) := b
   intro obeys
   exact stoppedSlotRetentionRefutesDischarge bad 3 LostSlot.reservation LostSlot.stop rfl bStop bHeld obeys.2.2.2.2
 
+/-- The row-10 comparison and admission's no-reservation comparison use
+the same runs. A bad first turn without a slot violates admission directly. -/
+theorem admissionFromDirectWorkingControl (checked : r12_10_directWorking) : r12_16_noReservation := by
+  unfold r12_10_directWorking UnreservedTurn ExactControl at checked
+  unfold r12_16_noReservation UnreservedTurn ExactControl
+  obtain ⟨single, _, good, bad, i, j, n, witness, gBoot, bBoot, gFit, bFit, selected, inputs, causes,
+    states, labels, gFair, bFair, gTrigger, bTrigger, gOutcome, bOutcome, _, _⟩ := checked
+  refine ⟨single, certifiedAdmission, good, bad, i, j, n, witness, gBoot, bBoot, gFit, bFit, selected,
+    inputs, causes, states, labels, gFair, bFair, gTrigger, bTrigger, gOutcome, bOutcome,
+    certifiedAdmission good i gBoot gFit gFair, ?_⟩
+  intro admitted
+  obtain ⟨m, _, first, missing⟩ := bOutcome
+  exact missing (admitted.2.2.1 m witness.2 witness.1 .architect first.1 first.2).2
+
+#print axioms admissionFromDirectWorkingControl
+
 #print axioms certifiedLostSlotRelease
 
 #print axioms certifiedAdmission
