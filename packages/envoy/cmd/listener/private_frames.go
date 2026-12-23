@@ -70,7 +70,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return framePasses()
 		}
 	}
-	named, unread := privateFrameProjects(sessionID, msg)
+	named, unread, issue := privateFrameProjects(sessionID, msg)
 	if len(named) == 0 && unread == "" {
 		return framePasses()
 	}
@@ -99,7 +99,24 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 			return frameDrops(withheldPrivateProject)
 		}
 	}
-	return framePasses()
+	if issue.event == nil || (readable && len(private) == 0) {
+		return framePasses()
+	}
+	pending := false
+	verdict := issue.project(msg.Data, func(project string) bool {
+		if slices.Contains(scope.projects, project) {
+			return true
+		}
+		if !readable || !scope.known {
+			pending = true
+			return false
+		}
+		return !slices.Contains(private, project)
+	})
+	if pending && verdict.action == framePass {
+		return frameGivesBack()
+	}
+	return verdict
 }
 
 // privateFrameProjects is the projects msg is a frame of, read with the readers the edge's frame
@@ -124,23 +141,23 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 // frame whose payload is no event and no announcement (dispatchAnnouncement), whose event's project
 // and issue key disagree, or whose event names neither and is no person's message in the session's
 // own conversation on its own agent subject (withheldDispatchProjectUnread).
-func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string) {
+func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []string, unread string, issue dispatchIssueFrame) {
 	topic, _, err := exactFrameTopic(msg.Data)
 	if err != nil {
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	}
 	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
 		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
-			return nil, frameKeyWithheld(err).reason
+			return nil, frameKeyWithheld(err).reason, issue
 		}
 		frame, err := readRoleFrame(msg.Data)
 		if err != nil {
-			return nil, withheldFrameUnread
+			return nil, withheldFrameUnread, issue
 		}
 		topic, topicErr := fieldText("topic", frame.topic)
 		mark, markErr := fieldText("role", frame.mark)
 		if topicErr != nil || markErr != nil {
-			return nil, withheldFrameUnread
+			return nil, withheldFrameUnread, issue
 		}
 		if !strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			named = topicNamedProjects(topic)
@@ -159,24 +176,24 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	}
 	source, _, err := exactFrameField(msg.Data, "source")
 	if err != nil {
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	}
 	if source != "dispatch" {
-		return named, ""
+		return named, "", issue
 	}
 	event, delivery, err := dispatchFrameEvent(msg.Data)
 	switch {
 	case err != nil:
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	case event == nil:
 		if dispatchAnnouncement(msg.Subject, topic, msg.Data) {
-			return named, ""
+			return named, "", issue
 		}
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
 	project, child, placed, err := dispatchEventProjects(event)
 	if err != nil {
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	}
 	switch {
 	case project != "":
@@ -186,18 +203,21 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if child != "" {
 			named = append(named, child)
 		}
-		return named, ""
+		if contracts.IsDispatchIssueEvent(jsonText(event["type"])) {
+			issue = dispatchIssueFrame{event, delivery}
+		}
+		return named, "", issue
 	case placed || delivery == nil:
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
 	direct, err := dispatchDirectMessage(event, delivery, sessionID)
 	switch {
 	case err != nil:
-		return nil, frameKeyWithheld(err).reason
+		return nil, frameKeyWithheld(err).reason, issue
 	case !direct || !sessionsOwnAgentSubject(sessionID, msg.Subject):
-		return nil, withheldDispatchProjectUnread
+		return nil, withheldDispatchProjectUnread, issue
 	}
-	return named, ""
+	return named, "", issue
 }
 
 // dispatchAnnouncement reports whether a Dispatch frame whose payload the plugin shows as no event

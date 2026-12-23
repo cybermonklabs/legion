@@ -4,15 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The events view is the Dispatch event feed on a page's live socket: every committed event, in id
-// order, one event frame each.
+// The events view is the Dispatch event feed on a page's live socket. It sends the committed
+// events the caller can see, in id order.
 //
 // Its live source is the process's event stream relay (event_stream_relay.go), which publishes
 // every committed event it reads back out of Postgres - this process's and the other
@@ -174,7 +176,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	if !sendReplayedEvents(ctx, stream, sub, replay.events) {
+	if !s.sendVisibleEvents(ctx, stream, sub, replay.start, replay.events) {
 		return
 	}
 
@@ -209,7 +211,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 				if event.Event.ID <= after {
 					continue
 				}
-				if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
+				if !s.sendVisibleEvents(ctx, stream, sub, after, []relayedEvent{event}) {
 					return
 				}
 				after = event.Event.ID
@@ -236,7 +238,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 			}
 			subscription.cancel()
 			subscription = next
-			if !sendReplayedEvents(ctx, stream, sub, caughtUp.events) {
+			if !s.sendVisibleEvents(ctx, stream, sub, after, caughtUp.events) {
 				slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
 				return
 			}
@@ -246,15 +248,73 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	}
 }
 
-// sendReplayedEvents writes each replayed event's frame on sub, in order; false once the
-// subscription has ended.
-func sendReplayedEvents(ctx context.Context, stream liveStreamer, sub string, events []relayedEvent) bool {
+// The relay and the replay buffer hold the originals. A socket can stay open while the caller
+// loses access to a project, so use the credential again at delivery, not the upgrade's viewer.
+func (s *server) sendVisibleEvents(ctx context.Context, stream liveStreamer, sub string, after int64, events []relayedEvent) bool {
+	if len(events) == 0 {
+		return true
+	}
+	viewer, held := viewerFrom(ctx)
+	if held && !viewer.All && slices.ContainsFunc(events, func(event relayedEvent) bool {
+		return event.Event.Project != "" || event.Event.IssueKey != nil || contracts.IsDispatchIssueEvent(event.Event.Type)
+	}) {
+		if request, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok && request.caller.Credential != nil {
+			var err error
+			viewer, err = s.viewerOf(ctx, request.caller)
+			if err != nil {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
+				return false
+			}
+		}
+	}
 	for _, event := range events {
+		if held && !viewerSeesEveryRow(viewer) {
+			if !liveEventSeen(event.Event, viewer) {
+				continue
+			}
+			changed, err := projectIssueEvent(&event.Event, viewer)
+			if err == nil && changed {
+				event.Encoded, err = encodeLiveEvent(event.Event)
+			}
+			if err != nil {
+				endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "could not project an event", err: err})
+				return false
+			}
+		}
 		if stream.SendWait(ctx, liveEventFrame(sub, event)) != nil {
 			return false
 		}
+		after = event.Event.ID
 	}
 	return true
+}
+
+func liveEventSeen(event model.Event, viewer model.Viewer) bool {
+	project := event.Project
+	if project == "" && event.IssueKey != nil {
+		var ok bool
+		project, ok = contracts.IssueProject(*event.IssueKey)
+		if !ok {
+			return false
+		}
+	}
+	if project != "" && !slices.Contains(viewer.Sees, project) {
+		return false
+	}
+	if !contracts.IsDispatchChildEvent(event.Type) {
+		return true
+	}
+	raw, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false
+	}
+	var payload map[string]json.RawMessage
+	var key string
+	if json.Unmarshal(raw, &payload) != nil || json.Unmarshal(payload[contracts.DispatchChildKeyField], &key) != nil {
+		return false
+	}
+	child, ok := contracts.IssueProject(key)
+	return ok && slices.Contains(viewer.Sees, child)
 }
 
 // eventReplay is what one events subscription is replayed before its live events, or after an
@@ -402,7 +462,7 @@ func (s *server) replayThrough(ctx context.Context, from, published int64, compl
 	// The replay serves whoever subscribed, and this read resolves no credential of theirs, so it
 	// reads as one that proves no author: an ask reserved for its author carries no detail here
 	// (refs' visibility registry).
-	missed, err := s.readEventsAfterID(ctx, model.Actor{}, from, published, maxLiveReplay)
+	missed, err := s.readEventsAfterID(withHeldViewer(ctx, *model.ServerViewer), model.Actor{}, from, published, maxLiveReplay)
 	if err != nil {
 		return eventReplay{lag: lag}, err
 	}
@@ -551,10 +611,8 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
 }
 
-// liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
-// which is what a page reads every event as. The relay encodes each live event once for every
-// subscriber and a replay encodes each missed event once, so a frame sent live and the same frame
-// replayed carry the same bytes.
+// liveEventFrame puts the event's encoding on the subscription. An unchanged event can use the
+// relay's shared encoding; an event with a relationship left out uses the reader's own encoding.
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
 	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,

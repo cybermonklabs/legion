@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -38,7 +39,9 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventProject = `coalesce(e.project_key, i.project_key, ar.project_key, '')`
+
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, ` + eventProject + `, e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
@@ -338,7 +341,7 @@ func (options eventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+var eventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
 
 var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
 	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
@@ -350,7 +353,7 @@ func childEventVisibility(ctx context.Context, arguments []any) (string, []any) 
 	if !held || viewerSeesEveryRow(viewer) {
 		return "", arguments
 	}
-	arguments = append(arguments, contracts.DispatchChildEventTypes(), childEventIssueKeyPattern, access.VisibilityArgument(viewer))
+	arguments = append(arguments, contracts.DispatchChildEventTypes(), eventIssueKeyPattern, access.VisibilityArgument(viewer))
 	childProject := `substring(e.payload->>'` + contracts.DispatchChildKeyField + `' from $` + strconv.Itoa(len(arguments)-1) + `::text)`
 	return ` and (not (e.type = any($` + strconv.Itoa(len(arguments)-2) + `::text[])) or ` +
 		access.ProjectClause(childProject, "$"+strconv.Itoa(len(arguments))) + `)`, arguments
@@ -402,15 +405,40 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 	`, arguments...)
 }
 
+func eventOwnerVisibility(ctx context.Context, project, unowned string, arguments []any) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return "", arguments
+	}
+	arguments = append(arguments, access.VisibilityArgument(viewer))
+	condition := access.ProjectClause(project, "$"+strconv.Itoa(len(arguments)))
+	if unowned != "" {
+		condition = "(" + unowned + " or " + condition + ")"
+	}
+	return " and " + condition, arguments
+}
+
+func globalEventVisibility(ctx context.Context, arguments []any) (string, []any) {
+	if !viewerHidesRows(ctx) {
+		return "", arguments
+	}
+	arguments = append(arguments, eventIssueKeyPattern)
+	project := `coalesce(nullif(` + eventProject + `, ''), substring(e.issue_key from $` + strconv.Itoa(len(arguments)) + `::text), '')`
+	owner, arguments := eventOwnerVisibility(ctx, project, "("+project+" = '' and e.issue_key is null)", arguments)
+	child, arguments := childEventVisibility(ctx, arguments)
+	return owner + child, arguments
+}
+
 // readEventsAfterID reads one page of the global event log in id order: at most limit of the
 // events whose ids are in (after, through]. Ids are not commit order, so a reader that moves its
 // cursor to a page's last row passes a through at or below the safe horizon (events.Horizon),
 // where every event is final: no lower id the page skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+	visible, arguments := globalEventVisibility(ctx, []any{after, through, limit})
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+visible+`
 		order by e.id asc limit $3
-	`, after, through, limit)
+	`, arguments...)
 }
 
 // readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
@@ -554,7 +582,42 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	if err := s.attachPostMarks(ctx, events); err != nil {
 		return nil, err
 	}
+	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+		for i := range events {
+			if _, err := projectIssueEvent(&events[i], viewer); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return events, nil
+}
+
+func projectIssueEvent(event *model.Event, viewer model.Viewer) (bool, error) {
+	if !contracts.IsDispatchIssueEvent(event.Type) {
+		return false, nil
+	}
+	payload, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return false, fmt.Errorf("event %d has no JSON payload to project", event.ID)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(payload), []byte("{")) {
+		return false, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return false, fmt.Errorf("decode event %d: %w", event.ID, err)
+	}
+	projected, err := contracts.RedactDispatchIssueEvent(event.Type, fields, func(project string) bool {
+		return slices.Contains(viewer.Sees, project)
+	})
+	if err != nil {
+		return false, fmt.Errorf("project event %d: %w", event.ID, err)
+	}
+	if projected == nil {
+		return false, nil
+	}
+	event.Payload = projected
+	return true, nil
 }
 
 // askEventKinds are the kinds of event whose payload is an ask, to which a read adds the ask's

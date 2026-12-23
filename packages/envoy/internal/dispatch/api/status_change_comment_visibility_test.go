@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -78,5 +79,92 @@ func TestStatusChangeChildCommentDoesNotNameItsPrivateParent(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, "Dispatch moved this issue from `triage` to `done`") || strings.Contains(body, parent) {
 		t.Errorf("the child's comment must show its own change but not name the private parent: %s", body)
+	}
+}
+
+func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	parent := rig.issue(t, brokerTestProject, "Parent of an earlier status change", nil)
+	child := rig.issue(t, privateTestProject, "Private child", map[string]any{"parent": parent})
+	local := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+	const foreignStatus = "moved from `triage` to `done`"
+	const localStatus = "moved from `in_progress` to `done`"
+	// Recreate the earlier writer's text through the normal comment storage and event path.
+	body := fmt.Sprintf("Dispatch changed the issues below, because alice's status change of %s passed `include_children`. %s\n\n- %s %s (`include_children`)\n- %s %s (`include_children`)",
+		parent, statusChangeRuleSentence, child, foreignStatus, local, localStatus)
+	tx, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	_, ledger := rig.deps.Docs.Join(t.Context(), tx)
+	defer ledger.Discard()
+	if err := lockPatchOwners(t.Context(), tx, parent); err != nil {
+		t.Fatal(err)
+	}
+	event, _, err := rig.served.queueIssueComment(t.Context(), tx, ledger, parent, parentStatusRuleActor, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	payload, ok := event.Payload.(model.CommentEventPayload)
+	if !ok || payload.ID == "" {
+		t.Fatalf("earlier comment has no stored ID: %+v", event)
+	}
+	id := payload.ID
+	list := "/api/v1/issues/" + parent + "/comments"
+	previous := rig.send(t, scopedToken, http.MethodGet, list, nil)
+	requireTaken(t, "read public comment list", previous, http.StatusOK)
+	if !strings.Contains(previous.Body.String(), child) || previous.Header().Get("ETag") == "" {
+		t.Fatalf("the comment was not readable with a validator before the project closed: %s", previous.Body)
+	}
+	rig.makePrivate(t)
+	requireTaken(t, "read the child without access",
+		rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+child, nil), http.StatusNotFound)
+	for _, path := range []string{
+		list,
+		"/api/v2/issues/" + parent + "/comments",
+		"/api/v1/comments/" + id,
+		"/api/v1/comments/" + id + "/blocks",
+		"/api/v2/comments/" + id + "?include=blocks",
+		"/api/v2/comments/" + id + "/body",
+		"/api/v1/issues/" + parent + "/events",
+		"/api/v2/issues/" + parent + "/events",
+	} {
+		t.Run(path, func(t *testing.T) {
+			inside := rig.asPerson(t, http.MethodGet, path, nil)
+			requireTaken(t, "authorized read", inside, http.StatusOK)
+			for _, value := range []string{child, foreignStatus, local + " " + localStatus} {
+				if !strings.Contains(inside.Body.String(), value) {
+					t.Fatalf("authorized read lacks %q: %s", value, inside.Body)
+				}
+			}
+			outside := rig.send(t, scopedToken, http.MethodGet, path, nil)
+			requireTaken(t, "parent-only read", outside, http.StatusOK)
+			if strings.Contains(outside.Body.String(), child) || strings.Contains(outside.Body.String(), foreignStatus) ||
+				!strings.Contains(outside.Body.String(), local+" "+localStatus) {
+				t.Errorf("parent-only read: want the local move but not private details: %s", outside.Body)
+			}
+		})
+	}
+	request := rig.caller.presenting(t, http.MethodGet, list, scopedToken, nil)
+	request.Header.Set("If-None-Match", previous.Header().Get("ETag"))
+	fresh := rig.serve(request)
+	if fresh.Code != http.StatusOK || strings.Contains(fresh.Body.String(), child) {
+		t.Errorf("the old validator must not let the reader reuse private details: %d %s", fresh.Code, fresh.Body)
+	}
+	person := rig.asPerson(t, http.MethodPost, list, map[string]any{"body": body})
+	requireTaken(t, "post the same text as a person", person, http.StatusCreated)
+	personID := decodeBody[model.Comment](t, person).ID
+	if personID == "" {
+		t.Fatalf("human comment has no ID: %s", person.Body)
+	}
+	outside := rig.send(t, scopedToken, http.MethodGet, "/api/v1/comments/"+personID, nil)
+	requireTaken(t, "read the person's text", outside, http.StatusOK)
+	if got := decodeBody[commentRead](t, outside).Comment.Body; got != body {
+		t.Errorf("the person's own text changed: %q", got)
 	}
 }

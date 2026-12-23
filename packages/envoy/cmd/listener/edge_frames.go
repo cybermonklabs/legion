@@ -99,9 +99,17 @@ const (
 // relaySocket.endUnknownNaks); a drop of an event that names no repository, or of an envelope that
 // is no GitHub event, says nothing of the answer.
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action    frameAction
+	reason    string
+	answered  bool
+	projected *json.RawMessage
+}
+
+func (verdict frameVerdict) data(data []byte) []byte {
+	if verdict.projected != nil {
+		return *verdict.projected
+	}
+	return data
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
@@ -174,7 +182,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	// carries before the subject or topic can admit it: a route, claim, follow, mention, targeted
 	// message or role forward names its recipient but need not name its project in the topic.
 	// A person's message in their own conversation is the exception.
-	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
+	dispatch, withheld := dispatchFrameWithheld(data, sessionID, projects, subject)
+	if withheld {
+		return dispatch
+	}
+	withProjection := func(verdict frameVerdict) frameVerdict {
+		if verdict.action == framePass {
+			verdict.projected = dispatch.projected
+		}
 		return verdict
 	}
 	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
@@ -187,7 +202,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		if repositories == nil {
 			return frameAnswerUnknownVerdict()
 		}
-		return repositories.relayVerdict(projects, subject, data)
+		return withProjection(repositories.relayVerdict(projects, subject, data))
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
@@ -219,14 +234,14 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 		}
 		if frame, err := readRoleFrame(data); err == nil && frame.role != "" {
 			if verdict, judged := roleFrameVerdict(frame, projects); judged {
-				return verdict
+				return withProjection(verdict)
 			}
 		}
 		if !named || !frameIsJSON(data) {
 			return frameDrops(withheldProjectNotHeld)
 		}
 		if ownFrameAgentSubject(sessionID, projects, topic) {
-			return framePasses()
+			return withProjection(framePasses())
 		}
 		if strings.HasPrefix(topic, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
@@ -242,7 +257,7 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 			return frameDrops(withheldProjectNotHeld)
 		}
 	}
-	return framePasses()
+	return withProjection(framePasses())
 }
 
 // exactFrameTopic is the topic of the envelope that data holds, read by its exact top-level key
@@ -389,7 +404,9 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	}
 	switch {
 	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
-		return frameDrops(withheldProjectNotHeld), false
+		frame := dispatchIssueFrame{event, delivery}
+		projected := frame.project(data, func(project string) bool { return slices.Contains(projects, project) })
+		return projected, projected.action != framePass
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
 	case named || delivery == nil:
@@ -403,6 +420,54 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 		return frameDrops(withheldProjectNotHeld), false
 	}
 	return frameDrops(withheldDispatchProjectUnread), true
+}
+
+type dispatchIssueFrame struct {
+	event    map[string]json.RawMessage
+	delivery json.RawMessage
+}
+
+func (frame dispatchIssueFrame) project(data []byte, sees func(string) bool) frameVerdict {
+	kind := jsonText(frame.event["type"])
+	if !contracts.IsDispatchIssueEvent(kind) {
+		return framePasses()
+	}
+	payload, err := exactJSONObject(frame.event["payload"])
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if payload == nil {
+		return framePasses()
+	}
+	projected, err := contracts.RedactDispatchIssueEvent(kind, payload, sees)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	if projected == nil {
+		return framePasses()
+	}
+	frame.event["payload"] = projected
+	event, err := json.Marshal(frame.event)
+	if err == nil && frame.delivery != nil {
+		event, err = json.Marshal(map[string]json.RawMessage{"event": event, "delivery": frame.delivery})
+	}
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope, err := exactJSONObject(bytes.TrimPrefix(data, utf8BOM))
+	if err != nil {
+		return frameKeyWithheld(err)
+	}
+	if envelope == nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	envelope["payload"], _ = json.Marshal(string(event))
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return frameDrops(withheldDispatchProjectUnread)
+	}
+	raw := json.RawMessage(encoded)
+	return frameVerdict{action: framePass, projected: &raw}
 }
 
 // dispatchFrameEvent is the event a Dispatch frame's payload carries, as the session's plugin

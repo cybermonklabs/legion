@@ -725,6 +725,11 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.withhold(msg, subject, verdict, cause)
 		return
 	}
+	if verdict.projected != nil {
+		projected := *msg
+		projected.Data = verdict.data(msg.Data)
+		msg = &projected
+	}
 	socket.enqueue(sid, msg)
 }
 

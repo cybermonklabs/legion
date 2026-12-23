@@ -10,6 +10,7 @@ go_library(
         "dispatch_child_event.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
+        "dispatch_issue_event.go",
         "generated.go",
         "github_authority_event.go",
         "github_body.go",

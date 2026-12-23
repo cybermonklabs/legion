@@ -109,10 +109,13 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg) (frameVerdict, error) {
 	if verdict.action != framePass {
 		return verdict, nil
 	}
+	original.Data = verdict.data(original.Data)
 	if err := socket.canonicalNotice(msg, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
 	socket.endNoticeHolds()
+	// The notice was checked against the projected frame, but is still the notice on the wire.
+	verdict.projected = nil
 	return verdict, nil
 }
 

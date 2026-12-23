@@ -451,6 +451,7 @@ go_test(
         "edge_frame_rule_test.go",
         "edge_frame_verdict_test.go",
         "edge_grant_test.go",
+        "edge_issue_visibility_test.go",
         "edge_leader_seam_test.go",
         "edge_legion_agents_test.go",
         "edge_live_test.go",
