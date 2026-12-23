@@ -223,12 +223,11 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 		}
 		return falseFirst(a.verdict.Conclusion != "success", b.verdict.Conclusion != "success")
 	})
-	// A conclusion update and a live group's patch keep the whole bound, and so does an
-	// output-only patch that has waited an hour (change.boundTier), so they go before the other
-	// output-only patches, whose refusal at the half bound ends the pass.
-	e.agePatches(pass)
+	// A conclusion update and a live group's patch keep the whole bound, so they go before the
+	// output-only patches, whose refusal at the half bound ends the pass; those go the run posted
+	// longest ago first (writeOrder).
 	slices.SortStableFunc(pass.patches, func(a, b change) int {
-		return cmp.Or(cmp.Compare(a.boundTier(true), b.boundTier(true)), failureFirst(a, b))
+		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
 	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })
