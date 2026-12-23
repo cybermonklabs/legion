@@ -184,6 +184,7 @@ CONTAINER_PARTS = {
         "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
         "TestIssueFactsKeepARepairCommentWhole",
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
+        "TestTheParsedDeliveryFieldsEqualTheLiveParse",
         "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_10_test": [
@@ -290,6 +291,7 @@ go_test(
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",

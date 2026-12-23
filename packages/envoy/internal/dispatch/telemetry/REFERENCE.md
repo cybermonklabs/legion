@@ -210,6 +210,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 
 GitHub's lane: one row for each webhook delivery, whatever subjects the listener published it under (a default-branch run's copy, a comment's mention copies), and one for each other message of the lane, such as a checks settlement Envoy makes.
 `legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by the repository it names (`named_repository`).
+The columns from `state` to `submitted_at` are the fields a reader of a pull request or a review parses from its payload, parsed once at each insert: `MATERIALIZED` columns (migration `20261223092457_github_deliveries_parsed_fields`), which `SELECT *` leaves out, so a read names them, and which `events.github_deliveries_public` does not carry ("GitHub's parsed pull request and review fields").
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -228,6 +229,17 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 | `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`): the payload's `repository_id` (the listener's payload, and the marker of a CI delivery too large to store whole), else its `repository.id` (a CI delivery's copy, GitHub's body whole). 0 where the payload carries none: a message that is no delivery, such as a checks settlement, and a payload or marker from a listener older than the field. |
 | `repository_node_id` | `String` | GitHub's GraphQL node id of the repository, the payload's `repository_node_id`, else its `repository.node_id`, as `repository_id`; empty where the payload carries none. |
+| `state` | `LowCardinality(String)` | `MATERIALIZED`: the payload's `state`, in lower case: a pull request's `open` or `closed`, a review's `approved`, `changes_requested`, `commented` or `dismissed`; in another row the payload's own top-level `state` where it names one, as a commit status's copy does; empty where it names none or is not JSON. |
+| `merged` | `Bool` | `MATERIALIZED`: true where the payload's `merged` is `true`, a merged pull request's; false otherwise. |
+| `head_sha` | `String` | `MATERIALIZED`: the payload's `head_sha`: the head of a pull request, or of a review's or review comment's pull request, when GitHub delivered it, a merge group's head, a check run's or workflow run's commit; empty where it names none. |
+| `head_ref` | `String` | `MATERIALIZED`: the payload's `head_ref`, a pull request's or merge group's head branch; empty where it names none. |
+| `base_ref` | `LowCardinality(String)` | `MATERIALIZED`: the payload's `base_ref`, a pull request's or merge group's base branch; empty where it names none. |
+| `merge_commit_sha` | `String` | `MATERIALIZED`: the payload's `merge_commit_sha`, GitHub's merge commit of the pull request; empty where it names none. |
+| `review_id` | `UInt64` | `MATERIALIZED`: in a `review` row, GitHub's id of the review, the payload's `review_id`; 0 where it does not parse and in every other row. |
+| `review_state` | `LowCardinality(String)` | `MATERIALIZED`: in a `review` row, `state`; empty in every other row. |
+| `commit_id` | `String` | `MATERIALIZED`: the payload's `commit_id`, the commit GitHub took a review at; empty where it names none. |
+| `author` | `LowCardinality(String)` | `MATERIALIZED`: the payload's `author`, the login of the pull request's, review's, comment's or issue's author; empty where it names none. |
+| `submitted_at` | `Nullable(DateTime64(3, 'UTC'))` | `MATERIALIZED`: the payload's `submitted_at`, when a review was submitted; NULL where the payload names none or it does not parse. |
 
 ### events.ci_jobs
 
@@ -3657,14 +3669,15 @@ Each review GitHub took on a pull request credited to an issue (`events.pull_req
 
 ## GitHub's deliveries by kind and time
 
-Migration `20261222150031_github_deliveries_by_kind_time` gives `events.github_deliveries` a second order of its rows, the projection `by_kind_time`: every column, ordered by (`repository`, `kind`, `received_at`).
+Migration `20261222150031_github_deliveries_by_kind_time` gives `events.github_deliveries` a second order of its rows, the projection `by_kind_time`: every column `SELECT *` names, ordered by (`repository`, `kind`, `received_at`).
+It carries no `MATERIALIZED` column, which `SELECT *` leaves out: the parsed fields from `state` to `submitted_at` are in none of its parts, and a read that names one of them reads the table in its own order ("GitHub's parsed pull request and review fields").
 A read of one kind of delivery over a window, such as the pull requests closed since a day, reads from it where it reads fewer granules than the table's own order, (`repository`, `fact_key`), through `events.github_deliveries_public` too; ClickHouse chooses (`optimize_use_projections`, on by default).
 `EXPLAIN indexes = 1, projections = 1` names the step that reads it, `ReadFromMergeTree (by_kind_time)`; on ClickHouse 26.8 `system.query_log`'s `projections` names no projection that a read through a view uses.
 The table's `deduplicate_merge_projection_mode` is `rebuild`: a ReplacingMergeTree takes a projection only with that setting, and a merge builds the merged part's projection again from the rows it keeps.
 The projection holds a second copy of each row: in the store's test of 160,000 deliveries with 1,000-byte bodies, the table took 11.2 MB on disk, 4.9 MB of it the projection's.
 
 A part inserted after the migration has the projection, and so does a part a merge writes. A part written before it has none, and a read reads that part in the table's own order; a part whose projection was written before a column was added to the table holds no file of that column, and a read of the column through the projection computes it from `payload`.
-After Dispatch has applied the migration, and every later migration that adds a column to the table, an agent builds the projection of those parts once, each a mutation that every replica runs:
+After Dispatch has applied the migration, and every later migration that adds a column `SELECT *` names to the table (a `MATERIALIZED` column it does not name), an agent builds the projection of those parts once, each a mutation that every replica runs:
 
 ```sql
 ALTER TABLE events.github_deliveries CLEAR PROJECTION by_kind_time SETTINGS mutations_sync = 2;
@@ -3672,8 +3685,35 @@ ALTER TABLE events.github_deliveries MATERIALIZE PROJECTION by_kind_time SETTING
 ```
 
 `MATERIALIZE PROJECTION` alone builds it in each part that has none and leaves a part that has one as it is, so `CLEAR PROJECTION` goes first wherever the projection was added before a column; until `MATERIALIZE` ends, a read of a cleared part reads it in the table's own order and answers the same.
-In the store's test the two took 0.84 to 0.89 s for 160,000 rows, and `MATERIALIZE` alone 0.43 to 0.58 s.
+In the store's test the two took 0.84 to 0.89 s for 160,000 rows, and `MATERIALIZE` alone 0.43 to 0.58 s; on 3,000,000 generated deliveries of 745 bytes on average, one part of 3.55 GiB with its projection, `CLEAR` took 14 ms and `MATERIALIZE` 38.4 s, at a peak of 539 MiB (`system.part_log`), on ClickHouse 26.8 on a shared 8-core host.
 The table's size, which says how long they take, is `SELECT sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE database = 'events' AND table = 'github_deliveries' AND active`, and each mutation's progress `SELECT command, parts_to_do, is_done, latest_fail_reason FROM system.mutations WHERE database = 'events' AND table = 'github_deliveries' AND NOT is_done`.
+
+## GitHub's parsed pull request and review fields
+
+Migration `20261223092457_github_deliveries_parsed_fields` gives `events.github_deliveries` eleven `MATERIALIZED` columns, the fields a reader of GitHub's pull requests and reviews parses from each payload: `state`, `merged`, `head_sha`, `head_ref`, `base_ref`, `merge_commit_sha`, `review_id`, `review_state`, `commit_id`, `author` and `submitted_at` (their meanings are under `events.github_deliveries`).
+Each column's expression is that reader's parse of the stored payload, and ClickHouse computes it at each insert, so a read of the fields reads a few bytes a row in place of the payload; none throws, and a payload that is not JSON gives `''`, `false`, `0` or NULL.
+`SELECT *` leaves a `MATERIALIZED` column out: a read names the columns, `SELECT *` of the table and `events.github_deliveries_public` answer the columns they answered before the migration, and `legion_reader` reads none of the eleven.
+The projection `by_kind_time` carries none of them either, so a read that names one reads the table in its own order, by the first column of its sort key, `repository`, where it filters by repository.
+A `LowCardinality(String)` column reads as `LowCardinality(String)`: a view that answers `String` casts it.
+
+Measured on 3,000,000 generated deliveries (5% pull requests, 2.5% reviews, payloads of 745 bytes on average) in one part of 3.01 million rows, 3.6 GiB with its projection, on ClickHouse 26.8 on a shared 8-core host:
+
+- Insert: one minute of the copier's traffic, 3,000 deliveries into `events.bus_in` in 600 inserts of 5 (the reader's 100 ms batches at that rate), took 93.8 and 95.0 s of the server's CPU without the columns and 95.7 and 98.0 s with them, each insert 252 to 261 ms (median); in 30 inserts of 100, 5.1 and 5.1 s without and 5.2 and 6.6 s with (`system.query_log`, the asynchronous inserts' flushes). The eleven parses alone take 27 ms of one thread over the same 3,000 payloads; the rest is the views under `events.bus_in`, the same with the columns as without.
+- The one-time step below: `MATERIALIZE COLUMN` of the eleven took 25.0 s for the part, at a peak of 60 MiB (`system.part_log`). It read 2.1 GiB (`payload` and `kind`) and wrote 43 MiB of columns, about 15 bytes a row, and it hard-linked every file of the part's projection, as it did the part's other columns: the projection holds none of the eleven, so the mutation rewrites none of its parts. `MATERIALIZE PROJECTION by_kind_time` over the part, which had its projection already, took 4.4 s, at a peak of 11 MiB, and built nothing.
+- A read of one repository's pull request and review items with their parsed fields, as the git-facts job's view reads them (`kind IN ('pr', 'review') AND number > 0 AND repository IN (...)`, 4 threads, median of 5): before the migration the live parse read the projection, 69,344 rows and 58.5 MB in 385 ms for the largest repository (25,116 items), and 28,384 rows and 18.4 MB in 84 ms for a small one (4,907 items). After the one-time step the columns read the table by `repository`, 372,448 rows and 52.0 MB in 75 ms, and 85,728 rows and 12.0 MB in 48 ms, and answer as the live parse over the same rows (their count and a hash of every row).
+
+A part written before the migration holds none of the columns, and a read computes each from that part's payload, at the live parse's cost, until a merge rewrites the part or the step below writes them.
+After Dispatch has applied the migration, an agent runs this once, each statement a mutation that every replica runs and that returns when it has finished on every replica:
+
+```sql
+ALTER TABLE events.github_deliveries MATERIALIZE PROJECTION by_kind_time SETTINGS mutations_sync = 2;
+ALTER TABLE events.github_deliveries MATERIALIZE COLUMN state, MATERIALIZE COLUMN merged, MATERIALIZE COLUMN head_sha, MATERIALIZE COLUMN head_ref, MATERIALIZE COLUMN base_ref, MATERIALIZE COLUMN merge_commit_sha, MATERIALIZE COLUMN review_id, MATERIALIZE COLUMN review_state, MATERIALIZE COLUMN commit_id, MATERIALIZE COLUMN author, MATERIALIZE COLUMN submitted_at SETTINGS mutations_sync = 2;
+```
+
+The order is the point of the step: `MATERIALIZE COLUMN` starts only once `by_kind_time`'s one-time `MATERIALIZE PROJECTION` (above) has finished, never beside it, since a part that both are pending on can take them in one rewrite.
+The first statement is that `MATERIALIZE PROJECTION`. ClickHouse applies a table's mutations to each part in order, so it returns only once it, and every mutation before it, an agent's run of the projection's own step among them, has finished on every replica; where that step has run already, it builds nothing.
+Where the projection's step needs its `CLEAR PROJECTION` (a column `SELECT *` names was added after the projection was built), run that step whole first.
+The progress query above, before the second statement, answers no row once every mutation has finished.
 
 ## Dispatch's reads
 
