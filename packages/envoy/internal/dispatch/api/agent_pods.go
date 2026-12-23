@@ -69,7 +69,7 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.deps.PodView == nil {
-		writeError(w, r, apicode.PodViewUnavailable, "this Dispatch reads no pods: DISPATCH_POD_VIEW_PROJECT is not configured")
+		WriteJSON(w, http.StatusOK, pageOf([]agentPodRow{}, query.pageQuery))
 		return
 	}
 	listed, ok := s.rosterSessions(w, r)
@@ -167,6 +167,6 @@ var agentPodsDescription = "The pod of each named session that runs in one, for 
 	"spend table, read at spend_read_at; and logs_url, the pod's logs in Cloud Logging. A null figure is one its source " +
 	"did not give. The spend and the last calls are BigQuery reads that run in the background, at most hourly for the " +
 	"spend and every five minutes for the calls, so a session named for the first time has null read times until that " +
-	"read ends. 503 POD_VIEW_UNAVAILABLE when the pod view is disabled. A failed binding read, including no configured " +
-	"locations, returns this refusal only if the caller can already see a requested session. A failed series read " +
-	"for a visible, bound pod also returns this refusal."
+	"read ends. An unconfigured deployment returns no items. A failed binding read, including a configured pod view " +
+	"with no locations, returns 503 POD_VIEW_UNAVAILABLE only if the caller can already see a requested session. " +
+	"A failed series read for a visible, bound pod also returns this refusal."

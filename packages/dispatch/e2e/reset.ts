@@ -75,6 +75,8 @@ const tables = [
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
+  "podview_metric_cache",
+  "podview_metric_refreshes",
   // The agents a person pinned (migration 20261106215223), a table of its own that no foreign
   // key reaches: a pin a row leaves behind would order the next row's Agents list and put its
   // sessions in the next row's sidebar.

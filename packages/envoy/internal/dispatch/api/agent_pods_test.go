@@ -112,9 +112,23 @@ func TestAgentPodsAnswersEachNamedSessionWithABinding(t *testing.T) {
 	}
 }
 
-// A Dispatch with no pod view, one whose pod view names no cluster and namespace, and one whose
-// read of the pods' series fails, answer 503 POD_VIEW_UNAVAILABLE saying which.
-func TestAgentPodsRefusesWithoutAPodViewOrItsSeries(t *testing.T) {
+func TestAgentPodsAnswersEmptyWhenTelemetryIsNotConfigured(t *testing.T) {
+	t.Parallel()
+	handler := podsHandler(t, podsListener(t), nil)
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		response := dispatchRequest(t, handler, http.MethodGet, prefix+"/agents/pods?id=pod", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("GET %s/agents/pods: status %d, want 200 with no pod rows: %s",
+				prefix, response.Code, response.Body.String())
+			continue
+		}
+		if items := decodeBody[page[agentPodRow]](t, response).Items; len(items) != 0 {
+			t.Errorf("GET %s/agents/pods: items = %+v, want none", prefix, items)
+		}
+	}
+}
+
+func TestAgentPodsRefusesWithoutLocationsOrSeries(t *testing.T) {
 	t.Parallel()
 	listener := podsListener(t)
 	for _, row := range []struct {
@@ -122,7 +136,6 @@ func TestAgentPodsRefusesWithoutAPodViewOrItsSeries(t *testing.T) {
 		reader PodReader
 		says   string
 	}{
-		{"no pod view", nil, "DISPATCH_POD_VIEW_PROJECT is not configured"},
 		{"no locations", &fakePodReader{bindingErr: podview.ErrNoLocations}, "DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"},
 		{"series unread", &fakePodReader{
 			bindings: map[string]podview.Binding{"pod": {Pod: "example-pod-a"}},

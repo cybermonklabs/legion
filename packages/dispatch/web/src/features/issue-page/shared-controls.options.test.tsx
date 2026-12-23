@@ -1151,7 +1151,11 @@ type ClaimState = (typeof CLAIM_STATES)[number];
 function claimIn(state: ClaimState, inRow: boolean): ReactNode {
   if (state === "lapsed") {
     return (
-      <ClaimChip claim={sessionClaim(GONE_SESSION)} inRow={inRow} liveness={{ holder_state: "gone" }} />
+      <ClaimChip
+        claim={sessionClaim(GONE_SESSION)}
+        inRow={inRow}
+        liveness={{ holder_state: "gone" }}
+      />
     );
   }
   if (state === "waiting" || state === "free") {

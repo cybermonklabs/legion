@@ -591,9 +591,7 @@ var (
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
 	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
 	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
-	// PodViewUnavailable refuses a read of the agents' pods by a Dispatch that reads no pods
-	// (no DISPATCH_POD_VIEW_PROJECT), or whose read of the pods' series in Cloud Monitoring
-	// failed: the message says which.
+	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted        = both("POST_DELETED", http.StatusConflict)

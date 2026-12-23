@@ -203,6 +203,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
+		"/api/v1/agents/pods":                         "/api/v1/agents/pods?id=planner",
 		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,

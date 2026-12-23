@@ -102,7 +102,7 @@ var (
 )
 
 var (
-	PodViewNotConfigured = Condition{"pod view not configured"}
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
 )
 
