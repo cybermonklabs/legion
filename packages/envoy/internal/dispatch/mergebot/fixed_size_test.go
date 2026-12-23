@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// readyPulls is #1 to #n, each ready by readyPull at one priority, so their board ranks order
-// them by number.
 func readyPulls(n int) []mergewindow.PullRequest {
 	prs := make([]mergewindow.PullRequest, n)
 	for i := range prs {
@@ -18,7 +16,6 @@ func readyPulls(n int) []mergewindow.PullRequest {
 	return prs
 }
 
-// beyondSize is a beyond_size row for each of prs from the n-th on.
 func beyondSize(prs []mergewindow.PullRequest, n int) []mergebot.LeftOut {
 	var rows []mergebot.LeftOut
 	for _, p := range prs[n:] {
@@ -27,10 +24,6 @@ func beyondSize(prs []mergewindow.PullRequest, n int) []mergebot.LeftOut {
 	return rows
 }
 
-// A group holds the first N ready heads, N the bot's own setting: with N = 4, seven ready heads
-// make a group of 4; with N = 8, eleven make a group of 8; with N = 12, thirteen make a group of
-// 12. Every ready head past N has a beyond_size row, and the group records N as its size. A size
-// fixed at 4, 8 or 10, and a head left out with no beyond_size row, each fail a case.
 func TestMergeBotGroupSizeHoldsTheFirstNReadyHeads(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

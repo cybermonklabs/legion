@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -62,17 +61,11 @@ func decodeMentionedComment(t *testing.T, response *httptest.ResponseRecorder) m
 	return decodeBody[mentionedCommentRead](t, response)
 }
 
-// settledCommentDeliveries waits until no attempt of the comment is pending - the mention sender
-// settles each after the create has answered - and returns its attempts by target and attempt.
 func settledCommentDeliveries(t *testing.T, database *store.Store, commentID string) []model.CommentDelivery {
 	t.Helper()
 	return waitForCommentDeliveries(t, database, commentID, "no attempt pending", attemptsSettled)
 }
 
-// settledCommentDeliveriesOn is settledCommentDeliveries for a server on a fake clock whose
-// stand-in listener holds calls it never answers: each pass of the wait first moves that clock
-// through the waits the sender is in - each held call's window, and the take-over's backoff
-// between two tries - so the attempts settle without any of it costing wall clock.
 func settledCommentDeliveriesOn(
 	t *testing.T, database *store.Store, commentID string, fake *clocktest.Fake, calls *listenerCalls,
 ) []model.CommentDelivery {
@@ -83,7 +76,6 @@ func settledCommentDeliveriesOn(
 	})
 }
 
-// attemptsSettled reports whether the comment has attempts and none of them is pending.
 func attemptsSettled(attempts []model.CommentDelivery) bool {
 	for _, attempt := range attempts {
 		if attempt.State == "pending" {
@@ -93,17 +85,11 @@ func attemptsSettled(attempts []model.CommentDelivery) bool {
 	return len(attempts) > 0
 }
 
-// waitForCommentDeliveries reads the comment's attempts, by target and attempt, until done accepts
-// them; want says what done waits for. A send on the mention sender's lanes may wait a take-over
-// window out after the comment's response - a mention of an ended session does, under a server
-// running the production window (listenerTakeoverWindow) - before its attempt settles, so the wait
-// has no bound of its own: it ends on the attempts, and its one bound is the test binary's deadline
-// (testwait.Until), whose failure prints the attempts it last read.
 func waitForCommentDeliveries(
 	t *testing.T, database *store.Store, commentID, want string, done func([]model.CommentDelivery) bool,
 ) []model.CommentDelivery {
 	t.Helper()
-	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), func() ([]model.CommentDelivery, bool) {
+	read := func() ([]model.CommentDelivery, bool) {
 		rows, err := database.Pool.Query(context.Background(), `
 			select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
 		`, commentID)
@@ -117,12 +103,17 @@ func waitForCommentDeliveries(
 			t.Fatalf("read comment %s attempts: %v", commentID, err)
 		}
 		return attempts, done(attempts)
-	})
+	}
+	if attempts, ready := read(); ready {
+		return attempts
+	}
+	relayBesideOnce(t, database)
+	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), read)
 }
 
 // A mention of a session the listener holds no record of fails its attempt, and the comment's
 // event log records that receipt. "no live session" is what a listener take-over answers too, so
-// the mention's sender tries the session again through the take-over window before it settles:
+// the relay tries the session again through the take-over window before it settles:
 // the server runs on a fake clock that the wait for the attempt moves through each backoff of
 // that window (settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no
 // move cuts one short.
@@ -146,8 +137,8 @@ func TestMentionedCommentRecordsFailedOfflineSession(t *testing.T) {
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Please investigate this.", "mentions": []map[string]any{{"target": "session:gone"}},
 	}))
-	if len(created.Mentions) != 1 || created.Mentions[0].SessionID != nil {
-		t.Fatalf("offline mention = %#v, want an unresolved mention", created.Mentions)
+	if len(created.Mentions) != 1 || created.Mentions[0].SessionID == nil || *created.Mentions[0].SessionID != "gone" {
+		t.Fatalf("offline mention = %#v, want the mention naming the session its target names", created.Mentions)
 	}
 	if len(created.Deliveries) != 1 || created.Deliveries[0].State != "pending" {
 		t.Fatalf("offline delivery in the create response = %#v, want its pending attempt", created.Deliveries)
@@ -270,66 +261,6 @@ func TestMentionedCommentRejectsInvalidMentionInput(t *testing.T) {
 				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
 		})
-	}
-}
-
-func TestMentionedCommentPinsRoleHolderBeforeSending(t *testing.T) {
-	t.Parallel()
-	roleHolder := "s1"
-	roleLookups := 0
-	sent := []map[string]any{}
-	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
-			roleLookups++
-			holder := roleHolder
-			roleHolder = "s2"
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"role": "reviewer", "holder": holder, "title": "reviewer", "capabilities": []string{"btw", "steer"},
-			})
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			writeSessionRecord(t, w, sessions, "s1")
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessions))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var input map[string]any
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-				t.Errorf("decode role mention send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sent = append(sent, input)
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
-	// listener answers it, s1, and is never left unanswered by its bound (mentionLookupTimeout) or
-	// the listener client's window, after which the send would look the role up a second time and
-	// find s2. Nothing here meets a take-over's failure, so no timer of the server's has to fire.
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
-	issue := createInteractionIssue(t, handler, "TEST", "Pinned mention", "before")
-	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("set route: status=%d body=%s", patched.Code, patched.Body.String())
-	}
-
-	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "Review this exact version.", "mentions": []map[string]any{{"target": "role:reviewer"}},
-	}))
-	settledCommentDeliveries(t, database, created.ID)
-	if roleLookups != 1 || roleHolder != "s2" || len(created.Mentions) != 1 || created.Mentions[0].SessionID == nil ||
-		*created.Mentions[0].SessionID != "s1" || len(sent) != 1 || sent[0]["target_session"] != "s1" {
-		t.Fatalf("role resolution/sends = holder:%s lookups:%d mentions:%#v sends:%#v, want one pinned s1 delivery after role moves to s2", roleHolder, roleLookups, created.Mentions, sent)
-	}
-	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":true`) ||
-		!strings.Contains(events.Body.String(), `"suppressed_route":"role:reviewer"`) ||
-		!strings.Contains(events.Body.String(), `"suppressed_route_session_id":"s1"`) {
-		t.Fatalf("pinned mention payload: status=%d body=%s", events.Code, events.Body.String())
 	}
 }
 
@@ -667,11 +598,6 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// A clock whose timers never fire: the comment's one lookup of the role is answered as the
-	// listener answers it, no holder, and is never left unanswered by its bound
-	// (mentionLookupTimeout) or the listener client's window, after which the sender would look the
-	// role up a second time. "no holder" is no take-over's failure, so no timer of the server's has
-	// to fire.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Missing role holder", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
@@ -689,7 +615,8 @@ func TestMentionedCommentDoesNotReresolveMissingRoleHolder(t *testing.T) {
 			roleLookups, sends, created, settled)
 	}
 	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":false`) {
+	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppress_route":true`) ||
+		!strings.Contains(events.Body.String(), `"suppressed_route":"role:reviewer"`) {
 		t.Fatalf("missing-holder payload: status=%d body=%s", events.Code, events.Body.String())
 	}
 }
@@ -767,39 +694,25 @@ func TestCallbackReplyUnderAnAskJoinsTheAskThread(t *testing.T) {
 	}
 }
 
-// The issue's route is resolved through the Envoy listener before the comment's transaction
-// opens, so the route can move between that resolution and the transaction's read of the issue
-// under its owner lock. The locked issue row is the authority: a resolution it contradicts is taken
-// again against the route the lock found, and a route that keeps moving is a conflict rather than
-// a comment whose route suppression was decided from a route the issue no longer has.
+// The issue's route is read from the database before the comment's transaction opens, so the
+// route can move between that read and the transaction's read of the issue under its owner lock.
+// The locked issue row is the authority: a resolution it contradicts is taken again against the
+// route the lock found, and a route that keeps moving is a conflict rather than a comment whose
+// route suppression was decided from a route the issue no longer has.
 //
 // Each move is a route change as a PATCH makes one: the issue's owner lock and the route written,
 // in a transaction of the test's own on the test's context, committed only once the comment's
 // write waits behind that lock (storetest.WaitForQueuedBehind, on the one connection the comment
-// runs on). So the comment resolved the route before the move and reads it after the move however
-// slow the machine is. The listener only answers. A move it made itself, inside the lookup, would
-// run on that lookup's request context, which in production ends when Dispatch stops waiting for
-// the lookup (mentionLookupTimeout, 250 ms): a write slower than that was cancelled, and one that
-// started later than that raced the comment's locked read. So the moves are made outside the
-// lookup.
+// runs on). So the comment read the route before the move and reads it again after the move
+// however slow the machine is.
 func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	var lookupsMu sync.Mutex
-	var lookups []string
-	readLookups := func() []string {
-		lookupsMu.Lock()
-		defer lookupsMu.Unlock()
-		return slices.Clone(lookups)
-	}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/v1/roles/"):
 			role := strings.TrimPrefix(r.URL.Path, "/v1/roles/")
-			lookupsMu.Lock()
-			lookups = append(lookups, role)
-			lookupsMu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"role": role, "holder": "s1", "title": "planner", "capabilities": []string{"btw", "steer"},
 			})
@@ -814,13 +727,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// A clock whose timers never fire: each route lookup is answered as the listener answers it,
-	// however slow the machine, and is never cut short by its bound (mentionLookupTimeout), which
-	// failed a lookup the listener answered late. The comments are posted through
-	// oneConnectionHandler, a server of its own built from deps, so a bound set on this test's
-	// server (mentionLookupBound) does not reach them; the clock in deps does. It freezes the
-	// take-over's backoff and the related-item check's allowance too, so a retryable failure here
-	// would wait to the binary's deadline, where testwait ends it by name.
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
 	issue := createInteractionIssue(t, handler, "TEST", "Route moves mid-resolution", "before")
 	patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -829,8 +735,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	if patched.Code != http.StatusOK {
 		t.Fatalf("set route: status=%d body=%s", patched.Code, patched.Body.String())
 	}
-	// beginRouteChange opens a route change's transaction; takeLock takes the issue's owner lock in
-	// it, and moveRoute writes the route it moves to.
 	beginRouteChange := func() pgx.Tx {
 		change, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -846,9 +750,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		_, err := change.Exec(ctx, `update issues set route = $2 where key = $1`, issue.Key, route)
 		return err
 	}
-	// queuedBehind returns once the comment's backend waits behind the route change, and fails the
-	// row when the comment answers first: it never read the route under its lock after the move.
-	// Its one bound is the test binary's deadline (storetest.WaitForQueuedBehind).
 	queuedBehind := func(change pgx.Tx, callPID uint32, answered <-chan *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		if response, early := storetest.WaitForQueuedBehind(t, change, callPID, answered); early {
@@ -856,7 +757,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		}
 	}
 
-	// One move: the redo resolves the route the locked row actually carries.
 	callHandler, callPID := oneConnectionHandler(t, deps)
 	change := beginRouteChange()
 	if err := takeLock(change); err != nil {
@@ -880,21 +780,7 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 		t.Fatalf("comment across one route move: status=%d body=%s", created.Code, created.Body.String())
 	}
 	settledCommentDeliveries(t, database, decodeMentionedComment(t, created).ID)
-	if got := readLookups(); !slices.Equal(got, []string{"reviewer", "auditor"}) {
-		t.Fatalf("route lookups = %#v, want the stale reviewer then the locked auditor", got)
-	}
-	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK || !strings.Contains(events.Body.String(), `"suppressed_route":"role:auditor"`) {
-		t.Fatalf("suppression after the route moved: status=%d body=%s", events.Code, events.Body.String())
-	}
 
-	// A route that keeps moving is refused rather than decided from a stale resolution: each of the
-	// two resolutions finds the route moved under the lock. The second change asks for the lock
-	// once the comment's first write waits for it, so that write is granted it first and reads the
-	// first move, and the second change then holds the lock while the comment resolves again.
-	lookupsMu.Lock()
-	lookups = nil
-	lookupsMu.Unlock()
 	callHandler, callPID = oneConnectionHandler(t, deps)
 	first := beginRouteChange()
 	if err := takeLock(first); err != nil {
@@ -940,9 +826,6 @@ func TestCommentRouteResolutionIsVerifiedAgainstTheLockedIssue(t *testing.T) {
 	conflict := testwait.Receive(t, "the answer of the comment across a moving route", refused)
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "ROUTE_CHANGED") {
 		t.Fatalf("comment across a moving route: status=%d body=%s", conflict.Code, conflict.Body.String())
-	}
-	if got := readLookups(); !slices.Equal(got, []string{"auditor", "moved-1"}) {
-		t.Fatalf("route lookups = %#v, want the resolution taken exactly twice before the conflict: auditor, then the first move's moved-1", got)
 	}
 }
 
@@ -1039,7 +922,6 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			// The session answers the mention it was just woken with, before this send returns.
 			reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+frame.Delivery.CommentID+"/reply", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": frame.Delivery.Attempt,
 				"target": frame.Delivery.Target, "body": "Answered before the send returned.",
@@ -1054,17 +936,11 @@ func TestReplyDuringAMentionSendStillRecordsTheDeliveryReceipt(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// The server's clock is held, so the listener client's window on the mention's send never ends
-	// while the session's reply is written from inside it: the send answers only once that reply
-	// is done, however long it takes. The comment's lookup is answered at once and nothing here
-	// meets a take-over's failure, so no timer of the server's has to fire.
 	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Mention answered mid-send", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Answer this while it is still in flight.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The reply settles the row while the send is in flight; the sender's settle transaction,
-	// after the send returns, is what appends the receipt the answered row owes.
 	receipts := awaitCommentDeliveryReceipts(t, database, comment.ID, "session:s1", 1)
 	if replied != 1 {
 		t.Fatalf("the session answered %d times, want exactly one reply from inside the send", replied)

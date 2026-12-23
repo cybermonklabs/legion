@@ -64,7 +64,6 @@ func TestCompareDeletedFileCountsItsFindingsFixedAndTagsThem(t *testing.T) {
 	if d.Fixed[0] != gone1 || d.Fixed[1] != gone2 {
 		t.Fatalf("Fixed = %+v, want the base's findings on gone.sh first", d.Fixed)
 	}
-	// The row names the deleted path, and the summary tags each fixed finding on it.
 	summary := report.Markdown(report.Report{Rows: []run.Row{{Tool: "shellcheck", Status: run.StatusRan, Delta: d, Deleted: []string{"gone.sh"}}}}, report.SummaryLimit)
 	for _, want := range []string{"`gone.sh:3` SC2086", "`gone.sh:9` SC2086"} {
 		line := lineHolding(summary, want)
@@ -97,7 +96,6 @@ func TestKeyIgnoresLine(t *testing.T) {
 			t.Errorf("two findings that differ in %s have one key", name)
 		}
 	}
-	// The fields are joined with NUL, so moving text from one field to the next is another key.
 	a := diag.Finding{Rule: "ab", Path: "c"}
 	b := diag.Finding{Rule: "a", Path: "bc"}
 	if a.Key() == b.Key() {

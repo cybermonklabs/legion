@@ -32,7 +32,6 @@ import (
 )
 
 func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
-	// Not parallel: t.Setenv changes PATH for the whole process.
 	const git = "/usr/bin/git"
 	version, err := exec.CommandContext(t.Context(), git, "--version").Output()
 	if err != nil {
@@ -182,70 +181,26 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			t.Errorf("a pod reviewer's spec carries %s, which the Sandbox runtime sets itself", name)
 		}
 	}
-
-	// Each review role the deployment defines launches as the reviewer does: the recorded commits
-	// are read for it and prepared in the issue's workspace, and it is told them and their Git.
-	s.hostWorkspaces = true
-	cfg := config.Config{Roles: []config.Role{
-		{Name: "security-reviewer", Type: planwords.TypeReview},
-		{Name: "critic", Type: planwords.TypeReview},
-	}}
-	s.roleOf = cfg.RoleOf
-	s.deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
-	for _, role := range []claim.Role{"security-reviewer", "critic"} {
-		ensured, headsRead = nil, nil
-		spec, err := launch(role)
-		if err != nil {
-			t.Fatalf("SpawnSpec of %s: %v", role, err)
-		}
-		if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
-			t.Errorf("%s's launch ensured %q, want %q, as the reviewer's does", role, ensured, want)
-		}
-		if spec.ReviewHead != head || spec.ReviewBase != base || !slices.Equal(headsRead, []string{"S1-2"}) {
-			t.Errorf("%s's spec names %s..%s after reading the heads of %q, want %s..%s read once for S1-2", role, spec.ReviewBase, spec.ReviewHead, headsRead, base, head)
-		}
-		if spec.Env[workspace.ReviewHeadEnv] != head || spec.Env[workspace.ReviewBaseEnv] != base || spec.Env[workspace.ReviewGitExecEnv] != "/usr/bin/git" {
-			t.Errorf("%s is told %s=%q, %s=%q and %s=%q, want the reviewer's recorded commits and Git", role,
-				workspace.ReviewHeadEnv, spec.Env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, spec.Env[workspace.ReviewBaseEnv],
-				workspace.ReviewGitExecEnv, spec.Env[workspace.ReviewGitExecEnv])
-		}
-	}
 }
 
-// A role of type review the issue's plan defines launches as the reviewer does: the recorded
-// commits are read for it once (reviewCommits) and prepared in the issue's workspace, and it is told
-// them and their Git, while its launch keeps all the plan gives it: the plan's model, the plan's
-// prompt, which carries a marker of the test's own into the composed prompt, and the mark of a
-// role of the plan (runtime.SpawnSpec.PlanRole). Where the plan and the deployment define one name,
-// the plan's type decides, both ways; on an issue whose plan defines no role of the name, the
-// deployment's type decides, as it did before plans defined roles. A role that reviews nothing
-// reads no commits and is told none.
 func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
 	const base = "1123456789abcdef0123456789abcdef01234567"
 	const marker = "plan-critic-prompt-7f3c"
 	for _, tc := range []struct {
-		name              string
-		deployed, planned planwords.Type
-		issue             string
-		reviews, planRole bool
+		name    string
+		planned planwords.Type
+		issue   string
+		reviews bool
 	}{
-		{name: "a review role of the plan alone", planned: planwords.TypeReview, issue: "S1-2", reviews: true, planRole: true},
-		{name: "a testing role of the plan alone", planned: planwords.TypeTesting, issue: "S1-2", planRole: true},
-		{name: "the plan's review role over the deployment's testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, issue: "S1-2", reviews: true, planRole: true},
-		{name: "the plan's testing role over the deployment's review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting, issue: "S1-2", planRole: true},
-		{name: "the deployment's review role on an issue whose plan defines none", deployed: planwords.TypeReview, planned: planwords.TypeTesting, issue: "S1-3", reviews: true},
-		{name: "the deployment's testing role on an issue whose plan defines none", deployed: planwords.TypeTesting, planned: planwords.TypeReview, issue: "S1-3"},
+		{name: "a review role of the plan", planned: planwords.TypeReview, issue: "S1-2", reviews: true},
+		{name: "a testing role of the plan", planned: planwords.TypeTesting, issue: "S1-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var ensured, headsRead []string
-			cfg := config.Config{}
-			if tc.deployed != "" {
-				cfg.Roles = []config.Role{{Name: "critic", Type: tc.deployed, Model: "m-deployed"}}
-			}
-			s := planCriticSpecs(t, cfg, "s1", "S1-2", tc.planned, marker,
+			s := planCriticSpecs(t, "s1", "S1-2", tc.planned, marker,
 				func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
 					headsRead = append(headsRead, issue)
 					return head, base, nil
@@ -280,24 +235,12 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 					}
 				}
 			}
-			if !tc.planRole {
-				if spec.PlanRole || spec.Model != "m-deployed" {
-					t.Errorf("the deployment's critic launches on the model %q as the plan's role %t, want m-deployed as the deployment's", spec.Model, spec.PlanRole)
-				}
-				return
-			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})
 	}
 }
 
-// planCriticSpecs is the launch builder of a test of the plan's critic: the daemon's specs for
-// project over cfg's deployment and the plan of issue, which defines critic of the type planned on
-// the model m-plan with a prompt holding marker, with the repository acme/widgets at main, a review
-// App's identity, a workspace on the daemon's host, reviewCommits as the reader of the commits a
-// review role reviews and the Git /usr/bin/git, which each preparation of those commits in the
-// issue's workspace appends to prepared as "<issue> <base>..<head>".
-func planCriticSpecs(t *testing.T, cfg config.Config, project, issue string, planned planwords.Type, marker string,
+func planCriticSpecs(t *testing.T, project, issue string, planned planwords.Type, marker string,
 	reviewCommits func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error), prepared *[]string) specs {
 	t.Helper()
 	composer, err := prompts.New(t.TempDir())
@@ -306,7 +249,6 @@ func planCriticSpecs(t *testing.T, cfg config.Config, project, issue string, pla
 	}
 	return specs{
 		stateDir: t.TempDir(), project: project, prompts: composer, appOwners: noAppOwners,
-		roleOf: cfg.RoleOf, deployed: deploymentApps(cfg.Roles),
 		planRole:      planRoleOn(issue, record.PlanRole{Role: "critic", Type: planned, Model: "m-plan", Prompt: "# Critic\n\n" + marker}),
 		reviewCommits: reviewCommits,
 		repository: func(context.Context, string) (launchRepository, error) {
@@ -325,9 +267,6 @@ func planCriticSpecs(t *testing.T, cfg config.Config, project, issue string, pla
 	}
 }
 
-// requirePlanCriticLaunch fails t, naming what, unless spec launches the critic as its plan
-// defines it (planCriticSpecs): on the plan's model m-plan, marked as a role of the plan
-// (runtime.SpawnSpec.PlanRole), its composed prompt holding marker, the plan's prompt's.
 func requirePlanCriticLaunch(t *testing.T, what string, spec runtime.SpawnSpec, marker string) {
 	t.Helper()
 	if spec.Model != "m-plan" || !spec.PlanRole {
@@ -342,9 +281,6 @@ func requirePlanCriticLaunch(t *testing.T, what string, spec runtime.SpawnSpec, 
 	}
 }
 
-// Delivery can read an empty head before an issue has a pull request.
-// A repository reviewer cannot launch without that record: the read refuses, and only the machine
-// turns the refusal into a wait, for a first message's launch alone (supervise's reviewRefusal).
 func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -362,8 +298,6 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	}
 }
 
-// A custom review before implementation may finish without a PR. Its idle launch follows the PR
-// subsequently opened for its own task, never a sibling's. Later review runs retain their binding.
 func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -416,22 +350,6 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 	}
 }
 
-// A reviewer agent that runs no reviewer step reviews the pull request of its latest stored run,
-// not the issue's merge pull request, which is another task's. CAPTURE-1's task b is reviewed by
-// reviewer-2, and its task a needs b, so a merges; b's review passed and b is done, and a runs its
-// implementer's step. An ended run keeps whatever pull request it held while open: one ended with
-// no pull request reviews no head before b's #43 is recorded and still reviews none after #43 is
-// recorded later, though a's #42 is the merge's (neither late-binding an ended run nor falling
-// back to branch ranking or a's head-a). A distinct ended reviewer run of b that was open when #43
-// was recorded stored #43 while open, so the idle reviewer reviews b's head-b and not a's head-a:
-// the head a held message or a resume relaunches it at (supervise's reviewHeadHolds,
-// specs.workerSpawnSpec).
-//
-// The fault it catches is the reviewer of one task relaunched at the merging task's head, or an
-// ended run late-bound to a pull request recorded after it ended.
-// The control is recordedReviewPR taking its MergePullRequestRow fallback when RunOfClaim
-// found an ended run (gate its run branch on run.Mark == record.RunOpen):
-// reviewer-2 then reads a's head-a in both cases instead of none and head-b.
 func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 	t.Parallel()
 	const token claim.Token = "legion-capture-capture-1-reviewer-2"
@@ -529,10 +447,6 @@ func TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast(t *testing.T) {
 	})
 }
 
-// runStepOn starts the step at position of task of CAPTURE-1, at generation 1, under token,
-// ending the run open there first: a step's worker is the claim its run stores, never a phases
-// row (record.Store.RunOfClaim), and the run's role is the one the plan names at its place when
-// it starts (record.Run.Role), which role names for the step's record.
 func runStepOn(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Store, task string, position int, role claim.Role, token claim.Token) error {
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceStep, Position: position}
@@ -555,13 +469,6 @@ func runStepOn(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Stor
 	return err
 }
 
-// A review role, the reviewer or one the deployment defines, reviews the pull request of the task
-// whose step its claim's run works as that role (record.Store.RunOfClaim), never another task's,
-// whichever claim of the role started its run later. A claim whose run is of another task reviews
-// that task's pull request. The launch is given that head (specs.reviewCommits), and the base is
-// read for that same pull request (readReviewBase), which refuses a recorded head that is no full
-// commit ID by its number. A claim whose run is of a step of another role reviews no head and
-// reads no pull request.
 func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -618,13 +525,8 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		t.Fatalf("the reviewer's new task reads %q, %v, want issue-head", got, err)
 	}
 
-	// Two claims of the same role keep their own heads, even when another claim's run of the role
-	// started later: reviewer-2's run of b starts after the reviewer's run of a. The launch's
-	// ReviewHead is the head its role-init prepares and its process reviews.
 	setReviewStep(claim.RoleReviewer, "reviewer-2")
 	second := reviewClaim(claim.RoleReviewer, "reviewer-2")
-	// The base is read for the head's own pull request: this record's heads are no full commit IDs,
-	// so the read refuses before it asks GitHub, naming the task's pull request.
 	if _, _, err := w.reviewCommits(ctx, "CAPTURE-1", claim.RoleReviewer, second.Token, time.Time{}); err == nil || !strings.Contains(err.Error(), "pull request #87") {
 		t.Fatalf("the second reviewer's launch commits = %v, want the base read of its task's pull request #87", err)
 	}
@@ -632,14 +534,14 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{Roles: []config.Role{{Name: "critic", Type: planwords.TypeReview}}}
+	critic := planRoleOn("CAPTURE-1", record.PlanRole{Role: "critic", Type: planwords.TypeReview, Prompt: "# Critic"})
 	builder := specs{
-		project: "capture", prompts: composer, appOwners: noAppOwners,
+		stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
 		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
 			head, err := w.reviewHead(ctx, issue, role, token)
 			return head, "", err
 		},
-		roleOf: cfg.RoleOf,
+		planRole: critic,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		},
@@ -668,16 +570,6 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	}
 }
 
-// A role of type review the issue's plan defines, and the deployment does not, launches as the
-// reviewer does on the head its record holds: a claim whose run works the critic's own step is
-// given the head of that step's task pull request and that pull request's base, with its review
-// environment and the commits prepared in the issue's workspace, while its launch keeps all the
-// plan gives it: the plan's model, the plan's prompt, which carries a marker of the test's own into
-// the composed prompt, and the mark of a role of the plan. A claim of the critic whose run, a
-// reviewer agent's, works that agent's reviewer step is given no head and reads none. Once the
-// critic's own run has ended and its task stands at its merge, the critic still follows the pull
-// request of its run's task (record.Store.PullRequestRowOfRun), not the issue's: an ended run keeps
-// the pull request it held, as TestAReviewerThatRunsNoStepReviewsTheTaskOfTheStepItRanLast holds.
 func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	t.Parallel()
 	const issueHead = "1111111111111111111111111111111111111111"
@@ -699,8 +591,6 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		return supervise.Claim{Token: token, Project: "capture", Tree: "CAPTURE-1", Issue: "CAPTURE-1", Role: "critic"}
 	}
 	critic, reviewerAgent := criticOf("critic"), criticOf("reviewer-2")
-	// setStep makes step 2 of task b a step of role whose stored agent is agent's, run by the claim
-	// whose token ends in agent.
 	setStep := func(role claim.Role, agent claim.Agent) {
 		t.Helper()
 		token := criticOf(agent).Token
@@ -716,7 +606,7 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 		}
 	}
 	var prepared []string
-	builder := planCriticSpecs(t, config.Config{}, "capture", "CAPTURE-1", planwords.TypeReview, marker, w.reviewCommits, &prepared)
+	builder := planCriticSpecs(t, "capture", "CAPTURE-1", planwords.TypeReview, marker, w.reviewCommits, &prepared)
 	launch := func(what string, c supervise.Claim, head, wantBase string) runtime.SpawnSpec {
 		t.Helper()
 		prepared = nil
@@ -759,8 +649,6 @@ func TestAPlanReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	launch("the critic's agent on no running step, after its run of b ended", critic, taskHead, base)
 }
 
-// reviewBasesServer is GitHub's REST API answering the read of each of prs, pull requests of
-// acme/widgets, with its recorded head and base; any other read is not found.
 func reviewBasesServer(t *testing.T, base string, prs ...record.PullRequest) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -774,8 +662,6 @@ func reviewBasesServer(t *testing.T, base string, prs ...record.PullRequest) str
 	}})
 }
 
-// A review claim past its step still follows the issue's pull request in merging, and its
-// launch reads the base for that same head.
 func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
 	t.Parallel()
 	const first = "1111111111111111111111111111111111111111"
@@ -795,8 +681,6 @@ func TestAReviewerPastItsStepReadsTheIssuesPullRequestHead(t *testing.T) {
 	}
 }
 
-// seedMergingReviewer records a one-task plan whose reviewer's step has ended, its run ended under
-// the reviewer's own claim, and whose task now stands at merging.
 func seedMergingReviewer(t *testing.T, pool *store.Pool, head string) claim.Token {
 	t.Helper()
 	seedTasks(t, pool, []string{"default"}, "default", openOn(86, "legion/CAPTURE-1", head))
@@ -833,13 +717,6 @@ func seedMergingReviewer(t *testing.T, pool *store.Pool, head string) claim.Toke
 	return token
 }
 
-// The base comes from the same answer as the head, and only where that answer names the recorded
-// head. GitHub's trouble is a wait the launch is tried again for, charged nothing
-// (supervise.ErrLaunchWaits), and so is an answer at another head for the issue's own pull request.
-// For an assignment, which only the architect's next assignment updates, an answer at another head
-// is a wait while the launch is younger than firstMessageKeepBound from its raise, and a refusal
-// past it or where the launch records no raise. An answer with no full base, a refusal GitHub would
-// give again and a record whose head is no full commit ID are refusals.
 func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
@@ -892,9 +769,6 @@ func TestReviewerUsesTheBaseFromTheMatchingPullRequest(t *testing.T) {
 	}
 }
 
-// The heads of the assigned-review cases: the head the architect assigns, the head GitHub answers
-// once that pull request moved on, the head of the issue's own pull request, and the base tips
-// GitHub answers for each.
 const (
 	assignedHead      = "a5519e0d0000000000000000000000000000a5ed"
 	assignedMovedHead = "a5519e0d0000000000000000000000000000b0ed"
@@ -904,8 +778,6 @@ const (
 	ownBase           = "ba5e000000000000000000000000000000000086"
 )
 
-// assignedReviewGitHub answers acme/widgets' pull request 42 at head, on assignedBase, and the
-// issue's own pull request 86 at ownHead, on ownBase; every other request is a 404.
 func assignedReviewGitHub(t *testing.T, head string) string {
 	t.Helper()
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -922,12 +794,8 @@ func assignedReviewGitHub(t *testing.T, head string) string {
 	return github.URL
 }
 
-// recordWrite is one write of a test's record, run with the record store.
 type recordWrite func(ctx context.Context, tx pgx.Tx, records record.Store) error
 
-// seedAssignedReview records CAPTURE-1 and CAPTURE-2 on acme/widgets at generation 1, each standing
-// in reviewing with its reviewer's run open (seedIssueAt), then runs each of writes, all in one
-// transaction.
 func seedAssignedReview(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	t.Helper()
 	issues := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
@@ -942,7 +810,6 @@ func seedAssignedReview(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	writeRecords(t, pool, append([]recordWrite{issues}, writes...)...)
 }
 
-// writeRecords runs each of writes in one transaction.
 func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	t.Helper()
 	records := record.NewStore()
@@ -958,14 +825,10 @@ func writeRecords(t *testing.T, pool *store.Pool, writes ...recordWrite) {
 	}
 }
 
-// assignReview is the write of an assignment of acme/widgets' pull request number at head to the
-// reviewer of issue, written while issue had no own pull request.
 func assignReview(issue string, number int, head string) recordWrite {
 	return assignReviewBeside(issue, number, head, 0)
 }
 
-// assignReviewBeside is assignReview written beside issue's own pull request own (0 for none), as
-// the route writes it (record.ReviewAssignment.OwnPullRequest).
 func assignReviewBeside(issue string, number int, head string, own int) recordWrite {
 	return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, TreeGeneration: 1, OwnPullRequest: own,
@@ -973,13 +836,6 @@ func assignReviewBeside(issue string, number int, head string, own int) recordWr
 	}
 }
 
-// A current assignment selects the built-in reviewer's pull request. Otherwise the review uses
-// the task's pull request. The head that fences delivery and the launch use the same choice.
-// An assignment of another issue assigns nothing here. A head GitHub no longer answers is never the
-// head GitHub names: for the issue's own pull request it is a wait, since intake records the push;
-// for an assignment, which nothing updates, it is a refusal the launch budget charges, naming the
-// head GitHub answers and telling the architect to assign it again. A next change's clear takes
-// the assignment away.
 func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	t.Parallel()
 	own := func(state record.PullRequestState) recordWrite {
@@ -996,8 +852,6 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	nextChange := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.ClearChangeGeneration(ctx, tx, "CAPTURE-1", 1)
 	}
-	// The issue's own open pull request recorded at ownPushedOverHead, while GitHub answers ownHead:
-	// the record has not caught up with a push yet.
 	const ownPushedOverHead = "0b0e000000000000000000000000000000000002"
 	ownBehind := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets",
@@ -1067,9 +921,6 @@ func TestAnAssignedReviewLaunchesAtTheAssignedHead(t *testing.T) {
 	}
 }
 
-// commitsBetweenReads is a record store that, once, after the launch read's read of the issue's
-// merge pull request and before its read of the assignment, commits writes on another connection
-// of pool.
 type commitsBetweenReads struct {
 	record.Store
 	t      *testing.T
@@ -1087,10 +938,6 @@ func (c *commitsBetweenReads) MergePullRequestRow(ctx context.Context, tx pgx.Tx
 	return pr, err
 }
 
-// The launch uses one snapshot. If an open pull request and an active assignment commit between
-// its reads, the first launch read still sees neither, and the next sees the assignment.
-// At read committed, the first read could see the assignment instead. The control commits
-// nothing between the reads.
 func TestTheLaunchReadIsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	ownOpen := func(ctx context.Context, tx pgx.Tx, records record.Store) error {
