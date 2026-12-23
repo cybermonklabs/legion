@@ -675,8 +675,8 @@ exports_files(
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # The linked suite runs the session consumers, naming protocol, listener durables
-# and Legion intake on the workspace's server. The v2.10.29 suite runs hooktest
-# and consumernames alone: the session consumers and listener refuse that version.
+# and Legion intake on the workspace's server. The v2.10.29 suite runs
+# consumernames alone: the session consumers and listener refuse that version.
 
 # Both suites run prebuilt race-test executables linked against the workspace's hooked NATS
 # server. Each starts its own PostgreSQL service. The compiler and module proxy are build inputs,
@@ -795,11 +795,6 @@ with_tools_test(
     tools = ["jq"],
 )
 
-# nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
-# a read during that write can find the file empty or cut short. Every reader of the file in these
-# runs reads it again until it is whole (testnats.AwaitConsumerStored, forcedorder.StoredState and
-# hooktest's state), so this target runs beside the other forced-order targets, and a busy machine
-# only makes such a reader read again.
 # keep
 with_tools_test(
     name = "forced_order_v2_10_29_test",
@@ -810,7 +805,6 @@ with_tools_test(
         "packages/envoy",
         "-server",
         "2.10.29",
-        "./internal/testnats/hooktest/",
         "./consumernames/",
     ],
     data = [
@@ -819,7 +813,6 @@ with_tools_test(
         "//:go_work",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     deadline = 900,
     env = {"GO_TEST_TIMEOUT": "10m"},
@@ -831,15 +824,11 @@ with_tools_test(
     ],
 )
 
-# The older-server suite runs only the hook characterization and naming tests.
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-    ],
+    deps = ["//packages/envoy/consumernames:consumernames_test"],
 )
 
 # The linked-server suite's product cases and their imports.

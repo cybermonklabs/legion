@@ -1111,9 +1111,9 @@ and created again, a JetStream API request held while its server shuts down, rel
 `Stop` returns, a committed stream entry held before one server stores it.
 
 ```bash
-packages/envoy/scripts/forced-order.sh ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -server 2.10.29 ./internal/testnats/hooktest/
-packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/testnats/hooktest/
+packages/envoy/scripts/forced-order.sh ./internal/bus/
+packages/envoy/scripts/forced-order.sh -server 2.10.29 ./consumernames/
+packages/envoy/scripts/forced-order.sh -drop write.preIO ./internal/bus/
 packages/envoy/scripts/forced-order.sh -timeout 25m ./internal/bus/
 ```
 
@@ -1180,7 +1180,7 @@ The `consumernames` row whose held candidate reads absent holds `vote.request` o
 candidate's group but the candidate's, so the candidate answers its info with no leader, and it
 deletes the candidate only once its votes are released and it is led: no member answers a
 delete of a consumer whose group has no leader.
-The v2.10.29 target runs hooktest and `./consumernames/` alone: the session consumers and the listener refuse 2.10.29, which also has no `dedupe.reset`, so their rows would all skip there and leave a package whose every forced-order test skipped.
+The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 `forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. It runs each topology and collision order on a separate shard and clones a database from that shard's Postgres service.
 When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
 All forced-order tests keep the 10-minute Go timeout and the 900-second Bazel deadline. Compilation is outside the test deadline for the linked and intake targets.
