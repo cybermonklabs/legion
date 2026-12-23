@@ -147,4 +147,54 @@ theorem fenceStartsExactDrain (r : Runner Original) {limits : Limits} {issue epo
 
 #print axioms fenceStartsExactDrain
 
+/-- A native generation stays authoritative through every cut before
+its first fence, provided the issue run itself is not replaced. -/
+theorem nativeOwnerThroughFenceFreeInterval (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (start finish : Nat) (key : EscalationKey)
+    (ordered : start ≤ finish)
+    (owned : RuleRunner.nativeDeciderOwns (r.state start).native.drain (timed (r.state start)) key)
+    (current : ∀ j, start ≤ j → j ≤ finish → (timed (r.state j)).current key)
+    (noFence : ∀ j, start ≤ j → j < finish → ∀ target,
+      ¬ IssueFenceAt r key.issue ((r.state start).native.drain.ledger (timed (r.state start)) key.issue).epoch j .a2 target) :
+    RuleRunner.nativeDeciderOwns (r.state finish).native.drain (timed (r.state finish)) key ∧
+      ((r.state finish).native.drain.ledger (timed (r.state finish)) key.issue).epoch =
+        ((r.state start).native.drain.ledger (timed (r.state start)) key.issue).epoch := by
+  have initial := owned
+  obtain ⟨first, stored, _, _, phase, epoch⟩ := initial
+  have window : NativeWindowAt (r.state start) key.issue first.modeEpoch := ⟨⟨first, stored, rfl⟩, phase, epoch⟩
+  have rowEpoch (j : Nat) (lower : start ≤ j) (upper : j ≤ finish) (row : Issue)
+      (found : (world (r.state j)).dispatch.issues key.issue = some row) : row.modeEpoch = first.modeEpoch := by
+    apply Classical.byContradiction
+    intro changed
+    obtain ⟨fence, after, before, target, exactFence, _⟩ :=
+      firstFenceAfterNativeWindow r configured start j key.issue first.modeEpoch lower window ⟨row, found, changed⟩
+    exact noFence fence after (Nat.lt_of_lt_of_le before upper) target (epoch.symm ▸ exactFence)
+  have covers (k : Nat) (bound : start + k ≤ finish) :
+      RuleRunner.nativeDeciderOwns (r.state (start + k)).native.drain (timed (r.state (start + k))) key := by
+    induction k with
+    | zero => exact owned
+    | succ k ih =>
+      obtain ⟨prior, priorAt, _, native, active, aligned⟩ := ih (by omega)
+      obtain ⟨row, rowAt, same, _⟩ := current (start + k + 1) (by omega) bound
+      have sameEpoch := (rowEpoch _ (by omega) bound row rowAt).trans
+        (rowEpoch _ (by omega) (by omega) prior priorAt).symm
+      obtain ⟨keeps, mode⟩ := R9.composedWindow configured (.start, 0) .a2
+        (by intro _ h; cases h) active priorAt rowAt sameEpoch
+      have nativeRow : row.stepless = true := by
+        unfold NativeDrain.issueMode at mode
+        rw [native] at mode
+        split at mode
+        · assumption
+        · cases mode
+      exact ⟨row, rowAt, same, nativeRow, keeps.1.trans active, keeps.2.1.trans (aligned.trans sameEpoch.symm)⟩
+  obtain ⟨k, same⟩ := Nat.exists_eq_add_of_le ordered
+  have ownerAtFinish : RuleRunner.nativeDeciderOwns (r.state finish).native.drain (timed (r.state finish)) key := by
+    rw [same]
+    exact covers k (by omega)
+  refine ⟨ownerAtFinish, ?_⟩
+  obtain ⟨atFinish, lookup, _, _, _, lastEpoch⟩ := ownerAtFinish
+  exact lastEpoch.trans ((rowEpoch finish ordered (Nat.le_refl _) atFinish lookup).trans epoch.symm)
+
+#print axioms nativeOwnerThroughFenceFreeInterval
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
