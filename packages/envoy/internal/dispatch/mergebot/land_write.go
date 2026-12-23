@@ -89,12 +89,13 @@ type HeadCheck struct {
 	Read   bool
 }
 
-// Commit is a commit's root tree, its parents and its committer date (CommittedAt), zero where
-// GitHub answered none.
+// Commit is a commit's root tree, its parents, its committer date (CommittedAt) and its message,
+// zero where GitHub answered none.
 type Commit struct {
 	Tree        string
 	Parents     []string
 	CommittedAt time.Time
+	Message     string
 }
 
 // The actions of the merge journal: each is the last step a unit's row records. A unit's row is

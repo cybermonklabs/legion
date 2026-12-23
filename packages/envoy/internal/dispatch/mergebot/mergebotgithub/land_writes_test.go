@@ -120,19 +120,21 @@ func TestEventRunsKeepsTheOriginalAttemptAfterARerun(t *testing.T) {
 	}
 }
 
-// The bot reads a commit's root tree, its parents and when it was committed: the committer date
-// of the squash commit its own merge call made is when that layer landed.
-func TestLandReadsTheCommitsTreeParentsAndCommitterDate(t *testing.T) {
+// The bot reads a commit's root tree, its parents, when it was committed and its message: the
+// committer date of the squash commit its own merge call made is when that layer landed, and the
+// message says whether the squash carries the layer's Train-Run and Train-Member trailers.
+func TestLandReadsTheCommitsTreeParentsCommitterDateAndMessage(t *testing.T) {
+	message := "A change (#7)\n\nTrain-Run: 41\nTrain-Member: #7 " + head
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/git/commits/"+head {
 			t.Errorf("unexpected %s", r.URL)
 			w.WriteHeader(404)
 			return
 		}
-		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"name":"GitHub","email":"noreply@github.com","date":"2026-12-07T10:00:05+01:00"}}`, head, other, other)
+		_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":%q},"parents":[{"sha":%q}],"committer":{"name":"GitHub","email":"noreply@github.com","date":"2026-12-07T10:00:05+01:00"},"message":%q}`, head, other, other, message)
 	})
 	commit, err := mergebotgithub.New(client).Commit(t.Context(), repo, head)
-	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) {
+	if err != nil || commit.Tree != other || !reflect.DeepEqual(commit.Parents, []string{other}) || !commit.CommittedAt.Equal(time.Date(2026, 12, 7, 9, 0, 5, 0, time.UTC)) || commit.Message != message {
 		t.Fatalf("commit=%+v err=%v", commit, err)
 	}
 }
