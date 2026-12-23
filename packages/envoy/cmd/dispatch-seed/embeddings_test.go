@@ -30,6 +30,11 @@ type seededEmbedding struct {
 
 type seededEmbeddingKey struct{ table, kind, id string }
 
+// embeddingStateScale keeps every row shape of the Legion history, which sizes.fitLegionHistory
+// caps at one issue less than the big project's: two issues, one of them beyond the page, a large
+// tree, an open row and a stray filing. minScale writes none of it.
+const embeddingStateScale = 0.0005
+
 func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{false, true} {
@@ -44,7 +49,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 			_, err := db.Pool.Exec(ctx, `insert into search_upkeep_marks (source, key) values ('keyword', 'untouched')`)
 			seedRequire(t, err)
 			var output bytes.Buffer
-			run, err := seed(ctx, db, newSizes(minScale), &output)
+			run, err := seed(ctx, db, newSizes(embeddingStateScale), &output)
 			seedRequire(t, err)
 			checkSeedMarks(t, db)
 			var notDue int

@@ -96,11 +96,13 @@ const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-count
 //
 // The transaction may sit idle between its statements for that statement bound plus
 // coverageRollbackTimeout. No running caller leaves it idle that long: ctx ends at deadline, and
-// after it the caller sends only the rollback, which waits coverageRollbackTimeout at most. That
-// holds for the upkeep recount's guard too, which sits idle while its measurement runs, because
-// the measurement runs under the same deadline. So the server ends only a transaction whose process
-// stopped serving it (stopped, hung or cut off), and with it the counts lock, the guard's input
-// locks and its count in every other process's load signal (textversions.ReadLoadSignal).
+// after it the caller sends only rollbacks, each of which waits coverageRollbackTimeout at most.
+// The upkeep recount's guard sits idle while its measurement runs under the same deadline, and can
+// wait for the measurement's rollback before it sends its own; it took its bound before its own
+// statements ran, so that wait still ends inside the bound. So the server ends only a transaction
+// whose process stopped serving it (stopped, hung or cut off), and with it the counts lock, the
+// guard's input locks and its count in every other process's load signal
+// (textversions.ReadLoadSignal).
 //
 // The bounds and the lock go in one Exec: they carry no argument, so pgx sends them over the simple
 // protocol, which takes a statement list, and Postgres bounds each statement of a list by the
@@ -144,8 +146,8 @@ func idleTimeoutSetting(d time.Duration) string {
 // follow one another with only the client's reading of each answer between them, so a running
 // measurement never sits idle near it. Once a stopped process's measurement ends, that process
 // counts once in every other process's load signal, through its guard, below the pause bound the
-// keyword fill waits under (textversions.DefaultPauseBackends); the guard ends at its own, longer
-// bound (countsTransaction).
+// keyword fill waits under (textversions.DefaultPauseBackends); the guard ends at its own bound,
+// the recount's time left plus coverageRollbackTimeout (countsTransaction).
 const upkeepMeasureIdleTimeout = 10 * time.Second
 
 // coverageRefreshBatch bounds how many issues one transaction of the refresh refreshes
@@ -176,9 +178,10 @@ type CountsDeps struct {
 	// Clock is the time the counts loop reads and waits on: its schedule and its one wait
 	// (CountsDeps.wait), the bounds of the fill, the recount and the fold, and the lengths they
 	// log. clock.Real() when nil; a test sets a clocktest.Fake, whose timers fire only where the
-	// test moves it. No deployment sets it. The statement_timeout of each counts transaction is
-	// what is left on it until the bound (countsTransaction), a server timer no fake reaches, and
-	// a counts transaction's rollback (coverageRollbackTimeout) stays on the wall clock.
+	// test moves it. No deployment sets it. The statement_timeout and the idle bound of each counts
+	// transaction are set from what is left on it until the bound (countsTransaction), server timers
+	// no fake reaches, and a counts transaction's rollback (coverageRollbackTimeout) stays on the
+	// wall clock.
 	Clock clock.Clock
 	// Logger is where the counts loop and its fill, recount and fold log (CountsDeps.log):
 	// slog.Default() when nil. No deployment sets it, and cmd/dispatch leaves it nil. A test of
