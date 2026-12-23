@@ -104,6 +104,7 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 }
 
 func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	payloads := []OutboxPayload{
 		OrdinaryStatusWrite("testing", "in_progress", ""),
@@ -324,7 +325,14 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 	}
 }
 
+// Every branch row is built by IssueBranchOf. A generation that is a next change of the issue
+// (Issue.NextChange) starts its branch at the base of the merge the change starts from, the newest
+// merge of the run in the issue's own repository (Issue.NextChangeStart), and names that merge's
+// head. Any other generation carries no start: the first run of the issue, a generation after a
+// next change ended, and a next change whose start merge names no merge. A working copy's start
+// on anything but a supervise start is refused.
 func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
+	t.Parallel()
 	merge := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "release/v7", Repo: "acme/widgets"}
 	for _, tc := range []struct {
 		name  string
@@ -353,6 +361,7 @@ func TestTheBranchRowOfANextChangeCarriesFrom(t *testing.T) {
 }
 
 func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -380,7 +389,13 @@ func TestExpediteOutboxReportsWhetherItMovedARow(t *testing.T) {
 	})
 }
 
+// Every kind of status row has a constructor of its own, and no constructor leaves Kind empty:
+// the kind is the one thing a row cannot be queued without (validateOutboxPayload refuses a write
+// without one), so a kind nothing builds has no way into the outbox at all. The table is read
+// against StatusRowKinds rather than written out, so a kind added to that list and given no
+// constructor fails here.
 func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
+	t.Parallel()
 	built := map[StatusRowKind]StatusWrite{
 		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
 		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
@@ -407,7 +422,13 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 	}
 }
 
+// A person's handover is one dispatch_status row of kind PersonHandoverStatusRow: while it is
+// pending, the issue has a person's handover pending, and no second row is queued for it. The
+// workflow's other status rows suppress nothing, so a hand-over row (also a todo) on another
+// issue, and an ordinary todo on the same issue, count for nothing; a finished row is deleted, so
+// once the person's handover is gone nothing is pending.
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 14, 17, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -469,7 +490,13 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 }
 
+// Every kind the outbox stores runs on exactly one lane, and LaneOf names the lane whose kinds
+// list it: a kind on neither lane would be queued and never run, one on both would run twice over.
+// The kinds and the lanes named here are this test's own, the oracle, and the kinds are read from
+// the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
+// both the count of lanes and the count of kinds.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
+	t.Parallel()
 	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
 	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
 		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
@@ -477,7 +504,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindWorkerEvent)
@@ -526,7 +553,14 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 }
 
+// Every kind the lanes run is decided here as held by a project's pause or not (decision 9 of
+// dispatch://INFRA-3759), and the decision is the one list the outbox's claim reads (pauseHolds):
+// a kind added to a lane, a new lane's among them (OutboxLanes), fails this test until somebody
+// writes it below, held or not. "every row" is a kind the pause holds whole, "op start" the
+// supervise kind, whose start alone launches a role, and "" a kind that runs through the pause: a
+// stop, a write to Dispatch, a controller's notice.
 func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
 	decided := map[OutboxKind]string{
 		OutboxKindSupervise:                "op start",
 		OutboxKindNotice:                   "every row",
@@ -573,7 +607,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindCloseWaitPublish:         "",
 		OutboxKindMergeRead:                "",
 		OutboxKindForwardMergeRead:         "",
-		OutboxKindStackedCarryRead:         "",
 		OutboxKindRetroBound:               "",
 		OutboxKindStateChange:              "",
 		OutboxKindStateAdmission:           "",
@@ -614,6 +647,7 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 }
 
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -947,7 +981,13 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 	return StateChange{Project: project, Run: run, Issue: "LEGION-208", Changes: changes}
 }
 
+// A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail), so a
+// cancel or a release's record can render its task again. A start that an earlier daemon queued
+// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: the
+// decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
+// spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, payload string
 		want          SuperviseRequest
@@ -972,7 +1012,13 @@ func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 	}
 }
 
+// A pause's stop of a claim of another project's issue is keyed by the project, which the outbox
+// of the project's own daemon serves, and names the claim's issue in its payload: it round-trips
+// through Postgres and that daemon lists it. A row may carry that issue only so: on a pause's stop
+// keyed by its project, never beside a row of an issue key, never naming something that is no
+// issue key, and never on another op; and a pause's stop keyed by its project must carry it.
 func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	stop := SuperviseRequest{Op: "pause_stop", Tree: "OTHER-5", Role: claim.RoleArchitect, Generation: 1, Pause: 7, Issue: "OTHER-5"}
 	ctx := context.Background()
@@ -1024,7 +1070,12 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 	}
 }
 
+// A message's artifact is refused before its row is queued wherever Dispatch would refuse the
+// upload on every run, or would file it under a slug other than its name, which is the slug the
+// message's link names: a name that is no slug, content that is empty or blank, and content past
+// Dispatch's bound on one document. The decode of a stored row holds it to the same rules.
 func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	post := func(name, content string) MessagePost {
 		return MessagePost{Body: "dispatch://LEGION-208/artifact/" + name, Artifact: &MessageArtifact{Name: name, Content: content}}
@@ -1072,6 +1123,7 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1086,6 +1138,8 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored status row of a kind nobody gave a rule", row: OutboxRow{ID: 52, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"escalation","status":"testing","observedStatus":"in_progress"}`)}, reason: `unknown kind "escalation"`},
 		{name: "a stored status row still carrying an old mark", row: OutboxRow{ID: 53, Kind: OutboxKindDispatchStatus, Payload: json.RawMessage(`{"kind":"person-handover","status":"todo","observedStatus":"triage","personHandover":true}`)}, reason: "unknown field"},
 		{name: "unknown notice", row: OutboxRow{ID: 36, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"unknown"}`)}, reason: "unknown notice kind"},
+		{name: "a retired merged-into-base notice", row: OutboxRow{ID: 75, Kind: OutboxKindNotice, Payload: json.RawMessage(`{"kind":"pr-merged-into-base","role":"architect","reason":"pull request #42 merged into legion/LEGION-208"}`)}, reason: "unknown notice kind"},
+		{name: "a retired stacked carry read", row: OutboxRow{ID: 76, Kind: "stacked_carry_read", Payload: json.RawMessage(`{"repo":"acme/widgets","branch":"legion/LEGION-2","base":"legion/LEGION-1.b","after":"2026-12-01T10:00:00Z","commit":"c0de","number":45,"head":"h45"}`)}, reason: "unknown kind"},
 		{name: "unknown supervise operation", row: OutboxRow{ID: 37, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"unknown","tree":"LEGION-208","role":"architect"}`)}, reason: "unknown supervise operation"},
 		{name: "start without tree", row: OutboxRow{ID: 38, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","role":"architect"}`)}, reason: "start requires tree"},
 		{name: "start without role", row: OutboxRow{ID: 39, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208"}`)}, reason: "start requires role"},
@@ -1156,7 +1210,14 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 	}
 }
 
+// A design-gates publish the release before queued may carry the `decisions` step, which this
+// release no longer has, and still wait in the outbox when this release boots: the boot queues a
+// fresh set over it only for an issue Dispatch does not show as done (the daemon's
+// queueRecordedGatesPublish). Such a row decodes with that step left out, so the outbox sends the
+// other gates, a set Dispatch takes, rather than retrying for ever a row it cannot decode. A row
+// that named that step alone sends the empty set, which clears the set Dispatch holds.
 func TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		payload string
@@ -1207,7 +1268,12 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 
 const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines"
 
+// A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
+// forward the move into awaiting_children dropped before it landed: a row a release before this
+// one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
+// carries its head, its base and the role it was asked of under that name.
 func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"
 	ended := PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: reason}
 	dropped := ended
@@ -1232,7 +1298,12 @@ func TestAPhaseEndedRowDecodesWithAndWithoutADroppedMergeForward(t *testing.T) {
 	}
 }
 
+// An agent_message row decodes strictly (DecodeOutboxPayload) whether or not it carries a
+// decision: a row a daemon before the field queued, and one whose message carries no decision,
+// name no `decision` and decode with none, and a row whose message carries the person's decision
+// on the agent's ask decodes it whole.
 func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
+	t.Parallel()
 	const text = "user:person@example.com sent you, in the answer to your ask:\nSelected: B"
 	plain := AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: text}
 	decided := plain
@@ -1264,7 +1335,17 @@ func TestAnAgentMessageRowDecodesWithAndWithoutADecision(t *testing.T) {
 
 const newsOnlyRefusal = "a supervise start for news alone carries no task and no entry"
 
+// A hook prompt's message is three parts with a blank line between them: the daemon's header,
+// the hook's words exactly as the deployment wrote them, and the daemon's remaining facts. The
+// counts stand below the words, because the shipped hook's words point at them, and the header
+// stands above, because a worker knows a hook by the line it starts with. The counts are listed
+// in the order phase.MovePairs() gives, which is neither the map's own order nor
+// alphabetical, so two readings of one row read alike. The pull-request sentence stands only for
+// an issue with a pull request, and the words of the hook come through whole: a prompt that
+// spells a word in angle brackets is published with it, since the daemon substitutes nothing
+// into the hook's own text.
 func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
+	t.Parallel()
 	const prompt = "This is the third time the work came back. Say what the round missed;\n<count> is no placeholder the daemon fills."
 	fired := HookPrompt{Hook: "back-to-implementing", Role: claim.RoleImplementer, From: phase.Reviewing, To: phase.Implementing,
 		Count: 3, Counts: map[string]int{"reviewing-implementing": 3, "testing-implementing": 1, "retro-implementing": 2},
@@ -1296,8 +1377,15 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 	}
 }
 
+// A start the release before this one wrote still decodes. Nothing writes SuperviseRequest's
+// Relaunch mark now — a phase worker's start is one row that carries its task
+// (workflow.StartOrOwe) — but the previous release wrote the task-less half of a pair with the
+// mark on it, and such a row can still be in the outbox when this release deploys. The outbox
+// decodes strictly (DisallowUnknownFields) and a refused payload is a row that retries for
 // ever, so the field and the validation rule that reads it are kept for one release: the row
+// decodes, and the executor acts on the mark nowhere.
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
+	t.Parallel()
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
 	got, err := DecodeOutboxPayload(row)
@@ -1311,7 +1399,17 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 	}
 }
 
+// The start a role was owed when the release before this one stopped still decodes and still
+// carries its task. That release wrote the token it minted for the start onto the row
+// (SuperviseRequest.Assignment, which the phase entry replaced), and such a row is in the outbox
+// at the moment this release boots: the upgrade's own fill reads exactly that row's task as the
+// work of entry 1 (migrations/20261111225552_phase_entry.up.sql). The outbox decodes strictly
+// (DisallowUnknownFields) and record.Postgres.RoleRuns decodes every supervise row of the issues
+// it reads, so a refused payload is both a row that retries for ever and an admission pass that
+// fails on every fact — which is why the field is kept for one release, written by nothing and
+// read by nothing.
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
+	t.Parallel()
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
@@ -1335,7 +1433,11 @@ func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testin
 	}
 }
 
+// A tick notice carries the names of the deployment capabilities with no decision through the
+// outbox row and back, and a notice with none carries no such field: the controller's payload
+// reads `openCapabilities` only when there is a gap to name.
 func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
@@ -1365,7 +1467,10 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 	}
 }
 
+// A parked-decision notice keeps every field through its outbox row, and a spec decision's
+// architect notice keeps who made it and where.
 func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	for _, payload := range []OutboxPayload{
 		ControllerNotice{Kind: ParkedDecisionNotice, Decision: DecisionDesignChangesRequested, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec",
@@ -1384,7 +1489,16 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 	}
 }
 
+// A person's review of a design document travels as Dispatch recorded it, its mark and the
+// document reviewed, on the notices that carry one: the design-approved and
+// design-changes-requested notices that report it, the basis-changes-requested notice that reports
+// a changes request on an ancestor's document, which the outbox asks again as it asks a
+// design-changes-requested one (ChangesRequest), and the parked-decision controller notice that
+// relays either spec decision as the notice did, whose publish asks again whether the review stands
+// when it relays a changes request. Every other kind is refused them
+// (TestNewOutboxRowRefusesInvalidPayloads).
 func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
 	review := EventMark{Seq: 8, At: now.Add(-time.Hour)}
 	spec, reason, document := "dispatch://LEGION-1/spec", "name the rollback path", "artifact-1"
@@ -1418,7 +1532,11 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 	}
 }
 
+// SpecDecision names the three notice kinds a person's spec decision writes, and no other: the
+// three basis notices carry an actor and a ref too, and are no spec decision, so the backlog relay
+// passes none of them on.
 func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) {
+	t.Parallel()
 	for kind, want := range map[NoticeKind]DecisionKind{
 		"design-approved":          DecisionDesignApproved,
 		"design-changes-requested": DecisionDesignChangesRequested,
@@ -1442,7 +1560,14 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 	}
 }
 
+// The boot's publish of the deployment's design-gate steps is one outbox row addressed to the
+// bare project key rather than to an issue. The record's part is three things: the row is due to
+// the daemon of that project and to no other, which the same split_part scope answers for a key
+// with no hyphen; a boot writes the project's one row of the kind, replacing what a pending row
+// carries, so the list waiting for Dispatch is always the list the booting daemon holds; and a
+// finished row leaves nothing behind, so the boot after it queues its own.
 func TestGatedStepsPublishAtBoot(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 6, 4, 0, 0, 0, time.UTC)
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -1524,7 +1649,17 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 }
 
+// LongestPost is what a caller checks before a message is recorded, and Posted is what the runner
+// posts, so no row's post may pass a bound the text its caller checked clears: the post of the
+// smallest row id and of the largest are the same text but for the marker's digits, and the
+// marker of math.MaxInt64 is the longest there is. Each body here stands on a bound — the body
+// one block or one unit longer makes a post Dispatch refuses, which the case asserts — so a post
+// of some row that measured above LongestPost is refused below rather than passing unnoticed.
+// The shapes are the ones where the marker changes the measure: a body ending in a paragraph,
+// where the marker is a block of its own, and one ending in an open code fence, where it is code
+// inside the last block.
 func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
+	t.Parallel()
 	marker := len(LongestPost(""))
 	const fence = "see log\n\n```\n"
 	for _, tc := range []struct{ name, body, longer string }{
@@ -1554,7 +1689,11 @@ func TestNoRowsPostMeasuresAboveLongestPost(t *testing.T) {
 	}
 }
 
+// An agent-question notice carries a question of up to AgentQuestionTextLimit characters whole,
+// and a longer one cut at that many characters, counted as characters rather than bytes, with a
+// note naming its length and where the whole question is.
 func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/message/m-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentQuestionText(whole, ref); got != whole {
@@ -1568,7 +1707,10 @@ func TestAnAgentQuestionsTextIsCutAtItsLimitWithANote(t *testing.T) {
 	}
 }
 
+// An agent-decision notice cuts what a person decided as an agent-question notice cuts a question,
+// and its note names a decision.
 func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
+	t.Parallel()
 	const ref = "dispatch://LEGION-208/ask/a-1"
 	whole := strings.Repeat("é", AgentQuestionTextLimit)
 	if got := AgentDecisionText(whole, ref); got != whole {
@@ -1580,7 +1722,25 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 	}
 }
 
+// A published notice of every kind the validation takes is still a payload NewOutboxRow accepts,
+// so every kind can be re-held. The daemon builds a re-held copy out of the payload the publish
+// carried — the listener's report decoded back into a notice (the daemon's exceptionNotice,
+// reholdNotice), with the two paced moments put back by hand on the one path that keeps them
+// (noticeAnswered) — and validates that copy before queueing it, so a field Published drops that
+// the kind's own validation requires makes every re-hold of that kind refused and its architect
+// never told, with nothing else to say so.
+//
+// The table holds one notice of each kind, and the coverage assertion holds it against the
+// validation's own list (validNoticeKinds), in both directions, so a kind added to that list
+// tomorrow is a row missing here rather than a kind nobody checked, and a kind the table names
+// that the validation refuses is named too. Each row is judged by the validation itself rather
+// than against a list of field names, so a field a kind comes to require is covered the day it
+// is required: Published dropping it fails this test without anybody remembering to name it here.
+// Each row then holds the publish to being the notice the daemon wrote, field for field and kind
+// by kind, rather than to validating: the validation refuses a field that is missing, and a field
+// the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	every := []Notice{
@@ -1602,7 +1762,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208's tester is waiting on background work of its own that has stood too long: its session reports async-job running and last said so at 2026-11-08T08:00:00Z, 1h0m0s ago, past the bound this deployment sets (worker_background_hours). Nothing was sent to it and nothing will be: the daemon cannot tell a background job that hung from a long one, so this is yours to read."},
 		{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: string(HoldEscalated)},
 		{Kind: "pr-merged", Role: claim.RoleArchitect, Reason: "pull request #42 merged at c0de"},
-		{Kind: PRMergedIntoBaseNotice, Role: claim.RoleArchitect, Reason: "pull request #42 merged into legion/LEGION-208"},
 		{Kind: BaseMergedNotice, Role: claim.RoleArchitect,
 			Reason: "pull request #12 of LEGION-300 merged at c0de, and pull request #34 of LEGION-410 is still based on its branch legion/LEGION-300"},
 		{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: "pull request #42 was closed without a merge"},
@@ -1754,7 +1913,13 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 	}
 }
 
+// A catch-up of a root that a hand-over created with its old root's gate (workflow's catch_up.go
+// sets Carried from the hand-over's GateCarried) is published with `carried` true in its
+// `catch_up` object, the field its architect reads to know the gate came with the hand-over. The
+// published notice is read back as raw JSON, by the two keys spelled here, and not decoded through
+// CatchUp's own tags, which would follow a renamed tag and still pass.
 func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
+	t.Parallel()
 	notice := Notice{Kind: "catch-up", Role: claim.RoleArchitect,
 		CatchUp: &CatchUp{Generation: 3, Launch: 1, HandedOver: true, Carried: true,
 			Gates:  []CatchUpGate{{Step: DesignStepSpec, Gated: true, Artifact: "artifact-208", Version: 3, Approved: 3, Open: true}},
@@ -1780,7 +1945,42 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 	}
 }
 
+// A merge forward holds a role while it waits to land (dispatch://INFRA-2746 R1, the fifth term
+// of what a claim owes): the ask is the open ask of the head the pull request stands at
+// (OpenMergeForward: of that head, not landed, on a pull request that is open), its asked role
+// still owes the merge where the issue stands (MergeForwardOwedAt), its hold told the role that
+// works the phase the issue stands in to stop and wait for the new head (MergeForwardHold), and
+// that role is not the one the ask names (MergeForward.Asked). The table runs every role against
+// every phase of the default steps' line (phase.Order), planning included: a task may place a
+// planner step after the implementer, and a merge forward stands in that planning
+// (classify.MergeForwardStands; workflow's TestAPlannerAfterTheImplementerIsHeldAndFenced). So a
+// role or a phase added later joins it: an ask made in the phase, which names no role, holds the
+// planner in planning, the tester in testing, the reviewer in reviewing and the merger in merging,
+// and no other pairing, and a pull request that is closed, which gets no push and no landing,
+// holds no role in any phase. The implementer is held in neither implementing nor retro, where the
+// merge is its own open work, and the architect is held in accepting by nothing, its checks-red
+// notice being what tells it. Each held pairing is then held no more once the ask landed, for an
+// ask of another head and for an ask the implementer was told is withdrawn; and nothing is held
+// with no pull request or no ask. An ask of the implementer made in another phase after
+// implementing stays the implementer's into each phase the issue moves to and holds the planner,
+// the tester and the reviewer there too (workflow's holdStartedWorker), while an ask made in
+// implementing covers implementing alone and holds them nowhere. Implementing is the implementation
+// step of today's steps, so an ask made there is recorded as made at that step (MergeForward.Own),
+// as the workflow writes it and migration 20261205150818 marks it on an ask an earlier release
+// recorded; the fixtures record it so.
+//
+// In merging the merger is held exactly where the move into merging holds it rather than asking
+// it (workflow's mergeForwardOnEntry, holdStartedWorker; cybermonklabs/legion#4979), and while the
+// ask has not landed: an ask of the head made of another role in a phase other than implementing,
+// or one that records no asked role. The merger the daemon asked in merging is not held, since the
+// merge is its own work; an ask of the implementer made in any phase after implementing and
+// carried into merging holds it (the rows carry one from testing and one from reviewing, and one
+// from accepting holds it alike), and so does an ask with no role that a daemon before #4979
+// wrote, made in merging or carried into it from a phase other than implementing; an ask made in
+// implementing, which the move into merging asks again, holds it not; and once such an ask
+// landed, or while it is of another head, it holds no role at all.
 func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLands(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
@@ -1889,7 +2089,16 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	}
 }
 
+// At step the worker a merge forward's hold reaches is the role of the running step, which the
+// issue names (Issue.RunWorkerAt, MergeForwardWorker) and the phase alone cannot: an ask of the
+// implementer made after implementing, in step or carried into it, holds the checker of a task at
+// the checker's step and no other role, another role of the issue's plan and Legion's tester
+// included. A landed ask, an ask of another head and an ask made in implementing hold it not, as
+// they hold no worker of any other phase; and an issue at step that runs no step there
+// holds nobody. The owed route, the idle view and a backstop's writer read this rule at step
+// (api's owedBy, FillIdleClaims, internal/daemon's getsBackstop).
 func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
+	t.Parallel()
 	const head, landed, older = "c0de", "d00d", "beef"
 	asked := func(of string, in phase.Phase) *PullRequest {
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
@@ -1923,7 +2132,27 @@ func TestMergeForwardHoldsTheRoleOfTheRunningStepAtStep(t *testing.T) {
 	}
 }
 
+// A phase-ended message gives R10's words (dispatch://INFRA-3320 R10) in one of three forms, word
+// for word. Each says that the phase ended and no task follows, that a completion of it is
+// refused, and that the issue's next task comes once its children are finished, and ends with the
+// reason that names the open children.
+//
+//   - The plain form, where the move dropped no merge forward that had not landed: the worker
+//     commits and pushes what it has and does no more work on the phase. The implementer is told
+//     the same, so the role alone does not choose the form.
+//   - The asked role's form, where the move dropped one and the worker is the role it was asked
+//     of, here the implementer: the plain words, with the dropped merge forward named (the issue,
+//     the base and the head), the rule that a role that has begun the merge finishes it, pushes it
+//     and does nothing more and one that has not begun it begins none, and that the daemon does
+//     not ask for it again and the role merges the base forward only once GitHub reads the pull
+//     request CONFLICTING.
+//   - Any other worker's form, where the move dropped one: "Commit and push" gives way to writing
+//     and pushing nothing more, because the role it was asked of may be merging in the workspace
+//     they share, and putting what it found on the Dispatch issue.
+//
+// The same words are asserted by internal/admit's TestParentWaitsHoldsEveryPhaseStart.
 func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.T) {
+	t.Parallel()
 	const reason = "the admission pass stopped the %s's %s phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
 	tested, implemented := fmt.Sprintf(reason, "tester", "testing"), fmt.Sprintf(reason, "implementer", "implementing")
 	dropped := &DroppedMergeForward{Head: "c0de", Base: "main", Role: claim.RoleImplementer}
@@ -1975,7 +2204,17 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 	}
 }
 
+// The end of a step names the model its role was set to and each model that answered, with its
+// calls. Dispatch refuses a whole write that breaks a rule of those two fields (400 STEP_INPUT),
+// which ends the row, and the step's end would never land. So the record is held to Dispatch's
+// rules where it is queued and where a stored row is read: at most the 16 answers a step record
+// holds, at least one call each, each model once, and every name in the form of a step's agent
+// text. A list with no entry, a step with no call, is taken and stored as one. A pointer to a nil
+// list is refused where it is queued: stored as null, it would read back as not known. A record
+// that does not know its answers leaves the field out. A set model of "" is taken, since Dispatch
+// takes any text field sent as "" as left out.
 func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
+	t.Parallel()
 	ended := time.Date(2026, 11, 24, 6, 0, 0, 0, time.UTC)
 	end := func(setModel *string, answers *[]ModelCalls) StepRecord {
 		model := "anthropic/claude-opus-5"
@@ -2064,7 +2303,10 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 	}
 }
 
+// SuperviseRequest.ClaimOf and UpdateAsk.ClaimOf share one reading of a row's claim: the named
+// claim when set, else the role's own token.
 func TestClaimOfReadsNamedClaimOrRolesOwnToken(t *testing.T) {
+	t.Parallel()
 	const (
 		issue = "LEGION-208"
 		keyed = claim.Token("legion-legion-legion-208-implementer-2")

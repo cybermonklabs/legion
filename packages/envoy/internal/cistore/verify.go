@@ -140,12 +140,15 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		stopEpisode(state, s.ttl, now)
+		stopEpisode(state)
+		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
+			state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
+		}
 		return true, nil
 	})
 }
 
-func stopEpisode(state *State, ttl time.Duration, now int64) {
+func stopEpisode(state *State) {
 	hash := state.Claim.Hash
 	state.Claim = nil
 	bumpGeneration(state)
@@ -155,9 +158,6 @@ func stopEpisode(state *State, ttl time.Duration, now int64) {
 		state.VerifyStopped, state.VerifyStops = hash, 1
 	}
 	state.VerifyRetryAt = 0
-	if ttl <= 0 || now-state.LastEventAt < ttl.Milliseconds() {
-		state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
-	}
 }
 
 func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
@@ -244,21 +244,19 @@ const (
 
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
-	stream, err := w.checkStream(ctx, kv, request.Stream)
-	if err != nil {
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
 		return RetirementRefused, 0, err
 	}
 	if request.ClaimID == "" {
 		return RetirementRefused, 0, nil
 	}
-	now := w.store.clock.Now().UnixMilli()
 	outcome := RetirementRefused
 	_, revision, stopped, err := w.casHead(ctx, kv, request.Head, func(state *State) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
 		}
-		stopEpisode(state, stream.MaxAge, now)
+		stopEpisode(state)
 		return true, nil
 	})
 	switch {

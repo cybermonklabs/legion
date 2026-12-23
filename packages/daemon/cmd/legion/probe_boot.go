@@ -32,6 +32,7 @@ func runProbeBoot(ctx context.Context, configPath string, stdout, stderr io.Writ
 		printRefusal(stderr, "legion probe-boot", err)
 		return 1
 	}
+	cfg.Revision = revision
 	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
 	report, err := daemon.ProbeBoot(ctx, cfg, os.Environ(), log)
 	if err != nil {

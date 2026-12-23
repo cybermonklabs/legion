@@ -45,6 +45,7 @@ func holderTimeSaid(at *time.Time) string {
 }
 
 func TestHolderState(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name  string
 		facts HolderFacts
