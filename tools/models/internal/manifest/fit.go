@@ -3,7 +3,6 @@ package manifest
 import (
 	"bytes"
 	"cmp"
-	"container/heap"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +27,11 @@ const (
 	TranspileHeapGiB = 2
 	TLCOverheadGiB   = 0.25
 	SetupMinutes     = 15
+	// ScheduleAnomalyAllowance doubles the measured 9m50s overshoot when the
+	// ordering-and-replay leg ran every Git command at zero time (four slots).
+	// It protects the hard job limit, not the 80% planning threshold, and is
+	// empirical rather than a bound on unseen schedules.
+	ScheduleAnomalyAllowance = 2 * (9*time.Minute + 50*time.Second)
 )
 
 // NeedsIsolatedTLC reports whether the hosted runner can hold a TLC process and the shared
@@ -61,6 +65,8 @@ const (
 	// GoMetadataBound bounds `go list` of a Go check's package and `go env GOCACHE`, which build
 	// nothing; `go test -list` builds the test binary, so it keeps checker.Timeout.
 	GoMetadataBound = 2 * time.Minute
+	// FaultPatchBound bounds both git apply and its removal summary during fault preparation.
+	FaultPatchBound = 5 * time.Second
 )
 
 // LiteralGoRun matches a Go run pattern that names its tests, `^Name$` or `^(A|B)$`, which the
@@ -86,9 +92,9 @@ func ModelOf(entry []byte) (Model, error) {
 }
 
 // Fit gives the largest --jobs, from r's CPUs down to 1, at which the leg fits r, or the terms that
-// break at each. An empty leg is the whole depth. The schedule behind it is one discrete-event run of
-// the runner's own rules, with every checker taking its full bound and every search missing; it
-// is not a proven maximum, since a check that ends early can reorder later grants.
+// break at each. An empty leg is the whole depth. The time estimate covers same-instant queue
+// orders in the command model, with every command taking its full bound and every search missing.
+// It does not bound host delays or orders caused by commands finishing before their caps.
 func Fit(m Model, depth, leg string, r Runner) FitResult {
 	if _, _, err := selected(m, depth, leg); err != nil {
 		return FitResult{Reason: err.Error()}
@@ -121,6 +127,11 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 		terms = append(terms, fmt.Sprintf("the time term: %s of %s minutes (a worst case of %s and %d of setup)",
 			figure(worst+SetupMinutes), figure(limit), figure(worst), SetupMinutes))
 	}
+	withAllowance := worst + SetupMinutes + ScheduleAnomalyAllowance.Minutes()
+	if withAllowance > float64(r.LimitMinutes) {
+		terms = append(terms, fmt.Sprintf("the hard time limit: %s of %d minutes including setup and the schedule anomaly allowance",
+			figure(withAllowance), r.LimitMinutes))
+	}
 	if peak > checkerHeapLimit(r) {
 		terms = append(terms, fmt.Sprintf("the memory term: %s of %d GiB (a peak heap of %s and 1 for the simulators and Go)",
 			figure(peak+1), r.MemoryGiB-1, figure(peak)))
@@ -128,6 +139,9 @@ func FitAt(m Model, depth, leg string, r Runner, jobs int) FitResult {
 	result := FitResult{Jobs: jobs, WorstMinutes: worst, HeapGiB: peak, Fits: len(terms) == 0}
 	if !result.Fits {
 		result.Reason = fmt.Sprintf("at --jobs %d, %s", jobs, strings.Join(terms, ", and "))
+		if sp.serialReason != "" && (worst+SetupMinutes > limit || withAllowance > float64(r.LimitMinutes)) {
+			result.Reason += "; " + sp.serialReason + ", so the estimate is the sum of the command bounds"
+		}
 	}
 	return result
 }
@@ -208,12 +222,12 @@ func PeakSlots(m Model, depth, leg string, jobs int) int {
 // race between their goroutines, decided by the scratch trees each copies first.
 const quintLanes = 5
 
-// A span is what one leg's schedule gives over every order of its quintLanes' first requests: the
-// latest end, and the largest peaks of heap and of slots.
+// A span is the latest end and largest peaks of heap and slots across the simulated queue orders.
 type span struct {
-	high      time.Duration
-	peakHeap  float64
-	peakSlots int
+	high         time.Duration
+	peakHeap     float64
+	peakSlots    int
+	serialReason string
 }
 
 func spanOf(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64) span {
@@ -221,216 +235,107 @@ func spanOf(m Model, depth string, stages []string, props []Property, jobs int, 
 }
 
 func spanWithTranspiler(m Model, depth string, stages []string, props []Property, jobs int, transpileHeap float64, isolateJava bool) span {
-	orders := [][]int{nil}
-	if m.Kind != "lean" {
-		orders = permutations(quintLanes)
-	}
-	var sp span
-	for _, order := range orders {
-		s := newSchedule(jobs, transpileHeap)
-		s.isolateJava = isolateJava
-		s.order = order
-		s.run(m, depth, stages, props)
-		sp.high, sp.peakHeap, sp.peakSlots = max(sp.high, s.end), max(sp.peakHeap, s.peakHeap), max(sp.peakSlots, s.peakSlots)
-	}
-	return sp
-}
-
-// permutations lists every order of 0 to n-1.
-func permutations(n int) [][]int {
-	if n == 0 {
-		return [][]int{{}}
-	}
-	var out [][]int
-	for _, p := range permutations(n - 1) {
-		for i := 0; i <= len(p); i++ {
-			out = append(out, append(append(slices.Clone(p[:i]), n-1), p[i:]...))
+	s := newSchedule(jobs, transpileHeap)
+	s.isolateJava = isolateJava
+	s.run(m, depth, stages, props)
+	// A family deadline covers commands with different slot weights and their queues.
+	// Do not rely on an individual grant order for a deadline that covers several grants.
+	hasFamilies := (stages == nil || slices.Contains(stages, "exhaustive")) && runsFamilies(m, depth, props)
+	reason := "the leg includes a family deadline shared by several commands"
+	if !hasFamilies {
+		if result, _, complete := s.plan.longest(s.jobs, orderStateLimit, isolateJava); complete {
+			return result
 		}
+		reason = "the order search did not finish"
 	}
-	return out
+	// A truncated search supplies no maximum. The sum of command caps is an upper
+	// bound in this model because time advances only while a command is running.
+	serial := s.plan.bounds(s.jobs, isolateJava)
+	serial.serialReason = reason
+	return serial
 }
 
-// A schedule is one discrete-event run of the runner's scheduling rules. Eligible requests use
-// one FIFO CPU queue (runner/slots.go), and each stage has its own worker pool (runner/pool.go).
-// The schedule counts every live JVM, including the transpiler for each entry (runner/tlc.go).
+const orderStateLimit = 500_000
+
+// A schedule translates the chosen stages into command chains, worker pools and prerequisites.
+// No work is dispatched here: the order search runs this graph without the builder's order.
 type schedule struct {
 	jobs          int
-	order         []int // The order of the quintLanes' first requests.
-	now, end      time.Duration
-	events        events
-	seq           int
-	used          int
-	waiters       []slotWaiter
-	peakSlots     int
-	heapGiB       float64
-	peakHeap      float64
+	plan          orderPlan
 	transpileHeap float64
 	isolateJava   bool
-	java          bool
-	serverUp      bool
-	transpiles    map[string]*latch
+	transpiles    map[string]int
 	latches       map[string]*latch
+	finished      map[string][]int
 }
 
-type slotWaiter struct {
-	n     int
-	java  bool
-	start func()
-}
-
-type event struct {
-	at  time.Duration
-	seq int
-	do  func()
-}
-
-type events []event
-
-func (e events) Len() int { return len(e) }
-func (e events) Less(i, j int) bool {
-	return e[i].at < e[j].at || e[i].at == e[j].at && e[i].seq < e[j].seq
-}
-func (e events) Swap(i, j int) { e[i], e[j] = e[j], e[i] }
-func (e *events) Push(x any)   { *e = append(*e, x.(event)) }
-func (e *events) Pop() any {
-	old := *e
-	last := old[len(old)-1]
-	*e = old[:len(old)-1]
-	return last
-}
-
-// A latch opens once, and then runs what waits for it: a row a stage decided, the end of a stage,
-// or a tree's transpile.
 type latch struct {
-	open    bool
-	waiters []func()
+	node int
+	open bool
 }
 
 func newSchedule(jobs int, transpileHeap float64) *schedule {
-	return &schedule{jobs: max(1, jobs), transpileHeap: transpileHeap, transpiles: map[string]*latch{}, latches: map[string]*latch{}}
-}
-
-func (s *schedule) after(d time.Duration, do func()) {
-	s.seq++
-	heap.Push(&s.events, event{s.now + d, s.seq, do})
-}
-
-func (s *schedule) acquire(n int, java bool, start func()) {
-	n = min(max(1, n), s.jobs)
-	if s.jobs-s.used >= n && (!java || !s.java) && len(s.waiters) == 0 {
-		s.take(n, java, start)
-		return
-	}
-	s.waiters = append(s.waiters, slotWaiter{n, java, start})
-	s.grant()
-}
-
-func (s *schedule) take(n int, java bool, start func()) {
-	s.used += n
-	s.java = s.java || java
-	s.peakSlots = max(s.peakSlots, s.used)
-	s.after(0, start)
-}
-
-func (s *schedule) release(n int, java bool) {
-	s.used -= min(max(1, n), s.jobs)
-	if java {
-		s.java = false
-	}
-	s.grant()
-}
-
-func (s *schedule) grant() {
-	for i := 0; i < len(s.waiters); {
-		w := s.waiters[i]
-		if w.java && s.java {
-			i++
-			continue
-		}
-		if s.jobs-s.used < w.n {
-			break
-		}
-		s.waiters = slices.Delete(s.waiters, i, i+1)
-		s.take(w.n, w.java, w.start)
+	return &schedule{
+		jobs: max(1, jobs), transpileHeap: transpileHeap,
+		transpiles: map[string]int{}, latches: map[string]*latch{}, finished: map[string][]int{},
 	}
 }
 
-func (s *schedule) addHeap(gib float64) {
-	s.heapGiB += gib
-	s.peakHeap = max(s.peakHeap, s.heapGiB)
-}
-
-// check runs a checker on n slots for its whole bound, with a JVM of gib GiB while it runs.
 func (s *schedule) check(n int, bound time.Duration, gib float64, done func()) {
-	java := gib != 0 && s.isolateJava
-	s.acquire(n, java, func() {
-		s.addHeap(gib)
-		s.after(bound, func() {
-			s.end = max(s.end, s.now)
-			s.addHeap(-gib)
-			s.release(n, java)
-			done()
-		})
-	})
+	s.plan.command(s.jobs, n, gib != 0 && s.isolateJava, gib, bound, done)
 }
 
-// series runs the checks one after another, each on one slot for its bound.
+// series adds checks that run one after another, each on one slot.
 func (s *schedule) series(bounds []time.Duration, done func()) {
 	if len(bounds) == 0 {
-		s.after(0, done)
+		done()
 		return
 	}
 	s.check(1, bounds[0], 0, func() { s.series(bounds[1:], done) })
 }
 
-// transpile transpiles the tree's entry key once, on one slot for its bound; the checks that reach
-// it while it runs wait for it, and later ones find it done.
+// The first worker to ask for a tree's entry enables its one transpile. Every worker
+// waits both for its own prerequisites and that shared command.
 func (s *schedule) transpile(key string, bound time.Duration, done func()) {
-	if l, ok := s.transpiles[key]; ok {
-		s.await([]*latch{l}, done)
-		return
+	p := &s.plan
+	id, ok := s.transpiles[key]
+	if !ok {
+		id = p.newNode(orderNode{kind: orderCommand, used: 1, java: s.isolateJava,
+			heap: s.transpileHeap, resident: !s.isolateJava, forTime: bound})
+		s.transpiles[key] = id
 	}
-	l := &latch{waiters: []func(){done}}
-	s.transpiles[key] = l
-	s.acquire(1, s.isolateJava, func() {
-		if !s.serverUp {
-			s.serverUp = true
-			s.addHeap(s.transpileHeap)
-		}
-		s.after(bound, func() {
-			s.end = max(s.end, s.now)
-			if s.isolateJava {
-				s.addHeap(-s.transpileHeap)
-				s.serverUp = false
-			}
-			s.release(1, s.isolateJava)
-			s.open(l)
-		})
-	})
+	ready := p.add(orderNode{})
+	p.nodes[id].any = append(p.nodes[id].any, ready)
+	p.then([]int{ready, id}, done)
 }
 
 func (s *schedule) latch(name string) *latch {
-	l, ok := s.latches[name]
-	if !ok {
-		l = &latch{}
-		s.latches[name] = l
+	if l, ok := s.latches[name]; ok {
+		return l
 	}
+	l := &latch{node: s.plan.newNode(orderNode{})}
+	for prefix, deps := range s.finished {
+		if strings.HasPrefix(name, prefix) {
+			l.open = true
+			s.plan.nodes[l.node].deps = deps
+			break
+		}
+	}
+	s.latches[name] = l
 	return l
 }
 
 func (s *schedule) open(l *latch) {
-	if l.open {
-		return
+	if !l.open {
+		l.open = true
+		s.plan.nodes[l.node].deps = s.plan.after
 	}
-	l.open = true
-	for _, w := range l.waiters {
-		s.after(0, w)
-	}
-	l.waiters = nil
 }
 
-// openAll opens every latch whose name starts with prefix: a stage that ends has decided every row.
+// A stage's end decides every row it did not publish earlier, including rows
+// that another lane first names when it builds its prerequisites later.
 func (s *schedule) openAll(prefix string) {
+	s.finished[prefix] = s.plan.after
 	for name, l := range s.latches {
 		if strings.HasPrefix(name, prefix) {
 			s.open(l)
@@ -439,67 +344,42 @@ func (s *schedule) openAll(prefix string) {
 }
 
 func (s *schedule) await(ls []*latch, then func()) {
-	waiting := 0
+	deps := slices.Clone(s.plan.after)
 	for _, l := range ls {
-		if !l.open {
-			waiting++
-		}
+		deps = append(deps, l.node)
 	}
-	if waiting == 0 {
-		s.after(0, then)
-		return
-	}
-	for _, l := range ls {
-		if !l.open {
-			l.waiters = append(l.waiters, func() {
-				if waiting--; waiting == 0 {
-					then()
-				}
-			})
-		}
-	}
+	s.plan.then(deps, then)
 }
 
-// countdown calls then once it has been called n times, or at once where n is 0.
 func (s *schedule) countdown(n int, then func()) func() {
 	if n == 0 {
-		s.after(0, then)
+		then()
 	}
+	var deps []int
 	return func() {
+		deps = append(deps, s.plan.after...)
 		if n--; n == 0 {
-			then()
+			s.plan.then(s.plan.join(deps), then)
 		}
 	}
 }
 
-// A pool runs tasks on width workers, in the order they are added (runner/pool.go).
 type pool struct {
-	free  int
-	queue []func(done func())
+	plan *orderPlan
+	id   int
 }
 
-func (p *pool) add(task func(done func())) {
-	p.queue = append(p.queue, task)
-	p.pump()
-}
+func (p *pool) add(task func(done func())) { p.plan.poolTask(p.id, task) }
 
-func (p *pool) pump() {
-	for p.free > 0 && len(p.queue) != 0 {
-		task := p.queue[0]
-		p.queue = p.queue[1:]
-		p.free--
-		task(func() {
-			p.free++
-			p.pump()
-		})
-	}
+func (s *schedule) newPool(workers, tasks int) *pool {
+	return s.plan.makePool(width(s.jobs, workers, tasks))
 }
 
 // width is the runner's pool width for tasks on --jobs jobs, each wanting workers slots at once
 // (runner/fault.go, faultConcurrency).
 func width(jobs, workers, tasks int) int { return min(tasks, max(1, jobs/max(1, workers))) }
 
-func (s *schedule) run(m Model, depth string, stages []string, props []Property) *schedule {
+func (s *schedule) run(m Model, depth string, stages []string, props []Property) {
 	d := m.Depths[depth]
 	runs := func(stage string) bool { return stages == nil || slices.Contains(stages, stage) }
 	if m.Kind == "lean" {
@@ -507,12 +387,6 @@ func (s *schedule) run(m Model, depth string, stages []string, props []Property)
 	} else {
 		s.quint(m, depth, d, runs, props)
 	}
-	for s.events.Len() != 0 {
-		e := heap.Pop(&s.events).(event)
-		s.now = e.at
-		e.do()
-	}
-	return s
 }
 
 func parseBound(text string) time.Duration {
@@ -548,6 +422,11 @@ func goChecks(test GoTest, fuzz string) []time.Duration {
 		return append(bounds, checker.Timeout)
 	}
 	return append(bounds, GoMetadataBound, checker.Timeout+parseBound(fuzz))
+}
+
+// A patched Go tree applies the patch and asks git for its removal summary before checking it.
+func goFaultChecks(test GoTest, build []time.Duration) []time.Duration {
+	return append(append([]time.Duration{FaultPatchBound, FaultPatchBound}, build...), goChecks(test, "")...)
 }
 
 func searchKindOf(p Property) string {
@@ -639,12 +518,8 @@ func (s *schedule) quint(m Model, depth string, d Depth, runs func(string) bool,
 		},
 	}
 	lanes := func() {
-		order := s.order
-		if order == nil {
-			order = []int{0, 1, 2, 3, 4}
-		}
-		for _, i := range order {
-			starts[i]()
+		for _, start := range starts {
+			start()
 		}
 		faultWorkers := 1
 		if tlcOn {
@@ -714,17 +589,18 @@ func (s *schedule) testLane(m Model, depth string, runs func(string) bool) {
 		return
 	}
 	faults := m.TestStageFaults(depth)
-	reruns := make([]time.Duration, len(m.Quint.Tests))
-	for i := range reruns {
+	reruns := make([]time.Duration, 1+len(m.Quint.Tests))
+	reruns[0] = FaultPatchBound
+	for i := 1; i < len(reruns); i++ {
 		reruns[i] = checker.Timeout
 	}
 	tested := s.countdown(len(files), func() {
-		p := &pool{free: width(s.jobs, 1, len(faults))}
+		p := s.newPool(1, len(faults))
 		for range faults {
 			p.add(func(done func()) { s.series(reruns, done) })
 		}
 	})
-	p := &pool{free: width(s.jobs, 1, len(files))}
+	p := s.newPool(1, len(files))
 	for range files {
 		p.add(func(done func()) {
 			s.check(1, checker.Timeout, 0, func() {
@@ -747,13 +623,20 @@ func (s *schedule) inductiveLane(m Model, d Depth, rows bool, proved []Property)
 			}
 		}
 	}
+	verify := func(limit time.Duration, done func()) {
+		id := len(s.plan.nodes)
+		s.check(1, limit, serverHeap, done)
+		s.plan.nodes[id].inductive = true
+	}
 	var next func(rest []time.Duration)
 	next = func(rest []time.Duration) {
 		if len(rest) != 0 {
-			s.check(1, rest[0], serverHeap, func() { next(rest[1:]) })
+			s.check(1, FaultPatchBound, 0, func() {
+				verify(rest[0], func() { next(rest[1:]) })
+			})
 		}
 	}
-	s.check(1, bound, serverHeap, func() {
+	verify(bound, func() {
 		s.open(s.latch("inductive"))
 		next(faultRows)
 	})
@@ -793,7 +676,7 @@ func (s *schedule) simulateLane(m Model, d Depth, searched []Property, bound tim
 		s.openAll("simulate:")
 		s.open(ended)
 	})
-	p := &pool{free: width(s.jobs, 1, len(calls))}
+	p := s.newPool(1, len(calls))
 	for _, decides := range calls {
 		for _, name := range decides {
 			s.latch("simulate:" + name)
@@ -849,7 +732,7 @@ func (s *schedule) exhaustiveLane(m Model, d Depth, stageList []string, searched
 		s.openAll("exhaustive:")
 		s.open(ended)
 	})
-	p := &pool{free: width(s.jobs, workers, len(checks)+len(waiting))}
+	p := s.newPool(workers, len(checks)+len(waiting))
 	task := func(c tlcCheck) func(done func()) {
 		for _, name := range c.decides {
 			s.latch("exhaustive:" + name)
@@ -910,7 +793,7 @@ func (s *schedule) goLane(m Model, props []Property, ended *latch) {
 		}
 	}
 	end := s.countdown(len(tests), func() { s.open(ended) })
-	p := &pool{free: width(s.jobs, 1, len(tests))}
+	p := s.newPool(1, len(tests))
 	for _, test := range tests {
 		p.add(func(done func()) {
 			s.series(goChecks(test, ""), func() {
@@ -936,9 +819,14 @@ type faults struct {
 // its TLC search, holding its worker throughout; a Go fault's test once the Go stage ends. With one
 // slot, the faults start once both search stages have ended, the Go faults last.
 func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults) {
+	type shape struct {
+		simulate, exhaustive bool
+		tlc                  time.Duration
+	}
 	type task struct {
 		ready []*latch
 		run   func(done func())
+		shape shape
 	}
 	var tasks, later []task
 	for _, f := range m.Faults {
@@ -952,7 +840,9 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 				continue
 			}
 			test := m.GoTests[slices.IndexFunc(m.GoTests, func(t GoTest) bool { return t.Name == p.GoTest })]
-			later = append(later, task{[]*latch{s.latch("stage:go-tests")}, func(done func()) { s.series(goChecks(test, ""), done) }})
+			later = append(later, task{ready: []*latch{s.latch("stage:go-tests")}, run: func(done func()) {
+				s.series(goFaultChecks(test, nil), done)
+			}})
 			continue
 		}
 		if f.InTest() || d.Faults != nil && o.sim && FaultModuleDecides(p, f) {
@@ -983,28 +873,34 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 				ready = append(ready, s.latch("exhaustive:"+p.Name))
 			}
 		}
-		tasks = append(tasks, task{ready, func(done func()) {
+		var timeLimit time.Duration
+		if searches {
+			timeLimit = o.tlcBound("fault", f.Timeout)
+		}
+		tasks = append(tasks, task{ready: ready, shape: shape{simulates, searches, timeLimit}, run: func(done func()) {
 			tlc := func() {
 				if !searches {
 					done()
 					return
 				}
 				s.transpile("fault:"+f.Name, o.tlcBound("transpile", ""), func() {
-					s.check(o.workers, o.tlcBound("fault", f.Timeout), o.tlcHeap, done)
+					s.check(o.workers, timeLimit, o.tlcHeap, done)
 				})
 			}
-			if simulates {
-				s.check(1, o.simBound, 0, tlc)
-				return
-			}
-			tlc()
+			s.check(1, FaultPatchBound, 0, func() {
+				if simulates {
+					s.check(1, o.simBound, 0, tlc)
+				} else {
+					tlc()
+				}
+			})
 		}})
 	}
 	all := append(tasks, later...)
 	if len(all) == 0 {
 		return
 	}
-	p := &pool{free: width(s.jobs, o.workers, len(all))}
+	p := s.newPool(o.workers, len(all))
 	if s.jobs <= 1 {
 		s.await([]*latch{s.latch("stage:simulate"), s.latch("stage:exhaustive")}, func() {
 			for _, t := range all {
@@ -1013,8 +909,35 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		})
 		return
 	}
-	for _, t := range all {
-		s.await(t.ready, func() { p.add(t.run) })
+	// Search faults wait on distinct goroutines, even when they read the same
+	// rows. Distinct command chains can therefore enter their worker pool in
+	// either order. Identical chains with the same prerequisites publish
+	// nothing that another task reads, so they are interchangeable.
+	type notification struct {
+		ready []*latch
+		shape shape
+		node  int
+	}
+	var notifications []notification
+	for _, t := range tasks {
+		i := slices.IndexFunc(notifications, func(n notification) bool {
+			return n.shape == t.shape && slices.Equal(n.ready, t.ready)
+		})
+		if i < 0 {
+			s.await(t.ready, func() {
+				notifications = append(notifications, notification{t.ready, t.shape, s.plan.add(orderNode{})})
+			})
+			i = len(notifications) - 1
+		}
+		s.plan.then([]int{notifications[i].node}, func() { p.add(t.run) })
+	}
+	// Go faults share goTested, but it can close part way through a pool scan.
+	// Give each fault a separate notification so the search can admit either first.
+	for _, t := range later {
+		s.await(t.ready, func() {
+			gate := s.plan.add(orderNode{})
+			s.plan.then([]int{gate}, func() { p.add(t.run) })
+		})
 	}
 }
 
@@ -1051,18 +974,18 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 		switch {
 		case i < 0:
 		case props[i].Theorem != "" && axioms:
-			faultChecks = append(faultChecks, []time.Duration{WarmLeanBuildBound, checker.Timeout})
+			faultChecks = append(faultChecks, []time.Duration{FaultPatchBound, WarmLeanBuildBound, checker.Timeout})
 		case props[i].GoTest != "" && goTests:
 			var checks []time.Duration
 			if built && patchTouches(m, f.Patch, m.Dir) {
 				checks = append(checks, WarmLeanBuildBound)
 			}
 			test := m.GoTests[slices.IndexFunc(m.GoTests, func(t GoTest) bool { return t.Name == props[i].GoTest })]
-			faultChecks = append(faultChecks, append(checks, goChecks(test, "")...))
+			faultChecks = append(faultChecks, goFaultChecks(test, checks))
 		}
 	}
 	faulted := func() {
-		p := &pool{free: width(s.jobs, 1, len(faultChecks))}
+		p := s.newPool(1, len(faultChecks))
 		for _, checks := range faultChecks {
 			p.add(func(done func()) { s.series(checks, done) })
 		}
@@ -1084,7 +1007,7 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 			}
 		}
 		tested := s.countdown(len(tests), fuzzing)
-		p := &pool{free: width(s.jobs, 1, len(tests))}
+		p := s.newPool(1, len(tests))
 		for _, test := range tests {
 			p.add(func(done func()) {
 				s.series(goChecks(test, ""), func() {
