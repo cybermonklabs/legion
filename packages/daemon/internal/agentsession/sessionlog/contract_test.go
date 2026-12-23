@@ -61,31 +61,6 @@ func unfinished(t *testing.T, l *PG, sid uuid.UUID) bool {
 	return u
 }
 
-func TestIdleRequiresNoPendingInputOrLiveLease(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	l := openLog(t, time.Minute)
-	sid := newSession(t, l)
-	check := func(phase string, want bool) {
-		t.Helper()
-		got, checked, err := l.Idle(ctx)
-		if err != nil || checked.IsZero() || got != want {
-			t.Fatalf("%s: Idle = %v, %v, %v; want %v and a database timestamp", phase, got, checked, err, want)
-		}
-	}
-	check("empty session", true)
-	epoch := acquire(t, l, sid, "driver")
-	check("leased empty session", false)
-	if err := l.Release(ctx, sid, epoch); err != nil {
-		t.Fatal(err)
-	}
-	check("released empty session", true)
-	mustAppend(t, l, sid, input(t, "quiet", false, "context for a later turn"), AppendOpts{})
-	check("recorded input that requests no work", true)
-	mustAppend(t, l, sid, input(t, "pending", true, "start a turn"), AppendOpts{})
-	check("queued input", false)
-}
-
 // Each role's login does its part of one turn: the gateway creates the session, stores its
 // definition and appends the input; the executor registers itself and writes its start, chunk and
 // result; the driver takes the lease, reads the definition and the executor's token, and writes

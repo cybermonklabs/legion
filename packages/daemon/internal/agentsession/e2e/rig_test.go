@@ -416,7 +416,7 @@ func (r *rig) spawnCommand(name, workDir string, args []string) *proc {
 	cmd.Stdout, cmd.Stderr = out, out
 	p := &proc{role: name, cmd: cmd, log: logPath, exited: make(chan struct{})}
 	if r.idlePressure {
-		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=768MiB")
+		cmd.Env = append(cmd.Env, "GOGC=off", "GOMEMLIMIT=256MiB")
 	}
 	if err := cmd.Start(); err != nil {
 		_ = out.Close()

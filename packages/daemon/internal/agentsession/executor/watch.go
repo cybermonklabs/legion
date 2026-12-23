@@ -46,8 +46,14 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 	}
 	e.watching[key] = false
 	e.wg.Add(1)
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+	}
 	go func() {
 		defer e.wg.Done()
+		if e.cfg.Activity != nil {
+			defer e.cfg.Activity(-1)
+		}
 		defer func() {
 			e.mu.Lock()
 			delete(e.watching, key)

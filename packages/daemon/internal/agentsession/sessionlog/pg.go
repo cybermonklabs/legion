@@ -380,21 +380,6 @@ func (l *PG) leaseUpdate(ctx context.Context, what string, sid uuid.UUID, epoch 
 	return nil
 }
 
-// Idle reports whether no durable work is queued or running and all live leases
-// have been dropped. It does not take a lock or prevent a later append.
-func (l *PG) Idle(ctx context.Context) (bool, time.Time, error) {
-	var idle bool
-	var checked time.Time
-	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		return tx.QueryRow(ctx, pg.Read(`select statement_timestamp(),
-			not exists (select 1 from sessions where unfinished)
-			and not exists (select 1 from sessions
-				where lease_owner is not null and lease_expires_at > clock_timestamp()
-		)`)).Scan(&checked, &idle)
-	})
-	return idle, checked, err
-}
-
 // missingOr is ErrNoSession when the log holds no session sid, else refused.
 func missingOr(ctx context.Context, tx pg.Tx, sid uuid.UUID, refused error) error {
 	var exists bool

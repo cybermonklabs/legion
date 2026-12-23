@@ -205,14 +205,16 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	activity, stopRelease := releaseIdleHeap(ctx, logger)
+	defer stopRelease()
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
 		Agents: definitionsIn(routes.agentsDir), Deployment: deployment, SkillDirs: routes.skillDirs,
+		ConnectionActivity: activity,
 	})
 	if err != nil {
 		return err
 	}
-	defer releaseIdleHeap(ctx, log, logger)()
 	return serveGateway(ctx, g, endpoint, stdin, stdout, logger)
 }
 

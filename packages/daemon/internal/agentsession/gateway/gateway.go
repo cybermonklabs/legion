@@ -66,6 +66,8 @@ type Options struct {
 	StdioActor event.Actor
 	// Logger takes the gateway's diagnostics and each connection's; nil is slog.Default().
 	Logger *slog.Logger
+	// ConnectionActivity receives +1 on opening and -1 after closing a connection.
+	ConnectionActivity func(delta int)
 }
 
 // Gateway serves sessions over ACP. Each connection, over stdio or a network listener, gets its
@@ -261,6 +263,10 @@ type tokenCaller struct {
 }
 
 func (g *Gateway) serve(ctx context.Context, in io.Reader, out io.Writer, callers []tokenCaller, actor event.Actor) error {
+	if g.opts.ConnectionActivity != nil {
+		g.opts.ConnectionActivity(1)
+		defer g.opts.ConnectionActivity(-1)
+	}
 	c := newConn(ctx, g, callers, actor)
 	defer c.close()
 	side := acp.NewAgentSideConnection(c, responseWatch{w: out, c: c}, newDeliveryReader(in, c.id, c.arrive, c.ready))

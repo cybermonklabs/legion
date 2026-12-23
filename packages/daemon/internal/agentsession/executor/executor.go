@@ -104,6 +104,9 @@ type Config struct {
 	Poll  time.Duration
 	// Logf reports what the executor could not do in the background; nil is log.Printf.
 	Logf func(format string, args ...any)
+	// Activity receives balanced changes for local commands and call followers.
+	// It must not call back into the executor.
+	Activity func(delta int)
 }
 
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
@@ -432,6 +435,10 @@ func (e *Executor) observe(s *session, sid uuid.UUID, epoch int64) error {
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+		defer e.cfg.Activity(-1)
+	}
 	s := e.session(r.Session)
 	defer s.mu.Unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -675,6 +682,10 @@ func (s *supervisor) release() error {
 // call as cancelled, or, where toolwrap is gone, by itself. A call with no running process is
 // left as it is.
 func (e *Executor) Kill(ctx context.Context, k Kill) error {
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+		defer e.cfg.Activity(-1)
+	}
 	s := e.session(k.Session)
 	defer s.mu.Unlock()
 	if err := e.checkIdentity(); err != nil {
@@ -754,6 +765,10 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
 // tool are both gone with no exit recorded is exited, as a call whose end is unknown.
 func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
+	if e.cfg.Activity != nil {
+		e.cfg.Activity(1)
+		defer e.cfg.Activity(-1)
+	}
 	out := Reconciliation{Live: []string{}, Exited: []string{}, Missing: []string{}}
 	s := e.session(r.Session)
 	defer s.mu.Unlock()

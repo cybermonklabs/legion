@@ -94,11 +94,12 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
 	r.startAll()
 	driver := r.proc(r.driverRole())
-	// Warm the tool and model pools before taking the small-population reference.
-	r.idleSessions(50, 2)
+	// Warm both paths at the normal concurrency before the burst of 950 tool turns.
+	r.idleSessions(42, "e2e-resume: answer at once.")
+	r.idleSessions(8, idlePreloadPrompt)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
-	r.idleSessions(950, 1)
+	r.idleSessions(950, idlePreloadPrompt)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
 	t.Logf("%s: idle release at 50: %s; at 1,000: %s", m, mib(at50), mib(at1000))
@@ -171,17 +172,23 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 	}
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, memorySpan: 10 * time.Minute, wrapModel: wrapModel})
 	r.prepareHistoryStorage()
+	// Finish loading fixtures before the driver starts. Fixture writes are not
+	// work the measured process needs to handle between samples.
+	sizes := [...]int{20, 50, 200}
+	var histories [len(sizes)][turns]uuid.UUID
+	for i, size := range sizes {
+		histories[i][0], _ = r.fixture(size, "--compressible-prefix")
+		r.cloneHistory(histories[i][0], histories[i][1:], int64(size)<<20)
+	}
 	r.startAll()
 	driver := r.proc(r.driverRole())
 	client := r.dial()
 	var baseline [turns]int64
 	var initialPerTurn int64
 	var measuredBaseline bool
-	for _, size := range []int{20, 50, 200} {
+	for i, size := range sizes {
 		label := fmt.Sprintf("%dMiB", size)
-		var sessions [turns]uuid.UUID
-		sessions[0], _ = r.fixture(size, "--compressible-prefix")
-		r.cloneHistory(sessions[0], sessions[1:], int64(size)<<20)
+		sessions := histories[i]
 		t.Run("resume_bytes/"+label, func(t *testing.T) {
 			const tolerance = 64 << 10
 			for i, sid := range sessions {
@@ -278,13 +285,13 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	for i := range held {
 		held[i] = r.session(c)
 	}
-	r.idleSessions(50-len(held), 1)
+	r.idleSessions(50-len(held), idlePreloadPrompt)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
 	started := time.Now()
-	r.idleSessions(950, 1)
+	r.idleSessions(950, idlePreloadPrompt)
 	r.requireSessionCount(t, 1000)
 	t.Logf("%s: idle preload reached 1,000 sessions (950 in %s); sampling the driver", r.mode, time.Since(started).Round(time.Millisecond))
 	at1000 := r.idleMemory(driver)
@@ -316,7 +323,6 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	}
 	if r.mode == apart {
 		exec := r.idleMemory(r.proc("executor"))
-		t.Logf("%s: the idle gateway holds %s anonymous", r.mode, mib(r.idleMemory(r.proc("gateway"))))
 		t.Logf("%s: the idle executor holds %s anonymous (target %s)", r.mode, mib(exec), mib(executorIdleTarget))
 		if exec > executorIdleTarget {
 			t.Logf("REPORT: over target: the idle executor holds %s, above %s", mib(exec), mib(executorIdleTarget))
@@ -660,8 +666,10 @@ func percentile(ds []time.Duration, p int) time.Duration {
 
 func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 
-// Open n distinct sessions and finish their turns, eight sessions at a time.
-func (r *rig) idleSessions(n, turns int) {
+const idlePreloadPrompt = "e2e-idle: print 64 KiB."
+
+// Open n distinct sessions, each with one completed turn, eight at a time.
+func (r *rig) idleSessions(n int, prompt string) {
 	t := r.t
 	t.Helper()
 	const workers = 8
@@ -670,7 +678,7 @@ func (r *rig) idleSessions(n, turns int) {
 	for i := range workers {
 		wg.Go(func() {
 			for j := i; j < n; j += workers {
-				if err := r.quickTurns(turns); err != nil {
+				if err := r.quickTurn(prompt); err != nil {
 					errs <- fmt.Errorf("preload session %d of %d: %w", j+1, n, err)
 					return
 				}
@@ -684,7 +692,7 @@ func (r *rig) idleSessions(n, turns int) {
 	}
 }
 
-func (r *rig) quickTurns(n int) error {
+func (r *rig) quickTurn(prompt string) error {
 	c, err := r.connect(r.ctx)
 	if err != nil {
 		return err
@@ -694,20 +702,18 @@ func (r *rig) quickTurns(n int) error {
 	if err != nil {
 		return err
 	}
-	for range n {
-		end, err := c.prompt(sid, "e2e-idle: print 64 KiB.", "").end(2 * time.Minute)
-		if err != nil {
-			return err
-		}
-		if end.Code != string(event.CodeDone) {
-			return fmt.Errorf("the turn of %s ended %+v", sid, end)
-		}
+	end, err := c.prompt(sid, prompt, "").end(2 * time.Minute)
+	if err != nil {
+		return err
+	}
+	if end.Code != string(event.CodeDone) {
+		return fmt.Errorf("the turn of %s ended %+v", sid, end)
 	}
 	return nil
 }
 
-// Sample anonymous RSS once the process has reported quiescence after the last
-// durable event. The test does not ask the process to collect anything.
+// Sample anonymous RSS after this process reports local quiescence following its
+// last result. The workload/database and tested processes share a worker clock.
 func (r *rig) idleMemory(p *proc) int64 {
 	t := r.t
 	t.Helper()
@@ -716,7 +722,11 @@ func (r *rig) idleMemory(p *proc) int64 {
 		t.Fatal(err)
 	}
 	var last time.Time
-	err = conn.QueryRow(r.ctx, `select max(at) from events`).Scan(&last)
+	query := `select max(at) from events`
+	if p.role == "executor" {
+		query = `select max(at) from events where author = 'executor'`
+	}
+	err = conn.QueryRow(r.ctx, query).Scan(&last)
 	_ = conn.Close(r.ctx)
 	if err != nil {
 		t.Fatalf("read the last committed event time: %v", err)
@@ -728,7 +738,7 @@ func (r *rig) idleMemory(p *proc) int64 {
 		}
 		for line := range bytes.Lines(data) {
 			if bytes.Contains(line, []byte(`msg="legion harness: idle"`)) {
-				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" checked_at_us="))
+				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" idle_since_us="))
 				at, err := strconv.ParseInt(string(stamp), 10, 64)
 				if err == nil && at >= last.UnixMicro() {
 					return true

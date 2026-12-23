@@ -73,6 +73,9 @@ func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.D
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
 	Log sessionlog.Log
+	// Activity receives +1 on admitting and -1 on retiring a local session loop.
+	// It must not call back into the driver.
+	Activity func(delta int)
 	// Executor answers the executor protocol of the executor a workspace names by id: the one in
 	// this process, or a client of one apart. sessionlog.ErrNoExecutor says the id is unknown.
 	Executor func(ctx context.Context, id string) (executor.Commander, error)
@@ -294,6 +297,9 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	}
 	e := &entry{kick: make(chan struct{}, 1)}
 	d.sessions[n.Session] = e
+	if d.cfg.Activity != nil {
+		d.cfg.Activity(1)
+	}
 	d.wg.Add(1)
 	go d.serve(ctx, n.Session, e)
 }
@@ -355,6 +361,9 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 			continue
 		}
 		delete(d.sessions, sid)
+		if d.cfg.Activity != nil {
+			d.cfg.Activity(-1)
+		}
 		d.mu.Unlock()
 		return
 	}
