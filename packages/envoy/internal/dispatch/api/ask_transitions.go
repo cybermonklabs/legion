@@ -241,7 +241,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err != nil {
 			return model.Ask{}, err
 		}
-		if err := queuePersonMentions(ledger, inbox.MentionWrite{
+		if err := queuePersonMentions(ctx, tx, ledger, inbox.MentionWrite{
 			ThreadID: written.ID, Kind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
 			ID: written.ID, At: written.Answer.At, Author: actor,
 		}, named.people, nil, people); err != nil {

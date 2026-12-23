@@ -499,6 +499,8 @@ A deployment that holds no private project and no restricted member answers ever
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
   The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
 
+- `sightProjectSettings`: a write of a project's settings. A full member is held as on a `sightPath` row. A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
+
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
 An id written short (the prefix layer) names only rows the caller sees, so a prefix of a row it does not see matches nothing.

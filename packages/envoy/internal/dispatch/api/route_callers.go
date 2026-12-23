@@ -625,13 +625,16 @@ func declaredSocket(pattern string) routeDecl {
 //     NO_IDENTITY for a request with no credential, the credential's own refusal for one that does
 //     not resolve (an unknown or revoked token, a broker token that names no session), and 503
 //     SIGNIN_UNAVAILABLE for a person whose confirmation could not be renewed.
+//   - On a write of a project's settings (sightProjectSettings), a limited member is refused 403
+//     RESTRICTED_MEMBER (holdOpenViewer) before its credential's scopes are read, so a limited
+//     member learns nothing from which scope or check its write would need.
 //   - A credential that does not hold a scope the rule implies (callerRule.scopes), the first in
 //     that order, is refused 403 OAUTH_SCOPE_REQUIRED under the challenge RFC 6750 section 3.1
 //     gives it (refuseMissingScope), but a credential that proves a session on a rule whose
 //     alternative is the controller rule, which the controller gate judges (gateControllerRule).
 //
-// The part's work, the resolution it makes included, is the request's time on authentication
-// (authTime), which ends before anything is answered or the layer behind it runs.
+// The resolution is the request's time on authentication (authTime), which ends before anything
+// is answered or the layer behind it runs.
 func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := route.Caller.Kind.facts()
 	if facts.noCredential {
@@ -640,32 +643,37 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 	// The closure keeps the scopes and their alternative alone, not the route: apiRoute is large,
 	// and a closure that held it would copy it to the heap for every route the table mounts.
 	scopes, alternative := facts.scopes, facts.alternative
+	admitted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		actor, _, _ := admittedCallerOf(r)
+		if !(alternative == controllerRule && provesControllerSession(actor)) {
+			if lacked := slices.IndexFunc(scopes, func(scope string) bool {
+				return !actor.Credential.Holds(scope)
+			}); lacked >= 0 {
+				refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
+					"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+				return
+			}
+		}
+		next(w, r)
+	})
+	if route.Sight == sightProjectSettings {
+		admitted = s.holdOpenViewer("limited members cannot change project settings", admitted)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		actor, human, err := s.optionalActor(r)
-		lacked := -1
-		if err == nil && !(alternative == controllerRule && provesControllerSession(actor)) {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
-				return !actor.Credential.Holds(scope)
-			})
-		}
 		timed.stop()
 		if err != nil {
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if lacked >= 0 {
-			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
-			return
-		}
-		admitted := resolvedCaller{actor: actor, human: human}
+		caller := resolvedCaller{actor: actor, human: human}
 		ctx := r.Context()
 		if _, decided := ctx.Value(resolvedCallerKey{}).(resolvedCaller); !decided {
-			ctx = context.WithValue(ctx, resolvedCallerKey{}, admitted)
+			ctx = context.WithValue(ctx, resolvedCallerKey{}, caller)
 		}
-		next(w, r.WithContext(context.WithValue(ctx, admittedCallerKey{}, admitted)))
+		admitted(w, r.WithContext(context.WithValue(ctx, admittedCallerKey{}, caller)))
 	}
 }
 

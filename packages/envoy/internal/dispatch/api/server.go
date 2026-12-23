@@ -1704,8 +1704,9 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// back is not answered the stored refusal under the same key. The rules whose refusal waits for
 	// the body, for the sight gate or for the project check answer in the late part, once the body
 	// is read and the sight gate and the project check have answered (gateCallerRuleLate, above).
-	// Its scope part, outermost, resolves the caller, refuses one that resolves to nobody and holds
-	// it to the scopes the rule implies (gateCallerScopes), and carries the caller it admits to
+	// Its scope part, outermost, resolves the caller, refuses one that resolves to nobody, refuses
+	// a limited member a project's settings write and holds the caller to the scopes the rule
+	// implies (gateCallerScopes), and carries the caller it admits to
 	// every layer behind it (admittedCaller); the rest reads that caller's credential
 	// (gateCallerRule). It is inside the limited-token gate, which answers a limited credential
 	// first, and inside the drain, so a client that asked to be told to continue is handled as it
