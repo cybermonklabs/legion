@@ -650,6 +650,66 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 	}
 }
 
+func TestASecondaryMarkedVerificationRunRepublishesWithoutAnotherRequest(t *testing.T) {
+	for _, timing := range []string{"after_settlement", "during_publication"} {
+		t.Run(timing, func(t *testing.T) {
+			h := claimVerificationHead(t, WithVerificationApps([]string{windowApp, foreignApp}))
+			older := verificationObservation(3, "completed", "success", "2026-11-22T00:07:00Z", windowApp)
+			newer := verificationObservation(9, "completed", "success", "2026-11-22T00:08:00Z", foreignApp)
+			h.observe(t, older)
+			h.observe(t, newer)
+			h.answer(t, h.request, h.ciOK, h.window, older, newer)
+			failed := older
+			failed.Conclusion = "failure"
+			if timing == "during_publication" {
+				// A different run ID does not set the current claim's same-ID change flag.
+				// After choosing its first payload, the publisher must notice the new App run.
+				failed.CheckRunID = 4
+				h.pub.onPublish = func(contracts.Envelope) {
+					h.pub.onPublish = nil
+					if err := h.s.Record(t.Context(), failed); err != nil {
+						t.Fatal(err)
+					}
+					current, _ := recordRunsStored(t, h.s)
+					if current.Claim == nil || current.Claim.VerificationChanged || current.Generation != h.claimed.Generation {
+						t.Fatalf("secondary run must leave the current claim unchanged: %+v", current.Claim)
+					}
+				}
+			}
+			h.pass()
+			if h.pub.count() != 1 {
+				t.Fatalf("settlements = %d, want the first verified settlement", h.pub.count())
+			}
+			first := h.settlement(t)
+			before := CheckRunRef{Name: verificationName, ID: 3, Conclusion: "success", AppID: 5341305}
+			if !slices.Contains(first.CheckRunsByApp, before) {
+				t.Fatalf("first settlement did not show the earlier success: %+v", first.CheckRunsByApp)
+			}
+			if timing == "after_settlement" {
+				if err := h.s.Record(t.Context(), failed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			armed, _ := recordRunsStored(t, h.s)
+			if armed.SettledEmitted || armed.Generation <= first.Generation || armed.SettledHash != first.Snapshot {
+				t.Fatalf("secondary verification did not re-arm on the verified snapshot: settled=%v generation=%d verified=%q",
+					armed.SettledEmitted, armed.Generation, armed.SettledHash)
+			}
+			waitHeadCached(t, func(st State) bool { return st.Generation == armed.Generation }, h.s)
+			h.pass()
+			if revision, held := heldRequest(t, h.s); held || h.pub.count() != 2 {
+				t.Fatalf("request %d present=%v, settlements=%d; want no request and two settlements", revision, held, h.pub.count())
+			}
+			after := h.settlement(t)
+			want := CheckRunRef{Name: verificationName, ID: failed.CheckRunID, Conclusion: "failure", AppID: 5341305}
+			if after.Generation != armed.Generation || after.Snapshot != first.Snapshot || after.Failed.Count != 0 ||
+				!slices.Contains(after.CheckRunsByApp, want) {
+				t.Fatalf("second settlement did not carry the secondary failure without changing CI: %+v", after)
+			}
+		})
+	}
+}
+
 func TestAMarkedConclusionChangeKeepsTheClaimAndResettles(t *testing.T) {
 	checkMarkedCompletionUnderClaim(t, false)
 }
