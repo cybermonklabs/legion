@@ -316,6 +316,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
         if (one.end !== undefined) {
           return [
             {
+              document: null,
               needs: null,
               steps: [record(id, "merge", start, clock(one.end), "passed")],
               task: id,
@@ -324,7 +325,7 @@ function asTasks(sketches: readonly Sketch[]): readonly GanttRow[] {
         }
         return start === null
           ? []
-          : [{ needs: null, steps: [record(id, "step", start, null, "")], task: id }];
+          : [{ document: null, needs: null, steps: [record(id, "step", start, null, "")], task: id }];
       })
     ),
     tasks: sketches.map((one) =>
@@ -370,6 +371,7 @@ test("rows of both adapters carry their key, label, estimate, times and dependen
       issue: theIssue(),
       blocks: blocks({ t2: 45 }),
       steps: steps({
+        document: null,
         needs: null,
         steps: [record("t2", "step", clock("17:00"), null, "")],
         task: "t2",
@@ -1454,7 +1456,7 @@ test("one with no record", () => {
     planTaskRows({
       issue: theIssue(),
       blocks: blocks({ t1: 30 }),
-      steps: steps({ needs: null, steps: [], task: "t1" }),
+      steps: steps({ document: null, needs: null, steps: [], task: "t1" }),
       tasks: [task("t1", { text: "T1" })],
     })
   );
@@ -1622,6 +1624,7 @@ test("a stopped last record with no task started after it: the task is open", ()
   // A task started before the stop replaces nothing, though a later record of it starts after:
   // a task starts at its first record.
   const earlier = {
+    document: null,
     needs: null,
     steps: [
       record("t9", "step", "2026-11-30T09:00:00Z", "2026-11-30T09:30:00Z", "passed"),
@@ -1751,6 +1754,7 @@ test("a block of the spec with a Legion task's id matches nothing", () => {
     issue: theIssue(),
     blocks: blocks({ t9: 45 }),
     steps: steps({
+      document: null,
       needs: null,
       steps: [record("t9", "step", clock("17:00"), null, "")],
       task: "t9",
@@ -1775,6 +1779,7 @@ test("the plan's tasks with no Legion task of their own plan from Legion's run's
       issue: theIssue(),
       blocks: blocks({ t1: 30, t2: 30 }),
       steps: steps({
+        document: null,
         needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
         task: "default",
@@ -1796,6 +1801,7 @@ test("the tasks Legion's run carries are ended when it ends by a passed merge re
     issue: theIssue(),
     blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
+      document: null,
       needs: null,
       steps: [
         record("default", "step", clock("17:00"), clock("17:40"), "passed"),
@@ -1827,6 +1833,7 @@ test("the tasks Legion's run carries are ended when the issue closes", () => {
       issue: theIssue(clock("18:30")),
       blocks: blocks({ t1: 30 }),
       steps: steps({
+        document: null,
         needs: null,
         steps: [record("default", "step", clock("17:00"), null, "")],
         task: "default",
@@ -1852,6 +1859,7 @@ test("an own task of a closed issue with no Legion task carries the close and sa
     issue: theIssue(clock("18:00")),
     blocks: blocks({ t1: 30, t2: 30 }),
     steps: steps({
+      document: null,
       needs: null,
       steps: [record("t1", "step", clock("17:00"), null, "")],
       task: "t1",
@@ -1948,8 +1956,8 @@ function sThenU(records: StepRecord[], closedAt: string | null = null): GanttLay
       blocks: blocks({ s: 60, u: 30 }),
       issue: theIssue(closedAt),
       steps: steps(
-        { needs: [], steps: records, task: "s" },
-        { needs: ["s"], steps: [], task: "u" }
+        { document: null, needs: [], steps: records, task: "s" },
+        { document: null, needs: ["s"], steps: [], task: "u" }
       ),
       tasks: [task("s"), task("u", { chips: needs("s") })],
     })
@@ -2007,6 +2015,7 @@ test("a task with an end is done whichever record lands first: no planned bar fr
       blocks: blocks({ a: 60, b: 30 }),
       issue: theIssue(),
       steps: steps({
+        document: null,
         needs: null,
         steps: [record("default", "merge", null, clock("18:30"), "passed")],
         task: "default",
@@ -2030,6 +2039,7 @@ test("a task a finished default carries says no estimate where it has none, and 
       blocks: blocks({ b: 30 }),
       issue: theIssue(clock("18:30")),
       steps: steps({
+        document: null,
         needs: null,
         steps: [record("default", "step", clock("17:00"), clock("17:30"), "passed")],
         task: "default",
@@ -2072,7 +2082,7 @@ test("while the steps read stands refused, no task of a closed issue says it nev
 test("on a closed issue whose plan never ran, each task says it never ran, at the issue's close", () => {
   const closed: GanttReason = { closed: Date.parse(clock("18:00")), kind: "not-run" };
   for (const [read, legionRun] of [
-    [steps({ needs: null, steps: [], task: "default" }), true],
+    [steps({ document: null, needs: null, steps: [], task: "default" }), true],
     [steps(), false],
   ] as const) {
     const layout = chartOf(
@@ -2157,11 +2167,17 @@ test("on a closed issue, a replaced default ends at its stopped record, not at t
       issue: theIssue(clock("18:00")),
       steps: steps(
         {
+          document: null,
           needs: null,
           steps: [record("default", "step", started, clock("17:30"), "stopped")],
           task: "default",
         },
-        { needs: [], steps: [record("t1", "step", clock("17:40"), null, "")], task: "t1" }
+        {
+          document: null,
+          needs: [],
+          steps: [record("t1", "step", clock("17:40"), null, "")],
+          task: "t1",
+        }
       ),
       tasks: [task("t1")],
     });

@@ -178,29 +178,33 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
 test("a foreign need does not order the task after a local task with the same block id", () => {
   const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
   const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
-  const entries = planOrder([consumer, task("build")]);
+  const entries = taskOrder([consumer, task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  expect(planChart(entries).rows).toEqual([
-    { kind: "bar", task: consumer, needs: [], start: 0 },
-    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  const chart = planChart(entries, OPTIONS);
+  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
+    NOW,
+    NOW,
   ]);
+  expect(chart.arrows).toEqual([]);
 });
 
 test("a task can need a foreign task with the same block id without cycling", () => {
   const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
-  expect(drawn(planOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
+  expect(drawn(taskOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
 });
 
 test("a need into another document of the issue does not point to a local task", () => {
   const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
   const consumer: TreeNode = { ...task("consume"), chips: [other] };
-  const entries = planOrder([consumer, task("build")]);
+  const entries = taskOrder([consumer, task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  expect(planChart(entries).rows).toEqual([
-    { kind: "bar", task: consumer, needs: [], start: 0 },
-    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  const chart = planChart(entries, OPTIONS);
+  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
+    NOW,
+    NOW,
   ]);
-  expect(drawn(planOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
+  expect(chart.arrows).toEqual([]);
+  expect(drawn(taskOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
 });
 
 test("a spec pointer names its primary document, not a plan task in another document", () => {
@@ -216,15 +220,11 @@ test("a spec pointer names its primary document, not a plan task in another docu
   const localTask = { ...task("consume"), chips: [specNeed] };
   const resolved = { ...specNeed, localNeedId: specTarget.id };
   const specTask = { ...primaryTask("consume"), chips: [resolved] };
-  expect(drawn(planOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
-  const ordered = planOrder([specTask, specTarget]);
+  expect(drawn(taskOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
+  const ordered = taskOrder([specTask, specTarget]);
   expect(drawn(ordered)).toEqual(["build", "consume"]);
-  expect(planChart(ordered).rows.at(-1)).toEqual({
-    kind: "bar",
-    needs: [specTarget],
-    start: 1,
-    task: specTask,
-  });
+  const last = planChart(ordered, OPTIONS).rows.at(-1);
+  expect(last?.kind === "row" ? last.row.dependsOn : []).toEqual([specTarget.id]);
   expect(needsChip(specTask, specTarget)).toBe(resolved);
 });
 

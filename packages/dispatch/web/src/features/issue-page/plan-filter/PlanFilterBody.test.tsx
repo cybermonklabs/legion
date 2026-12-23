@@ -2183,6 +2183,7 @@ test("the now line, the overrun and an open row's end move when a minute passes"
         issue: KEY,
         tasks: [
           {
+            document: null,
             needs: null,
             steps: [
               stepRecord({
@@ -2296,8 +2297,8 @@ test("each kind of row takes the focus, Details and Enter as its kind says", asy
   const stepsRead: IssueSteps = {
     issue: KEY,
     tasks: [
-      { needs: null, steps: [running("default-run", "default")], task: "default" },
-      { needs: null, steps: [running("spike-run", "spike")], task: "spike" },
+      { document: null, needs: null, steps: [running("default-run", "default")], task: "default" },
+      { document: null, needs: null, steps: [running("spike-run", "spike")], task: "spike" },
     ],
   };
   const sizes = { t1: 30 };
@@ -2461,11 +2462,13 @@ function runningSteps(): IssueSteps {
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ ended_at: null, id: "default-run", result: "", started_at: started })],
         task: "default",
       },
       {
+        document: null,
         needs: null,
         steps: [
           stepRecord({ ended_at: null, id: "t1-run", result: "", started_at: started, task: "t1" }),
@@ -2592,6 +2595,7 @@ test("an issue whose steps read holds only the task default draws the switch and
         issue: KEY,
         tasks: [
           {
+            document: null,
             needs: null,
             steps: [
               stepRecord({ ended_at: null, id: "default-run", result: "", started_at: started }),
