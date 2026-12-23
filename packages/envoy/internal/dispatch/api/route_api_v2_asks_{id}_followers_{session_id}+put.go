@@ -21,7 +21,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusOK, Response: model.AskFollower{}},
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
-		IDs:      v2AskIDs(),
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal},
+		IDs: v2AskIDs(),
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followerSessionTokenRefusal, followOfAnotherSessionRefusal,
+		},
 	}
 })

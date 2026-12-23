@@ -886,8 +886,9 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **Model roles.**
   Legion's shipped agents dispatch by role alias:
-  the architect's `design-outsider` and `spec-reviewer` as `@oracle`;
-  both review agents, the planner's `plan-reviewer`, the architect's `goal-red-team` and `fresh-reader` as `@review`; and `deep-worker`, which writes the implementer's code, as `@deep`.
+  `@oracle` serves the architect's `design-outsider` and `spec-reviewer`.
+  `@review` serves both review agents, `plan-reviewer`, `goal-red-team`, `goal-council` and `fresh-reader`.
+  `@deep` serves `deep-worker`, which writes the implementer's code.
   The boot gate refuses, by agent, any whose role the operator's settings (`modelRoles`, or `task.agentModelOverrides`) leave unconfigured, or whose model's key does not work, because Oh My Pi's task tool would quietly run it on the parent session's model.
   The bundled agents Legion's prompts also dispatch use Oh My Pi's built-in roles: `scout` is `@smol` and `reviewer` is `@slow`.
   `smol` and `slow`, left unset in every layer, inherit the default role's model, which the gate accepts.
@@ -908,7 +909,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A provider a key could turn on, such as `cursor` through a repository's `CURSOR_ACCESS_TOKEN`, belongs on the list when the route does not use it.
 
 - **A key that fails at boot refuses the boot.**
-  The image probe runs every provider key command the agents' models need, at every boot.
+  The image probe runs every provider key command the agents' models need, whether the probe runs at boot or as a deployment preflight.
   A command that fails is "no working credentials", whether the cause is a revoked token or a network blip:
   the gate cannot tell the two apart, and passing on a failed key is the fallback the gate exists to stop.
   The daemon then exits, and whatever started it starts it again: its Deployment in the cluster, or the operator for a daemon off the cluster.

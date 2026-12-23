@@ -26,6 +26,3 @@ go_library(
         "@org_golang_x_sys//unix",
     ],
 )
-
-# container_test.go's row, which tests the container half itself: it starts a server through the
-# image helper and runs only in testnats_container_test.

@@ -11,14 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// composition names a prompt and calls the composer the daemon uses to launch its role.
 type composition struct {
 	name    string
 	compose func(*Composer) ([]string, error)
 }
 
-// everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
@@ -53,8 +50,6 @@ func everyComposition() []composition {
 	}
 }
 
-// Any role but those of subOwnerRoles has no sub-owner's prompt, and the error names it: a role
-// nobody defines, acceptance, the merger and the controller.
 func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	composer, err := New(t.TempDir())
 	if err != nil {
@@ -69,12 +64,6 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 	}
 }
 
-// A state directory outlives the daemon binary that wrote its prompt snapshot, so a boot of a newer
-// daemon finds the older daemon's words there. A part whose content is not the running binary's is
-// rewritten: a prompt that contradicts the daemon's own behaviour (who
-// posts the merge) is the defect, and nothing treats these files as the operator's to edit (the
-// operator's texts are `instructions` and `plan_guidance`). A part already holding the running
-// binary's content is left as it is, so an ordinary restart writes nothing.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
 	if _, err := New(stateDir); err != nil {
@@ -99,7 +88,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	}
 }
 
-// A configured step prompt replaces the job text and keeps the phase protocol.
+// If this test fails because it is brittle, delete it.
 func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	stateDir := t.TempDir()
 	composer, err := New(stateDir)

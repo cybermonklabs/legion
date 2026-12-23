@@ -9,9 +9,6 @@ import (
 
 const microVMProjectBlock = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm}\n"
 
-// A virtual workspace runs only in a microVM: the loader refuses an issue whose pod runs in gVisor
-// and a repository on a project whose issue pods run in gVisor. Each control is the same
-// virtual block where the issue's pod runs in a microVM, which loads.
 func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	const notInMicroVM = "runtime.kubernetes.sandbox.virtual.issues names LEGSMOKE-9, whose pod runs in gVisor:" +
 		" a virtual workspace runs only in a microVM (runtime.kubernetes.sandbox.type microvm, or canary_issues naming the issue on a gVisor project)"
@@ -56,9 +53,6 @@ func TestVirtualRefusedOutsideMicroVM(t *testing.T) {
 	}
 }
 
-// A virtual block is refused beside `microvm.keep_volume: true`, naming why and what lifts it: a
-// virtual pod's edits jj has not snapshotted are on vws-disk, which goes with the pod, so a kept
-// volume would not keep them. The control is the same project with keep_volume false, which loads.
 func TestVirtualRefusedBesideKeptVolumes(t *testing.T) {
 	const block = "    sandbox:\n      type: microvm\n      microvm: {compute_class: example-microvm, keep_volume: %s}\n      virtual: {issues: [LEGSMOKE-9]}\n"
 	const want = "runtime.kubernetes.sandbox.virtual cannot be set while runtime.kubernetes.sandbox.microvm.keep_volume is true:" +
@@ -72,9 +66,6 @@ func TestVirtualRefusedBesideKeptVolumes(t *testing.T) {
 	}
 }
 
-// Each shape of `runtime.kubernetes.sandbox.virtual` the loader refuses, named by its key. The
-// keys later slices add (warm_pool, source, lattice) are unknown keys until a reader exists. A
-// repository is named as written only where a refusal may name it (repositoryNamed).
 func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	token := "acme/" + fakeTokens()[0].text
 	for _, tc := range []struct {
@@ -113,11 +104,6 @@ func TestTheVirtualBlockRefusesEachShapeNamingItsKey(t *testing.T) {
 	}
 }
 
-// gitCacheBases are git_cache bases against the one character rule (GitCacheAddress): the scheme
-// https in lowercase, a host of letters, digits, '.' and '-' with an optional :port, and a path of
-// '/'-separated segments of unreserved characters alone. ok is whether the rule takes the base.
-// workspace-init's table (cmd/legion) holds the same bases with the repository appended, but for
-// the trailing '/', which the runtime trims before it appends the repository.
 var gitCacheBases = []struct {
 	base string
 	ok   bool
@@ -146,9 +132,6 @@ var gitCacheBases = []struct {
 	{"https://git-cache.example/mirror/", false},
 }
 
-// The loader takes each git_cache base the character rule takes, keeping it as written, and
-// refuses each other one, naming the rule. The controls are the cluster's own git-cache-serving
-// address and a base with a port and a path.
 func TestTheLoaderHoldsGitCacheToTheCharacterRule(t *testing.T) {
 	const rule = "runtime.kubernetes.sandbox.virtual.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /"
 	for _, tc := range gitCacheBases {
@@ -162,11 +145,6 @@ func TestTheLoaderHoldsGitCacheToTheCharacterRule(t *testing.T) {
 	}
 }
 
-// The block settles to its defaults, a 64Gi disk, the whole listing and the cluster's git cache
-// (INFRA-4651's git-cache-serving Service), and keeps what the file names. VirtualWorkspace answers
-// for a named issue, for every issue of a named repository in any case GitHub accepts, and for
-// nothing else: an issue whose pod runs in gVisor, which the loader cannot refuse for a repository's
-// canary, is never virtual.
 func TestTheVirtualBlockSettlesAndNamesItsIssues(t *testing.T) {
 	for _, tc := range []struct {
 		name, block string

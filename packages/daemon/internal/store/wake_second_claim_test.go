@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A start that names no claim is the role's own, so it is read by the role's own claim alone, not by
-// a second claim of the role (startNamesClaim). Two claims of one issue can hold one role:
-// a numbered agent `…-implementer-2` beside the implementer's own claim. A
-// start of the implementer at its run that names no claim is queued for the own claim and not the
-// numbered agent's. The reads are each other's control: the own claim's finds it, the numbered
-// agent's does not, and the architect's — whose own token is its own role's — does not either, since
-// the match is by the start's own role, not the queried one; a match that read `token = own` alone
-// would see the implementer's no-claim start as the architect's.
 func TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,11 +42,6 @@ func TestAStartThatNamesNoClaimIsReadByTheRolesOwnClaimAlone(t *testing.T) {
 	})
 }
 
-// A delivery wake reads the role it wakes from its caller, not from the claim's token: a numbered
-// agent's token (`…-implementer-2`) names no role in its slot (claim.Token.Slot). The wake of a
-// released numbered agent is taken with the role the caller passes, which the wake's own reads need
-// (its role's own token). The control is the token's slot, which names no role, so a read of the
-// role from it would refuse the wake.
 func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -75,13 +62,6 @@ func TestADeliveryWakeOfANumberedAgentReadsTheRoleFromItsCaller(t *testing.T) {
 	}
 }
 
-// Each claim's backstop is its own row (pod_wake_backstops.claim, backstopsOf), so a claim-keyed
-// take-over (CancelPodBackstopsOf) drops the backstop of the claim it names alone. Two claims of one
-// issue can hold one role: a numbered agent `…-implementer-2` works the implementer's step beside
-// the role's own claim, and the release armed the numbered agent's backstop. A take-over that names
-// the role's own claim keeps that backstop; one that names the numbered agent drops it. The two
-// take-overs are each other's control: a take-over that dropped the backstops of the named claim's
-// role rather than of its token would drop the backstop on the first.
 func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -102,14 +82,12 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 		}
 		return len(due)
 	}
-	// A take-over that names the role's own claim keeps the backstop: it is the numbered agent's.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, own); err != nil {
 		t.Fatalf("cancel by the own claim: %v", err)
 	}
 	if open() != 1 {
 		t.Fatalf("the backstop is gone after a take-over by the role's own claim, want it kept: it is the numbered agent's")
 	}
-	// A take-over that names the numbered agent drops its backstop.
 	if err := st.CancelPodBackstopsOf(ctx, "legion", rootIssue, numbered); err != nil {
 		t.Fatalf("cancel by the numbered agent: %v", err)
 	}
@@ -118,12 +96,6 @@ func TestTheClaimKeyedTakeOverCancelsTheBackstopOfTheStepsWorkerAlone(t *testing
 	}
 }
 
-// A wake cancels the backstop of the claim it brings back alone (TakePodWake, backstopsOf). A
-// numbered agent `…-implementer-2` works the implementer's step, and the release armed its
-// backstop; the role's own claim is a second released claim of the role. A wake of the role's own
-// claim leaves the numbered agent's backstop, and a wake of the numbered agent drops it. The two
-// wakes are each other's control: a wake that cancelled the backstops of the woken claim's role
-// rather than of its token would drop the backstop on the wake of either.
 func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -152,7 +124,6 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 		}
 		return len(due)
 	}
-	// A wake of the role's own claim leaves the numbered agent's backstop.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		taken, err := records.TakePodWake(ctx, tx, rootIssue, own, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
@@ -165,7 +136,6 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	if open() != 1 {
 		t.Fatalf("a wake of the role's own claim dropped the numbered agent's backstop, want it kept")
 	}
-	// A wake of the numbered agent drops its backstop.
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		taken, err := records.TakePodWake(ctx, tx, rootIssue, numbered, claim.RoleImplementer, pods.WakeBackstop, time.Now().UTC(), 0)
 		if err != nil || !taken {
@@ -180,11 +150,6 @@ func TestAWakeOfTheRolesOwnClaimLeavesTheStepWorkersBackstop(t *testing.T) {
 	}
 }
 
-// ClosePodGoneResume closes the open resume of the one claim it names, not of its role, so a close
-// for one claim of a role leaves a second claim's resume open (keyed by claim, not role). Two claims
-// of one issue can hold one role: the implementer's own claim and a numbered
-// agent `…-implementer-2`, each released and each with a resume of its own. A pod-gone close of the
-// own claim's resume closes it and leaves the numbered agent's; a close by role would close both.
 func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -203,8 +168,6 @@ func TestAGonePodsCloseOfOneClaimsResumeLeavesTheOthers(t *testing.T) {
 			t.Fatalf("take the wake of %s = %t, %v; want it taken", token, taken, err)
 		}
 	}
-	// A release recorded since the wakes: the pod has gone, so the stale resumes are the close's to
-	// close.
 	if _, err := st.Pool().Exec(ctx, `insert into pod_releases (project, issue, generation, roles, at, bundle_bytes)
 		values ('legion', $1, 1, 'implementer', now(), 0)`, rootIssue); err != nil {
 		t.Fatalf("record the newer release: %v", err)

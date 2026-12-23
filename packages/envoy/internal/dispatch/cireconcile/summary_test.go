@@ -22,15 +22,11 @@ type scheduledRecord struct {
 	pass     uint64
 }
 
-// summaryWitness receives actual scheduling decisions from the real summary loop. Publish still
-// goes through the real bus.
 type summaryWitness struct {
 	mu        sync.Mutex
 	records   map[string]scheduledRecord
 	completed uint64
-	// ended is closed by the end of the summary loop's pass running now, or of the next one to run
-	// when none is, and is then replaced by the next pass's (passEnd): what driveLoop waits on.
-	ended chan struct{}
+	ended     chan struct{}
 }
 
 var _ cistore.SummaryObserver = (*summaryWitness)(nil)
@@ -49,8 +45,6 @@ func (p *summaryWitness) SummaryPassEnded() {
 	p.mu.Unlock()
 }
 
-// passEnd is the channel the end of the summary loop's pass running now closes, or, when none is
-// running, the end of the next pass to run.
 func (p *summaryWitness) passEnd() <-chan struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -64,18 +58,10 @@ func (p *summaryWitness) record(key string) (scheduledRecord, bool, uint64) {
 	return r, ok, p.completed
 }
 
-// decidedOn reports whether note, the summary loop's last decision on a key, was made on the
-// record the bucket holds at revision, by a pass that has completed (completed is the witness's
-// count of them): the decision names the revision of the row the loop decided on, and a decision
-// on an earlier revision, or one whose pass is still running, says nothing of what the loop does
-// with the record the bucket holds.
 func decidedOn(note scheduledRecord, completed, revision uint64) bool {
 	return note.revision == revision && completed >= note.pass
 }
 
-// noSettlementAt covers every durable SHA on the pull request's subject, as the subscription
-// does. It waits for completed, matching decisions and rejects transient debounce/claim waits.
-// An acknowledged key listing witnesses an empty subject. Transport errors are failures.
 func (h *harness) noSettlementAt(sub *nats.Subscription, why, owner, repo, number string) {
 	h.t.Helper()
 	if _, err := h.waitForNoSettlement(sub, why, owner, repo, number); err != nil {
@@ -83,12 +69,6 @@ func (h *harness) noSettlementAt(sub *nats.Subscription, why, owner, repo, numbe
 	}
 }
 
-// subjectRecords is every CI record the bucket holds under one pull request's subject, with its
-// value, read through bus.KeyValue.HeldEntries on the harness's one handle on the bucket (ci): the
-// keys come from the stream's own list of its subjects, which names a key another client writes
-// again while the list is read, where nats.go's Keys can leave it out, and a key left out is a key
-// the witness never judges; a key whose newest message is a delete or purge marker holds no
-// record, and the answer leaves it out. It is the witness's one source of keys.
 func (h *harness) subjectRecords(owner, repo, number string) ([]nats.KeyValueEntry, error) {
 	h.t.Helper()
 	keys := cistore.Key(owner, repo, number, "") + ">"
@@ -99,14 +79,6 @@ func (h *harness) subjectRecords(owner, repo, number string) ([]nats.KeyValueEnt
 	return records, nil
 }
 
-// waitForNoSettlement returns the keys whose matching, completed decisions it judged. The
-// regression test checks this evidence even if an unwanted settlement is already queued. It
-// judges the subject's records (judgeSubject) again at once after each move of the summary loop's
-// clock, and at the shared wait's pace after a move that found nothing to move: each reading that
-// is not decisive moves that clock on to the next moment the loop arms within a debounce and a
-// tick (drivenUntil), since the loop runs a pass only when its clock is moved, so a record still
-// in its debounce, or one the loop has not looked at since it changed, is decided only once the
-// witness moves it.
 func (h *harness) waitForNoSettlement(sub *nats.Subscription, why, owner, repo, number string) ([]string, error) {
 	h.t.Helper()
 	prefix := cistore.Key(owner, repo, number, "")
@@ -128,12 +100,6 @@ func (h *harness) waitForNoSettlement(sub *nats.Subscription, why, owner, repo, 
 	return judged, failure
 }
 
-// judgeSubject reads every record under the pull request's subject once (subjectRecords) and the
-// summary loop's last decision of each, and returns the keys whose matching, completed decisions
-// it judged, every key it read, and whether those decisions are decisive: every key has one, from
-// a pass that has completed, made on the record at the revision the bucket holds, and none of them
-// a transient debounce or claim wait. A judged attempt is an unexpected settlement, and a
-// transport or decode failure or an unknown decision is an error.
 func (h *harness) judgeSubject(why, owner, repo, number string) (judged, keys []string, decisive bool, err error) {
 	h.t.Helper()
 	records, err := h.subjectRecords(owner, repo, number)
@@ -164,7 +130,6 @@ func (h *harness) judgeSubject(why, owner, repo, number string) (judged, keys []
 		case "debounce", "claim":
 			decisive = false
 		case "verify", "idle", "not-ready", "retry", "held", "stuck":
-			// A matching decision from a completed pass cannot publish without new evidence.
 		default:
 			return judged, keys, false, fmt.Errorf("%s: unknown scheduler verdict %q", why, note.kind)
 		}
@@ -172,9 +137,6 @@ func (h *harness) judgeSubject(why, owner, repo, number string) (judged, keys []
 	return judged, keys, decisive, nil
 }
 
-// queuedSettlementError is the absence witness's last reading, made once the summary loop's
-// decisions are decisive: an error where a settlement waits on sub once the bus has delivered
-// every message published before the flush, and nil where none does.
 func (h *harness) queuedSettlementError(sub *nats.Subscription, why string) error {
 	h.t.Helper()
 	if err := h.bus.Conn.FlushWithContext(h.natsGiveUp); err != nil {
@@ -207,10 +169,6 @@ func TestTheAbsenceWitnessRejectsAnotherSHAOnTheSamePullRequestSubject(t *testin
 	if state, _ := h.recordAt(gitHubRepository, 7, other.sha); state == nil {
 		t.Fatal("the webhook did not create the second durable SHA on the same pull request")
 	}
-	// The second SHA's settlement waits on the subscription before the witness reads the subject,
-	// so only the judged-key evidence tells a witness of the whole subject from one that judges one
-	// commit. The summary loop publishes it only as its clock moves, so each try that finds none
-	// moves it on.
 	drivenUntil(h, "the second SHA's queued settlement before the absence assertion", func() (int, bool) {
 		pending, _, err := settlements.Pending()
 		if err != nil {
@@ -230,11 +188,6 @@ func TestTheAbsenceWitnessRejectsAnotherSHAOnTheSamePullRequestSubject(t *testin
 	}
 }
 
-// whileWrittenAgain runs reads while another client writes key of the CI bucket again, with the
-// bytes the bucket holds for it, in a loop on a goroutine of its own: the writes under which
-// nats.go's Keys can leave a key out of a listing. The writes stop once reads returns or ends the
-// test, and their goroutine's end is waited for. It fails the test where a write failed, and where
-// no write landed while reads ran, since those reads then raced nothing.
 func (h *harness) whileWrittenAgain(key string, reads func()) {
 	h.t.Helper()
 	stored, err := h.ci.Get(key)
