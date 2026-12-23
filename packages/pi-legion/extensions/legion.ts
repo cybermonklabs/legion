@@ -887,6 +887,10 @@ export default function legionExtension(pi: PiApi): void {
     // activity period below is not the ladder's to set.
     armStallWatch(session);
     context.setInterval(stallSweep, stallSweepMs(limits));
+    // Oh My Pi can start a turn when this handler times out while the daemon is still answering.
+    // Tool calls still require the session's registered claim.
+    registerLegionTool();
+    await activateLegionTool();
     // The controller registers through the controller session and gets the `legion` tool's
     // controller operations (`OPERATIONS.controller` in `src/tools.ts`); each but `read_state`
     // mints its own controller grant.
@@ -955,8 +959,7 @@ export default function legionExtension(pi: PiApi): void {
        * readings above run on.
        *
        * The measurement's input is snapshotted here, since the host's accessors answer only from
-       * a handler and throw at factory time, and it is read before `registerLegionTool()` below,
-       * so the rows see the tool surface `session_start` exposes.
+       * a handler and throw at factory time.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       if (capabilityClaim !== undefined) {
@@ -995,8 +998,6 @@ export default function legionExtension(pi: PiApi): void {
         }, CAPABILITY_TICK_MS);
       }
     }
-    registerLegionTool();
-    await activateLegionTool();
   });
 
   pi.on("before_agent_start", async (event, context) => {

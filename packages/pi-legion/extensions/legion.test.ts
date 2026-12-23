@@ -2281,7 +2281,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  test("registers the legion tool, and only it, once a sub-architect's claim boots", async () => {
+  test("a sub-architect's session start activates the legion tool and adds no other tool", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
 
@@ -2350,12 +2350,50 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  test("registers no legion tool until a session's claim boots", async () => {
+  test("registers no legion tool at extension factory time", async () => {
     const fixture = await createPi();
 
     legionExtension(fixture.pi);
 
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+  });
+
+  test("an active legion tool cannot act while the worker's registration is pending", async () => {
+    const registering = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<Response>();
+    const pane = await claimPane({
+      role: "implementer",
+      register: () => {
+        registering.resolve();
+        return answer.promise;
+      },
+    });
+    const boot = pane.start();
+    try {
+      await settled("the worker's registration request", registering.promise);
+      expect(pane.activeTools).toContain("legion");
+      const tool = pane.tools.find((candidate) => candidate.name === "legion");
+      await expect(
+        tool?.execute(
+          "call-unregistered",
+          { op: "read_record" },
+          undefined,
+          undefined,
+          pane.context
+        )
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [
+          { type: "text", text: "legion is available only to this session's registered claim" },
+        ],
+      });
+      expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+        "/legion/v1/claims/register",
+      ]);
+    } finally {
+      answer.resolve(Response.json(pane.registration));
+      await boot;
+    }
   });
 
   describe("a phase worker left idle with its phase open", () => {
