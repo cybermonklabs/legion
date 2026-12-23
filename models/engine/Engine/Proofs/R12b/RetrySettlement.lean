@@ -558,12 +558,17 @@ private theorem onlyMissingRetry : SingleFault { request := .dropsTimedOutRetry 
   simp at member
   exact member
 
-/-- The same fitted loss input is followed by recovery or by a permanently
-off-wire cursor. Neither arm receives a retained-reply replay. -/
-set_option maxHeartbeats 1000000 in
-theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
-    r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } := by
-  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+private structure TailArm (merge : OpaqueMerge.State) (faulty : Bool) where
+  run : Runner (modelRules faulty)
+  uniform : run.originalUntil = 0
+  starts : run.state 0 = (fullPrefix merge faulty).state 31
+  mail : run.sender 0 = (fullPrefix merge faulty).sender 31
+  ticks : ∀ n, run.owner n = .daemon ∧ run.event n = .fleet .tick ∧ run.senderEvent n = none
+  fair : Temporal run
+
+set_option maxHeartbeats 650000 in
+private theorem pairedRetryTails (merge : OpaqueMerge.State) :
+    Nonempty (TailArm merge false × TailArm merge true) := by
   obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (retryTailPolicy merge false) (retryTailPolicy merge true) rfl 0
   have aStarts : a.state 0 = (fullPrefix merge false).state 31 := by
@@ -580,16 +585,27 @@ theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) 
     ⟨(aRuns.2 n).2.2.1, (aRuns.2 n).2.2.2.1, (aRuns.2 n).2.2.2.2.1⟩
   have bTicks (n : Nat) : b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none :=
     ⟨(bRuns.2 n).2.2.1, (bRuns.2 n).2.2.2.1, (bRuns.2 n).2.2.2.2.1⟩
-  let good := (fullPrefix merge false).join a aRuns.1 aStarts aMail
-  let bad := (fullPrefix merge true).join b bRuns.1 bStarts bMail
-  have aBoot := joinedBoot a aRuns.1 aStarts aMail
-  have bBoot := joinedBoot b bRuns.1 bStarts bMail
-  have aFit := inputsFit a aRuns.1 aStarts aMail aTicks
-  have bFit := inputsFit b bRuns.1 bStarts bMail bTicks
-  have aTemporal := (fullPrefix merge false).temporalJoin a aRuns.1 aStarts aMail (noReleaseCarry merge false) aFair
-  have bTemporal := (fullPrefix merge true).temporalJoin b bRuns.1 bStarts bMail (noReleaseCarry merge true) bFair
-  have aPrefix := (fullPrefix merge false).joinBefore a aRuns.1 aStarts aMail
-  have bPrefix := (fullPrefix merge true).joinBefore b bRuns.1 bStarts bMail
+  exact ⟨⟨⟨a, aRuns.1, aStarts, aMail, aTicks, aFair⟩,
+    ⟨b, bRuns.1, bStarts, bMail, bTicks, bFair⟩⟩⟩
+
+/-- The same fitted loss input is followed by recovery or by a permanently
+off-wire cursor. Neither arm receives a retained-reply replay. -/
+set_option maxHeartbeats 650000 in
+theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
+    r12_15_lostAnswerNoRetry { request := .dropsTimedOutRetry } := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  obtain ⟨⟨⟨a, aUniform, aStarts, aMail, aTicks, aFair⟩,
+    ⟨b, bUniform, bStarts, bMail, bTicks, bFair⟩⟩⟩ := pairedRetryTails merge
+  let good := (fullPrefix merge false).join a aUniform aStarts aMail
+  let bad := (fullPrefix merge true).join b bUniform bStarts bMail
+  have aBoot := joinedBoot a aUniform aStarts aMail
+  have bBoot := joinedBoot b bUniform bStarts bMail
+  have aFit := inputsFit a aUniform aStarts aMail aTicks
+  have bFit := inputsFit b bUniform bStarts bMail bTicks
+  have aTemporal := (fullPrefix merge false).temporalJoin a aUniform aStarts aMail (noReleaseCarry merge false) aFair
+  have bTemporal := (fullPrefix merge true).temporalJoin b bUniform bStarts bMail (noReleaseCarry merge true) bFair
+  have aPrefix := (fullPrefix merge false).joinBefore a aUniform aStarts aMail
+  have bPrefix := (fullPrefix merge true).joinBefore b bUniform bStarts bMail
   let cursor : RequestTransport.Cursor := { id := 5, timedOut := true, retained := some .committed }
   have badCursor : (bad.state 17).request = some cursor := by
     rw [(bPrefix.1 17 (by decide)).1]; rfl
