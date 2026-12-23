@@ -139,7 +139,8 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	}
 	prefix := req.Prefix
 	var field string
-	if prefix != nil && req.Final == nil && len(req.ToolChanges) == 0 {
+	// A forced choice can add a withdrawal even without explicit ToolChanges.
+	if prefix != nil && req.Final == nil && len(req.ToolChanges) == 0 && len(plan.systems) == 0 && plan.openAI == nil {
 		field = prefixField(req.Model.Endpoint.Kind)
 	}
 	if field == "" {

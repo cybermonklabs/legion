@@ -522,6 +522,7 @@ func TestForcedChoiceOnRefusingModel(t *testing.T) {
 			req := changeRequest(t, s, kind, "claude-opus-5-5", true)
 			req.History, req.Input = []Message{userSays("Read the note."), modelSays("It says plum.")}, []Message{userSays("Read it again.")}
 			req.ToolChoice = ToolChoice{Type: ToolChoiceTool, Name: "read"}
+			req.Prefix = &RequestPrefix{}
 			if result, err := againstBaseline(t, req); err != nil || result.Fault != "" {
 				t.Fatalf("Call answered %+v, %v", result, err)
 			}
