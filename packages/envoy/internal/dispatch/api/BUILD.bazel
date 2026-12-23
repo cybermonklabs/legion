@@ -665,3 +665,10 @@ filegroup(
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
 )
+
+# The inventory lonecrinventory judges this package by, as its data: nogo stages it in the runfiles
+# of the binary that runs the rule.
+exports_files(
+    ["testdata/identifier-inventory.json"],
+    visibility = ["//packages/envoy/internal/lint/lonecrinventory:__pkg__"],
+)

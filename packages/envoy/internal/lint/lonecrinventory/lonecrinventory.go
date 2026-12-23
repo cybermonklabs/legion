@@ -242,7 +242,7 @@ func prepare(pass *analysis.Pass, inventoryFile string) (c *check, ok bool) {
 	dirSite, _ := report.SiteOf(pass, files[0].Package)
 	c = &check{pass: pass, inventoryPath: filepath.ToSlash(filepath.Join(filepath.Dir(dirSite.Path), inventoryFile))}
 	file := filepath.Join(filepath.Dir(pass.Fset.File(files[0].Pos()).Name()), filepath.FromSlash(inventoryFile))
-	raw, err := os.ReadFile(file)
+	raw, err := readStaged(file)
 	if err != nil {
 		report.Absence(pass, token.NoPos, "read %s: %v", c.inventoryPath, err)
 		return nil, false
@@ -309,6 +309,33 @@ func prepare(pass *analysis.Pass, inventoryFile string) (c *check, ok bool) {
 		return nil, false
 	}
 	return c, true
+}
+
+// readStaged reads file, a path beside api's sources. go vet reads the package from its directory,
+// where the file is. Bazel's nogo hands a pass the package's declared Go sources alone and stages
+// the rule's data (its BUILD.bazel) in the runfiles of the nogo binary that runs it, under the
+// main repository's directory there (_main), at the path the file has from the working directory.
+func readStaged(file string) ([]byte, error) {
+	raw, err := os.ReadFile(file)
+	if !errors.Is(err, os.ErrNotExist) {
+		return raw, err
+	}
+	rel := file
+	if filepath.IsAbs(file) {
+		wd, wdErr := os.Getwd()
+		if wdErr != nil {
+			return nil, fmt.Errorf("%w; the working directory, to find it in the runfiles: %w", err, wdErr)
+		}
+		if rel, wdErr = filepath.Rel(wd, file); wdErr != nil || !filepath.IsLocal(rel) {
+			return nil, fmt.Errorf("%w; and it is outside the working directory %s, so no runfiles path names it", err, wd)
+		}
+	}
+	staged := filepath.Join(os.Args[0]+".runfiles", "_main", rel)
+	raw, stagedErr := os.ReadFile(staged)
+	if stagedErr != nil {
+		return nil, fmt.Errorf("%w; nor in the runfiles: %w", err, stagedErr)
+	}
+	return raw, nil
 }
 
 // finding is one thing the rule reports: at a route's declaration (pos), or at an entry or side

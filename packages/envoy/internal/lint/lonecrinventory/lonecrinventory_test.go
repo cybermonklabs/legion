@@ -2,8 +2,10 @@ package lonecrinventory
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -243,4 +245,44 @@ func TestANotInventoriedValueHoldsOnlyWhereTheWalkProvesIt(t *testing.T) {
 		},
 	)
 	expect(t, filepath.Join(analysistest.TestData(), "built"), InventoryFile, want...)
+}
+
+// TestTheInventoryIsReadFromTheRunfilesWhereNogoStagesIt holds readStaged to the two places a file
+// beside api's sources is: there, as go vet reads it; else in the runfiles of the binary running
+// the rule, under _main at its path from the working directory, as Bazel's nogo stages the rule's
+// data; and to an error naming both reads where neither holds it.
+//
+//nolint:paralleltest // it changes the working directory and os.Args of the whole process. go test starts the body of a test that calls t.Parallel only once every test that does not has returned, so none runs beside it.
+func TestTheInventoryIsReadFromTheRunfilesWhereNogoStagesIt(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	put := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := os.Args
+	t.Cleanup(func() { os.Args = args })
+	binary := filepath.Join(root, "bin", "nogo")
+	os.Args = append([]string{binary}, args[1:]...)
+	rel := filepath.Join("api", "testdata", "inventory.json")
+	put(filepath.Join(binary+".runfiles", "_main", rel), "staged")
+	read := func(file, want string) {
+		t.Helper()
+		if got, err := readStaged(file); err != nil || string(got) != want {
+			t.Errorf("readStaged(%s) = %q, %v, want %q", file, got, err, want)
+		}
+	}
+	read(rel, "staged")
+	read(filepath.Join(root, rel), "staged")
+	put(filepath.Join(root, rel), "beside")
+	read(rel, "beside")
+	_, err := readStaged(filepath.Join("api", "testdata", "other.json"))
+	if err == nil || strings.Count(err.Error(), "no such file") != 2 || !strings.Contains(err.Error(), "runfiles") {
+		t.Errorf("a file in neither place must fail naming both reads: %v", err)
+	}
 }
