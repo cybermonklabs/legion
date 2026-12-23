@@ -333,7 +333,7 @@ start_dispatch DISPATCH_PARENT_STATUS_RULE_PROJECTS=fixture-project`;
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
-    const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
+    const digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442";
     const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
     const start = [fn("start_postgres"), fn("start_docker_postgres")].join("\n");
     const oldStart = start.replace(digest, oldDigest);
