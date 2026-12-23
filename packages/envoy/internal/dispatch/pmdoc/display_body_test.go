@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -193,6 +194,69 @@ func TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke(t *testing.T) {
 	if document := ReadForDisplay(markdown, DisplayLatest); askOf(document) != nil {
 		t.Errorf("the document reading kept the ask typed with a paragraph after its list; the control is gone")
 	}
+}
+
+// A block whose children keep a wider rule its type reads stays typed in every display reading, so a
+// reader of the display tree lists it rather than drawing fence lines: each corpus file's list-only
+// and nested-list blocks, under a manifest that gives the four widened types their entry. With no
+// entry they are drawn as their fence lines, as a block its content rule refuses always is.
+//
+//nolint:paralleltest // a subtest installs the process-wide manifest (manifestWithEntries).
+func TestTheDisplayReadKeepsAWidenedBlockTyped(t *testing.T) {
+	var files []contentCorpusFile
+	for _, file := range widenedCorpus(t) {
+		if file.shape == "list-only" || file.shape == "nested-list" {
+			files = append(files, file)
+		}
+	}
+	modes := []struct {
+		name string
+		mode DisplayMode
+	}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}}
+	// drawn counts doc's blocks of type typ, and the paragraphs drawn as the opening fence line of
+	// one (drawDisplayDirective).
+	drawn := func(doc *Node, typ string) (typed, fences int) {
+		Walk(doc, func(node *Node) bool {
+			switch {
+			case node.Type == typ:
+				typed++
+			case node.Type == "paragraph" && strings.HasPrefix(strings.TrimLeft(flatText(node), ":"), typ+"{"):
+				fences++
+			}
+			return true
+		})
+		return typed, fences
+	}
+	opened := func(file contentCorpusFile) int {
+		return len(regexp.MustCompile(`(?m)^:{3,}`+regexp.QuoteMeta(file.typ)+`\{`).FindAllString(file.markdown, -1))
+	}
+
+	t.Run("with an entry", func(t *testing.T) {
+		manifestWithEntries(t, widenedEntries())
+		for _, file := range files {
+			for _, mode := range modes {
+				doc := ReadForDisplay(file.markdown, mode.mode)
+				if err := doc.Validate(); err != nil {
+					t.Errorf("%s, %s: the display read is outside the schema: %v", file.name, mode.name, err)
+				}
+				if typed, fences := drawn(doc, file.typ); typed != opened(file) || fences != 0 {
+					t.Errorf("%s, %s: the display read holds %d %s blocks and %d fence lines, want %d and none", file.name, mode.name, typed, file.typ, fences, opened(file))
+				}
+			}
+		}
+	})
+
+	t.Run("without an entry", func(t *testing.T) {
+		manifestWithEntries(t, nil)
+		for _, file := range files {
+			for _, mode := range modes {
+				doc := ReadForDisplay(file.markdown, mode.mode)
+				if typed, fences := drawn(doc, file.typ); typed != 0 || fences != opened(file) {
+					t.Errorf("%s, %s: the display read holds %d %s blocks and %d fence lines, want none and %d", file.name, mode.name, typed, file.typ, fences, opened(file))
+				}
+			}
+		}
+	})
 }
 
 // withoutHTMLComments is the browser's withoutComments read for read (raw-html.ts): the rows are

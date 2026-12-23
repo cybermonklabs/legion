@@ -44,6 +44,7 @@ go_library(
         "blocks.go",
         "carry_block_ids.go",
         "code_text.go",
+        "content_versions.go",
         "decision_card.go",
         "delimiters.go",
         "directive.go",
@@ -163,6 +164,7 @@ go_test(
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
         "code_held_lines_test.go",
+        "content_versions_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
@@ -498,6 +500,17 @@ filegroup(
     ],
 )
 
+# The shapes a reader is shown and no writer stores, which the tests of other packages read (the
+# content-versions-<type>-<shape>.md files among them), each named in the data of that test.
+# keep
+filegroup(
+    name = "files_testdata_corpus_display_any_md",
+    srcs = glob(["testdata/corpus-display/*.md"]),
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+    ],
+)
+
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
 # compares with its render, named in their data. scripts/gen-go.test.ts copies schema/blocks.json
 # into the web stage's tree it runs gen:go in.
@@ -521,9 +534,10 @@ filegroup(
 # tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
 # directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
 # table for tests/paragraph-line-verdicts.test.ts, the span escape table for
-# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts, and
-# the engine answers, whose named-markdown rows carry Go's writing of each autolink row to
-# src/tests/autolink-backslash.test.ts.
+# tests/span-escape.test.ts, the typed-block parity table for tests/typed-block-parity.test.ts, the
+# engine answers, whose named-markdown rows carry Go's writing of each autolink row to
+# src/tests/autolink-backslash.test.ts, and the display corpus, whose content-versions files
+# tests/content-shapes-fixture.ts reads.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -539,6 +553,7 @@ filegroup(
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
         "testdata/typed-block-parity.json",
+        ":files_testdata_corpus_display_any_md",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

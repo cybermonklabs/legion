@@ -84,6 +84,12 @@ type SupertagAttributes struct {
 	// Parents is the typed blocks the type stands in after their own content, and nowhere else
 	// (pmdoc.BlockTypeSchema.Parents); a node that carries none is a type in the block group.
 	Parents []string `json:"parents"`
+	// ContentVersions is the wider content rules a block of the type may hold, each with the
+	// version from which a build reads one and the version from which a build may create one, null
+	// while none may (pmdoc.BlockTypeSchema.ContentVersions). An entry without creatable_since is
+	// refused by its decoder, never read as creatable. A node that carries none holds only what its
+	// content rule admits.
+	ContentVersions map[string]pmdoc.BlockContentVersions `json:"content_versions,omitempty"`
 }
 
 func (SupertagAttributes) HasSupertag(name string) bool { return name == KindSupertag }
@@ -202,14 +208,15 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 			return pmdoc.BlockSchema{}, err
 		}
 		types = append(types, placed{position: carried.Position, typ: pmdoc.BlockTypeSchema{
-			Name:           node.ID,
-			Content:        carried.Content,
-			Render:         carried.Render,
-			WaitsOnPerson:  carried.WaitsOnPerson,
-			Attributes:     declared,
-			Parents:        carried.Parents,
-			Since:          carried.Since,
-			CreatableSince: carried.CreatableSince,
+			Name:            node.ID,
+			Content:         carried.Content,
+			Render:          carried.Render,
+			WaitsOnPerson:   carried.WaitsOnPerson,
+			Attributes:      declared,
+			Parents:         carried.Parents,
+			Since:           carried.Since,
+			CreatableSince:  carried.CreatableSince,
+			ContentVersions: carried.ContentVersions,
 		}})
 	}
 	if len(types) == 0 {
