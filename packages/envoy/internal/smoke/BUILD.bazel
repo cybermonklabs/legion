@@ -1,44 +1,55 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 
 # gazelle:build_tags smoke
 
+_NATS_IMAGE = "//bazel/images:ci_nats_2_15_4_alpine"
+
+_SMOKE_IMAGE = "//packages/envoy:smoke_image_built_load"
+
+_SYSTEMROOTS = "//packages/envoy/internal/smoke/systemroots"
+
+_EMBEDDED_LICENSE = "//packages/envoy/internal/dispatch/writingcheck/plainwords:skill/LICENSE"
+
 go_test(
     name = "smoke_test",
+    size = "medium",  # keep
     srcs = [
         "envoyinfra_test.go",
         "listener_test.go",
         "rdsbundle_test.go",
-        "subject_not_deployed_test.go",
     ],
     args = ["-test.v"],  # keep
     data = [
-        ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        # The image the tests run (ENVOY_SMOKE_IMAGE), which its target builds
-        # (//packages/envoy:smoke_image): a change to an input of the image reaches these tests too.
-        "//packages/envoy:smoke_image",  # keep
+        "//packages/envoy:smoke_image_notices",  # keep
+        _SYSTEMROOTS,  # keep
+        _EMBEDDED_LICENSE,  # keep
     ],
     deadline = 300,  # keep
-    env_inherit = [
-        "ENVOY_SMOKE_IMAGE",
-        "TESTCONTAINERS_RYUK_DISABLED",
-    ],  # keep
+    env = {
+        "ENVOY_SMOKE_EMBEDDED_LICENSE": "$(rlocationpath %s)" % _EMBEDDED_LICENSE,
+        "ENVOY_SMOKE_IMAGE": built_image_tag(_SMOKE_IMAGE),
+        "ENVOY_SMOKE_NATS_IMAGE": IMAGE_TAGS[_NATS_IMAGE],
+        "ENVOY_SMOKE_SYSTEMROOTS": "$(rlocationpath %s)" % _SYSTEMROOTS,
+    },  # keep
+    images = [
+        _NATS_IMAGE,
+        _SMOKE_IMAGE,
+    ],
     # Every test file of the package is //go:build smoke, so the target is the smoke build of
     # them (go_test's tagged): without the tag it holds no test.
     tagged = "smoke",  # keep
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],  # keep
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
@@ -46,16 +57,5 @@ go_test(
         "@com_github_testcontainers_testcontainers_go//network",
         "@com_github_testcontainers_testcontainers_go//wait",
         "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
-    ],
-)
-
-# The systemroots probe rdsbundle_test.go builds with the host go (cmdtest.BuildCommand), as its
-# sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of smoke_test compiles
-# nothing of it.
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/envoy/internal/smoke/systemroots",
     ],
 )

@@ -198,7 +198,6 @@ filegroup(
     srcs = glob(["migrations/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",

@@ -101,8 +101,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		if rows := issueOutboxOf(t, pool, key, string(record.OutboxKindIssueSuspend)); len(rows) != 1 {
 			t.Fatalf("the leave queued %d issue suspensions, want one because no claim was spared", len(rows))
 		}
-		// claimTargets names no role's worker for such a key, so the close reaches no claim: a
-		// target of the empty worker would queue an issue_close row naming no claim for each role.
 		if closes := superviseRowsOf(t, pool, key, "issue_close"); len(closes) != 0 {
 			t.Fatalf("the leave queued the issue closes %+v, want none: an issue whose key names no claim has no worker to close", closes)
 		}
@@ -114,8 +112,6 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			ctx := t.Context()
 			records := record.NewStore()
-			// A run the record holds no row of gets its start at the retro's first, on the line of
-			// the release before, as the workflow's markRunStartedAtRetro writes it.
 			if err := records.MarkRunStarted(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, false); err != nil {
 				return err
 			}

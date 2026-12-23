@@ -35,9 +35,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		number                   int
 		job, conclusion, observe string
 		id                       uint64
-		// started is the run's started_at where the observation names one, as a webhook and the
-		// CI reconcile name it; "" leaves the record no start, as a writer of an earlier release.
-		started string
+		started                  string
 	}
 	for index, row := range []struct {
 		name string

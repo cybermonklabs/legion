@@ -1,9 +1,8 @@
 // Package startwalk finds every process start a program's process reaches, for the tests that
 // hold a process which reaps children it does not wait for itself to starting each child of its
 // own where its reaper leaves the exit to that child's wait: the pod's launcher, its container's
-// PID 1 (internal/launcher's TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt),
-// and `legion worker-shim`, the subreaper of what it starts under --reap-orphans (internal/shim's
-// TestEveryChildTheShimWaitsForStartsThroughItsGuard). Only tests import it.
+// PID 1 (internal/launcher's TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt).
+// Only tests import it.
 //
 // The walk is variable type analysis over the program (golang.org/x/tools/go/callgraph/vta), with
 // rules of its own for callbacks. A call the standard library makes through a function value or an

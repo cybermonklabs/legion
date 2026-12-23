@@ -37,6 +37,7 @@ type Clock interface {
 	After(d time.Duration) <-chan time.Time
 	// NewTimer is a Timer whose channel receives the time once d has passed.
 	NewTimer(d time.Duration) Timer
+	NewTicker(d time.Duration) Ticker
 	// AfterFunc calls f on a goroutine of its own once d has passed. Its Timer's C is nil.
 	AfterFunc(d time.Duration, f func()) Timer
 	// Sleep waits d, or returns ctx's error once ctx ends first.
@@ -61,6 +62,11 @@ type Timer interface {
 	Reset(d time.Duration) bool
 }
 
+type Ticker interface {
+	C() <-chan time.Time
+	Stop()
+}
+
 // Real is the wall clock: the time package's own timers and contexts.
 func Real() Clock { return realClock{} }
 
@@ -71,6 +77,8 @@ func (realClock) Now() time.Time { return time.Now() }
 func (realClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 func (realClock) NewTimer(d time.Duration) Timer { return realTimer{time.NewTimer(d)} }
+
+func (realClock) NewTicker(d time.Duration) Ticker { return realTicker{time.NewTicker(d)} }
 
 func (realClock) AfterFunc(d time.Duration, f func()) Timer { return realTimer{time.AfterFunc(d, f)} }
 
@@ -101,3 +109,9 @@ func (t realTimer) C() <-chan time.Time { return t.timer.C }
 func (t realTimer) Stop() bool { return t.timer.Stop() }
 
 func (t realTimer) Reset(d time.Duration) bool { return t.timer.Reset(d) }
+
+type realTicker struct{ ticker *time.Ticker }
+
+func (t realTicker) C() <-chan time.Time { return t.ticker.C }
+
+func (t realTicker) Stop() { t.ticker.Stop() }

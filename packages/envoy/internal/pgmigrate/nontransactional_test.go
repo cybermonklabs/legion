@@ -29,12 +29,14 @@ func TestLoadNonTransactionalMigration(t *testing.T) {
 		"a dropped index qualified by its schema, restrict written out": "drop index concurrently if exists public.things_kind restrict;",
 	} {
 		t.Run(name, func(t *testing.T) {
-			migrations, err := Load(fstest.MapFS{"migrations/0001_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)}}, "migrations")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !migrations[0].NonTransactional {
-				t.Fatal("header did not select execution outside a transaction")
+			migrations, err := Load(fstest.MapFS{
+				"migrations/0001_first.up.sql": {Data: []byte("select 1")},
+				"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + sql)},
+			}, "migrations")
+			if err != nil || len(migrations) != 2 ||
+				migrations[0].Name != "0001_first.up.sql" || migrations[0].NonTransactional ||
+				migrations[1].Name != "0002_index.up.sql" || !migrations[1].NonTransactional {
+				t.Fatalf("Load = %+v, %v; want a transactional migration followed by the marked index migration", migrations, err)
 			}
 		})
 	}

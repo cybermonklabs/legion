@@ -96,8 +96,8 @@ func IndexRetired(qualifiedName string) bool {
 var noLongerOwedIndexesText string
 
 // NoLongerOwedIndexesFile is where the release-order command reads a release's list: the embedded
-// file's path from the repository's root, which git reads at that release's commit. A release
-// whose commit has no such file lists nothing.
+// file's path from the repository's root, which MODULE.bazel's previous_release_lists reads at that
+// release's commit. A release whose commit has no such file lists nothing.
 const NoLongerOwedIndexesFile = "packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"
 
 // NoLongerOwedIndexes names, as "schema.name", each index a marked build declares that this release

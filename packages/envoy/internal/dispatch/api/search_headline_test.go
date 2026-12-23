@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// searchRowShape is one row of the column shape every search statement's page shares, in the
-// order scanSearchRows reads it (search.go, the select of searchPageAndTailReading): the totals,
-// hit identity, score, headline/window/sentinels, window start 1, the same full source and no
-// ask pieces, no headline of a joined name's parts and no text it is cut from, and last whether
-// the total stopped at searchTotalCap, here false.
-// The sentinels are markStart/markEnd. The values are a document hit of an issue, which is the
-// shape a document whose markdown is missing arrives in; $1 is that row's headline and $2 its
-// text, so one call gives the scan a row with a headline and another gives it a row with none.
 const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	'SRCH-1'::text, 'Navigation instruments'::text, 'open'::text,
 	null::text, null::text, null::text, null::text,
@@ -24,15 +16,11 @@ const searchRowShape = `select 1::int, 1::int, 'document'::text, 'issue'::text,
 	'` + markStart + `'::text, '` + markEnd + `'::text, true,
 	1::int, $2::text, null::text[], null::text, null::text, false`
 
-// markStart and markEnd are the first pair of searchSentinelLateralSQL, the one a row whose text
-// holds no private-use character is cut and read with.
 const (
 	markStart = "\uE000"
 	markEnd   = "\uE001"
 )
 
-// headlineOptionsFor is the options searchHeadlineSelectSQL hands ts_headline for a row whose pair
-// is start and stop.
 func headlineOptionsFor(start, stop string) string {
 	return "StartSel=" + start + ", StopSel=" + stop + ", " + headlineOptions
 }

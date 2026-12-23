@@ -610,7 +610,19 @@ exports_files(
     [
         "edited-migrations-step.sh",
         "pack-envoy-binaries.sh",
-        "squawk-migrations-check.sh",
+        "squawk-migrations.sh",
     ],
     visibility = ["//packages/envoy:__pkg__"],
+)
+
+# Test file selection and transaction mode against fixture repositories and a stand-in Squawk.
+harness_test(
+    name = "squawk_migrations_test",
+    size = "small",
+    src = "squawk-migrations.test.sh",
+    data = [
+        "squawk-migrations.sh",
+        "//.github/scripts:test-lib.sh",
+        "//bazel:change-base.sh",
+    ],
 )

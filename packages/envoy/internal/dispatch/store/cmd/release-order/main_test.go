@@ -1,10 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The indexes of fixtureSet's two marked builds, as the lists name them: releaseRepository's
-// release lists the first as no longer owed, and no commit lists the second.
+// The indexes of fixtureSet's two marked builds, as the lists name them: listing names the first as
+// no longer owed, and no list names the second.
 const listed, headOnly = "public.ib_listed", "public.ib_head_only"
 
 // listingFirst is what each refusal says.
@@ -41,36 +39,16 @@ func fixtureSet(t *testing.T, later ...string) []pgmigrate.Migration {
 	return set
 }
 
-// releaseRepository is a git repository of a test's own, made as edited-migrations' storeRepository
-// is, with two commits: unlisted, which holds no store.NoLongerOwedIndexesFile, and then release,
-// whose file lists listed. Its git takes no GIT_ variable of the process and names no configuration
-// file, so neither the repository nor the settings of the machine the test runs on reach it.
-type releaseRepository struct {
-	root              string
-	env               []string
-	unlisted, release string
-}
-
-func newReleaseRepository(t *testing.T) *releaseRepository {
+// releaseState is a change-base repository of a test's own, laid out as bazel/change_base.bzl
+// writes one: its state file holds state, its paths file names store.NoLongerOwedIndexesFile, and
+// under the state base its files/ hold list at that path where list is not nil. It answers the
+// state file's path.
+func releaseState(t *testing.T, state string, list *string) string {
 	t.Helper()
-	r := &releaseRepository{root: t.TempDir(), env: []string{"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1"}}
-	for _, variable := range os.Environ() {
-		if !strings.HasPrefix(variable, "GIT_") {
-			r.env = append(r.env, variable)
-		}
-	}
-	git := func(args ...string) string {
-		t.Helper()
-		out, err := r.gitIn(r.root, append([]string{"-c", "user.name=ACME", "-c", "user.email=ci@example.com",
-			"-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.TrimSpace(string(out))
-	}
+	dir := t.TempDir()
 	write := func(path, text string) {
 		t.Helper()
-		file := filepath.Join(r.root, filepath.FromSlash(path))
+		file := filepath.Join(dir, filepath.FromSlash(path))
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -78,36 +56,16 @@ func newReleaseRepository(t *testing.T) *releaseRepository {
 			t.Fatal(err)
 		}
 	}
-	git("init", "-q")
-	write("packages/envoy/README.md", "envoy\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "a release with no list")
-	r.unlisted = git("rev-parse", "HEAD")
-	write(store.NoLongerOwedIndexesFile, "# indexes this release no longer reads\n"+listed+"\n")
-	git("add", "-A")
-	git("commit", "-q", "-m", "a release that lists "+listed)
-	r.release = git("rev-parse", "HEAD")
-	return r
-}
-
-// git is the git run calls: it runs from packages/envoy, as go run of the command does, so a read
-// that did not first find the repository's top level would find no list.
-func (r *releaseRepository) git(args ...string) ([]byte, error) {
-	return r.gitIn(filepath.Join(r.root, "packages", "envoy"), args...)
-}
-
-func (r *releaseRepository) gitIn(dir string, args ...string) ([]byte, error) {
-	var stderr strings.Builder
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = r.env
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	write("state", state+"\n")
+	write("paths", store.NoLongerOwedIndexesFile+"\n")
+	if list != nil {
+		write("files/"+store.NoLongerOwedIndexesFile, *list)
 	}
-	return out, nil
+	return filepath.Join(dir, "state")
 }
+
+// listing is the list of a release that lists listed as no longer owed.
+var listing = "# indexes this release no longer reads\n" + listed + "\n"
 
 // outcome is what one run of the command gave.
 type outcome struct {
@@ -115,17 +73,17 @@ type outcome struct {
 	stdout, stderr string
 }
 
-func runCommand(t *testing.T, args []string, set []pgmigrate.Migration, retired []string, git func(args ...string) ([]byte, error)) outcome {
+func runCommand(t *testing.T, args []string, set []pgmigrate.Migration, retired []string) outcome {
 	t.Helper()
 	var stdout, stderr strings.Builder
-	code := run(args, set, retired, git, &stdout, &stderr)
+	code := run(args, set, retired, &stdout, &stderr)
 	t.Logf("release-order %q exited %d:\n%s%s", args, code, stdout.String(), stderr.String())
 	return outcome{code, stdout.String(), stderr.String()}
 }
 
-// wantRefused fails t unless o exits 1, its count line against commit counts its REFUSED lines,
-// each says that the listing ships first, and the indexes they name are exactly want.
-func wantRefused(t *testing.T, o outcome, commit string, want ...string) {
+// wantRefused fails t unless o exits 1, its count line counts its REFUSED lines, each says that the
+// listing ships first, and the indexes they name are exactly want.
+func wantRefused(t *testing.T, o outcome, want ...string) {
 	t.Helper()
 	if o.code != 1 {
 		t.Errorf("run exited %d; want 1", o.code)
@@ -136,7 +94,7 @@ func wantRefused(t *testing.T, o outcome, commit string, want ...string) {
 			refusals = append(refusals, refusal)
 		}
 	}
-	if count := fmt.Sprintf("release-order: against %s: %d refused\n", commit, len(refusals)); !strings.HasPrefix(o.stdout, count) {
+	if count := fmt.Sprintf("release-order: against the previous release: %d refused\n", len(refusals)); !strings.HasPrefix(o.stdout, count) {
 		t.Errorf("stdout = %q; want it to open with %q", o.stdout, count)
 	}
 	for _, refusal := range refusals {
@@ -171,11 +129,11 @@ func wantNotChecked(t *testing.T, o outcome, words ...string) {
 
 // The release before the head may still serve, and its job builds and its check reports each index
 // its set owes, so the head takes a marked build's index out of the owed set only where that release
-// lists the index as no longer owed: the command reads the list at the previous release's commit
-// and refuses each change the list leaves out.
+// lists the index as no longer owed: the command reads the list from the previous release's
+// change-base repository and refuses each change the list leaves out.
 func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 	t.Parallel()
-	r := newReleaseRepository(t)
+	release, unlisted := releaseState(t, "base", &listing), releaseState(t, "base", nil)
 	for _, form := range []struct {
 		name    string
 		later   []string
@@ -199,52 +157,56 @@ func TestTheReleaseOrderReadsThePreviousReleasesList(t *testing.T) {
 			set := fixtureSet(t, form.later...)
 			t.Run("refuses the index the release does not list and passes the one it lists", func(t *testing.T) {
 				t.Parallel()
-				wantRefused(t, runCommand(t, []string{"--previous-release", r.release}, set, form.retired, r.git), r.release, headOnly)
+				wantRefused(t, runCommand(t, []string{"--previous-release-state", release}, set, form.retired), headOnly)
 			})
 			t.Run("refuses both against a release with no list", func(t *testing.T) {
 				t.Parallel()
-				wantRefused(t, runCommand(t, []string{"--previous-release", r.unlisted}, set, form.retired, r.git), r.unlisted, listed, headOnly)
+				wantRefused(t, runCommand(t, []string{"--previous-release-state", unlisted}, set, form.retired), listed, headOnly)
 			})
 		})
 	}
 	t.Run("passes a set that changes no marked build's index", func(t *testing.T) {
 		t.Parallel()
-		o := runCommand(t, []string{"--previous-release", r.unlisted}, fixtureSet(t), nil, r.git)
-		if want := "release-order: against " + r.unlisted + ": 0 refused\n"; o.code != 0 || o.stdout != want || o.stderr != "" {
+		o := runCommand(t, []string{"--previous-release-state", unlisted}, fixtureSet(t), nil)
+		if want := "release-order: against the previous release: 0 refused\n"; o.code != 0 || o.stdout != want || o.stderr != "" {
 			t.Errorf("run exited %d with stdout %q and stderr %q; want 0 with stdout %q alone", o.code, o.stdout, o.stderr, want)
 		}
 	})
-	t.Run("an empty or missing --previous-release names LEGION_PREVIOUS_RELEASE_SHA and reads nothing", func(t *testing.T) {
+	t.Run("the state none judges nothing and passes", func(t *testing.T) {
 		t.Parallel()
-		for _, args := range [][]string{{"--previous-release", ""}, {"--previous-release", " \n"}, {}} {
-			var calls [][]string
-			git := func(args ...string) ([]byte, error) {
-				calls = append(calls, args)
-				return r.git(args...)
-			}
-			wantNotChecked(t, runCommand(t, args, fixtureSet(t), nil, git), "LEGION_PREVIOUS_RELEASE_SHA")
-			if len(calls) > 0 {
-				t.Errorf("run %q called git %q; want no call", args, calls)
-			}
+		o := runCommand(t, []string{"--previous-release-state", releaseState(t, "none", nil)}, fixtureSet(t, "drop index if exists ib_head_only"), nil)
+		if o.code != 0 || !strings.Contains(o.stdout, "nothing judged") || strings.Contains(o.stdout, "REFUSED") {
+			t.Errorf("run exited %d with stdout %q; want 0, nothing judged and no refusal", o.code, o.stdout)
+		}
+	})
+	t.Run("the state unset names LEGION_PREVIOUS_RELEASE_SHA", func(t *testing.T) {
+		t.Parallel()
+		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", releaseState(t, "unset", nil)}, fixtureSet(t), nil), "LEGION_PREVIOUS_RELEASE_SHA")
+	})
+	t.Run("an empty or missing --previous-release-state is a usage error", func(t *testing.T) {
+		t.Parallel()
+		for _, args := range [][]string{{"--previous-release-state", ""}, {"--previous-release-state", " \n"}, {}} {
+			wantNotChecked(t, runCommand(t, args, fixtureSet(t), nil), usage)
 		}
 	})
 	t.Run("a stray argument is a usage error", func(t *testing.T) {
 		t.Parallel()
-		wantNotChecked(t, runCommand(t, []string{"--previous-release", r.release, "extra"}, fixtureSet(t), nil, r.git), "usage: release-order --previous-release <commit>")
+		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", release, "extra"}, fixtureSet(t), nil), usage)
 	})
-	t.Run("a commit the repository lacks names it", func(t *testing.T) {
+	t.Run("a repository whose paths do not name the list names the file", func(t *testing.T) {
 		t.Parallel()
-		missing := strings.Repeat("ab", 20)
-		wantNotChecked(t, runCommand(t, []string{"--previous-release", missing}, fixtureSet(t), nil, r.git), missing, "LEGION_PREVIOUS_RELEASE_SHA")
-	})
-	t.Run("a list git show cannot read names the commit and the file", func(t *testing.T) {
-		t.Parallel()
-		showFails := func(args ...string) ([]byte, error) {
-			if slices.Contains(args, "show") {
-				return nil, errors.New("git show: fatal: could not fetch the blob from the promisor remote")
-			}
-			return r.git(args...)
+		state := releaseState(t, "base", &listing)
+		if err := os.WriteFile(filepath.Join(filepath.Dir(state), "paths"), []byte("packages/envoy/internal/dispatch/store/migrations/\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-		wantNotChecked(t, runCommand(t, []string{"--previous-release", r.release}, fixtureSet(t), nil, showFails), r.release, store.NoLongerOwedIndexesFile)
+		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", state}, fixtureSet(t), nil), store.NoLongerOwedIndexesFile, "previous_release_lists")
+	})
+	t.Run("a list the command cannot read names the file", func(t *testing.T) {
+		t.Parallel()
+		state := releaseState(t, "base", nil)
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(state), "files", filepath.FromSlash(store.NoLongerOwedIndexesFile)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wantNotChecked(t, runCommand(t, []string{"--previous-release-state", state}, fixtureSet(t), nil), store.NoLongerOwedIndexesFile)
 	})
 }

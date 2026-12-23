@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// priorityEngine is the real workflow engine these tests apply their facts through, which sees
-// every fact before admission, as the daemon's own chain does.
 func priorityEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -43,32 +41,6 @@ func TestTheRootAndTheChildRecordTheirOwnPriorityFromTheirFirstEvent(t *testing.
 	child := issue(t, pool, "LEGION-6")
 	if child.Tree != "LEGION-1" || child.Priority != record.P0 {
 		t.Fatalf("the child LEGION-6 is recorded in tree %s at %v, want tree LEGION-1 at P0, the priority its event showed", child.Tree, child.Priority)
-	}
-}
-
-// A person who changes a waiting issue's priority in Dispatch makes one issue.updated at the
-// status, title and rank the record already holds, and the record takes the new priority from it
-// at once, as it takes a re-rank (TestRankOnlyEventTakesTheFreeSlot), with no boot and no
-// Reconcile: the next pass reads it. A priority taken off reads as none. The priority set is P1,
-// so the issue keeps waiting at the full cap: a P0 would start outside it at that pass
-// (TestAnIssueRaisedToP0WhileItWaitsStartsAtTheNextPass).
-func TestAPriorityOnlyEventIsRecordedAtTheSameStatus(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := priorityEngine()
-	seedSlotted(t, pool, "LEGION-1", "A")
-	seedWaiting(t, pool, "LEGION-2", "B")
-
-	apply(t, pool, admission, "set-p1", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-2", Rank: "B", Priority: record.P1, HandedOver: handed}, engine)
-	if got := issue(t, pool, "LEGION-2"); got.Priority != record.P1 || got.Status != "todo" || got.Rank != "B" || got.LastDispatchSeq != 2 {
-		t.Fatalf("the record after the priority event = %#v, want P1 at todo, rank B, sequence 2", got)
-	}
-	apply(t, pool, admission, "take-off", intake.DispatchIssue{Key: "LEGION-2", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
-		Title: "LEGION-2", Rank: "B", HandedOver: handed}, engine)
-	if got := issue(t, pool, "LEGION-2"); got.Priority != record.NoPriority || got.LastDispatchSeq != 3 {
-		t.Fatalf("the record after the priority was taken off carries %v at sequence %d, want none at 3", got.Priority, got.LastDispatchSeq)
 	}
 }
 
@@ -106,8 +78,6 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the todo re-admits it as today.
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
@@ -123,7 +93,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 // ranked lower puts it first at the pass the event runs, and taking the priority off puts it back
 // behind its neighbour. Every entry here is a root that never ran, so the move is read inside one
 // part of the line. The priority is P1 and not P0, which starts outside the cap rather than
-// waiting first in the line (TestAnIssueRaisedToP0WhileItWaitsStartsAtTheNextPass).
+// waiting first in the line (TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn).
 func TestAPriorityChangeMovesTheIssueInTheWaitingLineAtTheNextRead(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

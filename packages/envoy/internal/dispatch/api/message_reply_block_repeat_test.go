@@ -50,7 +50,6 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 		direct := decodeBody[model.Message](t, postAgentMessage(t, handler, "s1", map[string]any{
 			"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 		}, "alice"))
-		// A direct message has no address, so the block it holds has a node id and no reference.
 		two := &model.ReplyBlock{Node: "message/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."}
 		input := map[string]any{
 			"body": "On direct two.", "delivery": "btw", "in_reply_to": direct.ID, "in_reply_to_block": "b2",

@@ -50,7 +50,6 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()
-	// The upload blocks on the owner lock this transaction holds, and on nothing else.
 	waitForDatabaseLocks(t, settling, 1)
 
 	if _, err := settling.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, document.ID); err != nil {
@@ -94,12 +93,8 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 		t.Fatalf("read the source ask: %v", err)
 	}
 	copied := createProjectDocument(t, handler, "COPY", "Copy", "Kept\n\n"+block)
-	// The copy settles as a copy of the source's ask, and no document owes a settlement once it has.
 	awaitCopyShows(t, ctx, handler, database, copied.ID, `state="open" copied_from="`+ask+`"`)
 
-	// Each hold is an advisory lock the test takes, which a trigger makes one statement wait for: the
-	// upload's version insert, after its document write and before its event, and the answer's write
-	// of its ask row, after it marked the copy owed and before its event.
 	const holdUpload, holdAnswer = int64(4815162343), int64(4815162344)
 	for _, statement := range []string{
 		`create function dispatch_test_hold() returns trigger language plpgsql as $$
@@ -155,14 +150,10 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 			"text": "eu-west-1",
 		}, "alice")
 	})
-	// The answer waits on the copy's pending row the upload holds; had the upload not taken it, the
-	// answer would mark it and wait before its own event instead.
 	awaitLockWaits(t, ctx, database, "the answer to reach the copy's pending row", func(waiting func(string) int) bool {
 		return answer.finished() || waiting(markingCopy)+waiting(writingAnswer) > 0
 	})
 	release(uploadHold)
-	// The upload's event goes first: the upload commits, or it waits on the row the answer marked
-	// while the answer waits before its event.
 	awaitLockWaits(t, ctx, database, "the upload to finish or wait on the copy's pending row", func(waiting func(string) int) bool {
 		return upload.finished() || (waiting(markingCopy) > 0 && waiting(writingAnswer) > 0)
 	})
@@ -180,7 +171,6 @@ func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTh
 	awaitCopyShows(t, ctx, handler, database, copied.ID, `state="answered" answered_by="alice"`)
 }
 
-// pendingRequest is a request a test runs on a goroutine of its own.
 type pendingRequest struct {
 	done     chan struct{}
 	response *httptest.ResponseRecorder
@@ -211,10 +201,6 @@ func (r *pendingRequest) String() string {
 	return fmt.Sprintf("status=%d body=%s", r.response.Code, strings.TrimSpace(r.response.Body.String()))
 }
 
-// uploadLockContext is the context of an upload-lock row's own database calls and waits, some of
-// which wait on a lock the code under test may hold: it ends binaryDeadlineMargin before the test
-// binary's deadline, the bound of every wait of the package's tests, so such a call fails the row
-// by name rather than outlasting the binary, and it ends with the test.
 func uploadLockContext(t *testing.T) context.Context {
 	t.Helper()
 	ctx := t.Context()
@@ -226,9 +212,6 @@ func uploadLockContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// awaitLockWaits waits until reached holds, given how many sessions of the test's database wait on
-// a lock whose statement matches a LIKE pattern (storetest.CountLockWaits), asking every 2 ms;
-// what names the fact. Its one bound is the test binary's deadline (testwait.UntilPolling).
 func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, what string, reached func(waiting func(like string) int) bool) {
 	t.Helper()
 	waiting := func(like string) int {
@@ -244,10 +227,6 @@ func awaitLockWaits(t *testing.T, ctx context.Context, database *store.Store, wh
 	})
 }
 
-// awaitCopyShows waits for the text of copy as an agent reads it (agentText), whose asks member
-// shows each ask block's state, read from the store, to hold want, with no document owing a
-// settlement, reading both every 20 ms. Its one bound is the test binary's deadline
-// (testwait.UntilPolling).
 func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, copy, want string) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond, fmt.Sprintf("the copy's text to hold %s with nothing owed (owed, then the text)", want), func() (string, bool) {
@@ -291,7 +270,6 @@ func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 			"name": "Notes", "content": "# Notes\n\nsecond\n", "precondition": base,
 		}, "alice")
 	}()
-	// The upload takes the owner lock, then waits here for the room.
 	waitForDatabaseLocks(t, appending, 1)
 
 	if _, err := appending.Exec(ctx, `

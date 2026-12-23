@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A write pays about 46 µs a block to index a document's blocks, so above a block count - docs'
-// deferBlockIndexBlocks, 2,000 blocks, the 92 ms that count costs - it stores the version and its
-// references alone and leaves the blocks to the block-index reconciliation. A bullet list of n
-// items is n+1 blocks, the list and each item's paragraph, so these two lists straddle that
-// count: 1,998 items is 1,999 blocks, one under it, and 2,000 items is 2,001 blocks, one over.
 const (
 	itemsUnderTheBlockBound = 1_998
 	blocksUnderTheBound     = itemsUnderTheBlockBound + 1
@@ -25,7 +20,6 @@ const (
 	blocksOverTheBound      = itemsOverTheBlockBound + 1
 )
 
-// deferralList is a bullet list of items items whose last one mentions target.
 func deferralList(items int, target string) string {
 	var body strings.Builder
 	for item := 1; item < items; item++ {
@@ -35,9 +29,6 @@ func deferralList(items int, target string) string {
 	return body.String()
 }
 
-// blockIndexVersion is the version a document's blocks are indexed at, nil while the document is
-// owed an index: the mark migration 0122's trigger leaves on every version a write does not index
-// itself (document_block_versions).
 func blockIndexVersion(t *testing.T, database *store.Store, artifactID string) *int {
 	t.Helper()
 	var version *int
@@ -48,8 +39,6 @@ func blockIndexVersion(t *testing.T, database *store.Store, artifactID string) *
 	return version
 }
 
-// mentionOf is the one edge the graph holds to target, which only the document under test
-// mentions.
 func mentionOf(t *testing.T, handler http.Handler, target string) model.GraphEdge {
 	t.Helper()
 	edges := graphEdges(t, handler, url.Values{"to": {target}, "kind": {"mentions"}}).Edges

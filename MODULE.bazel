@@ -23,6 +23,7 @@ single_version_override(
         "//patches:rules_go-tool-gc-goopts.patch",
         "//patches:rules_go-nogo-list-analyzers.patch",
         "//patches:rules_go-test-archive-nogo.patch",
+        "//patches:rules_go-sdk-license.patch",
     ],
     version = "0.65.0",
 )
@@ -42,12 +43,17 @@ single_version_override(
 )
 
 bazel_dep(name = "rules_oci", version = "2.3.5")
+bazel_dep(name = "rules_pkg", version = "1.4.0")
+bazel_dep(name = "rules_distroless", version = "0.9.4")
 
-# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+# The bsdtar toolchain used to build the Envoy image layers.
 bazel_dep(name = "tar.bzl", version = "0.7.0")
+bazel_dep(name = "aspect_bazel_lib", version = "2.21.1")
+
+image_tar = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(image_tar, "bsd_tar_toolchains")
 
 include("//bazel/images:images.MODULE.bazel")
-
 include("//bazel/tools:tools.MODULE.bazel")
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
@@ -56,6 +62,10 @@ include("//bazel/tools:tools.MODULE.bazel")
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
+
+go_sdk_license = use_repo_rule("//bazel/images:sdk_license.bzl", "go_sdk_license")
+
+go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
@@ -396,9 +406,10 @@ deb_package(
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
 # apply-order test pairs the head's, and its list of indexes no longer owed, which the test of a
 # change's added migrations reads at the base, the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
-# the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
-# shrink only: at its path, or at the path a base older than that path holds it.
+# //.github/scripts:check_ci_images_package admits for a row only main builds, the Bun sleep list
+# //packages/test-fixtures/sleep-rule:policy holds to shrink only, and the Envoy module sources
+# and module files from which //packages/envoy/internal/dispatch/pmdoc/gen:differential builds
+# pmdoc's test binary at the base.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -409,9 +420,81 @@ change_base(
     ],
 )
 
+# The migrations of envoy's stores at the change base, each directory the edited-migrations command
+# reads (a store's and a moved store's former), and the path of every file the base holds whose name
+# is a forward migration's: //packages/envoy:edited_migrations compares each store's set with the
+# head's and asks where the base holds a new store's files, and //packages/envoy:squawk_migrations
+# lints the migrations of the head that the base holds at no such path.
+change_base(
+    name = "envoy_migrations_base",
+    names = ["*.up.sql"],
+    paths = [
+        "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/store/migrations/",
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "packages/envoy/internal/dispatch/telemetry/schema/",
+    ],
+)
+
+# The list of indexes no longer owed at the previous release, the newest legion-envoy-v* release in
+# the base's history, which ci-leg.sh exports as LEGION_PREVIOUS_RELEASE_SHA: the release-order
+# check of //packages/envoy:edited_migrations refuses a change to a marked build's index that list
+# leaves out.
+change_base(
+    name = "previous_release_lists",
+    commit_variable = "LEGION_PREVIOUS_RELEASE_SHA",
+    paths = ["packages/envoy/internal/dispatch/store/no_longer_owed_indexes.txt"],
+)
+
 change_base(
     name = "ci_images_base",
     paths = [".github/ci-images.yaml"],
+)
+
+# The envoy module's go.mod and go.sum and the packages pmdoc's test imports, at the change base:
+# //packages/envoy/internal/dispatch/pmdoc/gen:differential builds pmdoc's test binary from them
+# (packages/envoy/internal/dispatch/pmdoc/gen/differential.bzl) and holds the head's reading to it.
+# A directory takes each file below it, its subpackages among them; each holds a BUILD file, so the
+# repository holds them as one archive. The head's build fails where its test imports a package
+# below none of these paths, so the base it becomes holds each; a path stays while the base still
+# imports its package. pmdoc_base_modules holds the same go.mod and go.sum as files, from which the
+# base's module tree is downloaded.
+change_base(
+    name = "pmdoc_base",
+    archive = True,
+    paths = [
+        "packages/envoy/checknames/",
+        "packages/envoy/commitid/",
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+        "packages/envoy/httpoutage/",
+        "packages/envoy/internal/alonetest/",
+        "packages/envoy/internal/cipher/oauthwire/",
+        "packages/envoy/internal/contracts/",
+        "packages/envoy/internal/cputest/",
+        "packages/envoy/internal/dispatch/bytelru/",
+        "packages/envoy/internal/dispatch/memorybudget/",
+        "packages/envoy/internal/dispatch/model/",
+        "packages/envoy/internal/dispatch/pmdoc/",
+        "packages/envoy/internal/dispatch/text/",
+        "packages/envoy/internal/fold/",
+        "packages/envoy/internal/id/",
+        "packages/envoy/internal/logtest/",
+        "packages/envoy/internal/stacktest/",
+        "packages/envoy/internal/testwait/",
+        "packages/envoy/internal/weborigin/",
+        "packages/envoy/listenerwire/",
+        "packages/envoy/testcheckout/",
+        "packages/envoy/testwait/",
+    ],
+)
+
+change_base(
+    name = "pmdoc_base_modules",
+    paths = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
 )
 
 change_base(
@@ -421,6 +504,19 @@ change_base(
         ".github/biome/bun-sleep-allowlist.json",
     ],
 )
+
+# The packages' lists, the seed and, where it still holds it, the repository's one list at the
+# change base, which //packages/envoy/internal/lint/testsleep:testsleep_test holds the head's to
+# (packages/envoy/internal/lint/testsleep/base.bzl).
+testsleep_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:base.bzl", "testsleep_base")
+
+testsleep_base(name = "testsleep_base")
+
+# The maps of tools/moves/registry since the change base, in the order main's first-parent history
+# applies them, which the sleep lists' tests follow (packages/envoy/internal/lint/testsleep/moves.bzl).
+moves_since_base = use_repo_rule("//packages/envoy/internal/lint/testsleep:moves.bzl", "moves_since_base")
+
+moves_since_base(name = "moves_since_base")
 
 # The move registry test reads the comparison's directory and history facts in the sandbox.
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
@@ -455,3 +551,7 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
+
+owner_order(name = "owner_order")

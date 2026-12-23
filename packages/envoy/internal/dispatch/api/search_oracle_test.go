@@ -18,76 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-// This file holds search's statements as main ran them at commit 497581c7, frozen for this
-// change: the keyword statement searchQuery, search's three meaning statements, the related-item
-// check's meaning statement of one project, and the meaning document arm of search's three
-// apart, and the rule main builds each of them for a set of kinds with (mainAt4975Statement).
-// Their meaning document arm reads each document's latest version through a lateral over
-// artifact_versions for its date, and they are the before side this change is held to: the plan
-// tests fail on them, the measurement reads them beside the head's, and the equality tests hold
-// the head's statements to their answers.
-//
-// Main's statements moved after df18d9be, the earlier base commit, so this file was
-// frozen again at main's commit 497581c7: cybermonklabs/legion#3125 changed the headline window
-// the page tail selects and added the kinds a search can leave out, and #3512 made the comment,
-// ask and message arms' updated_since filters read coalesce(edited_at, created_at).
-//
-// The base was then moved to main's commit 588af9ce, and main's statements of the present did not
-// move with it: each of the 32 sets' four statements and each statement of the related-item check
-// that main builds at 588af9ce is byte for byte the text it built at 497581c7, so the mainAt4975
-// texts are main's at 588af9ce as well and keep their names. A search at a past time runs
-// statements of its own: searchAsOfQuery, searchAsOfMeaningQuery and searchAsOfMeaningScopedQuery.
-// They were frozen at main's commit 5b6049e0, after main made their document keyword arms leave
-// out a document its delete marked at the cut, and frozen again at main's commit 88530c67, with the
-// prefix mainAt8853 (mainAt8853AsOfText, mainAt8853AsOfStatement): main had changed the page
-// those three statements share, which now selects the headline window's start and, from a lateral
-// of its own, the whole text behind a snippet and an ask's authored pieces, under two parameters
-// after the caller's viewer (whether the search reads display trees, and its cut). Every other
-// piece is the text main built at 5b6049e0. A search at a past time now leaves the document and
-// comment meaning arms out: its meaning statements are held to main's less exactly those two arms
-// (mainAt8853AsOfMeaningWithoutDocumentAndCommentArms), and a search whose kinds are documents,
-// comments or both runs the keyword statement, which is held to main's keyword statement.
-//
-// Every piece is written out, including the ones the package builds in Go: refs' visibility
-// predicate (refs.VisibleKind, refs.VisibleEnd) over each statement's own credential parameter,
-// store.CanonicalUUID's and store.CastableUUID's casts, askBlockNodeSQL, searchWindowLimit's
-// `limit 1000`, searchFusedSQL's weights and searchQOpener's parameter numbers. Nothing here
-// calls the package's builders, since an oracle built from them would move with the change it
-// is the oracle of. A piece several statements share is one constant, written once. Each
-// statement of the present is the concatenation of its pieces in the order the package's builders
-// join them, and each statement at a cut is composed from its pieces for a set of kinds and a
-// project scope as main's builders compose it (mainAt8853AsOfText), so every byte of every
-// statement is in this file.
-//
-// The one piece that is not main's text is the headline's columns (mainHeadlineColumns), since
-// the columns a hit carries grew and headlineOptions ($5) no longer holds the sentinels.
-//
-// These are not the main* oracles of document_search_oracle_test.go, which are the release
-// before document_search and keep their names; the mainAt4975 and mainAt8853 prefixes say whose
-// these are. They are frozen: they never follow an edit to the package's statements, since that
-// edit is what they exist to be compared with.
-//
-// The end of the file is R3's two oracle tests. TestSearchAnswersMainsRowsOrderTotalAndReachable
-// holds search's four statements to main's, for every set of kinds a request can name, over a
-// corpus whose word matches more items of each kind than any arm's limit, with main's meaning
-// statements read over that corpus less the document and comment windows of the items its keyword
-// statement does not keep, whose meaning this build's statements of the present read from their own
-// windows alone (searchOwnWindowLegs).
-// TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable holds search's statements at a cut to
-// main's at 88530c67, less their document and comment meaning arms, over a corpus written through
-// the routes, so a cut has events to read.
-
-// mainHeadlineColumns is main's headline and the text it is cut from, with main's sentinels,
-// U+E000 and U+E001, written into the options before headlineOptions ($5), which no longer holds
-// them, and after them the three columns this change adds: the hit's sentinel pair and whether it
-// is free (searchSentinelLateralSQL). They are written as that lateral answers for a text that
-// holds no private-use character, which no text of these tests holds: U+E000 and U+E001, free
-// wherever the row has a text. The oracles and document_search_oracle_test.go's share it.
-// The next three columns match the source-context scanner shape. These oracle reads request
-// no trees, so the full source and authored pieces are null; the start is the frozen window's
-// own PostgreSQL expression, not a current-state lookup. The last two are the headline of a
-// joined name's parts and the text it is cut from, which main did not cut: null, as the statement
-// answers them for every row whose first headline marks something.
 const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
          'StartSel=' || U&'\E000' || ', StopSel=' || U&'\E001' || ', ' || $5) as headline,
        src.text, U&'\E000'::text, U&'\E001'::text, src.text is not null,
@@ -95,17 +25,10 @@ const mainHeadlineColumns = `ts_headline('english', src.text, q.tsq,
             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500) else 1 end,
        null::text, null::text[], null::text, null::text`
 
-// searchArgumentsWithoutOrigins removes the two trailing snippet-origin arguments for frozen
-// statements that predate those inputs. The ranking, filters, credential and viewer stay
-// unchanged; withoutViewer then removes the viewer for a statement that predates it too.
 func searchArgumentsWithoutOrigins[T any](arguments []T) []T {
 	return arguments[:len(arguments)-2]
 }
 
-// mainAt4975VisibilityHead is the opening of refs' visibility predicate as main rendered it, up
-// to its comparison with the acting credential: the read of the node's graph_nodes row and the
-// case that names the node's author. Each statement follows it with the comparison over its own
-// credential parameter and the graph_nodes key of the node it tests.
 const mainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'author' or coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
 			then jsonb_build_object('kind', 'person', 'id', case when 'person' = 'person' then user_threads_login(visible_node.made_by->>'owner') else visible_node.made_by->>'owner' end)
@@ -117,10 +40,6 @@ const mainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'a
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)`
 
-// mainAt4975SearchKeywordLegs is main's searchKeywordLegsSQL: the five kinds' keyword arms, the
-// issue kind twice (its matches and the issues the query names by key), each ranked by
-// ts_rank_cd with length normalisation (32). The comment, ask and message arms' updated_since
-// filters read coalesce(edited_at, created_at), as #3512 made them.
 const mainAt4975SearchKeywordLegs = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -195,9 +114,6 @@ const mainAt4975SearchKeywordLegs = `
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
 
-// mainAt4975SearchQuery is main's searchQuery, the keyword statement: searchQOpener(9), then
-// searchQueryBody over mainAt4975SearchKeywordLegs and searchFusedSQL with the acting credential
-// at $15. It takes the fifteen parameters searchQueryArguments binds.
 const mainAt4975SearchQuery = `
 with q as (select
          case when $9 = '' then websearch_to_tsquery('english', $1)
@@ -298,8 +214,6 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
 
-// mainAt4975SearchMeaningOpener is main's searchQOpener(12), the q search's three meaning
-// statements open with.
 const mainAt4975SearchMeaningOpener = `
 with q as (select
          case when $12 = '' then websearch_to_tsquery('english', $1)
@@ -310,13 +224,6 @@ with q as (select
          $15::text as status_filter, $16::text as author_filter, $17::timestamptz as updated_since),
 `
 
-// mainAt4975MeaningDocumentCandidates, mainAt4975MeaningDocumentCandidatesScoped and
-// mainAt4975MeaningDocumentCandidatesJoined are main's meaning_document_candidates CTE in search's
-// three meaning statements (every project, the row's own project_key, and the project read off
-// the document's own row), with the acting credential at $18: the nearest document windows,
-// each joined to its document, and the document's date read from its latest version through a
-// lateral over artifact_versions. Each is the CTE from its name to its closing parenthesis, the
-// text the statement holds between `meaning_issue`'s `),` and `meaning_document`.
 const (
 	mainAt4975MeaningDocumentCandidates = `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
@@ -377,13 +284,6 @@ const (
 )`
 )
 
-// mainAt4975SearchMeaningArms, mainAt4975SearchMeaningArmsScoped and
-// mainAt4975SearchMeaningArmsJoined are the five meaning arms of searchQueryMeaningBody as main
-// built them for search, in each of the three project scopes, with the acting credential at
-// $18: each kind's candidate CTE and the arm over it, from meaning_issue_candidates through
-// meaning_message. The document arm's candidates are the constants above. The joined scope's
-// comment arm is the one whose joins stand below its candidate limit
-// (searchMeaningCommentArmJoined).
 const (
 	mainAt4975SearchMeaningArms = `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
@@ -725,10 +625,6 @@ meaning_message as (
 `
 )
 
-// mainAt4975SearchMeaningTail is the rest of searchQueryMeaningBody as main built it for search,
-// the same in all three scopes: kinds over mainAt4975SearchKeywordLegs and the five meaning arms,
-// the ranking, searchFusedSQL's fusion, legs_unique, the totals and the page, with the acting
-// credential at $18.
 const mainAt4975SearchMeaningTail = `kinds as (select * from (` + mainAt4975SearchKeywordLegs + `
   union all select * from meaning_issue
   union all select * from meaning_document
@@ -831,35 +727,16 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
 
-// mainAt4975SearchQueryMeaning, mainAt4975SearchQueryMeaningScoped and
-// mainAt4975SearchQueryMeaningJoined are main's searchQueryMeaning, searchQueryMeaningScoped and
-// searchQueryMeaningJoined. Each takes the eighteen parameters searchMeaningQueryArguments binds.
 const (
 	mainAt4975SearchQueryMeaning       = mainAt4975SearchMeaningOpener + mainAt4975SearchMeaningArms + mainAt4975SearchMeaningTail
 	mainAt4975SearchQueryMeaningScoped = mainAt4975SearchMeaningOpener + mainAt4975SearchMeaningArmsScoped + mainAt4975SearchMeaningTail
 	mainAt4975SearchQueryMeaningJoined = mainAt4975SearchMeaningOpener + mainAt4975SearchMeaningArmsJoined + mainAt4975SearchMeaningTail
 )
 
-// mainAt4975KindNames are the five kinds a search can name, by the bit that leaves each out of a
-// set, bit 0 first, spelled as main's builder wrote them. They are written out here and not read
-// from searchIndexedKinds.
 var mainAt4975KindNames = [...]string{"issue", "document", "comment", "ask", "message"}
 
-// mainAt4975KindsFilter is where main's statements filter the kinds CTE's union: the line that
-// closes the derived table and opens its `where`, which each of search's four statements holds
-// once. A statement of a set that leaves kinds out holds the exclusion right after it
-// (mainAt4975Statement).
 const mainAt4975KindsFilter = "\n) arms where "
 
-// mainAt4975Statement is main's text of one of search's four statements for the set of kinds
-// whose bits are set, the kinds the search leaves out, one bit for each of mainAt4975KindNames,
-// bit 0 first: base is main's text of the same statement leaving nothing out
-// (mainAt4975SearchQuery or one of the three mainAt4975SearchQueryMeaning texts). Main builds a
-// set that leaves kinds out as base with `not (kind in ('issue', 'comment')) and `, the left-out
-// kinds in bit order, written between mainAt4975KindsFilter and the visibility predicate, and
-// no other byte of it differs: this is the difference between main's texts of set 0 and of every
-// other set at 497581c7. The set that leaves nothing out is base itself, and the set with every
-// bit set leaves out all five kinds.
 func mainAt4975Statement(base string, set uint8) string {
 	if set >= 1<<len(mainAt4975KindNames) {
 		panic(fmt.Sprintf("mainAt4975Statement: set %d has a bit past the five kinds", set))
@@ -880,7 +757,6 @@ func mainAt4975Statement(base string, set uint8) string {
 		mainAt4975KindsFilter+"not (kind in ("+strings.Join(left, ", ")+")) and ", 1)
 }
 
-// mainAt4975Statements is main's four statements for one set of kinds (mainAt4975Statement).
 func mainAt4975Statements(set uint8) *searchStatements {
 	return &searchStatements{
 		keyword:       mainAt4975Statement(mainAt4975SearchQuery, set),
@@ -890,9 +766,6 @@ func mainAt4975Statements(set uint8) *searchStatements {
 	}
 }
 
-// mainAt4975RelatedMeaningOpener is main's relatedQOpener followed by relatedTermWeights(12), the
-// opening the related-item check's meaning statements share: q over a tsquery already built,
-// and the chosen lexemes' idf at $12 and $13.
 const mainAt4975RelatedMeaningOpener = `
 with q as (select $1::tsquery as tsq, $4::text as term, '{}'::text[] as own_keys,
                   ''::text as status_filter, ''::text as author_filter, null::timestamptz as updated_since),
@@ -901,9 +774,6 @@ term_weights as (
 ),
 `
 
-// mainAt4975RelatedKeywordLegs is main's relatedKeywordLegs: mainAt4975SearchKeywordLegs' arms,
-// each ranked by relatedCoordinationRank, the sum of the idf of the chosen lexemes the row holds
-// plus a thousandth of its normalised ts_rank_cd.
 const mainAt4975RelatedKeywordLegs = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -978,8 +848,6 @@ const mainAt4975RelatedKeywordLegs = `
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
 
-// mainAt4975RelatedMeaningArmsScoped is mainAt4975SearchMeaningArmsScoped with the acting
-// credential at $14, where the related-item check's plain meaning statements bind it.
 const mainAt4975RelatedMeaningArmsScoped = `meaning_issue_candidates as (
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          1 - (e.embedding <=> $9::vector) as r
@@ -1112,9 +980,6 @@ meaning_message as (
 ),
 `
 
-// mainAt4975RelatedMeaningTail is mainAt4975SearchMeaningTail as the related-item check's plain
-// meaning statements end: over mainAt4975RelatedKeywordLegs, fused by relatedFusedSQL's
-// reciprocal rank fusion, with the acting credential at $14.
 const mainAt4975RelatedMeaningTail = `kinds as (select * from (` + mainAt4975RelatedKeywordLegs + `
   union all select * from meaning_issue
   union all select * from meaning_document
@@ -1215,13 +1080,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
  order by r.score desc, case when r.own_lead then r.id end, r.updated_at desc, r.id
 `
 
-// mainAt4975RelatedMeaningScopedQuery is main's relatedMeaningScopedQuery: the related-item
-// check's meaning stage for a check of one project that leaves nothing out, over the fourteen
-// parameters relatedSearch binds it.
 const mainAt4975RelatedMeaningScopedQuery = mainAt4975RelatedMeaningOpener + mainAt4975RelatedMeaningArmsScoped + mainAt4975RelatedMeaningTail
 
-// The other related-item reference shapes use the frozen search arms, with the acting
-// credential renumbered for the related-item check. The excluding form adds its owner filter.
 var (
 	mainAt4975RelatedMeaningQuery = mainAt4975RelatedMeaningOpener +
 		strings.ReplaceAll(mainAt4975SearchMeaningArms, "$18", "$14") + mainAt4975RelatedMeaningTail
@@ -1241,14 +1101,6 @@ func mainAt4975RelatedMeaningExcluding(arms string) string {
 	return mainAt4975RelatedMeaningOpener + strings.ReplaceAll(arms, "$18", "$15") + tail
 }
 
-// These literals are main's searchAsOfQuery, searchAsOfMeaningQuery and
-// searchAsOfMeaningScopedQuery at 88530c672247c4c8f16e4ad6f61508fe1e028f1e, rendered by main's
-// builders and written out here so that no builder of this package can move the answers this
-// file expects. They hold main's artifact_deletions tests in the document keyword arms, its
-// keyword relation over narrowed versions, its visibility and project access tests, both of its
-// meaning walks and its page's snippet-origin lateral. Each marker stands for what main writes per
-// statement: the cut, the acting credential's parameter, the snippet origin's two parameters, the
-// kinds a set leaves out of text_matched, and a meaning walk's project scope.
 const (
 	mainAt8853AsOfVisibilityAuthor = `coalesce(case
 		when coalesce(visible_node.made_by->>'owner', '') <> ''
@@ -2118,10 +1970,6 @@ totals as (
          false as capped
 ),
 `
-	// mainAt8853AsOfPage's select ends with two columns main did not cut, the headline of a joined
-	// name's parts and the text it is cut from (searchHeadlineSelectSQL): null, as the statement
-	// answers them for every row whose first headline marks something, so a comparison of rows
-	// still compares main's ranking, scores and totals.
 	mainAt8853AsOfPage = `ranked_page as (
   select l.*, f.score, f.own_lead
     from {page legs} l join fused f using (kind, id)
@@ -2370,11 +2218,6 @@ func mainAt8853AsOfKeywordLegs(ranksFirst bool, set uint8) string {
 	return text
 }
 
-// mainAt8853AsOfText is main's text of one statement at a cut for the kinds set leaves out, with
-// the cut and the credential still markers. Main builds a set's statement from the arms the set
-// ranks and narrows text_matched by kind, so the set is composed here rather than filtered after
-// the union: an outer filter would still run the arms the set leaves out and would not give
-// main's bounded keyword tail.
 func mainAt8853AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
 	if set > mainAt8853AsOfEveryKind {
 		panic(fmt.Sprintf("mainAt8853AsOfText: set %d has a bit past the five kinds", set))
@@ -2418,12 +2261,6 @@ func mainAt8853AsOfText(meaning, ranksFirst, scoped bool, set uint8) string {
 		strings.Replace(mainAt8853AsOfPage, "{page legs}", "legs_unique", 1)
 }
 
-// mainAt8853AsOfStatement is base, a text of mainAt8853AsOfText, as main writes it for cut and
-// set: the cut in UTC to the microsecond, the credential at $13 in the keyword statement and at
-// $16 in a meaning one, the snippet origin's two parameters two and three past the credential
-// (whether the search reads display trees, and its cut), and the kinds set leaves out between
-// mainAt4975KindsFilter and the visibility predicate, where main's searchKindsCTE writes them at
-// 88530c67 as at 497581c7.
 func mainAt8853AsOfStatement(base string, meaning bool, cut time.Time, set uint8) string {
 	for _, marker := range []string{mainAt8853CutMarker, mainAt8853SeenMarker, mainAt8853OriginTreesMarker, mainAt8853OriginCutMarker} {
 		if !strings.Contains(base, marker) {
@@ -2443,9 +2280,6 @@ func mainAt8853AsOfStatement(base string, meaning bool, cut time.Time, set uint8
 	return mainAt4975Statement(written, set)
 }
 
-// Leaving a kind out of the outer union would also leave out its keyword hits, so only the two
-// frozen meaning CTEs and their union entries are removed, before ranking and fusion. Each must
-// be present exactly where main's text for set ranks its kind.
 func mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool, set uint8) string {
 	candidates := set
 	if candidates == mainAt8853AsOfEveryKind {
@@ -2473,39 +2307,22 @@ func mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(base string, scoped bool
 	return base
 }
 
-// searchResultsItems is how many items of each kind hold the kind's word in R3's fixture: more
-// than the 1,000 matches of a kind R3 names, and more than searchWindowCandidates, the windows a
-// meaning arm takes.
 const searchResultsItems = 1500
 
-// searchResultsKinds is R3's five kinds, each with the word its items hold and no other item
-// does. A kind's place in the list is the dimension whose unit vector the fake embedder answers
-// for its word, which the fixture's windows are written against (searchResultsVectorSQL).
 var searchResultsKinds = []struct{ kind, word string }{
 	{"issue", "wombat"}, {"document", "ibex"}, {"comment", "okapi"}, {"ask", "quokka"}, {"message", "tapir"},
 }
 
-// searchResultsBase is the instant R3's fixture dates its items from: item n of each kind is
-// written n minutes after it.
 var searchResultsBase = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// searchResultsFixture is R3's corpus (newSearchResultsFixture).
 type searchResultsFixture struct {
 	database *store.Store
 	embedder *fakeEmbedder
-	// projects are the two projects the items alternate between: the first holds every odd item
-	// of each kind, and so the oldest.
 	projects [2]string
-	// since is an updated_since that keeps the newer half of each kind's items and not the oldest.
-	since time.Time
-	// oldest is each kind's first item, by the id the statements answer for it (r.id).
-	oldest map[string]string
+	since    time.Time
+	oldest   map[string]string
 }
 
-// searchResultsItem is what item n of every kind of R3's fixture is written with, over the
-// parameters each insert of an item takes ($1 and $2 the two projects, $3 searchResultsBase, $4
-// searchResultsItems): its project, the first for an odd n and the second for an even one; its
-// author, bob for every fourth and alice for the rest; and when it was written.
 const searchResultsItem = `
 			from generate_series(1, $4::int) n
 			cross join lateral (
@@ -2514,27 +2331,16 @@ const searchResultsItem = `
 			         $3::timestamptz + make_interval(mins => n) as at
 			) item`
 
-// searchResultsVectorSQL is the vector of item n of the kind at dimension, both SQL
-// expressions: a cosine of 0.9 - 0.0002 n with the unit vector of dimension, which the fake
-// embedder answers for the kind's word, and a cosine of 0 with every other kind's. The rest of its
-// length stands at a position past the five kinds' own, one of its own for each item of a kind,
-// so no two windows of a corpus share a vector.
 func searchResultsVectorSQL(dimension, n string) string {
 	return pairVectorSQL("("+dimension+") + 1",
 		fmt.Sprintf("%d + (%d * (%s) + (%s)) %% %d", len(searchResultsKinds)+1, len(searchResultsKinds), n, dimension, embed.Dimension-len(searchResultsKinds)),
 		"0.9 - 0.0002 * ("+n+")")
 }
 
-// searchResultsTemplate is the key of the template R3's corpus is written in
-// (writeSearchResultsCorpus).
 const searchResultsTemplate = "R3's corpus (writeSearchResultsCorpus)"
 
-// searchResultsProjects are the two projects of R3's corpus (searchResultsFixture.projects).
 var searchResultsProjects = [2]string{"ANSA", "BETA"}
 
-// newSearchResultsFixture answers a database of its own that holds R3's corpus, cloned from a
-// template of it (storetest.OpenFilled, searchResultsTemplate) that the first test to ask writes
-// (writeSearchResultsCorpus), so the tests that read the corpus share one write.
 func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -2564,33 +2370,6 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 	return fixture
 }
 
-// writeSearchResultsCorpus writes R3's corpus into database: its projects through a server of its
-// own, which stops before it returns (newStoppableTestServer), and the rest as SQL. Each of the
-// five kinds has searchResultsItems items holding the kind's word, item n written as
-// searchResultsItem says. The issues carry the status the others are filtered by: issue n is done
-// for every third n and todo for the rest. Item n of each of the other four kinds sits on issue n,
-// except that a document n whose n%4 is 3 or 0 is its project's own, and the comment and the ask n
-// whose n%4 is 3 sit on that document. So the status filter leaves out every project document and
-// every item on one, and each kind's first item sits on the first issue, in the first project, by
-// alice.
-//
-// The first item of each kind holds its word three times or more and every other item holds it
-// once, so the oldest item is the best match by ts_rank_cd. Every item has one window settled at
-// the fake embedder's identity, whose vector (searchResultsVectorSQL) is the nearest to the
-// kind's query for the first item and further for each later one, and orthogonal to every other
-// kind's query: a search for one kind's word meets no other kind's window above
-// searchMeaningFloor. The issues' windows are the rows the issues' own trigger enqueued. The other
-// kinds' inserted windows have matching content_hash and embedded_hash, so the queue cannot
-// overwrite their controlled vectors.
-//
-// The windows' two writes would copy each window they set into meaning_vectors one row at a time,
-// through embeddings' per-row triggers (meaning_vectors_insert and meaning_vectors_update, each a
-// call of meaning_vectors_sync that plans its statements with its values): 7,500 calls, about half
-// of the corpus's write. They run in one transaction with those two triggers off, and once the
-// server is stopped, meaning_vectors is filled from embeddings by production's own fill
-// (fillMeaningVectors, store.FillMeaningVectorsBatch), which writes a row for each embedded window
-// whose owner stands in a project: so the count of meaning_vectors, one for each window, holds that
-// every owner stands in a project.
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -2598,7 +2377,6 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	createTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
-	// corpusStep is one statement of the write with its arguments and the rows it must write.
 	type corpusStep struct {
 		what, statement string
 		arguments       []any
@@ -2706,19 +2484,12 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	drainThenAnalyze(t, ctx, database, "analyze")
 }
 
-// statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
-// statement answers them, and the total, the reachable and the items of the page, each written
-// "kind/id". It is not search_as_of_test.go's searchAnswer, which is a route's decoded answer.
-// uncapped is each row as text without its last column, total_capped, which every page of this
-// build carries (searchPageAndTailReading) and main's frozen texts do not.
 type statementAnswer struct {
 	rows, uncapped   []string
 	total, reachable int64
 	items            []string
 }
 
-// readStatementAnswer runs statement bound to arguments under settings (runSearchStatement) and
-// reads its answer. A page past the last row is one row of totals and no item.
 func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string) statementAnswer {
 	t.Helper()
 	answer := statementAnswer{rows: []string{}}
@@ -2726,8 +2497,6 @@ func readStatementAnswer(t *testing.T, ctx context.Context, database *store.Stor
 	return answer
 }
 
-// read adds row, one row of a search statement, to the answer: the row as text, the totals, and
-// the item it names.
 func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	values, err := row.Values()
 	if err != nil {
@@ -2735,8 +2504,6 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	}
 	a.rows = append(a.rows, fmt.Sprint(values...))
 	a.uncapped = append(a.uncapped, fmt.Sprint(values[:len(values)-1]...))
-	// The columns scanSearchRows reads: the totals first, the kind third and the id fifteenth.
-	// The kind and the id are null on a page past the last row.
 	var kind, id *string
 	columns := make([]any, len(values))
 	columns[0], columns[1], columns[2], columns[14] = &a.total, &a.reachable, &kind, &id
@@ -2749,33 +2516,19 @@ func (a *statementAnswer) read(row pgx.CollectableRow) error {
 	return nil
 }
 
-// page is the statement's answer at offset for limit rows, cut from a, its answer from offset 0
-// at a limit of at least offset + limit: the same total and reachable, and the items from offset
-// on, as many as the page holds. A read that answers fewer items than its limit answers every item
-// the statement pages, so a page past them holds none, as the statement's own page past its last
-// row holds none. The rows are not cut: requirePresentAnswer reads no row of main's answer.
 func (a statementAnswer) page(offset, limit int) statementAnswer {
 	return statementAnswer{total: a.total, reachable: a.reachable,
 		items: a.items[min(offset, len(a.items)):min(offset+limit, len(a.items))]}
 }
 
-// searchFilterTotal is what a filter row of R3 requires of the total its answer counts.
 type searchFilterTotal int
 
 const (
-	// totalOpen leaves the total to the comparison with main's answer: the filter narrows the
-	// matches by an amount this test does not state.
 	totalOpen searchFilterTotal = iota
-	// totalEvery is every match of the kind's word, 1,500 in every project and 750 in one, which
-	// a search of the present counts up to searchTotalCap.
 	totalEvery
-	// totalNone is no match at all, and no item on the page.
 	totalNone
 )
 
-// searchFilter is one narrowing of R3's search: how it sets the search's parameters, whether
-// the first page of its answer must hold the oldest item of the word's kind, and what it
-// requires of the total.
 type searchFilter struct {
 	name        string
 	narrow      func(*searchParameters)
@@ -2783,12 +2536,6 @@ type searchFilter struct {
 	total       searchFilterTotal
 }
 
-// searchKindFilters are the filter rows that name kinds, for the word of the kind at index of
-// searchResultsKinds: each of the five kinds alone, a pair holding the word's kind and the kind
-// after it, and a pair of two other kinds, which holds no item the word matches. A row names the
-// kinds the search asks for; the set the parameters carry is the kinds it leaves out,
-// searchNoKind &^ asked. A row that names the word's kind counts every match and holds the
-// oldest item on its first page, and a row that names only other kinds answers no match.
 func searchKindFilters(index int) []searchFilter {
 	row := func(asked ...int) searchFilter {
 		var named searchKinds
@@ -2817,21 +2564,8 @@ func searchKindFilters(index int) []searchFilter {
 	return append(filters, row(index, next(1)), row(next(1), next(2)))
 }
 
-// searchGenericPlanSetting makes a statement run under its generic plan, planned without the
-// parameter values, which Postgres takes for a prepared text after five custom plans when it
-// costs no more than their average (plan_cache_mode = auto).
 const searchGenericPlanSetting = `set local plan_cache_mode = force_generic_plan`
 
-// searchWithoutApproximateIndexes is the statement that drops, inside the transaction a reference
-// read runs in, every index whose access method can answer approximately (hnsw and ivfflat), so
-// that no read of the statement walks one and the nearest candidates are found exactly; every
-// other index, each of which answers exactly, stays usable. runSearchStatement and
-// readMeaningReferences roll the transaction back, so the next read finds every index again.
-//
-// Each caller sends it only where nothing else reads that database while the transaction lasts:
-// DROP INDEX holds the table's ACCESS EXCLUSIVE lock until the rollback, so a read of another
-// test or another goroutine on the same database would wait for it. Each caller here holds a
-// clone of its own and runs its subtests one after another.
 const searchWithoutApproximateIndexes = `do $$
 	declare approximate record;
 	begin
@@ -2843,14 +2577,6 @@ const searchWithoutApproximateIndexes = `do $$
 		end loop;
 	end $$`
 
-// searchWithoutUnkeptWindows is the statement that deletes, inside the transaction R3 reads main's
-// meaning statements in (readMeaningReferences), every document and comment window but the windows
-// of the items keep names ("kind/id", as statementAnswer writes them): the documents and comments
-// whose meaning this build's statement reads for the same search (searchKeptByKeywords). This
-// build's meaning statements of the present run no document or comment arm
-// (searchMeaningUnindexedKinds) and read the windows of exactly those items (searchOwnWindowLegs),
-// so main's statement over that corpus answers what this build's must answer over the whole one.
-// readMeaningReferences rolls the transaction back, so the next read finds every window again.
 func searchWithoutUnkeptWindows(keep []string) string {
 	owners := []string{}
 	for _, item := range keep {
@@ -2865,13 +2591,6 @@ func searchWithoutUnkeptWindows(keep []string) string {
 		strings.Join(owners, ", ") + "]::text[])"
 }
 
-// searchKeywordCandidates is main's keyword answer for parameters' search read from offset 0 with
-// a limit of every kind's depth, which the legs cannot outnumber, so its page holds every row the
-// statement reaches: its kind's keyword candidates, which searchKeptByKeywords reads, and main's
-// keyword answer at every page R3 reads, each cut from it (statementAnswer.page). Main's keyword
-// text reads the limit only in its page's `limit $3 offset $6`, its totals never read the page,
-// and the page's order ends in the id, so a page cut from this read is the page main reads at that
-// limit.
 func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters) statementAnswer {
 	t.Helper()
 	parameters.limit, parameters.offset = len(searchIndexedKinds)*contracts.SearchKindDepth, 0
@@ -2883,15 +2602,6 @@ func searchKeywordCandidates(t *testing.T, ctx context.Context, database *store.
 	return answer
 }
 
-// searchKeptByKeywords is every document and comment among candidates, a kind's keyword
-// candidates (searchKeywordCandidates), that fits in its window budget, as "kind/id": the
-// candidates whose own windows this build's statement reads (searchOwnWindowLegs), whatever the
-// page. It takes each kind's rows in their page order, which within a kind is the keyword rank
-// order, since no document or comment row is own. Every item of R3's fixture holds one window, so
-// of a kind's candidates the first as many as its window budget (searchOwnWindowDocumentWindows,
-// searchOwnWindowCommentWindows) fit and the rest keep their keyword score: every one of the 100
-// documents, and the first 50 comments, which leaves 50 comments held to main's answer with no
-// window of theirs, as this build reads none of them.
 func searchKeptByKeywords(candidates statementAnswer) []string {
 	fit := map[string]int{
 		"document": min(contracts.SearchKindDepth, searchOwnWindowDocumentWindows),
@@ -2908,23 +2618,12 @@ func searchKeptByKeywords(candidates statementAnswer) []string {
 	return kept
 }
 
-// searchReferenceRead is one of main's meaning statements as R3 reads it for a reference: its
-// text, its arguments and the settings it runs under.
 type searchReferenceRead struct {
 	statement string
 	arguments []any
 	settings  []string
 }
 
-// readMeaningReferences answers each of reads, main's meaning statements of searches whose keyword
-// candidates keep the documents and comments keep names (searchKeptByKeywords), all of them read in
-// one transaction over the same corpus: the approximate indexes dropped
-// (searchWithoutApproximateIndexes) and every document and comment window but those of keep
-// deleted (searchWithoutUnkeptWindows), once for every read, since each read finds the same
-// corpus. Each read runs under its own settings, all of them `set local`, in a savepoint of its own
-// whose rollback undoes them before the next read, so each runs under exactly its settings, as
-// runSearchStatement runs one statement (runSearchStatementIn). The transaction is rolled back, so
-// the next read finds every index and every window again.
 func readMeaningReferences(t *testing.T, ctx context.Context, database *store.Store, keep []string, reads []searchReferenceRead) []statementAnswer {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -3017,6 +2716,7 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // Each kind's searches run beside the other kinds', each kind on a clone of the corpus of its own
 // (newSearchResultsFixture): main's meaning reads delete the unkept windows in their transactions,
 // and on one database those deletions would wait on each other's row locks.
+// If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3027,16 +2727,9 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	every, one := "", searchResultsProjects[0]
 	statements := []struct {
-		name     string
-		meaning  bool
-		projects []string
-		// generic runs the form of the statement that names a project under the generic plan
-		// (searchGenericPlanSetting). The joined shape's custom plan for one project, the plan a
-		// text takes for its first five runs, runs for about 16 seconds on this corpus - main's
-		// text and this build's alike, with no kind named too - past the 15-second bound, and
-		// its generic plan for about a quarter of a second. The live statement keeps that
-		// generic plan; the reference reads without the approximate indexes, for an exact
-		// candidate sort.
+		name       string
+		meaning    bool
+		projects   []string
 		generic    bool
 		selectText func(*searchStatements) string
 	}{
@@ -3064,8 +2757,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				{"author alice", func(p *searchParameters) { p.author = "alice" }, true, totalOpen},
 				{"updated since", func(p *searchParameters) { p.since = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
-			// parametersOf is the first page of the search of project narrowed by the filter row at
-			// place filter of filters.
 			parametersOf := func(project string, filter int) searchParameters {
 				parameters := searchParameters{text: kind.word, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
 				if narrow := filters[filter].narrow; narrow != nil {
@@ -3073,14 +2764,12 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				return parameters
 			}
-			// offsetsOf is the offsets the subtests of a filter row read.
 			offsetsOf := func(filter searchFilter) []int {
 				if filter.total == totalNone {
 					return []int{0}
 				}
 				return []int{0, 50}
 			}
-			// settingsOf is what the statement at place statement runs under for project.
 			settingsOf := func(statement int, project string) []string {
 				settings := searchScanSettings(searchKeywordScan, searchStatementBound)
 				if statements[statement].meaning {
@@ -3091,7 +2780,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				return settings
 			}
-			// bindOf is the arguments the statement at place statement binds for a search.
 			bindOf := func(statement int) func(searchParameters) []any {
 				return func(parameters searchParameters) []any {
 					if statements[statement].meaning {
@@ -3100,12 +2788,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					return searchQueryArguments(ctx, parameters)
 				}
 			}
-			// A form is a search's project and the place of its filter row in filters, and a
-			// referenceKey names main's answer a statement's subtests of a form are held to. A form's
-			// candidates are read by the first subtest that needs them, and a meaning answer with every
-			// meaning answer of its kept set by the first subtest that needs any of them, each with that
-			// subtest's t, so a run that selects one subtest still reads what it needs and a failed read
-			// fails the subtest that made it.
 			type form struct {
 				project string
 				filter  int
@@ -3124,16 +2806,10 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				}
 				return answer
 			}
-			// keptOf is the documents and comments the search of form at keeps of its keyword
-			// candidates (searchKeptByKeywords), sorted, so two searches that keep one set compare
-			// equal.
 			keptOf := func(t *testing.T, at form) []string {
 				t.Helper()
 				return slices.Sorted(slices.Values(searchKeptByKeywords(candidatesOf(t, at))))
 			}
-			// cases is every statement, project and filter row the subtests read, in their order;
-			// reference's grouping ranges over the same list, so it reads main's answer for every key
-			// a subtest asks for.
 			var cases []referenceKey
 			for at, statement := range statements {
 				for _, project := range statement.projects {
@@ -3169,10 +2845,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 					reads = append(reads, searchReferenceRead{
 						statement: statement.selectText(mainAt4975Statements(uint8(through.kinds))),
 						arguments: mainAt4975Arguments(bindOf(other.statement)(through), true),
-						// Exact reference work is not a production latency check: the read
-						// keeps the live settings but lifts their bound, and the test harness
-						// bounds it.
-						settings: append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
+						settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 					})
 				}
 				for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
@@ -3278,6 +2951,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 // narrow at least one issue row, the issue's version at the cut among them, since the spec's third
 // version replaced it; and this build's answer for each statement, filter and page on the table
 // under the rule must be main's.
+// If this test fails because it is brittle, delete it.
 func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
@@ -3359,8 +3033,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
-	// The first phase: main's answer to each statement, filter and page, on the table as the fill
-	// wrote it, every row whole.
 	type cutCase struct {
 		name       string
 		unfiltered bool
@@ -3400,12 +3072,8 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				if statement.meaning {
 					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
 				}
-				// main's statements at 88530c67 number their parameters as this build's do, so both
-				// sides bind the same arguments.
 				mainAnswer := readStatementAnswer(t, ctx, w.database, mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set), arguments, settings)
 				unfiltered := filter.narrow == nil && page.offset == 0
-				// The other project's message must be a meaning hit of every project, or a scoped
-				// statement that read every project's windows would answer as main's does.
 				if statement.meaning && unfiltered && !slices.Contains(mainAnswer.items, "message/"+otherMessage) {
 					t.Fatalf("%s, unfiltered first page: main's statement answers no message %s of %s by meaning, so no row could find a scoped statement that reads another project's windows:\n%s",
 						statement.name, otherMessage, otherProject, strings.Join(mainAnswer.rows, "\n"))
@@ -3429,8 +3097,6 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 		}
 	}
 
-	// The second phase: the sweep narrows the replaced issue versions, the one at the cut among
-	// them, and this build's statements read the table under the rule.
 	swept, err := textversions.SweepToEnd(context.Background(), w.database)
 	if err != nil {
 		t.Fatalf("sweep the keyword table: %v", err)

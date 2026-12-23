@@ -1,64 +1,3 @@
-/**
- * A hard break right before inline HTML, as both of this package's writers write it
- * (`src/hard-break-before-html.ts`): a backslash, a line ending, then the HTML, four spaces in
- * where either reader would open a block of HTML of types 1 to 6 at the start of the line, as the
- * Go renderer writes it. After text that ends in a backslash, the break is two spaces and a line
- * ending, as the Go renderer writes it, before HTML and before plain text.
- *
- * The trees: a paragraph of the text `x`, a hard break and inline HTML, at the top level, in a
- * bullet list item and in a quote, and of the text `x\`, a hard break and inline HTML or the text
- * `y`, at the top level. With `<i>a</i>` (a complete tag, type 7) or `y` the tree is what the
- * headless engine reads the text, its break and `<i>a</i>` or `y` on the next line as; with
- * `<!-- c -->` (type 2), `<div>` (type 6), the `meta` tags `<meta>` and, at the top level,
- * `<META>` and `<meta name="a">` (type 7 to the headless engine, type 6 to the Go reader, whose
- * goldmark lists `meta` among its block-level names), and the self-closing raw tags `<script/>`,
- * `<pre/>`, `<style/>`, `<textarea/>` and, at the top level, `<SCRIPT/>` (type 7 to the headless
- * engine, type 1 to the Go reader, whose goldmark takes `/>` after a raw name) it is the tree with
- * `<i>a</i>` with its first HTML node's value replaced and the nodes after it removed. Each writer
- * must write exactly the markdown of its row, the two the same bytes, and the headless engine must
- * read that back as the tree. A bullet list writes back with remark's `*`.
- *
- * Then the paragraph of the text `x`, a hard break and `<meta\ta="b">` or `<div>`, each of them
- * under one mark: emphasis, strong, strikethrough or a link. Only a person's mark command puts a
- * mark on an html node, in the live editor: Go's reader and the headless engine put none there,
- * and every import takes it off (`src/editor/schema/leaf-marks.ts`), so Go's grid holds no such
- * tree. The mark's closing follows the HTML on its line, where goldmark opens no block on
- * `<meta\ta="b">` (its type 7 takes nothing but spaces after the tag), so both writers write it at
- * the line's start, and `<div>`, on which micromark opens a block whatever follows it, four spaces
- * in. Each writer must write exactly the markdown of its row, and the headless engine must read
- * that back as the tree with the marks off its leaves.
- *
- * Then a paragraph of the text `x`, a hard break and, on the line it opens, inline HTML whose
- * second line is a table's delimiter row, after text under emphasis, strong, strikethrough, a link
- * or inline code, after a pipe written as it is or opening the line, inside one of those marks
- * after other text, and inside one of them over `x` and the hard break, at the top level, in a
- * bullet list item and in a quote. Each writer must write exactly the markdown of its row, the
- * delimiter row four columns in where it would make a table of the line above as written, and the
- * headless engine must read that back as the tree with that line's one space and the marks off its
- * leaves; it must read Go's writing of the rows under a mark on text back too. And inline HTML
- * holding a line feed on a line no hard break node opens, after text, after a soft line break and
- * after a line feed in text, which each writer must write as it is.
- *
- * Then a heading of level 1 and one of level 2, each holding the text `x`, a hard break and
- * `<div>`, `<meta\ta="b">` or HTML whose second line is `- y`: remark writes such a heading setext,
- * its lines as a paragraph's, so both writers judge the line the break opens and each later line of
- * the HTML as in a paragraph. Each must write exactly the markdown of its row, and the headless
- * engine must read that and Go's writing back as the tree, the HTML's later line with its one space.
- * Then a heading of level 3 at the top level and in a quote, and a table cell, each holding the
- * text `x`, a hard break and `<div>` or HTML whose second line is `- y`: there neither writer
- * judges the line the break opens or a later line of the HTML, and each must write exactly the
- * markdown of its row, the HTML as it is.
- *
- * This file and hard-break-before-html-grid-tail.test.ts hold both writers to Go's writing of
- * every row of the grid (`TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine`, in
- * packages/envoy/internal/dispatch/pmdoc), or to the writing that test gives for them where they
- * spell the row otherwise than Go (a soft line break, a line feed in text, a later line of the
- * HTML, a delimiter row after HTML four spaces in), the headless engine to reading each writing
- * back as that test gives, and each writer's second writing of a value holding a line feed to its
- * first where that test's golden says so (`fixedPoint`), but in a container where a later line no
- * text keeps in the paragraph (`asHeld`), whose rows hold only each writer's writing.
- */
-
 import { describe, expect, test } from "bun:test";
 
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
@@ -71,8 +10,6 @@ import {
 } from "./hard-break-before-html-grid";
 import { withMarksEditor } from "./marks-editor";
 
-/** The inline nodes of the paragraph `node` holds, at any depth, each as its type and its text or
- *  HTML value. */
 function inlines(node: DocumentJSON): string[] {
   if (node.type === "paragraph") {
     return (node.content ?? []).map((child) =>
@@ -82,7 +19,6 @@ function inlines(node: DocumentJSON): string[] {
   return (node.content ?? []).flatMap(inlines);
 }
 
-/** `node` with its paragraph's first inline HTML node holding `value`, and no node after it. */
 function withHtml(node: DocumentJSON, value: string): DocumentJSON {
   const content = node.content ?? [];
   const at = content.findIndex((child) => child.type === "html");
@@ -94,9 +30,6 @@ function withHtml(node: DocumentJSON, value: string): DocumentJSON {
   };
 }
 
-/** Where the paragraph stands, and whether its text ends in a backslash: the text before the
- *  break, and the markdown up to the line after it, whose reading with `<i>a</i>` or plain text on
- *  that line is the paragraph's tree. */
 const containers = {
   "at the top level": ["x", "x\\\n"],
   "in a bullet list item": ["x", "- x\\\n  "],
@@ -104,8 +37,6 @@ const containers = {
   "after a backslash at the top level": ["x\\", "x\\  \n"],
 } as const;
 
-/** Each row: the HTML or plain text after the break, where the paragraph stands, and what both
- *  writers write. */
 const rows: readonly (readonly [after: string, where: keyof typeof containers, written: string])[] =
   [
     ["<i>a</i>", "at the top level", "x\\\n<i>a</i>\n"],
@@ -157,7 +88,6 @@ for (const [after, where, written] of rows) {
     const tree = html && after !== "<i>a</i>" ? withHtml(read, after) : read;
     const doc = engine.schema.nodeFromJSON(tree);
 
-    // The headless engine's writer, then the live editor's.
     const headless = engine.serializeMarkdown(doc);
     expect(headless).toBe(written);
     let live: string | undefined;
@@ -177,8 +107,6 @@ for (const [after, where, written] of rows) {
   });
 }
 
-/** Each row: the mark on the text `x`, on the hard break after it and on the HTML after that, the
- *  HTML, and what both writers write. */
 const markedRows: readonly (readonly [mark: DocumentMarkJSON, html: string, written: string])[] = [
   [{ type: "emphasis" }, '<meta\ta="b">', '*x\\\n<meta\ta="b">*\n'],
   [{ type: "strong" }, '<meta\ta="b">', '**x\\\n<meta\ta="b">**\n'],
@@ -209,9 +137,6 @@ for (const [mark, html, written] of markedRows) {
     };
     const doc = documentFromJSON(engine.schema, tree);
 
-    // The headless engine's writer, then the live editor's. `setDocumentJSON` takes the marks off
-    // each inline leaf, as every import does, so the tree reaches the live editor's view in a
-    // transaction of its own, which keeps them.
     expect(engine.serializeMarkdown(doc)).toBe(written);
     let live: string | undefined;
     await withMarksEditor(
@@ -232,9 +157,6 @@ for (const [mark, html, written] of markedRows) {
   });
 }
 
-/** The headless engine's reading of the text `x`, a hard break and `<i>a</i>` where the paragraph
- *  stands (`containers`), its paragraph holding `content` instead, as Go's `hardBreakRowTree`
- *  builds it. */
 function rowTree(
   engine: HeadlessProofEditor,
   where: keyof typeof containers,
@@ -244,9 +166,6 @@ function rowTree(
   return withParagraph(read, () => [...content]);
 }
 
-/** `markdown`, a writing at the top level, as both writers write it where its paragraph stands:
- *  remark's bullet list puts `* ` before the first line and two spaces before each later one, a
- *  quote `> ` before every line. */
 function writtenIn(where: keyof typeof containers, markdown: string): string {
   const lines = markdown.slice(0, -1).split("\n");
   if (where === "in a bullet list item") {
@@ -256,9 +175,6 @@ function writtenIn(where: keyof typeof containers, markdown: string): string {
   return markdown;
 }
 
-/** Both writers' writing of `tree` in the headless engine and in the live editor, which takes the
- *  tree in a transaction of its own: `setDocumentJSON` takes the marks off each inline leaf, as
- *  every import does. */
 async function bothWritings(
   engine: HeadlessProofEditor,
   tree: DocumentJSON
@@ -278,7 +194,6 @@ async function bothWritings(
   return [headless, live];
 }
 
-/** The marks of the rows below, each with how it spells the text `a`. */
 const marks: readonly (readonly [mark: DocumentMarkJSON, a: string])[] = [
   [{ type: "emphasis" }, "*a*"],
   [{ type: "strong" }, "**a**"],
@@ -287,8 +202,6 @@ const marks: readonly (readonly [mark: DocumentMarkJSON, a: string])[] = [
   [{ type: "inlineCode" }, "`a`"],
 ];
 
-/** The HTML value of the rows below whose first line ends a head row: a table's delimiter row of
- *  two cells stands on its second line. */
 const delimiterHtml = '<span a="b\n|-|-|\nc">';
 
 const breakNode: DocumentJSON = { type: "hardbreak" };
@@ -299,20 +212,6 @@ const htmlNode = (value: string, mark?: DocumentMarkJSON): DocumentJSON =>
     ? { type: "html", attrs: { value } }
     : { type: "html", attrs: { value }, marks: [mark] };
 
-/**
- * Each row: its name, the paragraph's content, what the headless engine writes at the top level,
- * the HTML value the engine reads that back with, and what the live editor writes where that is
- * otherwise. Each holds the text `x`, a hard break and, on the line it opens, inline HTML whose
- * second line is a table's delimiter row, which goes four columns in where it would make a table
- * of the line above as written, the text and the marks before the HTML included: under emphasis,
- * strong, strikethrough, a link or inline code that stands before the HTML, and after a pipe that
- * stands as it is or opens the line. The headless engine escapes a pipe opening the line and the
- * live editor writes it as it is, and a pipe opening a head row divides no cells either way. Where a
- * mark holds the HTML after other text on its line, the writers are not shown that line, so the
- * delimiter row right after the value's first line goes four columns in whatever stands before the
- * HTML. And where a mark holds the text `x`, the hard break and the HTML, the HTML's first line ends
- * a head row of two cells.
- */
 const markRows: (readonly [
   name: string,
   content: readonly DocumentJSON[],
@@ -408,11 +307,6 @@ for (const [name, content, written, read, liveWritten = written] of markRows) {
   }
 }
 
-// Go's writing of the rows above whose marks stand on text alone, in a bullet list item and in a
-// quote, which `TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten` in
-// packages/envoy/internal/dispatch/pmdoc pins: each later line bare, which continues the paragraph
-// lazily, where no delimiter row stands. At the top level Go writes the headless engine's bytes.
-// The engine must read it back as the tree.
 for (const [mark, a] of marks) {
   for (const after of [" | b ", " b "]) {
     for (const where of ["in a bullet list item", "in a quote"] as const) {
@@ -434,15 +328,6 @@ for (const [mark, a] of marks) {
   }
 }
 
-/**
- * Each row: inline HTML holding a line feed on a line no hard break node opens, which both writers
- * write as it is, each later line as the value holds it: after the text `x ` on the paragraph's
- * first line, after a soft line break (a hard break with isInline, which Milkdown writes as a line
- * feed), after the text `x` and a line feed, and after the text `x`, a hard break and inline code
- * holding a line feed, which ends the break's line in the tree: remark writes that line feed as it
- * is, or, before `#`, as a space, there before HTML that emphasis holds. A later line keeps its
- * leading whitespace, and remark puts a space for a line ending right before the HTML.
- */
 const offBreakRows: readonly (readonly [
   name: string,
   content: readonly DocumentJSON[],
@@ -497,21 +382,6 @@ for (const [name, content, written] of offBreakRows) {
   }
 }
 
-/**
- * Each row: the level of a heading holding the text `x`, a hard break and inline HTML, the HTML,
- * what both writers write, the HTML the headless engine reads that back with, and what Go writes.
- * remark writes a heading of level 1 or 2 holding a break setext, its lines as a paragraph's, so
- * both writers judge the line the break opens and each later line of the HTML as in a paragraph
- * (`htmlOnBreakLines` in src/hard-break-before-html.ts): the break is a backslash and a line
- * ending; `<div>`, on which both readers open a block of HTML at the start of a line, goes four
- * columns in, and so does `<meta\ta="b">`, on which goldmark opens one where nothing follows the
- * tag on its line, as the underline on the next line does not; and the second line of HTML whose
- * second line, `- y`, opens a list at a line's start goes four columns in, the line after it bare.
- * remark's underline is as long as the heading's last line, Go's `===` or `---`. The engine reads
- * both writings back as the tree, the span's second line with the one space it keeps of the four.
- * `TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph` in
- * packages/envoy/internal/dispatch/pmdoc pins the same bytes and has Go's reader read both back.
- */
 const setextRows: readonly (readonly [
   level: 1 | 2,
   html: string,
@@ -572,20 +442,8 @@ for (const [level, html, written, read, goWritten] of setextRows) {
   });
 }
 
-/** The HTML values of the rows below: `<div>`, on which both readers open a block of HTML at the
- *  start of a line, and HTML whose second line, `- y`, opens a list there. */
 const blockHtml = ["<div>", '<span a="\n- y\n">'] as const;
 
-/**
- * Each row: a heading of level 3 or a table cell, the block holding the text `x`, a hard break and
- * inline HTML (`blockHtml`), and what both writers write for each HTML value. Neither writer
- * judges the line the break opens there or a later line of the HTML (`htmlOnBreakLines` in
- * src/hard-break-before-html.ts), so the break and the HTML are written as the defaults write
- * them, the HTML as it is. A heading of level 3 is written ATX, on one line, and a table cell as a
- * cell, where the break is a space; in a quote, the quote's marker opens each later line of the
- * HTML. `TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs` in
- * packages/envoy/internal/dispatch/pmdoc holds Go's writer to the same rule.
- */
 const blockRows: readonly (readonly [
   name: string,
   block: (content: DocumentJSON[]) => DocumentJSON,

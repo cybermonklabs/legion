@@ -16,6 +16,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodGet, "/settings/credential-broker"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// Not a relay: Dispatch reads one fact off the broker's metadata and answers its own shape.
-	Shape: routeShape{Status: http.StatusOK, Response: credentialCapabilities{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: credentialCapabilities{}},
 })

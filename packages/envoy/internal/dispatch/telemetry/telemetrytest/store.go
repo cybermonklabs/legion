@@ -8,8 +8,7 @@
 //
 // Bazel starts the declared servers before the test. The fixture runs the declared Redpanda
 // Connect binary when a test needs a reader, after the migrations. The standalone Docker rig
-// uses the image helper instead. For two replicas, both servers share a Keeper and the reader
-// reaches them through one name, as it does through a headless Service in a deployment.
+// uses the image helper instead. For two replicas, both servers share a Keeper.
 // StopServer, KillServer and StartServer take one replica down and bring it back.
 package telemetrytest
 
@@ -96,6 +95,9 @@ type Options struct {
 	// WithoutCI starts the store with no CI stream and no clickhouse-ci durable, as a deployment
 	// is until its CI lane is switched on; Store.ProvisionCI makes them later.
 	WithoutCI bool
+	// NotificationLanes adds subjects the event-store consumer already filters
+	// to this test's notification stream, not to the listener's declaration.
+	NotificationLanes []string
 	// Replicas 2 starts a store of two ClickHouse replicas and one Keeper, the deployment's shape;
 	// 0 or 1 starts one server, which embeds its Keeper. A two-replica store uses the
 	// test's services if declared, or the image helper for the standalone rig.
@@ -105,7 +107,7 @@ type Options struct {
 	// servers takes theirs.
 	ClickHouseMemory int64
 
-	replicaNativePort string
+	replicaNative [2]string
 }
 
 // serverMemoryCap is clickhouse/legion.xml's cap on the server: 80% of its container's 1 GiB.
@@ -132,14 +134,14 @@ func EnvOptions() Options {
 		reader = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile))
 	}
 	return Options{
-		ClickHouseURL:     os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
-		ClickHouseNative:  os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
-		NATSURL:           os.Getenv("TELEMETRY_NATS_URL"),
-		ReaderBinary:      reader,
-		ClickHouseImage:   os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
-		NATSImage:         os.Getenv("TELEMETRY_NATS_IMAGE"),
-		ReaderImage:       os.Getenv("TELEMETRY_READER_IMAGE"),
-		replicaNativePort: os.Getenv("TELEMETRY_REPLICA_NATIVE_PORT"),
+		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
+		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
+		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
+		ReaderBinary:     reader,
+		ClickHouseImage:  os.Getenv("TELEMETRY_CLICKHOUSE_IMAGE"),
+		NATSImage:        os.Getenv("TELEMETRY_NATS_IMAGE"),
+		ReaderImage:      os.Getenv("TELEMETRY_READER_IMAGE"),
+		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 	}
 }
 
@@ -221,7 +223,7 @@ func startStoreContainers(t testing.TB, options Options) helper.StartReply {
 func replicasOf(t testing.TB, options Options) int {
 	t.Helper()
 	replicas := max(options.Replicas, 1)
-	if replicas > 1 && options.replicaNativePort == "" && (options.ClickHouseURL != "" || options.NATSURL != "" || options.ReaderBinary != "") {
+	if replicas > 1 && options.replicaNative == [2]string{} && (options.ClickHouseURL != "" || options.NATSURL != "" || options.ReaderBinary != "") {
 		t.Fatalf("the container fixture for %d replicas cannot use outside servers or a reader binary", replicas)
 	}
 	return replicas
@@ -237,7 +239,7 @@ func replicasOf(t testing.TB, options Options) int {
 func Start(t testing.TB, options Options) *Store {
 	t.Helper()
 	var servers helper.StartReply
-	if options.replicaNativePort == "" && (options.ClickHouseURL == "" || options.NATSURL == "") {
+	if options.replicaNative == [2]string{} && (options.ClickHouseURL == "" || options.NATSURL == "") {
 		servers = startStoreContainers(t, options)
 		t.Cleanup(func() { stopContainers(t, servers.ID, "the store's servers") })
 	}
@@ -261,10 +263,10 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 			reader.store = started.ID
 			reader.natsURL, reader.clickHouseNative = started.NetworkNATSURL, started.NetworkClickHouse
 		}
-	} else if options.replicaNativePort != "" {
+	} else if options.replicaNative != [2]string{} {
 		servers = serviceReplicas(t, options)
 		clickHouse = servers[0].URL
-		reader.clickHouseNative = "localhost:" + options.replicaNativePort
+		reader.clickHouseNative = servers[0].Native + "," + servers[1].Native
 	}
 	if len(servers) != replicas {
 		t.Fatalf("the store's servers are %d, want %d: %v", len(servers), replicas, servers)
@@ -295,7 +297,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings)
+	provisioned, err := testnatsstream.ProvisionNotifications([]string{natsURL}, streamSettings, options.NotificationLanes...)
 	if err != nil {
 		t.Fatalf("provision the event store's notification stream on %s: %v", natsURL, err)
 	}
@@ -317,7 +319,7 @@ func startStore(t testing.TB, options Options, started helper.StartReply) *Store
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNativePort != ""}
+		id:       started.ID, servers: servers, down: map[string]bool{}, managedReplicas: options.replicaNative != [2]string{}}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -455,11 +457,17 @@ func (s *Store) acted(t testing.TB, name string) {
 // runner needs none), then starts the store's reader (StartReader).
 func (s *Store) Migrate(t testing.TB) []int {
 	t.Helper()
+	applied := s.MigrateSchema(t)
+	s.StartReader(t)
+	return applied
+}
+
+func (s *Store) MigrateSchema(t testing.TB) []int {
+	t.Helper()
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
-	s.StartReader(t)
 	return applied
 }
 
@@ -564,7 +572,7 @@ func (s *Store) CreateControlDatabase(t testing.TB) {
 // wait.
 func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Duration) (release func()) {
 	t.Helper()
-	held := map[durable]time.Duration{}
+	held := map[durable]nats.ConsumerConfig{}
 	quoted := make([]string, 0, len(subjects))
 	for _, subject := range subjects {
 		stream, name, ok := testnatsstream.DurableOf(s.Carried, subject)
@@ -580,7 +588,7 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		if err != nil {
 			t.Fatalf("read durable %s of %s: %v", name, stream, err)
 		}
-		held[d] = info.Config.AckWait
+		held[d] = info.Config
 	}
 	s.CreateControlDatabase(t)
 	for _, statement := range []string{
@@ -589,10 +597,12 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 	} {
 		s.execOnEach(t, statement)
 	}
-	urls := []string{s.NATSURL}
-	for d := range held {
-		if err := testnatsstream.SetAckWait(urls, d.stream, d.name, wait); err != nil {
-			t.Fatal(err)
+	for d, before := range held {
+		config := before
+		// Subsequent deliveries get the original window even if the insert stalls.
+		config.BackOff = []time.Duration{wait, before.AckWait}
+		if _, err := s.JS.UpdateConsumer(d.stream, &config); err != nil {
+			t.Fatalf("shorten the first acknowledgement wait for %s: %v", d.name, err)
 		}
 	}
 	s.heldSubjects = make(map[string]bool, len(subjects))
@@ -611,8 +621,8 @@ func (s *Store) HoldAcks(t testing.TB, subjects []string, wait, hold time.Durati
 		released = true
 		s.heldSubjects = nil
 		for d, before := range held {
-			if err := testnatsstream.SetAckWait(urls, d.stream, d.name, before); err != nil {
-				t.Fatal(err)
+			if _, err := s.JS.UpdateConsumer(d.stream, &before); err != nil {
+				t.Fatalf("restore the acknowledgement wait for %s: %v", d.name, err)
 			}
 		}
 		for _, statement := range []string{"DROP VIEW control.hold_acks SYNC", "DROP TABLE control.held SYNC"} {
