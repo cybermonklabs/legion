@@ -87,8 +87,6 @@ same pending attempt; unrelated table entries are not used. -/
 theorem ready {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : EscalationKey}
     (h : Common s t x) (root : key.issue = 0)
     (prior : (world s).daemon.attempts 3 = some ⟨key, .architect, .pending⟩)
-    (next : (NativeDrain.world t).daemon.attempts 3 = some ⟨key, .architect, .running⟩)
-    (result : t.results 3 = some (.running s.fleet.now))
     (authored : (s.native.drain.rows 0).effects (.executionGrant, 3) = some execution)
     (active : (s.native.drain.ledger s.fleet 0).activeAt x execution)
     (noReceipt : (s.native.drain.rows 0).receipts (.executionGrant, 3) = none)
@@ -105,8 +103,15 @@ theorem ready {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : E
       · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
     subst id
     have known : i = 0 := by
-      change NativeDrain.captureCommit s.fleet t (.connected 3) i (.executionGrant, 3) = true at recorded
-      simpa [NativeDrain.captureCommit, prior, next, result, root, eq_comm] using recorded
+      change (decide (3 = 3 ∧ t.results 3 = some (.running s.fleet.now)) &&
+        ((world s).daemon.attempts 3).any (fun a => decide (a.key.issue = i ∧
+          (NativeDrain.world t).daemon.attempts 3 = some { a with phase := .running }))) = true at recorded
+      simp only [Bool.and_eq_true] at recorded
+      have matchKey := recorded.2
+      rw [prior] at matchKey
+      change decide (key.issue = i ∧ (NativeDrain.world t).daemon.attempts 3 =
+        some ⟨key, .architect, .running⟩) = true at matchKey
+      exact (of_decide_eq_true matchKey).1.symm.trans root
     subst i
     refine ⟨?_, ?_⟩
     · intro e found

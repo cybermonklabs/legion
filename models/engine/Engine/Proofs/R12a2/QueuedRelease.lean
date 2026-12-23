@@ -335,7 +335,7 @@ private theorem acceptReadyAfterSecond (merge : OpaqueMerge.State) (bad : Bool) 
       ⟨.inl ⟨issue, rfl, rfl, .inl rfl⟩, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩
       (Nat.zero_lt_succ 0) (.receiveRunning _ 3 pending issue rfl rfl rfl rfl rfl)
       (by intro _ impossible; cases impossible) ?_⟩ <;>
-    exact StartReceipt.ready (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl
+    exact StartReceipt.ready (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl
       ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
 
 /-- Both executions accept the same raw ready input after their different
