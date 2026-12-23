@@ -40,8 +40,6 @@ func reviewHashFixture(t *testing.T) (*store.Store, model.Artifact) {
 	return database, artifact
 }
 
-// writeHashReview records one review the way every caller does on this branch: queued on a write
-// batch (QueueReview), whose statements the commit sends back to back.
 func writeHashReview(t *testing.T, database *store.Store, artifact model.Artifact, version int) (model.ArtifactReview, model.Event) {
 	t.Helper()
 	ctx := context.Background()
@@ -147,8 +145,6 @@ func TestFillReviewContentHashesFillsOldRowsOnceAsBackfill(t *testing.T) {
 	if _, err := tx.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, actor) select $1, n, 'approved', '{"kind":"user","id":"alice"}' from unnest(array[1,2,9]) n`, artifact.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The existing review-sequence constraint trigger is deferred; drain its events
-	// before changing the insert trigger's enabled state in this transaction.
 	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
 		t.Fatal(err)
 	}

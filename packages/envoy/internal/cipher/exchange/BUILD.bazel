@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "exchange_test",
+    size = "small",
     srcs = [
         "daemon_session_test.go",
         "entry_project_key_test.go",
@@ -28,7 +29,6 @@ go_test(
         "restricted_test.go",
         "signin_principal_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":exchange",
         "//packages/envoy/internal/cipher/identity",

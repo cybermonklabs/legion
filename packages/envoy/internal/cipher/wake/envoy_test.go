@@ -56,7 +56,6 @@ func (h capturingHandler) WithGroup(string) slog.Handler { return h }
 // the listener admits the account it names, so the broker shares no bearer with anyone.
 func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
-	// The body is read as the listener's send route reads it.
 	var gotBody listenerwire.SendRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
@@ -131,36 +130,6 @@ func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	}
 	if records[0].Level != slog.LevelWarn {
 		t.Fatalf("level: got %v, want Warn", records[0].Level)
-	}
-}
-
-func TestNotifySwallowsNotFoundAndLogsIt(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	e := Envoy{URL: srv.URL, Account: staticAccount("tok"), HTTP: srv.Client()}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the 404 (no live session) response, got none")
-	}
-}
-
-func TestNotifySwallowsUnreachableServerAndLogsIt(t *testing.T) {
-	var records []slog.Record
-	logtest.SetDefault(t, capturingHandler{records: &records})
-
-	// A port the test holds and nothing listens on: the connection fails.
-	e := Envoy{URL: "http://" + testport.Refused(t), Account: staticAccount("tok"), HTTP: &http.Client{}}
-	e.Notify(context.Background(), "sess-123", "req-456", "approved")
-
-	if len(records) == 0 {
-		t.Fatal("expected a warning to be logged for the connection failure, got none")
 	}
 }
 

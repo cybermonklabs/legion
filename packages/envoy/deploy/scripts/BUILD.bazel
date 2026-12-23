@@ -29,10 +29,8 @@ tool_harness_test(
     src = "autodeploy_test.sh",
     data = [
         ":files",
-        "//:.gitignore",
         "//bazel/postgres:locale",
         "//bazel/postgres:locale_ctype",
-        "//packages/envoy:.gitignore",
         "//packages/envoy:deploy_compose",
     ],
     deadline = 900,
@@ -56,7 +54,7 @@ tool_harness_test(
         ":files",
         "//packages/envoy:deploy_compose",
     ],
-    deadline = 900,
+    timeout = "short",
     tags = ["x86_64"],
     target_compatible_with = ["@platforms//os:linux"],
     tools = [
