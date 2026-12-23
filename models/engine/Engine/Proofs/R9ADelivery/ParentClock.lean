@@ -96,6 +96,7 @@ theorem parentDutySourcePersists (r : Runner Original) (n m : Nat) (id : ParentD
     (present : (fleet (r.state n)).engine.owed id = some record) (later : n ≤ m) :
     (fleet (r.state m)).engine.owed id = some record := by
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  have stable (k : Nat) : (fleet (r.state (n + k))).engine.owed id = some record := by
     induction k with
     | zero => exact present
     | succ k prior => exact parentRowAtNext r (n + k) id record prior
