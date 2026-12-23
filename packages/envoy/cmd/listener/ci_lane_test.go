@@ -534,7 +534,24 @@ func TestAWebhookListenerCreatesClickHousesDurableAndNeverChangesIt(t *testing.T
 func TestAWorkflowJobTheCILaneCannotStoreIsAnswered5xx(t *testing.T) {
 	t.Parallel()
 	hub := startCILaneHub(t)
-	listener := startCILaneListener(t, hub.url, "ci-lane-refused", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+	proxy := testnats.StartProxy(t, hub.url)
+	listener := startCILaneListener(t, proxy.URL(), "ci-lane-refused", true, ciLaneListenerEnv("ENVOY_CI_LANE=on")...)
+	queued := recordedDelivery(t, "workflow_job-queued")
+	requireDelivered(t, listener, "workflow_job", uuid.NewString(), queued)
+
+	// Keep exactly this publish from reaching the stream, without affecting the bus connection.
+	// The listener must send a response even if the stream never answers.
+	delivery := uuid.NewString()
+	held := proxy.Withhold("notifications.ci.scrubbed-login-2.Hello-World.workflow_job", delivery)
+	if status, answer := postSignedDelivery(t, listener, "workflow_job", delivery, queued); status != http.StatusServiceUnavailable {
+		t.Fatalf("an unanswered CI publish: status %d %q, want 503", status, answer)
+	}
+	select {
+	case <-held.Held():
+	default:
+		t.Fatal("the CI publish never reached the proxy")
+	}
+
 	if err := hub.js.DeleteStream(ciLaneStreamName, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("delete %s: %v", ciLaneStreamName, err)
 	}
