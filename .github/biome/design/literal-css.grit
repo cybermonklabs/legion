@@ -43,7 +43,12 @@ CssGenericProperty(name=$name, value=$value) where {
         },
         and {
           $name <: r"(?i)^font-weight$",
-          $value <: contains r"(?i)^(?:[123789]00|bold|bolder|lighter)$"
+          $value <: some {
+            or {
+              CssNumber() as $weight where { not $weight <: r"^\+?(?:400|500|600)(?:\.0+)?$" },
+              r"(?i)^(?:bold|bolder|lighter)$"
+            }
+          }
         },
         and { $name <: r"(?i)^text-transform$", $value <: r"(?i)^uppercase$" }
       },
@@ -51,10 +56,11 @@ CssGenericProperty(name=$name, value=$value) where {
     },
     and {
       $name <: r"(?i)^(?:(?:[a-z-]+-)?color(?:-[a-z-]+)?|background(?:-image)?|fill|stroke|(?:box|text)-shadow|(?:border|outline)(?:-[a-z-]+)?)$",
+      not $name <: r"^--.*$",
       or {
         $value <: contains or {
           CssColor(),
-          r"(?i)^(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\("
+          CssFunction(name=r"(?i)^(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)$")
         },
         and {
           $name <: r"(?i)^(?:(?:[a-z-]+-)?color|background|fill|stroke)$",
