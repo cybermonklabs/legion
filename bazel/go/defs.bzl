@@ -379,7 +379,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
 
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb)
     if shards:
-        # Listing runs TestMain, so it needs the same command-line tools as the shards.
         checker = "//bazel/go:shard-partition-check.sh"
         partition = dict(
             name = name + "_shards_test",
@@ -387,7 +386,6 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
-            # List the same architecture's race binary that the shards run.
             tags = [tag for tag in tags if tag == "x86_64"],
             target_compatible_with = attrs.get("target_compatible_with"),
         )

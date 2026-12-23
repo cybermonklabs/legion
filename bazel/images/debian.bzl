@@ -89,7 +89,6 @@ def debian_layers(name, base, repos):
         create_parents = False,
     )
 
-    # Package directories must not replace the merged-/usr symlinks in the base.
     _merged_usr_layer(
         name = name + "_packages",
         packages = ":" + name + "_packages_unmapped",

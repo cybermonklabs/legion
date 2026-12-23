@@ -47,7 +47,6 @@ alias(
     visibility = ["//visibility:public"],
 )
 
-# Race builds omit !race test declarations that Envoy's rules inspect in the non-race vet.
 config_setting(
     name = "race",
     flag_values = {"@rules_go//go/config:race": "true"},

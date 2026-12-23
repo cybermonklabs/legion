@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Check the test budgets in the same graph used to verify test-file ownership.
-# In GitHub Actions, use LEGION_BASE_SHA or the targets job's saved base commit.
 set -euo pipefail
 
 rules=""

@@ -188,8 +188,6 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         options += ["--output-file", shell.quote(path.replace("$", "$$"))]
     env = dict(env or {})
 
-    # A copy that leaves a path out (a runfile-only file, the git index, an overlay) is tar's, not
-    # cp's (runner.sh): the target holds the declared tar, so the runner runs a tar its key holds.
     if not checkout and "tar" not in tools and (overlay or git_index or [key for key in env if key.startswith(_RUNFILE_ONLY)]):
         tools = tools + ["tar"]
     if before:

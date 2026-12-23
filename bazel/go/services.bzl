@@ -70,8 +70,6 @@ SERVICES = {
         env = _nats_urls(NATS_JETSTREAM_POOL),
         data = [],
     ),
-    # The event-store fixture needs JetStream before migration, and takes the reader
-    # binary as data so the test can start and stop it after migration.
     "nats_event_store": struct(
         label = "//bazel/nats:server_event_store",
         env = {
@@ -196,7 +194,6 @@ def service_data(services, data):
             if held == None:
                 held = [str(native.package_relative_label(entry)) for entry in data]
 
-                # An inherited data attribute from native.existing_rule is a tuple.
                 data = list(data)
             if str(Label(label)) not in held:
                 held.append(str(Label(label)))
