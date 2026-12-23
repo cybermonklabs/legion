@@ -746,7 +746,7 @@ func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc ru
 	ends := r.RoundPodEnds
 	r.mu.Unlock()
 	if live && ends != nil {
-		over, err := ends(ctx, spec.Claim, pod)
+		over, err := ends(ctx, spec.Claim, pod, spec.Repository)
 		if err != nil {
 			return runtime.Locator{}, err
 		}

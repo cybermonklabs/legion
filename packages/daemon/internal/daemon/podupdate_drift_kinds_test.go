@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -81,6 +82,56 @@ func (r *podUpdateRig) wantNoRound(what string) {
 	}
 	if replaced := r.replacements(); len(replaced) > 0 {
 		r.t.Errorf("%s: the pod was replaced %d times, want never", what, len(replaced))
+	}
+}
+
+type stalledOpeningCacheRuntime struct {
+	*podUpdateCacheRuntime
+	wait error
+}
+
+func (r *stalledOpeningCacheRuntime) IssueRepositoryCacheWait(issue string, _ ghrepo.Repository) error {
+	if issue != podUpdateIssue {
+		return nil
+	}
+	return r.wait
+}
+
+func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *testing.T) {
+	t.Parallel()
+	role := claim.RoleImplementer
+	rig := newPodUpdateRig(t, readyWorker(role))
+	rig.driftsBy(driftOf(runtime.DriftFloor))
+	first := errors.New("the replacement repository cache is failing")
+	caches := &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: first}
+	rig.s.runtime = caches
+	rig.sweepsSettled(1)
+	rig.clock.advance(podUpdateGrace - time.Second)
+	rig.sweepsSettled(1)
+	if got := rig.podWaitHeldReasons(); len(got) != 0 {
+		t.Fatalf("the controller got %q before the cache held the opening for the grace period", got)
+	}
+	rig.clock.advance(time.Second)
+	rig.sweepsSettled(2)
+	rig.wantNoRound("the cache has not become ready")
+	notices := rig.podWaitHeldReasons()
+	if len(notices) != 1 {
+		t.Fatalf("the breaking drift held before opening queued %d notices, want one even without a waiting role", len(notices))
+	}
+	for _, want := range []string{podUpdatePod, string(runtime.DriftFloor), first.Error()} {
+		if !strings.Contains(notices[0], want) {
+			t.Errorf("cache notice %q does not name %q", notices[0], want)
+		}
+	}
+	caches.wait = errors.New("the replacement repository cache is still starting")
+	rig.sweepsSettled(2)
+	if got := rig.podWaitHeldReasons(); len(got) != 2 || !strings.Contains(got[1], caches.wait.Error()) {
+		t.Fatalf("notices for two cache answers = %q; want one for each", got)
+	}
+	caches.wait = first
+	rig.sweepsSettled(2)
+	if got := rig.podWaitHeldReasons(); len(got) != 2 {
+		t.Fatalf("a repeated cache answer produced another notice for the same pod: %q", got)
 	}
 }
 

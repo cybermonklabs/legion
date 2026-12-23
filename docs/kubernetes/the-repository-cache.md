@@ -1,6 +1,6 @@
 # The repository cache
 
-Each repository a live record of the project names has a cache of its own, and so does a repository a launch works:
+Each repository the project uses has its own cache:
 one Sandbox, `legion-<project>-cache-<owner>-<repo>-<8 hex>` (`CacheSandboxName`, `names.go`;
 the hex is of the repository's name, so two repositories whose names slug alike get two caches), labelled `legion.dev/project` and `legion.dev/cache=true` and annotated `legion.dev/cache-repo: <owner>/<repo>`, which is the one place its repository is read from (`kubectl -n legion get sandbox -l legion.dev/cache`).
 It is no issue's and no claim's: no tree's cleanup lists it, and nothing of it registers on the worker stream (`internal/runtime/sandbox/repocache.go`).
@@ -152,6 +152,8 @@ each `live[]` repository carries `cache` (`repo`, `sandbox`, `state` — `starti
 — `ready`, `address`, the cache's Service, while Ready behind its own Service, and from the last health read of the pod it runs now `head`, `lastFetchAt` and `bytes`, or `healthError`) once the cache exists, and `caches` lists the caches of repositories no live record names any more, each with `retainedUntil`.
 
 An issue pod's launch makes its repository's cache when there is none yet.
+An update round can also request the cache its replacement pod will use.
+The request stays in memory until a cache pass tries to make or restart that cache, even if no live issue record names the repository.
 The daemon runs a separate cache pass when the background orphan sweep starts, after boot has reconciled claims, and after each periodic orphan reconciliation, once a minute.
 Each pass has one sweep interval to finish.
 It visits Sandbox names in order, starting where the previous pass left off.
@@ -172,8 +174,9 @@ It then confirms that the Sandbox's pod is gone.
 Both waits share the boot timeout.
 During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
-The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
-named by a live record again before that, it loses the annotation and stays.
+A cache that no live record, recent launch, or pending replacement request keeps in the cache set is annotated `legion.dev/cache-unused-at` at the sweep that finds it so.
+The daemon keeps it for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), then deletes it with its volume and Secret.
+A cache that returns to the set before then loses the annotation and stays.
 While the project is paused ([Pausing a project](pausing-a-project.md#pausing-a-project)), the sweep keeps no cache: it makes none, and it deletes each cache it made with its volume and Secret, whatever its annotation and its retention, and logs `retired a repository cache while the project is paused` with the repository and the pause.
 An issue pod of the cache's repository that has not finished setting up keeps the cache: a pod whose launch passed the pause's gate just before the pause, still waiting to be scheduled, pulling its image, or in a `workspace-init` that waits for the cache or that the kubelet restarts inside its grace, since that `workspace-init` would otherwise wait out its whole cache wait for a cache that is gone.
 The cache is deleted at the first sweep that finds no such pod: once the pod's `workspace-init` has ended 0, its init has failed past the grace, the pod is gone or being deleted, or the pod is stuck before it starts, placed on a node that has not made it ready to start its containers for longer than a launch waits for it (`worker_boot_timeout_seconds`, and at least seven minutes where its Sandbox keeps the issue's volume), as `FailedMount` holds a pod.

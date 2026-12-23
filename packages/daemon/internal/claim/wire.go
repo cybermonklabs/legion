@@ -84,10 +84,10 @@ type CapabilityRow struct {
 // everything it wants kept, and the process holding this claim may now be replaced. The daemon
 // opens an update round over a pod whose configuration has drifted, and asks every claim of the
 // round, on its own role topic, to do the steps of its update message (supervise.UpdateTask) and
-// answer here. The round replaces the pod once every claim it asks has answered, no turn runs and
-// no claim's activity report holds it (internal/daemon's roundEnd.holding), or at its bound
-// (pod_update_grace_minutes) whatever the claims answered, so an answer only brings the
-// replacement forward. A role's own push is what keeps its work: the disk the replacement deletes
+// answer here. The round waits for answers, turns and background work until they finish or
+// the role wait bound passes (pod_update_grace_minutes). A suspension or an unready cache
+// the replacement needs can keep the pod past that bound. A role's own push is what keeps
+// its work: the disk the replacement deletes
 // takes all work not pushed before the pod goes, which is why every step that pushes work comes
 // before the answer in the round's ask (supervise.UpdateTask). `Round` is the round the worker
 // answers for, as the ask it read named it: an answer counts only for the round whose ask the

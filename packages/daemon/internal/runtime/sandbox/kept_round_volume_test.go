@@ -1,11 +1,15 @@
 package sandbox
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // When a kept pod goes before its update round is over, the issue is told that the work its roles
@@ -82,4 +86,43 @@ func TestIssueKeepsVolumeIsFalseWhereTheNextLaunchReplacesTheVolume(t *testing.T
 			t.Fatal("IssueKeepsVolume = true for a Sandbox that carries the reset mark, want false: the issue's next launch resets the volume")
 		}
 	})
+}
+
+func TestARoundWaitsForACacheOnlyWhenTheKeptVolumeNeedsANewClone(t *testing.T) {
+	t.Parallel()
+	for _, corrected := range []bool{false, true} {
+		name := "the replacement reuses the checkout on the kept volume"
+		if corrected {
+			name = "the replacement checks out a different repository"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
+			spec := childSpec(t)
+			old := g.spawn(spec)
+			g.advance(2 * time.Second)
+			if !g.r.IssueKeepsVolume(spec.Issue, *g.now.Load()) {
+				t.Fatal("the original issue pod did not have a volume its next launch can keep")
+			}
+			if corrected {
+				spec.Repository = ghrepo.MustParse("sjawhar/other-repo")
+				if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cacheStored(g, spec.Repository)
+			if status, found := g.r.RepositoryCache(spec.Repository); !found || status.Ready {
+				t.Fatalf("replacement repository cache = %+v, found %t; want a cache that is not ready", status, found)
+			}
+			if wait := g.r.IssueRepositoryCacheWait(spec.Issue, spec.Repository); (wait != nil) != corrected {
+				t.Fatalf("opening cache check = %v, repository corrected = %t", wait, corrected)
+			}
+			g.r.roundPodEnds = func(ctx context.Context, _ claim.Token, _ string, repo ghrepo.Repository) (bool, error) {
+				return g.r.CheckIssueRepositoryCache(ctx, spec.Issue, repo) == nil, nil
+			}
+			got := g.resumeNext(old, &spec)
+			if replaced := got.Sandbox.PodUID != old.Sandbox.PodUID; replaced == corrected {
+				t.Fatalf("the launch replaced the old pod = %t, repository corrected = %t; want replacement only when it can reuse the checkout", replaced, corrected)
+			}
+		})
+	}
 }

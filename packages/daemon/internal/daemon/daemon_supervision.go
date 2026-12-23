@@ -170,6 +170,8 @@ type supervision struct {
 	// nothing told. A restart forgets it, and a claim's wait begins again with it
 	// (supervise.Claim.AwaitsPodSince).
 	podWaitHeldTold map[string]podWaitHeld
+	// podOpeningHolds is read and written only under the pod update walk's turn.
+	podOpeningHolds map[string]*podOpeningHold
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,
 	// whose pod's drift no sweep has read since (noteBootRounds). Such a round ends with no

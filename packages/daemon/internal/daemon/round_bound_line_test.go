@@ -33,7 +33,7 @@ func TestALaunchsReplacementAtTheBoundWritesTheBoundsLineOnceThoughItsFinishIsRe
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	rig.clockAt(podUpdateBound.Add(time.Minute))
 	lift := rig.refuseWorkspaceTaken()
-	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod); err != nil || !ends {
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleTester], podUpdatePod, roundTestRepository); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
 	// The launch suspends the Sandbox over the round's pod, and the Sandbox holds no pod until the

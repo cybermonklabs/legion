@@ -10,10 +10,12 @@ import (
 // readyForUpdate is the worker's answer to its update round's ask: it has pushed everything it
 // wants kept, and the process holding its claim may now be replaced. The machine records the
 // signal and the head the worker reports (supervise.PodUpdateSignalled); the round's own sweep is
-// what acts on it. An answer only brings the round's end forward: the round ends early once every
-// claim it asks has answered, no turn runs and no claim's activity report holds it
-// (internal/daemon's roundEnd.holding), and at its bound (pod_update_grace_minutes) it ends
-// whatever the claims answered and whatever runs.
+// what acts on it. An answer only brings the round's end forward: the round's wait for its roles
+// ends early once every claim it asks has answered, no turn runs and no claim's activity report
+// holds it (internal/daemon's roundEnd.holding), and at its bound (pod_update_grace_minutes)
+// whatever the claims answered and whatever runs. The bound ends that wait alone: a suspension
+// that holds, or a repository cache the replacement needs that is not ready
+// (runtime.RepositoryCacheGate), keeps the round open past it, and no answer makes a cache ready.
 //
 // `round` is required, and is the round the worker answers for, as the ask it read named it: the
 // machine takes the answer only for the round its claim stands in, and refuses one naming any

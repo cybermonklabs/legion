@@ -376,6 +376,9 @@ type Runtime struct {
 	// cacheSweepAfter is the last Sandbox attempted by a cache pass that ran out of time.
 	// The next pass starts after this name. Read and written under mu.
 	cacheSweepAfter string
+	// cacheRequests holds replacement cache requests not yet attempted by a sweep, by
+	// case-insensitive repository name. Read and written under mu.
+	cacheRequests map[string]ghrepo.Repository
 	// cacheHealth is each Ready cache's last health read (readCacheHealth), by its Sandbox's name.
 	cacheHealth map[string]cacheHealthRead
 	// cacheBearers is each cache's bearer token as its Secret last held it (writeCacheSecret), by its

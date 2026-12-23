@@ -257,7 +257,7 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
-			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
+			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil {
 				r.t.Fatalf("the launch's reading of the round: %v", err)
 			}
 		}},

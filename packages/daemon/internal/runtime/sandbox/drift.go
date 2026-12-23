@@ -35,8 +35,8 @@ var (
 // The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
 // answer (api's claims/ready-for-update), and replaces the pod once every asked role has
 // answered, no turn runs and no claim's activity report holds it (internal/daemon's
-// roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
+// roundEnd.holding), or after the role wait bound (pod_update_grace_minutes). A suspension or an
+// unready cache the replacement needs can keep the pod past the bound. PodDrift is what the round is opened
 // on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
 // pod to name it through; the round itself, its ask and its sweep are the daemon's
 // (internal/daemon).
@@ -908,7 +908,7 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // has (agentSlots), and the live pod was built without a slot of that name (builtRoles over
 // lackedRoles, the one source every reader of what the pod holds reads, PodLacks among them),
 // `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of rolesDrift
-// (runtime.DriftRoles), which drains and opens a round at once
+// (runtime.DriftRoles), which drains but can open a round
 // (runtime.DriftKind.StartWaits): the pod's roles are its launchers, one for each slot. So the
 // update round opens over the pod, whose read keeps a pod that holds work, and a start of that
 // agent, which waits while its pod lacks its slot (runtime.PodLacks, in the launch and in the

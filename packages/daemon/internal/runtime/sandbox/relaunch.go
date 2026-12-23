@@ -131,9 +131,9 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // launch with no row — a resume, a retry, the boot's launch of an unfinished claim — is refused
 // here with a wait that names the pod (runtime.AwaitingPodRound), which the supervisor keeps on
 // the claim and charges nothing for. Either way the wait ends with the daemon's update round over
-// the pod, which replaces it. That round opens at once, unless a keep of the pod whose read came
+// the pod, which replaces it. The round waits to open if a keep of the pod whose read came
 // after the wait began still stands, and then the controller is told what the wait waits on
-// (internal/daemon's podKeepStands). The round asks each role to push first, and its read of the
+// (internal/daemon's podKeepStands). The round can also wait for its cache. It asks each role to push first, and its read of the
 // workspace keeps a pod that holds work that origin lacks until that work is pushed.
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
@@ -547,7 +547,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if err := r.releaseHolds("launch " + string(spec.Claim)); err != nil {
 			return runtime.Locator{}, err
 		}
-		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID))
+		ends, err := r.roundPodEnds(bounded, spec.Claim, string(pod.UID), l.spec.Repository)
 		if err != nil {
 			return fail("read the update round over its pod", err)
 		}

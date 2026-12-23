@@ -5,12 +5,17 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -351,7 +356,7 @@ type roundAsk struct {
 // reading of the update round over a pod answers, and records each question in asked.
 func withRoundPodEnds(ends bool, err error, asked *[]roundAsk) rigOption {
 	return withOptions(func(o *Options) {
-		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string) (bool, error) {
+		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string, _ ghrepo.Repository) (bool, error) {
 			*asked = append(*asked, roundAsk{token: token, pod: podUID})
 			return ends, err
 		}
@@ -410,6 +415,52 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 			})
 		}
 	})
+	t.Run("keep the old pod until the prepared repository cache is ready", func(t *testing.T) {
+		var g *rig
+		var asked []ghrepo.Repository
+		g = newRig(t, nil, withOptions(func(o *Options) {
+			o.RoundPodEnds = func(ctx context.Context, _ claim.Token, _ string, repo ghrepo.Repository) (bool, error) {
+				asked = append(asked, repo)
+				return g.r.CheckIssueRepositoryCache(ctx, testTree, repo) == nil, nil
+			}
+		}))
+		// The deployed daemon can list Services but cannot get one by name.
+		g.kube.PrependReactor("get", "services", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, errors.New("get services is forbidden")
+		})
+		spec := workerSpec(t)
+		old := g.spawn(spec)
+		cache := CacheSandboxName(testProject, spec.Repository)
+		cacheStored(g, spec.Repository)
+		g.editPod(cache, "the old repository's cache reports ready", readyCacheSince(*g.now.Load()))
+		spec.Repository = ghrepo.MustParse("sjawhar/other-repo")
+		spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+		g.clearActions()
+		kept, err := g.r.Resume(g.ctx, &old, spec)
+		if err != nil || kept.Sandbox == nil || kept.Sandbox.PodUID != old.Sandbox.PodUID {
+			t.Fatalf("Resume with only the old cache ready = %+v, %v; want old pod %s", kept, err, old.Sandbox.PodUID)
+		}
+		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "record addresses")
+
+		if err := g.r.EnsureRepositoryCache(g.ctx, spec.Repository); err != nil {
+			t.Fatal(err)
+		}
+		cacheStored(g, spec.Repository)
+		g.editPod(CacheSandboxName(testProject, spec.Repository), "the prepared repository's cache reports ready", readyCacheSince(*g.now.Load()))
+		spec.Generation, spec.BootToken = 3, "boot-tester-g3"
+		g.clearActions()
+		fresh, err := g.r.Resume(g.ctx, &kept, spec)
+		if err != nil || fresh.Sandbox == nil || fresh.Sandbox.PodUID == old.Sandbox.PodUID {
+			t.Fatalf("Resume with the prepared cache ready = %+v, %v; want a replacement for %s", fresh, err, old.Sandbox.PodUID)
+		}
+		if p := g.pod(old.Sandbox.Name); p == nil || string(p.UID) != fresh.Sandbox.PodUID {
+			t.Fatalf("live pod = %+v, want the Resume result %s", p, fresh.Sandbox.PodUID)
+		}
+		expectSteps(t, steps(t, g.writes(), old.Sandbox.Name), "suspend", "update secret", "write template", "run", "record addresses")
+		if want := []ghrepo.Repository{spec.Repository, spec.Repository}; !slices.Equal(asked, want) {
+			t.Fatalf("the hook received repositories %v, want %v", asked, want)
+		}
+	})
 	t.Run("replace", func(t *testing.T) {
 		var asked []roundAsk
 		g := newRig(t, nil, withRoundPodEnds(true, nil, &asked))
@@ -450,4 +501,68 @@ func TestARelaunchReplacesACoveredPodWhoseRoundEndsAndKeepsItOtherwise(t *testin
 			t.Errorf("the pod after the failed launch is %+v, want %s kept", p, loc.Sandbox.PodUID)
 		}
 	})
+}
+
+func TestARoundLaunchKeepsTheOldPodWhenTheLiveCacheCannotBeUsed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kept bool
+		edit func(*sandbox)
+	}{
+		{"an issue-labelled cache Sandbox", false, func(s *sandbox) { s.Labels[labelIssue] = "LEGION-404" }},
+		{"a cache Sandbox being deleted", false, func(s *sandbox) { s.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)} }},
+		{"an issue-labelled cache Sandbox even with a kept checkout", true, func(s *sandbox) { s.Labels[labelIssue] = "LEGION-404" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var deciding atomic.Bool
+			var g *rig
+			options := []rigOption{withOptions(func(o *Options) {
+				o.RoundPodEnds = func(ctx context.Context, _ claim.Token, _ string, repo ghrepo.Repository) (bool, error) {
+					deciding.Store(true)
+					defer deciding.Store(false)
+					return g.r.CheckIssueRepositoryCache(ctx, testTree, repo) == nil, nil
+				}
+			})}
+			if tc.kept {
+				options = append(options, withOptions(keptVolumes(SandboxMicroVM)))
+			}
+			g = newRig(t, nil, options...)
+			spec := workerSpec(t)
+			loc := g.spawn(spec)
+			g.advance(2 * time.Second)
+			if tc.kept && !g.r.IssueKeepsVolume(spec.Issue, *g.now.Load()) {
+				t.Fatal("the issue's next launch does not keep the existing volume")
+			}
+			cache := CacheSandboxName(testProject, spec.Repository)
+			cacheStored(g, spec.Repository)
+			g.editPod(cache, "the informer reports the cache pod ready", readyCacheSince(*g.now.Load()))
+			g.eventually("the informer reports the cache ready", func() bool {
+				status, found := g.r.RepositoryCache(spec.Repository)
+				return found && status.Ready
+			})
+			s := g.sandbox(cache)
+			tc.edit(s)
+			refused, err := encodeSandbox(*s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.dyn.PrependReactor("get", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+				if (tc.kept || deciding.Load()) && a.(k8stesting.GetAction).GetName() == cache {
+					return true, refused.DeepCopy(), nil
+				}
+				return false, nil, nil
+			})
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
+			g.clearActions()
+			kept, err := g.r.Resume(g.ctx, &loc, spec)
+			if p := g.pod(loc.Sandbox.Name); p == nil || string(p.UID) != loc.Sandbox.PodUID {
+				t.Fatalf("Resume ended old issue pod %s despite %s (returned %+v, %v)", loc.Sandbox.PodUID, tc.name, kept, err)
+			}
+			if err != nil || kept.Sandbox.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("Resume = %+v, %v; want role started in the existing issue pod %s", kept, err, loc.Sandbox.PodUID)
+			}
+			expectSteps(t, steps(t, g.writes(), loc.Sandbox.Name), "record addresses")
+		})
+	}
 }

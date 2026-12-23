@@ -181,8 +181,8 @@ func releasedKept(u *unstructured.Unstructured) bool {
 // release of a pod no claim owns only for a pod that release would otherwise take with a read of its
 // disk (internal/daemon's unowned pass, R6 of #5285), and at the fence of a start that waits for a
 // pod no claim records only where the decline on record holds that pod because its read failed
-// (internal/daemon's podlessDeclineHold), never at every tick of the
-// idle pass, so that decode is rare. Anything that leaves the Sandbox unread answers
+// (internal/daemon's podlessDeclineHold). The cache check also reads the templates when it
+// decides whether a replacement can reuse a kept checkout. Anything that leaves the Sandbox unread answers
 // false, and the issue of a round is then told what the issue of a pod on an ephemeral disk is
 // told: the work its roles did not push is lost.
 //
@@ -199,6 +199,10 @@ func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
 	if err != nil || u == nil {
 		return false
 	}
+	return r.keepsIssueVolume(u, since)
+}
+
+func (r *Runtime) keepsIssueVolume(u *unstructured.Unstructured, since time.Time) bool {
 	if !storedOwnsKeptVolume(u) || !u.GetCreationTimestamp().Time.Before(since.Truncate(time.Second)) {
 		return false
 	}

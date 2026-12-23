@@ -11,6 +11,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -281,6 +283,59 @@ func TestVirtualWorkspaceOnlyInAMicroVM(t *testing.T) {
 				t.Errorf("the controller's pod runs init containers %v", containerNames(spec.InitContainers))
 			}
 		})
+	}
+}
+
+func TestOnlyCheckoutIssuePodsWaitForTheRepositoryCache(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.Sandbox = virtualSandbox(testVirtual())
+	}))
+	repo := rootSpec(t).Repository
+	const checkout = "LEGION-209"
+	if err := g.r.IssueRepositoryCacheWait(testTree, repo); err != nil {
+		t.Fatalf("virtual workspace %s waits for the repository cache it does not use: %v", testTree, err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its missing repository cache", checkout)
+	}
+	if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, repo)
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatalf("checkout workspace %s does not wait for its unready repository cache", checkout)
+	}
+	cache := CacheSandboxName(testProject, repo)
+	g.update(g.pod(cache), readyCacheSince(*g.now.Load()))
+	g.eventually("a checkout workspace's cache is ready for pod replacement", func() bool {
+		return g.r.IssueRepositoryCacheWait(checkout, repo) == nil
+	})
+
+	object, err := g.r.storedObject(cache)
+	if err != nil || object == nil {
+		t.Fatalf("read the ready cache's Sandbox: %v, %v", object, err)
+	}
+	suspended := object.DeepCopy()
+	if err := unstructured.SetNestedField(suspended.Object, modeSuspended, "spec", "operatingMode"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.sandboxes.GetStore().Update(suspended); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a suspended Sandbox")
+	}
+
+	deleting := object.DeepCopy()
+	at := metav1.NewTime(*g.now.Load())
+	deleting.SetDeletionTimestamp(&at)
+	// The informer can see a foreground deletion before the controller removes the ready pod.
+	if err := g.r.sandboxes.GetStore().Update(deleting); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.IssueRepositoryCacheWait(checkout, repo); err == nil {
+		t.Fatal("the cache's ready pod let a checkout replacement use a deleting Sandbox")
 	}
 }
 

@@ -295,7 +295,7 @@ func launchOverAConfirmedPodAStopCovers(t *testing.T, stop bool) {
 		wantPauseStoppedWarning(t, rig.st, podUpdateIssue, podUpdatePod)
 	}
 	version := declineVersion(t, rig.pool, podUpdateIssue)
-	ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[launching], podUpdatePod)
+	ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[launching], podUpdatePod, roundTestRepository)
 	if err != nil {
 		t.Fatalf("the launch's reading of the round: %v", err)
 	}

@@ -327,7 +327,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			write: func(r *podUpdateRig) {
 				r.recordRoundOverAFailedRead()
 				r.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{launchReadCommit}, Count: 1})
-				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+				if ends, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 					r.t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 				}
 				r.rt.ScriptSuspendedOver(podUpdatePod)

@@ -161,7 +161,7 @@ func TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds(t *test
 	rig := podlessBreakingRound(t)
 	mark := &projectRelease{}
 	rig.s.plan.release = mark
-	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
 	if records := rig.replacementRecords(); records != 1 {

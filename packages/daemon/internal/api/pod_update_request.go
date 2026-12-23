@@ -14,20 +14,21 @@ import (
 
 // PodUpdateRequest is the project's controller asking the daemon to replace the pod one issue of
 // its project runs in (POST /legion/v1/issues/pod-update, issuePodUpdate): its grant and the
-// issue. The round it opens is the one a drift opens (the daemon's requestPodUpdate): each role
-// of the pod is asked to push its work and answer ready_for_update, and the round reaches its end
-// once each has answered, no turn runs and no role with a process in the pod reports background
-// work that runs or has sent no report since its last turn started (the daemon's
-// roundEnd.holding), or at the round's bound. At its end the daemon reads the pod's workspace, and
-// replaces the pod only where that read finds nothing that no branch or tag on origin holds. Where
-// the read finds such work, or fails, the round keeps the pod and ends with no replacement, and
-// the open phase's worker or the issue's architect is told (the daemon's roundKeeps). The request
-// opens its round over a pod an earlier round kept as well, over which the daemon's sweep opens
-// none. A suspension by the operator or the controller over a role the round asks keeps the pod
-// past the bound until a resume lifts it (the daemon's heldClaims).
+// issue. The daemon opens a round and asks each role to push its work and answer ready_for_update.
+// The round waits for those answers, running turns and reports of background work up to its
+// bound (the daemon's roundEnd.holding), and the bound ends that wait alone. The daemon replaces
+// the pod only where its read of the pod's workspace finds nothing that no branch or tag on origin
+// holds, and only once the repository cache that the replacement provisions its checkout from is
+// ready (runtime.RepositoryCacheGate): until then the round stays open, past its bound too,
+// since no answer, turn or background work makes a cache ready. Where the read finds such work,
+// or fails, the round keeps the pod and ends with no replacement, and the open phase's worker or
+// the issue's architect is told (the daemon's roundKeeps). The request opens its round over a pod
+// an earlier round kept as well, over which the daemon's sweep opens none. A suspension by the
+// operator or the controller over a role the round asks keeps the pod past the bound until a
+// resume lifts it (the daemon's heldClaims).
 // The controller's own suspension counts too, so a controller that suspended a role and then asks
-// for the replacement waits on itself, and the round comes back as update-stalled. It is the one
-// way the controller removes an issue pod whose workspace may hold work.
+// for the replacement waits on itself, and the controller gets an update-stalled notice. It is
+// the one way the controller removes an issue pod whose workspace may hold work.
 type PodUpdateRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -36,7 +37,10 @@ type PodUpdateRequest struct {
 // PodUpdateResponse is the round over the issue's pod after the request: its id
 // (supervise.PodRound), the reasons it records — which its ask to each role states — and whether
 // this request opened it. Opened is false where a round was open over the pod already, a drift's
-// or an earlier request's, which the request leaves as it stands and answers instead.
+// or an earlier request's, which the request leaves as it stands and answers instead. It says
+// that the round is open and that a claim of the issue records it, not that the round has ended:
+// the claim views' `updateRound` names the round until it ends by a replacement or a keep, so a
+// pod uid that has not changed while a claim still names the round is a round still open.
 type PodUpdateResponse struct {
 	Round   string `json:"round"`
 	Reasons string `json:"reasons"`

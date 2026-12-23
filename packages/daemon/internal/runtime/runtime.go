@@ -135,10 +135,10 @@ type Runtime interface {
 	// each role of that place to do the steps of its update message (supervise.UpdateTask) and
 	// answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
-	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
-	// on, keeps working as it is, however long, until a release of it.
+	// report holds it (internal/daemon's roundEnd.holding), or after the round's bound
+	// (pod_update_grace_minutes). A holding suspension or an unready cache the replacement needs
+	// can keep the pod past the bound. Drift that only drains and that no start waits on leaves
+	// the pod working until its release.
 	//
 	// ErrPodGone is the place the locator records not being there, or being ended for something
 	// other than this round's own replacement, which is neither drift nor a failure to ask:
@@ -193,6 +193,13 @@ type Runtime interface {
 // its own repository's cache.
 type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
+}
+
+// RepositoryCacheGate reports why an issue pod cannot be replaced until its cache is ready.
+// The sweep prechecks the informer. A replacement checks the API under the issue pod's turn.
+type RepositoryCacheGate interface {
+	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
+	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
 // ErrSessionFileMissing is a Resume whose session, named by spec.ResumeSessionFile or by the id
@@ -298,9 +305,9 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // has left (DriftRepository, which the daemon decides itself: internal/daemon's repositoryDrift),
 // and a pod whose shim and launcher ignore a workspace read's merged heads where the
 // issue's record names one (DriftMergedHeads, which the daemon decides too: internal/daemon's
-// mergedHeadsDrift). The daemon opens an update round over a pod at once for such a kind, and for the
-// one kind a start waits on, a role the pod was built without whose start or claim waits for the
-// pod (DriftRoles, DriftKind.StartWaits): that kind drains, so its reason carries no mark. A round
+// mergedHeadsDrift). These kinds can open a round, as can the one kind a start waits on: a role
+// the pod was built without (DriftRoles, DriftKind.StartWaits). That kind drains, so its reason
+// carries no mark. A round
 // records its reasons as one string at its open (DriftReasons.String, RoundReasons,
 // supervise.Claim.UpdateReasons), with every marked reason
 // first, so the string opens on the mark exactly where one of its reasons does (Breaks). A round
@@ -623,7 +630,7 @@ type IssuePodRoles interface {
 // PlanSlotsDrift answers the one reason an issue's pod drifts by that the issue's plan in force
 // decides rather than the configuration: a plan that names an agent whose name no role has, such
 // as `implementer-2`, whose slot the issue's live pod was built without (PodSlotsDrift), a reason
-// of the kind DriftRoles, which drains and opens a round at once (DriftKind.StartWaits): the agent
+// of the kind DriftRoles, which drains but can open a round (DriftKind.StartWaits): the agent
 // cannot start in that pod, and the round's read keeps a pod that holds work. It is asked by the
 // issue and the uid of the pod the round reads (podUID), as IssuePodDrift is, and binds its answer
 // to that pod: it answers nothing where the live pod's uid is not podUID, so a replacement between
@@ -1347,10 +1354,11 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // would keep: whether the round open over podUID, the live pod of token's issue, has ended by the
 // daemon's rule for a round with no role process in its pod (internal/daemon's
 // roundPodEndsAtLaunch). The runtime asks it under the pod's launch turn.
+// repo is the repository this launch prepared, not a later reading of the issue's repository.
 // A yes has the launch replace the pod as the round's own replacement and start its role in a new
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.
-type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
+type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
 // PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
 // issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of

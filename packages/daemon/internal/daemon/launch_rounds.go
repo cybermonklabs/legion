@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -42,11 +43,11 @@ func (l *launchRounds) bind(read runtime.RoundPodEnds, record runtime.LaunchTake
 // nothing filled keeps the pod, as a runtime handed no reading keeps it; only a boot that skipped
 // plan.launchRounds.bind leaves it so, and the pod's round then replaces the pod as it did before
 // the reading existed.
-func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string) (bool, error) {
+func (l *launchRounds) ends(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error) {
 	if l.read == nil {
 		return false, nil
 	}
-	return l.read(ctx, token, podUID)
+	return l.read(ctx, token, podUID, repo)
 }
 
 // takes is the runtime's LaunchTakes: the supervision's record of what a launch's own replacement

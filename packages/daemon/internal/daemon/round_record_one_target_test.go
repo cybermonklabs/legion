@@ -106,7 +106,7 @@ func TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement(t *
 	// The launch's reading of the round answers that the round's pod is replaced: its record is
 	// written, and the daemon keeps the launch in memory. The launch then fails before its
 	// suspension lands, so the pod still runs.
-	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
+	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod, roundTestRepository); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
 	if records := rig.replacementRecords(); records != 1 {
@@ -215,7 +215,7 @@ func TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead(t *te
 		}
 		launched = true
 		rig.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
-		if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod); err != nil || !ends {
+		if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, token, podUpdatePod, roundTestRepository); err != nil || !ends {
 			t.Errorf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 		}
 		rig.rt.ScriptSuspendedOver(podUpdatePod)

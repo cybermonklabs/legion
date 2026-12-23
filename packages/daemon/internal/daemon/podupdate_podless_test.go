@@ -416,7 +416,7 @@ func TestPodUpdateKeepReasonsNameTheSiblingClaim(t *testing.T) {
 				testwait.Receive(t, "the sibling's kept launch to reach the runtime", reached)
 			}
 
-			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod); err != nil || replaced {
+			if replaced, err := rig.s.roundPodEndsAtLaunch(rig.ctx, callerToken, podUpdatePod, roundTestRepository); err != nil || replaced {
 				t.Fatalf("the caller's launch replaced the pod = %t, err = %v; want it kept", replaced, err)
 			}
 			lines := slices.DeleteFunc(loggedLines(t, rig.logs.String(), launchKeptLine), func(line map[string]any) bool {

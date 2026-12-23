@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -72,7 +73,7 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 	taken := runtime.TakenPod{Issue: podUpdateIssue, PodUID: podUpdatePod, Err: errRoundRead}
 	kept := runtime.KeptPod{Issue: podUpdateIssue, PodUID: podUpdatePod, Err: errRoundRead}
 	holder := &launchRounds{}
-	if ends, err := holder.ends(ctx, "token", podUpdatePod); ends || err != nil {
+	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); ends || err != nil {
 		t.Fatalf("an unbound holder's ends = %t, %v; want the pod kept", ends, err)
 	}
 	if err := holder.takes(ctx, taken); err != nil {
@@ -86,7 +87,7 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 
 	var asked, recorded, told, covers, keeps int
 	refused := errors.New("the store refuses the record")
-	holder.bind(func(context.Context, claim.Token, string) (bool, error) { asked++; return true, nil },
+	holder.bind(func(context.Context, claim.Token, string, ghrepo.Repository) (bool, error) { asked++; return true, nil },
 		func(context.Context, runtime.TakenPod) error { recorded++; return refused },
 		func(context.Context, runtime.TakenPod) { told++ },
 		func(context.Context, claim.Token, string, string) (runtime.PauseStopAnswer, error) {
@@ -94,7 +95,7 @@ func TestTheLaunchHolderForwardsEachHookItIsBoundTo(t *testing.T) {
 			return runtime.PauseStopAnswer{Outcome: runtime.PauseStopReadEveryHead}, nil
 		},
 		func(context.Context, runtime.KeptPod) { keeps++ })
-	if ends, err := holder.ends(ctx, "token", podUpdatePod); !ends || err != nil || asked != 1 {
+	if ends, err := holder.ends(ctx, "token", podUpdatePod, roundTestRepository); !ends || err != nil || asked != 1 {
 		t.Fatalf("the bound holder's ends = %t, %v after %d readings; want the bound reading's answer, once", ends, err, asked)
 	}
 	if err := holder.takes(ctx, taken); !errors.Is(err, refused) || recorded != 1 {

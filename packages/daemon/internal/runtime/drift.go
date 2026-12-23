@@ -151,8 +151,7 @@ func (k DriftKind) Drains() bool {
 	return k.declaration().Drains
 }
 
-// StartWaits is whether a start of a role waits on drift of kind k, so the daemon opens an update
-// round over the pod at once whether or not it breaks: true only for a kind declared so.
+// StartWaits is whether this kind can open an update round for a waiting role even though it drains.
 func (k DriftKind) StartWaits() bool {
 	return k.declaration().StartWaits
 }
@@ -188,8 +187,8 @@ func (rs DriftReasons) Breaks() bool {
 	return false
 }
 
-// OpensRound is whether the reasons open an update round over the pod at once: a reason is of a
-// kind that breaks (Breaks), or of a kind a start waits on (DriftKind.StartWaits). A round that
+// OpensRound is whether the reasons can open an update round over the pod: a reason is of a
+// kind that breaks (Breaks), or a kind a start waits on (DriftKind.StartWaits). A round that
 // only the second opens records no reason with the mark BreakingDrift, so its read of the
 // workspace keeps a pod that holds work; a workspace check's decision to keep the pod may still
 // hold back such a round over nothing that breaks (internal/daemon's podKeepStands).

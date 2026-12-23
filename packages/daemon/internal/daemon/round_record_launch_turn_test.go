@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -33,8 +34,8 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 		midLaunch = -1
 	)
 	hook := rig.s.roundPodEndsAtLaunch
-	rig.rt.RoundPodEnds = func(ctx context.Context, token claim.Token, pod string) (bool, error) {
-		ends, err := hook(ctx, token, pod)
+	rig.rt.RoundPodEnds = func(ctx context.Context, token claim.Token, pod string, repo ghrepo.Repository) (bool, error) {
+		ends, err := hook(ctx, token, pod, repo)
 		if !ends || err != nil {
 			return ends, err
 		}

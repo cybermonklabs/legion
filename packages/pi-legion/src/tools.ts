@@ -1295,19 +1295,28 @@ export function createLegionTool(deps: {
         "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
-        "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
-        "answered, no turn runs and each role's report since its last turn names no running background work, or at " +
-        "the round's bound whatever the roles said. Then the daemon reads the workspace of the pod. It replaces the " +
-        "pod only if that read finds nothing that no branch or tag on origin holds. If the read finds such work, or " +
-        "if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the open " +
-        "phase's worker or the issue's architect. So a round that ended did not always replace the pod. Before you " +
-        "tell a person that the pod was replaced, read the pod uid on the issue's claims (read_state, " +
-        "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. A " +
-        "suspension by the operator or the controller over a role the round asks keeps the " +
-        "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
-        "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
-        "Remove an issue pod whose workspace can hold work with replace_pod: a delete of its Sandbox, where your " +
-        "deployment grants it, takes the pod's disk and its unpushed work with it. The " +
+        "asks each role in the pod to push its work and answer ready_for_update. The round stops waiting for the " +
+        "roles once each role has answered, no turn runs and each role's report since its last turn names no running " +
+        "background work, or at the round's bound. The daemon replaces the pod only if its read of the pod's " +
+        "workspace finds nothing that no branch or tag on origin holds. If the replacement needs a repository cache, " +
+        "the daemon also waits for that cache to be ready. A replacement that reuses a complete checkout of the " +
+        "same repository on its kept volume does not wait for the cache pod to finish cloning. If the workspace " +
+        "read finds work that origin does not hold, or if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the " +
+        "open phase's worker or the issue's architect. A needed cache that is not ready can hold the round open " +
+        "past its bound. If it is still stalled then, the daemon sends one update-stalled notice naming why. " +
+        "A pod-wait-held notice can name a cache that stops an automatic round from opening. " +
+        "The answer to replace_pod names the open round in round; it does not say the round ended. To check whether " +
+        "it ended and kept the pod, call read_state with the same issue and read its claims. While a claim's " +
+        "updateRound is still the answer's round, the round is open, and a pod uid (locator.sandbox.podUid) that has " +
+        "not changed means only that the pod is not replaced yet: do not tell a person that the round kept the pod, " +
+        "and do not call replace_pod again because the bound passed, since it answers the same round with opened " +
+        "false and opens nothing. Once no claim of the issue has that updateRound, the round has ended, and the same " +
+        "pod uid as before the request means that the round kept the pod. A read_state error, or a claim with no " +
+        "current pod uid, tells you nothing about whether the round kept the pod. An operator or controller " +
+        "suspension over an asked role delays replacement until that role resumes, even past the bound. " +
+        "A controller that suspends a role and then asks replace_pod waits on itself, and gets an update-stalled notice. " +
+        "Request the replacement of an issue pod whose workspace can hold work with replace_pod: a delete of its " +
+        "Sandbox, where your deployment grants it, takes the pod's disk and its unpushed work with it. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +

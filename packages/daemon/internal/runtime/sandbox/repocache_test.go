@@ -487,6 +487,33 @@ func TestEnsureRepositoryCacheReplacesADriftedPodKeepingTheSandbox(t *testing.T)
 	}
 }
 
+func TestIssueCacheWaitRejectsAReadyCacheThatProvisioningWouldRestart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	if err := g.r.EnsureRepositoryCache(g.ctx, cacheRepo); err != nil {
+		t.Fatal(err)
+	}
+	cacheStored(g, cacheRepo)
+	name := CacheSandboxName(testProject, cacheRepo)
+	const oldImage = "ghcr.io/cybermonklabs/legion-worker@sha256:0ld"
+	g.update(g.pod(name), func(p *corev1.Pod) {
+		p.Spec.Containers[0].Image = oldImage
+		readyCacheSince(*g.now.Load())(p)
+	})
+	g.eventually("the running old cache pod to report Ready", func() bool {
+		pod := g.r.storedPod(name)
+		status, found := g.r.RepositoryCache(cacheRepo)
+		return pod != nil && pod.Spec.Containers[0].Image == oldImage && found && status.Ready
+	})
+	if err := g.r.IssueRepositoryCacheWait(testTree, cacheRepo); err == nil {
+		t.Fatal("the replacement accepted a Ready cache pod that provisioning would restart for image drift")
+	}
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.Containers[0].Image = g.r.image })
+	g.eventually("the replacement can use the ready cache on the current image", func() bool {
+		return g.r.IssueRepositoryCacheWait(testTree, cacheRepo) == nil
+	})
+}
+
 // A Running reconcile can recreate an evicted cache pod from the old template even after the
 // daemon suspends the Sandbox. The daemon must wait for the controller to remove that pod and
 // acknowledge the new Suspended generation before it installs the new template and sets Running.
@@ -1228,6 +1255,48 @@ func TestSweepRepositoryCachesKeepsTheCacheOfARepositoryWhileARecordNamesIt(t *t
 	}
 	if !strings.Contains(logs.String(), recorded.String()) {
 		t.Errorf("the retirement was not logged with its repository:\n%s", logs)
+	}
+}
+
+func TestIssueCacheRequestSurvivesARefreshOfTheCacheSet(t *testing.T) {
+	t.Parallel()
+	destination := ghrepo.MustParse("stranger/tools")
+	var listed atomic.Bool
+	listed.Store(true)
+	g := newRig(t, nil, withOptions(func(o *Options) {
+		o.CacheRepositories = func() []ghrepo.Repository {
+			if listed.Load() {
+				return []ghrepo.Repository{cacheRepo, destination}
+			}
+			return []ghrepo.Repository{cacheRepo}
+		}
+	}))
+	name := CacheSandboxName(testProject, destination)
+	if err := g.r.IssueRepositoryCacheWait(testTree, destination); err == nil {
+		t.Fatal("the replacement did not wait for its missing cache")
+	}
+	if g.sandbox(name) != nil {
+		t.Fatal("the readiness check made a cache while it could hold the issue pod's turn")
+	}
+
+	// A refresh replaces the ordinary cache set before the next cache sweep.
+	listed.Store(false)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g.sandbox(name) == nil {
+		t.Fatal("the cache sweep lost the replacement's repository when the cache set was refreshed")
+	}
+	if g.sandbox(CacheSandboxName(testProject, cacheRepo)) == nil {
+		t.Fatal("the cache sweep did not make the cache of the repository still in the set")
+	}
+
+	cacheStored(g, destination)
+	if err := g.r.SweepRepositoryCaches(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := g.sandbox(name); s == nil || s.Annotations[annotationCacheUnusedAt] == "" {
+		t.Fatalf("without another replacement check, the cache should return to ordinary retention, got %v", s)
 	}
 }
 

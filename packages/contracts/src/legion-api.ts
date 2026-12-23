@@ -3263,14 +3263,14 @@ export const LegionAgentActionResponse = z.object({
 
 /** `api.PodUpdateRequest`, the project's controller asking the daemon to replace the pod one issue
  * of its project runs in (`POST /legion/v1/issues/pod-update`, the agent-actions contract): its grant and the
- * issue. The daemon opens its update round over that pod as a drift opens one, and over a pod an
- * earlier round kept as well: each role of the pod is asked to push its work and answer
- * `ready_for_update`, and the round reaches its end once each has answered, no turn runs and each
- * role's report since its last turn names no running background work, or at the round's bound
- * (`pod_update_grace_minutes`). The daemon then reads the pod's workspace and replaces the pod only
- * where that read finds nothing that no branch or tag on origin holds; where it finds such work, or
- * fails, the round keeps the pod and ends with no replacement. It takes a controller
- * grant alone (`CONTROLLER_REQUIRED`). An issue of another project, or one with no claim the daemon
+ * issue. The daemon opens a round over the pod, even if an earlier round kept it, and asks its
+ * roles to push their work and answer `ready_for_update`. The round waits for their answers, turns
+ * and background work until its bound (`pod_update_grace_minutes`), which ends that wait alone.
+ * The daemon replaces the pod only where its read of the pod's workspace finds nothing that no
+ * branch or tag on origin holds. A replacement that needs a repository cache waits for it
+ * even past the bound. Where the workspace read finds such work, or fails, the round keeps
+ * the pod and ends with no replacement. It takes a controller grant alone (`CONTROLLER_REQUIRED`).
+ * An issue of another project, or one with no claim the daemon
  * supervises, is `NO_CLAIM`; one whose claims run no worker in a pod is `NO_POD`; one whose pod is
  * being replaced already is `POD_CHANGING`; an opening a limit of the project holds back is
  * `POD_UPDATE_LIMITED`, whose message names the limit; and a round no claim records within the
@@ -3296,7 +3296,10 @@ export const LegionPodUpdateRequest = z.strictObject({
 /** `api.PodUpdateResponse`, what the controller's pod update answers: the `round` over the issue's
  * pod (`pod:<pod uid>`), the `reasons` it records, which its ask to each role states, and whether
  * this request `opened` it — false for a round already open over the pod, a drift's or an earlier
- * request's, which the request leaves as it stands. The `legion` tool's `replace_pod` hands the
+ * request's, which the request leaves as it stands. The answer says that the round is open and
+ * that a claim of the issue records it, not that the round ended: a claim's `updateRound` names
+ * the round until it ends by a replacement or a keep, so a pod uid that has not changed while a
+ * claim still names the round is a round still open. The `legion` tool's `replace_pod` hands the
  * answer to its agent whole, which is no read, so the reader takes every field as optional
  * (`LEGION_ANSWER_READS`), though the daemon always writes all three. */
 export const LegionPodUpdateResponse = z.object({

@@ -76,10 +76,10 @@ func (n ControllerNotice) validateObligation() error {
 // of the two the controller runs its prioritization pass and its deployment's intake. A tick is
 // the daemon's periodic wake, whose issue is the project key. An update-stalled notice names an
 // issue whose update round has passed its bound (`pod_update_grace_minutes` after it opened)
-// while something still holds it: a holding suspension of a role the round asks, a pod
-// replacement the runtime refused (ReplacePod, or ReplaceIssuePod for a pod with no role process
-// in it), no claim recording a process in the round's pod (or in any pod), claims recording two
-// pods, or a pod the runtime cannot read. No process in the round's pod holds the round past its
+// while something still holds it: a holding suspension of a role the round asks, an unready
+// repository cache the replacement needs, a refused replacement, no claim recording a process
+// in the round's pod, claims recording two pods, or a pod the runtime cannot read. No process
+// in the round's pod holds the round past its
 // bound only where a suspension that holds (an operator's or the controller's) holds a role of
 // it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
 // by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
@@ -140,9 +140,11 @@ func (n ControllerNotice) validateObligation() error {
 // deployment's idle release is off or a decline of the pod stands (told once per wait by the
 // start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
 // a decline of it or a limit of the project on its update rounds holds that round back (the last
-// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
-// Reason what the controller is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// two told by the daemon's walk, once per holder). An unready cache or an unreadable
+// replacement repository that holds an opening over breaking drift can produce this notice
+// after the role wait interval, without a waiting Role.
+// For a role's wait, Role is the first waiting role. Reason describes the hold. It tells
+// nobody to delete a pod, which can hold work a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is

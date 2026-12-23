@@ -866,9 +866,9 @@ type Claim struct {
 	// the daemon's contract the per-claim round of a claim whose plugin is behind this daemon. A
 	// round ends when the process it waits for is replaced. The daemon asks each role of the
 	// round and replaces the pod once every asked role has answered, no turn runs and no claim's
-	// activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. Work that a role did not push goes with the disk the replacement
+	// activity report holds it (internal/daemon's roundEnd.holding), or after the round's bound
+	// (pod_update_grace_minutes). A holding suspension or an unready cache the replacement needs
+	// can keep the pod past the bound. Work that a role did not push goes with the disk the replacement
 	// deletes.
 	UpdateRound string
 	// UpdateReasons is what the round was opened for, as the daemon found the drift: the task's
