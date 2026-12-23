@@ -248,7 +248,7 @@ func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 // and waits for the generation's goroutines to return (testwait.Returns).
 func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStreamRelay, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
-	horizon := &cadenceHorizonDB{HorizonDB: database.Pool}
+	horizon := &cadenceHorizonDB{Pool: database.Pool}
 	served := directServer(deps)
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
 	lifetime, stop := context.WithCancel(t.Context())
@@ -410,7 +410,7 @@ func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
 // and the oldest event writer its read found replaced by the next scripted observation's, so the
 // test decides which observation proves which.
 type cadenceHorizonDB struct {
-	events.HorizonDB
+	*store.Pool
 
 	mu     sync.Mutex
 	from   int64
@@ -438,8 +438,24 @@ func (db *cadenceHorizonDB) left() int {
 	return len(db.script)
 }
 
-func (db *cadenceHorizonDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return &cadenceResults{BatchResults: db.HorizonDB.SendBatch(ctx, batch), db: db}
+// Acquire hands out a connection of the pool on which the observations and marks the Horizon
+// sends have their rows rewritten (cadenceResults).
+func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
+	conn, err := db.Pool.Acquire(ctx)
+	if err != nil {
+		return cadenceConn{}, err
+	}
+	return cadenceConn{HorizonConn: conn, db: db}, nil
+}
+
+// cadenceConn is a connection of a cadenceHorizonDB's pool.
+type cadenceConn struct {
+	events.HorizonConn
+	db *cadenceHorizonDB
+}
+
+func (c cadenceConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return &cadenceResults{BatchResults: c.HorizonConn.SendBatch(ctx, batch), db: c.db}
 }
 
 // cadenceResults is an observation's results with its two rows rewritten (cadenceRow): the mark's,
