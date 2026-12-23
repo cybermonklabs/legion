@@ -29,7 +29,7 @@ def input (script : Nat → Option Input) (limits : Limits) : InputTrace :=
   FairContinuation.sampleScript script (fun _ => true) limits
 
 theorem atInput (script : Nat → Option Input) (limits : Limits) (n : Nat) : (input script limits).at n = script n := by
-  simpa only [ite_true] using FairContinuation.atSampleScript script (fun _ => true) limits n
+  simpa only [input, ite_true] using FairContinuation.atSampleScript script (fun _ => true) limits n
 
 theorem tickPoint (script : Nat → Option Input) {n : Nat} (silent : script n = none) :
     WirePoint script n .daemon (.fleet .tick) none := by
@@ -45,7 +45,7 @@ theorem wireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Inp
   · intro n; simpa only [atInput] using (point n).raw
   · intro n; simpa only [atInput] using (point n).ready
   · intro n; simpa only [atInput] using (point n).stop
-  · intro n; simpa only [atInput] using (point n).connected
+  · intro n; simpa only [atInput, Seen] using (point n).connected
   · exact fun n ask observed => ((point n).noPerson ask observed).elim
   · exact fun n episode observed => ((point n).noBegin episode observed).elim
   · intro n; simpa only [atInput] using (point n).releaseEnd
@@ -56,7 +56,7 @@ theorem wireFits {rules : Rules} (r : Runner rules) (script : Nat → Option Inp
   · intro n; simpa only [atInput] using (point n).replyLoss
   · intro n; simpa only [atInput] using (point n).silence
   · intro n; simpa only [atInput] using (point n).controller
-  · intro n; simpa only [atInput] using (point n).dispatch
+  · intro n; simpa only [atInput, Seen] using (point n).dispatch
   · apply FairContinuation.sampleScriptDelivers
     intro _ _ _ _
     rfl

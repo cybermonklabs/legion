@@ -9,8 +9,8 @@ namespace Engine.V7.Contracts.Proofs.R12a.ReportFork
 
 open Engine.V6 TimedFleet
 
-private def key : EscalationKey := ⟨0, 0⟩
-private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+def key : EscalationKey := ⟨0, 0⟩
+def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def request : V3.RequestKey := ⟨0, 0⟩
 private def work : V3.WorkRequest := ⟨0, 4⟩
 private def processed (merge : OpaqueMerge.State) : RuleRunner.State := workerTapeState merge 13
@@ -183,7 +183,7 @@ theorem configuredFirstWorkerReady (merge : OpaqueMerge.State) :
     ⟨Or.inl ⟨row, rfl, rfl, Or.inl rfl⟩, Or.inr (RuleRunner.Rules.permitsEpochZero _ _ _ rfl)⟩
     (by change 0 < 1; decide) runtime (by intro _ missing; cases missing) drain
 
-private def workerReport : AuthoredReport := ⟨key, 4, 7, .workReady, 0, request, 1⟩
+def workerReport : AuthoredReport := ⟨key, 4, 7, .workReady, 0, request, 1⟩
 
 private def reportAuthored (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := runningWorker merge
@@ -576,7 +576,7 @@ def reportFaultPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix repo
   senderEvent _ := none
   valid := reportFaultPrefixStep merge
 
-private def reportRules (bad : Bool) : Rules := if bad then reportFault else Original
+def reportRules (bad : Bool) : Rules := if bad then reportFault else Original
 
 private def reportAnswered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   if bad then reportAcceptedWithoutApproval merge else reportRefused merge
@@ -663,7 +663,45 @@ theorem reportStopRelease (merge : OpaqueMerge.State) (bad : Bool) :
 private def grantReply : RuleRunner.ReplyPayload := .grant (.committed ⟨0, 2⟩)
 private def stopReply : RuleRunner.ReplyPayload := .terminal .committed
 private def settledGrant : RuleRunner.SenderState := replySettled {} (.grant 3) grantReply
-private def settledStop : RuleRunner.SenderState := replySettled settledGrant (.terminal 2) stopReply
+theorem reportStoppedRows (merge : OpaqueMerge.State) (bad : Bool) (i : IssueId) :
+    (world (reportStopped merge bad)).dispatch.issues i =
+      if i = 0 then some (row.withStop key (.person 0)) else none := by
+  let w := world (reportStopSubmitted merge bad)
+  have parent (j : IssueId) : w.dispatch.parents j = none := by
+    cases bad <;> change put (fun _ => none) 0 (none : Option IssueId) j = none
+    all_goals simp [put]
+  have other (offRoot : i ≠ 0) : w.dispatch.issues i = none := by
+    cases bad <;> change put (put (fun _ => none) 0 _) 0 _ i = none
+    all_goals simp [put, offRoot]
+  have independent : w.stopDescendant 0 i = false := by simp [World.stopDescendant, parent]
+  change (w.stopFamily key row (.person 0)).dispatch.issues i = _
+  by_cases root : i = 0
+  · simp [World.stopFamily, key, put, root]
+  · simp [World.stopFamily, key, put, root, independent, other root]
+
+def settledStop : RuleRunner.SenderState := replySettled settledGrant (.terminal 2) stopReply
+
+theorem settledStopClear (req : RuleRunner.RequestRef) :
+    settledStop.offered req = none ∧ settledStop.arrived req = none ∧ settledStop.expired req = none := by
+  simp [settledStop, settledGrant, replySettled, replyArrived, replyOffered, put]
+
+theorem settledStopReplies :
+    settledStop.reply (.grant 3) ≠ none ∧ settledStop.reply (.terminal 2) ≠ none := by
+  constructor <;> intro absent <;> cases absent
+
+theorem reportNoChoiceAfterStop (merge : OpaqueMerge.State) (bad : Bool) (scope : EscalationKey) (since : Nat) :
+    ¬ (reportStopped merge bad).native.choice.candidate scope since := by
+  intro candidate
+  change (NativeChoice.State.capture (reportStopApplied merge bad).native.choice
+    (reportStopApplied merge bad).fleet (reportStopped merge bad).fleet).candidate scope since at candidate
+  have idle : NativeChoice.idleScope (reportStopped merge bad).fleet scope := by
+    rcases candidate with ⟨_, idle⟩ | ⟨ready, _, _, _⟩
+    · exact idle
+    · exact ready.1
+  obtain ⟨_, member, _⟩ := idle.2.1
+  change _ ∈ (fleet (reportStopped merge bad)).occupied at member
+  rw [(reportStopRelease merge bad).2] at member
+  exact List.not_mem_nil member
 
 private def reportSender : Nat → RuleRunner.SenderState
   | 27 => replyOffered {} (.grant 3)
@@ -794,7 +832,7 @@ def reportServiceScript : Nat → Option Input
 
 #print axioms reportServicePrefix
 
-private theorem reportStoppedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
+theorem reportStoppedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
     (world (reportStopped merge bad)).daemon.attempts id =
     if id = 4 then some ⟨key, .worker, .ended⟩ else if id = 3 then some ⟨key, .architect, .ended⟩ else none := by
   have initial : (world (reportStopCommitted merge bad)).daemon.attempts id =
@@ -818,7 +856,7 @@ private theorem reportStoppedAttempts (merge : OpaqueMerge.State) (bad : Bool) (
   by_cases workerId : id = 4 <;> by_cases architectId : id = 3 <;>
     simp [workerId, architectId, NativeTiming.retires, reportStopReceipt, key]
 
-private noncomputable def reportTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (reportRules bad) where
+noncomputable def reportTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (reportRules bad) where
   state := StopContinuation.clockSample (reportStopped merge bad)
   sender _ := settledStop
   owner _ := .daemon
@@ -1001,6 +1039,66 @@ theorem reportCausal (merge : OpaqueMerge.State) (bad : Bool) : CausalInputs (re
     · exact ⟨23, by decide, by cases bad <;> intro absent <;> cases absent⟩
 
 #print axioms reportCausal
+
+theorem matchedReportPrefix (merge : OpaqueMerge.State) :
+    (∀ n ≤ 20, (reportRun merge false).state n = (reportRun merge true).state n ∧
+      (reportRun merge false).sender n = (reportRun merge true).sender n) ∧
+    (∀ n < 20, (reportRun merge false).owner n = (reportRun merge true).owner n ∧
+      (reportRun merge false).event n = (reportRun merge true).event n ∧
+      (reportRun merge false).senderEvent n = (reportRun merge true).senderEvent n) := by
+  have left := (reportServicePrefix merge false).joinBefore (reportTail merge false) rfl rfl rfl
+  have right := (reportServicePrefix merge true).joinBefore (reportTail merge true) rfl rfl rfl
+  constructor
+  · intro n cut
+    obtain ⟨a₁, a₂⟩ := left.1 n (by omega)
+    obtain ⟨b₁, b₂⟩ := right.1 n (by omega)
+    rw [a₁, a₂, b₁, b₂]
+    have early : n ≤ 21 := by omega
+    simp only [reportServicePrefix, reportServiceState, reportFaultState, early, cut, ite_true,
+      Bool.false_eq_true, ite_false, and_self]
+  · intro n cut
+    obtain ⟨a₁, a₂, a₃⟩ := left.2 n (by omega)
+    obtain ⟨b₁, b₂, b₃⟩ := right.2 n (by omega)
+    exact ⟨a₁.trans b₁.symm, a₂.trans b₂.symm, a₃.trans b₃.symm⟩
+
+private theorem reportLaunchRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (reportServiceState merge bad n)).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | omega
+
+private theorem reportWorkerRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (reportServiceState merge bad (n + 8))).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | omega
+
+private theorem reportDeliveryRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (reportServiceState merge bad (n + 16))).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | omega
+
+private theorem reportSettlementRelease (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 8) :
+    (fleet (reportServiceState merge bad (n + 24))).release = .ready 0 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | (cases bad <;> rfl) | omega
+
+theorem reportCarry (merge : OpaqueMerge.State) (bad : Bool) : (reportServicePrefix merge bad).ReleaseCarry := by
+  intro n before episode active _
+  have unpaused : (fleet (reportServiceState merge bad n)).release = .ready 0 := by
+    if one : n < 8 then exact reportLaunchRelease merge bad n one
+    else if two : n < 16 then
+      have same : n - 8 + 8 = n := by omega
+      rw [← same]
+      exact reportWorkerRelease merge bad (n - 8) (by omega)
+    else if three : n < 24 then
+      have same : n - 16 + 16 = n := by omega
+      rw [← same]
+      exact reportDeliveryRelease merge bad (n - 16) (by omega)
+    else
+      have same : n - 24 + 24 = n := by omega
+      rw [← same]
+      exact reportSettlementRelease merge bad (n - 24) (by omega)
+  change (fleet (reportServiceState merge bad n)).release = .active episode at active
+  rw [unpaused] at active
+  cases active
+
+#print axioms matchedReportPrefix
+#print axioms reportCarry
 
 #print axioms reportFaultPrefix
 

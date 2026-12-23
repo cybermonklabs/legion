@@ -429,7 +429,8 @@ theorem parentNewFamilyStop (merge : OpaqueMerge.State) (bad : Bool) :
     have independent : w.stopDescendant root.issue 1 = false := by
       simp [World.stopDescendant, childLink, root, noAncestor]
     change (w.stopFamily root rootRow (.person 0)).dispatch.issues 1 = _
-    simp [World.stopFamily, put, independent, original, root]
+    simp only [World.stopFamily, put, show (1 : IssueId) ≠ root.issue by decide, independent, Bool.false_eq_true,
+      ite_false, original]
   exact (world s).stopFamilyCommitsChild secondParentKey secondParentRow changedChild (.person 0) 1
     (by decide) (by cases bad <;> rfl) childWasNotStopped (by decide)
 

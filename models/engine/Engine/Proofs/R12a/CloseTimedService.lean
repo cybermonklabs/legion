@@ -71,7 +71,7 @@ private theorem closeNoOtherIssue (merge : OpaqueMerge.State) (bad : Bool) (cloc
   · change put (put (put (put (fun _ => none) 0 _) 0 _) 0 _) 0 _ i = none
     simp [put, other]
 
-private def CloseBaseNeed : Fleet.Action → Prop
+def CloseBaseNeed : Fleet.Action → Prop
   | .admission (.reserve _) | .admission (.release _) | .admission (.reply _)
   | .work (.enqueue ..) | .work (.answer _) | .terminal (.answer _)
   | .engine (.enqueue _) | .engine (.commit _) | .engine (.refuseStaleDuty _) | .engine (.rearmDuty _)

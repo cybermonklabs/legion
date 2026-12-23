@@ -8,3 +8,4 @@ import Engine.Proofs.R12a.EpochReadmit
 import Engine.Proofs.R12a.TrackedStop
 import Engine.Proofs.R12a.StartFork
 import Engine.Proofs.R12a.PersonWaitTape
+import Engine.Proofs.R12a.ReportFair
