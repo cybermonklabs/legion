@@ -20,11 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify/publishfixture"
 )
 
-// The state topic is the subject the contract builds for a project token (legionStateSubject,
-// packages/contracts/src/subject.ts), byte for byte: every row of the shared fixture that the
-// contract's own test and Envoy's Go test run for that builder is held here too, so the daemon
-// publishes on the subject Dispatch's durable filters on.
-func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
+func TestLegionTopicsMatchTheirContractSubjects(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "subject-project.json"))
 	if err != nil {
 		t.Fatalf("read the subject fixture: %v", err)
@@ -39,21 +35,26 @@ func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("decode the subject fixture: %v", err)
 	}
-	rows := 0
+	builders := map[string]func(string) string{
+		"legionStateSubject":  StateTopic,
+		"legionWorkerSubject": WorkerTopic,
+	}
+	seen := make(map[string]bool, len(builders))
 	for _, row := range fixture.Builders {
-		if row.Fn != "legionStateSubject" {
+		build, ok := builders[row.Fn]
+		if !ok {
 			continue
 		}
-		rows++
+		seen[row.Fn] = true
 		if len(row.Args) != 1 {
-			t.Fatalf("the fixture's legionStateSubject row takes %d arguments %q, want the one project token", len(row.Args), row.Args)
+			t.Fatalf("the fixture's %s row takes %d arguments, want one", row.Fn, len(row.Args))
 		}
-		if got := StateTopic(row.Args[0]); got != row.Want {
-			t.Errorf("StateTopic(%q) = %q, want the contract's %q", row.Args[0], got, row.Want)
+		if got := build(row.Args[0]); got != row.Want {
+			t.Errorf("%s(%q) = %q, want %q", row.Fn, row.Args[0], got, row.Want)
 		}
 	}
-	if rows == 0 {
-		t.Fatal("the subject fixture has no legionStateSubject row to hold StateTopic to")
+	if len(seen) != len(builders) {
+		t.Fatalf("the subject fixture has rows for %d of the %d builders this test holds", len(seen), len(builders))
 	}
 }
 
@@ -294,10 +295,19 @@ func TestHTTPPublisherPublishKeptTellsAKeptMessageFromADeliveredOne(t *testing.T
 			}))
 			defer server.Close()
 
-			kept, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
+			kept, holder, err := New(server.URL, "").PublishKept(context.Background(), "notifications.role.legion-demo-implementer",
 				"the end of DEMO-1's testing phase", "the end of DEMO-1's testing phase", "legion-outbox:11")
 			if kept != tc.kept {
 				t.Fatalf("kept publish kept = %t with %v, want %t", kept, err, tc.kept)
+			}
+			// Only a message stored for a session names it: a kept one waits for the role's next
+			// holder, whoever its answer says held the role before.
+			wantHolder := ""
+			if tc.status == http.StatusOK {
+				wantHolder = "ses_a"
+			}
+			if holder != wantHolder {
+				t.Fatalf("kept publish named holder %q, want %q", holder, wantHolder)
 			}
 			if (err != nil) != tc.refused {
 				t.Fatalf("kept publish error = %v, want an error %t", err, tc.refused)
@@ -689,7 +699,7 @@ func TestEveryPublishOfTheDaemonOptsOutOfTheHandOff(t *testing.T) {
 			return err
 		}},
 		{"PublishKept", func(p *HTTPPublisher) error {
-			_, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
+			_, _, err := p.PublishKept(context.Background(), topic, "owner-step on DEMO-1", "owner-step on DEMO-1", "legion-outbox:12")
 			return err
 		}},
 	} {

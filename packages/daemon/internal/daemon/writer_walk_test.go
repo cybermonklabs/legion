@@ -224,7 +224,7 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 // settlements that take kept rows and its notice ends that write a no-reader record (leasedSettle,
 // endNotice, lockSettlement), and the workflow core's runner and its lock of the composition.
 var wantLockSites = []string{
-	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.Exclusive())",
+	"internal/corerun/apply.go Runner.ApplyJudged store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.Exclusive())",
 	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
