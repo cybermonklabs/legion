@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+)
+
+type causeMember struct {
+	number int
+	head   string
+}
+
+func parseCauseMembers(value string) ([]causeMember, error) {
+	var members []causeMember
+	seen := map[int]bool{}
+	for _, word := range strings.SplitSeq(value, ",") {
+		n, head, found := strings.Cut(word, "@")
+		number, err := strconv.Atoi(n)
+		if !found || err != nil || number <= 0 || len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" || seen[number] {
+			return nil, fmt.Errorf("--members must list distinct pull requests as number@full-commit-SHA")
+		}
+		seen[number] = true
+		members = append(members, causeMember{number, head})
+	}
+	return members, nil
+}
+
+type causeRecord struct {
+	Run          workflowRun             `json:"run"`
+	Changes      []mergebot.MemberChange `json:"changes"`
+	Cancelled    bool                    `json:"cancelled"`
+	Jobs         []causeJob              `json:"jobs"`
+	BaseRuns     []mergebot.BaseRun      `json:"base_runs"`
+	BaseEvidence []archivedBaseFile      `json:"base_evidence"`
+}
+
+type causeJob struct {
+	Name  string                      `json:"name"`
+	File  *mergebot.FailedTargetsFile `json:"file,omitempty"`
+	Error string                      `json:"decode_error,omitempty"`
+	Setup bool                        `json:"setup_only,omitempty"`
+}
+
+func (c *apiClient) pinnedWorkflowAttempt(ctx context.Context, repo string, id int64, attempt int) (workflowRun, error) {
+	var run workflowRun
+	if err := c.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d", repo, id, attempt), &run); err != nil {
+		return run, err
+	}
+	if run.ID != id || run.Attempt != attempt || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.Status != "completed" {
+		return run, fmt.Errorf("run %d attempt %d is not a completed %s attempt", id, attempt, ciWorkflowPath)
+	}
+	return run, nil
+}
+
+func collectCause(ctx context.Context, c *apiClient, o options, record *causeRecord) error {
+	run, err := c.pinnedWorkflowAttempt(ctx, o.repo, o.run, o.attempt)
+	if err != nil {
+		return err
+	}
+	record.Run = run
+	if run.Event != mergebot.StagingRunEvent || !stagingRef.MatchString(run.HeadBranch) {
+		return fmt.Errorf("run %d does not identify a staging push", o.run)
+	}
+	id, ordinal, _ := strings.Cut(strings.TrimPrefix(run.HeadBranch, "automation/merge-bot/"), "/")
+	pushNumber, _ := strconv.Atoi(ordinal) // stagingRef matched a positive ordinal.
+	stagingID, err := uuid.Parse(id)
+	if err != nil {
+		return err
+	}
+	seconds, nanos := stagingID.Time().UnixTime()
+	day := time.Unix(seconds, nanos).UTC().Format(time.DateOnly)
+	var stages stagingDay
+	if err := c.dispatchGet(ctx, "staging", o.repo, day, &stages); err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(stages.Stagings, func(s stagingRead) bool { return s.ID == id && s.SHA == run.HeadSHA })
+	if idx < 0 {
+		return fmt.Errorf("no staging record identifies run %d at %s", o.run, run.HeadSHA)
+	}
+	staging := stages.Stagings[idx]
+	push := slices.IndexFunc(staging.Pushes, func(p stagingPushRead) bool { return p.N == pushNumber && p.Run == o.run })
+	if push < 0 || staging.BaseSHA == "" {
+		return fmt.Errorf("staging %s does not record the push for run %d and its base", id, o.run)
+	}
+	if len(staging.Members) != len(o.members) {
+		return fmt.Errorf("--members does not list the members of staging %s", id)
+	}
+	for _, member := range o.members {
+		if !slices.ContainsFunc(staging.Members, func(m goalMember) bool { return m.Number == member.number && m.Head == member.head }) {
+			return fmt.Errorf("#%d at %s is not a member of staging %s", member.number, member.head, id)
+		}
+	}
+	client, err := githubapp.NewRepositoryReader(c.github, func(_ context.Context, owner, name string) (string, int64, time.Time, error) {
+		if owner+"/"+name != o.repo || c.githubToken == "" {
+			return "", 0, time.Time{}, fmt.Errorf("GH_TOKEN is required for the GitHub reads of %s", o.repo)
+		}
+		// This client only serves this command and this repository. Its scope
+		// keys the client's local token bookkeeping, not an App installation.
+		return c.githubToken, 1, time.Now().Add(requestTimeout), nil
+	}, githubapp.WithHTTPClient(c.http))
+	if err != nil {
+		return err
+	}
+	reads := mergebotgithub.New(client).ForStaging(nil)
+	failures, err := reads.FailedTargets(ctx, o.repo, mergebot.GroupRun{ID: o.run, Attempt: o.attempt, Completed: true, Conclusion: run.Conclusion})
+	if err != nil {
+		return err
+	}
+	record.Cancelled = failures.Cancelled
+	for _, job := range failures.Jobs {
+		row := causeJob{Name: job.Name, File: job.Evidence.File, Setup: job.SetupOnly}
+		if job.Evidence.DecodeError != nil {
+			row.Error = job.Evidence.DecodeError.Error()
+		}
+		record.Jobs = append(record.Jobs, row)
+	}
+	for _, member := range o.members {
+		change, err := reads.Changes(ctx, o.repo, member.number, member.head)
+		if err != nil {
+			return err
+		}
+		record.Changes = append(record.Changes, change)
+	}
+	record.BaseRuns = staging.Pushes[push].BaseRuns
+	record.BaseEvidence, err = c.readRecordedBase(ctx, o.repo, staging.BaseSHA, record.BaseRuns, reads.FailedTargets)
+	return err
+}
+
+func checkCause(record *causeRecord, _ options) result {
+	var out result
+	if record.Run.ID <= 0 || record.Run.Attempt <= 0 || len(record.Changes) == 0 {
+		out.unread("the replay has no recorded run attempt or member changes")
+		return out
+	}
+	base, err := filesForRecordedBase(record.BaseRuns, record.BaseEvidence)
+	if err != nil {
+		out.unread("%v", err)
+		return out
+	}
+	failures := mergebot.RunFailures{Cancelled: record.Cancelled}
+	for _, job := range record.Jobs {
+		evidence := mergebot.FailedTargetEvidence{File: job.File}
+		if job.Error != "" {
+			evidence.DecodeError = errors.New(job.Error)
+		}
+		failures.Jobs = append(failures.Jobs, mergebot.FailedJob{Name: job.Name, Evidence: evidence, SetupOnly: job.Setup})
+	}
+	cause := failures.StagingCause(record.Changes, base)
+	if record.Run.Attempt == 1 {
+		if err := unmatchedRecordedBase(record.BaseRuns, cause.BaseRuns); err != nil {
+			out.unread("%v", err)
+			return out
+		}
+	}
+	for _, target := range cause.Omitted {
+		var refs []string
+		for _, ref := range target.BaseRuns {
+			refs = append(refs, fmt.Sprintf("%d attempt %d", ref.Run, ref.Attempt))
+		}
+		out.summary = append(out.summary, fmt.Sprintf("left out %s (%s): base run %s", target.Label, target.Job, strings.Join(refs, ", ")))
+	}
+	for _, target := range cause.Targets {
+		members := "no members"
+		if len(target.Members) != 0 {
+			members = listed(target.Members)
+		}
+		out.summary = append(out.summary, fmt.Sprintf("%s (%s): %s", target.Label, target.Status, members))
+	}
+	if cause.Unknown != "" {
+		out.unread("%s", cause.Unknown)
+	}
+	verdict, _ := cause.Verdict()
+	out.summary = append(out.summary, "verdict: "+string(verdict))
+	return out
+}

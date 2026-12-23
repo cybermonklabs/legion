@@ -19,7 +19,7 @@ const (
 	incidentRun     = 51271110132
 	incidentBaseRun = 51269423827
 	incidentHead    = "c0426cbaa99465f6eea2b92969d42a7a1df99e5b"
-	incidentBase    = "c9b3c10d"
+	incidentBase    = "c9b3c10d15566cdb726721ac7e0c70fc69d2ef8e"
 	incidentMember  = "0123456789012345678901234567890123456789"
 	incidentMD      = "docs/solutions/github/join-a-job-to-the-ci-router.md"
 	incidentBuild   = "packages/design/BUILD.bazel"

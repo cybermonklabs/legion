@@ -559,6 +559,26 @@ the head in the checkout, and passes only when `mergebot.FindCause` finds the gr
 reaching no failed target of a complete run with no job cancelled. ci-ok then passes the run with
 the test legs still failed. `--from-file untouched.json` replays a reading.
 
+## Replay a staging failure
+
+```sh
+go run ./cmd/merge-bot-check cause --repo cybermonklabs/legion --run "$run" \
+  --members "$first_pr@$first_head,$second_pr@$second_head"
+```
+
+Use the pull request numbers and full head commit IDs in the staging report.
+The command uses `GH_TOKEN` to read GitHub and `DISPATCH_URL` and `DISPATCH_TOKEN`
+to read the staging record. It reads attempt 1 by default. `--attempt N` selects
+another attempt of the staged commit. The output lists failures left out with
+their base attempts, the members that reach the remaining failures, and the
+cause verdict. It starts no workflow run.
+
+The staging response's `pushes[].base_runs` lists the base attempts that the bot
+compared, including attempts whose records differed. The `goal` audit reads
+only those attempts, applies the comparison again, and judges the remaining
+failures. If a recorded file cannot be read, the audit reports UNKNOWN instead
+of using a newer attempt.
+
 ## Record and replay
 
 Every command supports `--record path.json` and `--from-file path.json`:
