@@ -10,14 +10,17 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -827,88 +830,95 @@ func requireFullMarginMemoryBound(t *testing.T, part int) {
 
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
+	const (
+		name   = "item-cap.md"
+		first  = "First saved version.\n"
+		second = "Second saved version.\n"
+		lead   = "Kept paragraph."
+	)
+	ctx := t.Context()
 	memory := newMemoryHarness(t)
-	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
 	server := memory.startWriter(t, "GOGC=200")
-	numbered := func(format string) string {
-		var markdown strings.Builder
-		for index := range 16_000 {
-			fmt.Fprintf(&markdown, format, index)
-		}
-		return markdown.String()
-	}
-	paragraphs, headings := numbered("p%d\n\n"), numbered("# h%d\n")
-	version := func(index int) (string, string) {
-		if index%2 == 1 {
-			return headings, "# h15999"
-		}
-		return paragraphs, "p15999"
-	}
-	count := func(table string, artifactID string) int {
+	upload := func(markdown string) uploadResult {
 		t.Helper()
-		var rows int
-		if err := memory.database.Pool.QueryRow(context.Background(),
-			`select count(*) from `+table+` where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
-			t.Fatalf("count the document's %s: %v", table, err)
-		}
-		return rows
-	}
-	var artifactID string
-	const versions = 20
-	for upload := range versions {
-		markdown, marker := version(upload)
-		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
+		answer, err := server.tryUploadNamed("multipart", memory.issue, name, markdown)
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("version %d answered %d", upload+1, answer.status)
-		if answer.status != http.StatusCreated {
-			t.Fatalf("version %d answered %d %.500s, want 201: an upload past the decode cap rebuilds the document's history", upload+1, answer.status, answer.body)
-		}
-		artifactID = answer.artifactID
-		if text := server.text(t, artifactID); !strings.Contains(text, marker) {
-			t.Fatalf("version %d reads back %d bytes without %q", upload+1, len(text), marker)
-		}
+		return answer
 	}
-	rows := count("doc_updates", artifactID)
-	t.Logf("after %d versions the document's stored history holds %d updates", versions, rows)
-	if rows >= versions {
-		t.Fatalf("after %d versions the document's stored history holds %d updates, want fewer: the version past the decode cap rebuilds it", versions, rows)
+	seed := upload(first)
+	if seed.status != http.StatusCreated || seed.artifactID == "" {
+		t.Fatalf("create the document: status %d body %.500s, want 201 and an artifact ID", seed.status, seed.body)
 	}
-	if saved := count("artifact_versions", artifactID); saved != versions {
-		t.Fatalf("after %d uploads the document holds %d versions, want every one: a rebuild keeps them", versions, saved)
+	artifactID := seed.artifactID
+	if answer := upload(second); answer.status != http.StatusCreated || answer.artifactID != artifactID {
+		t.Fatalf("upload the second saved version: status %d body %.500s, want 201 for %s", answer.status, answer.body, artifactID)
 	}
 	server.stop(t)
 
-	memory.env = nil
-	server = memory.startWriter(t, "GOGC=200")
-	for upload := versions; upload < 2*versions; upload++ {
-		markdown, _ := version(upload)
-		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)
-		answer, err := server.tryUploadNamed("multipart", memory.issue, "item-cap.md", markdown)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("version %d, with production settlement, answered %d", upload+1, answer.status)
-		if answer.status == http.StatusCreated {
-			if upload == versions {
-				memory.waitForSettlement(t, answer)
-			}
-			continue
-		}
-		if answer.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) ||
-			!strings.Contains(string(answer.body), "Close it in every browser, then upload again after two minutes") {
-			t.Fatalf("version %d answered %d %.500s, want 201, or 413 CAP_EXCEEDED saying to close the document and upload again after two minutes", upload+1, answer.status, answer.body)
-		}
-		if now := count("artifact_versions", artifactID); now != saved {
-			t.Fatalf("the refused version %d left the document %d versions, want the %d it had", upload+1, now, saved)
-		}
-		if now := count("doc_updates", artifactID); now != stored {
-			t.Fatalf("the refused version %d left the stored history %d updates, want the %d it had", upload+1, now, stored)
-		}
-		return
+	history := docstest.HistoryBelowDecodeCap(t, lead, uint64(docs.MaxUpdateItems()))
+	if _, err := docs.NewPgVersioned(memory.database).AppendUpdate(ctx, artifactID, history); err != nil {
+		t.Fatalf("append the compact history just below the decode cap: %v", err)
 	}
-	t.Fatalf("all %d versions with production settlement were taken, want the one that passes the decode cap refused while the settlement's room is open", versions)
+	if _, err := memory.database.Pool.Exec(ctx, `delete from doc_settlements_pending where artifact_id = $1`, artifactID); err != nil {
+		t.Fatalf("clear the fixture's settlement marker so it does not open the room: %v", err)
+	}
+	stored := func() (versions, updates []string) {
+		t.Helper()
+		if err := memory.database.Pool.QueryRow(ctx, `select
+			array(select markdown from artifact_versions where artifact_id = $1 order by number),
+			array(select version::text || ':' || md5(update) from doc_updates where artifact_id = $1 order by version)
+		`, artifactID).Scan(&versions, &updates); err != nil {
+			t.Fatalf("read the document's saved versions and update fingerprints: %v", err)
+		}
+		return versions, updates
+	}
+	beforeVersions, beforeUpdates := stored()
+	if !slices.Equal(beforeVersions, []string{first, second}) || len(beforeUpdates) < 2 {
+		t.Fatalf("fixture has %d versions and %d updates, want both original versions and a history to replace", len(beforeVersions), len(beforeUpdates))
+	}
+
+	server = memory.startWriter(t, "GOGC=200")
+	address := fmt.Sprintf("ws%s/ws/doc/%s?schema_version=%d", strings.TrimPrefix(server.base, "http"), artifactID, pmdoc.SchemaVersion())
+	room, response, err := gws.DefaultDialer.DialContext(server.waitCtx, address, http.Header{"X-Dispatch-User": {"alice"}})
+	if err != nil {
+		t.Fatalf("open the document's room: response=%v error=%v", response, err)
+	}
+	defer room.Close()
+
+	next := lead + "\n\n" + strings.Repeat("z\n\n", 8191) + "z\n"
+	refused := upload(next)
+	if refused.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(refused.body), `"code":"CAP_EXCEEDED"`) ||
+		!strings.Contains(string(refused.body), fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
+		!strings.Contains(string(refused.body), "Close it in every browser, then upload again after two minutes") {
+		t.Fatalf("upload with the room open: status %d body %.500s, want 413 CAP_EXCEEDED advising the reader to close the room", refused.status, refused.body)
+	}
+	if versions, updates := stored(); !slices.Equal(versions, beforeVersions) || !slices.Equal(updates, beforeUpdates) {
+		t.Fatalf("the refused upload changed the saved versions or stored updates (versions %d → %d, updates %d → %d)", len(beforeVersions), len(versions), len(beforeUpdates), len(updates))
+	}
+	if err := room.Close(); err != nil {
+		t.Fatalf("close the document socket: %v", err)
+	}
+	server.stop(t)
+
+	server = memory.startWriter(t, "GOGC=200")
+	accepted := upload(next)
+	if accepted.status != http.StatusCreated || accepted.artifactID != artifactID {
+		t.Fatalf("upload with no room open: status %d body %.500s, want 201 for %s", accepted.status, accepted.body, artifactID)
+	}
+	var retired bool
+	if err := memory.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from doc_retired_clients where artifact_id = $1 and client = $2
+	)`, artifactID, int64(docstest.CapHistoryClient)).Scan(&retired); err != nil {
+		t.Fatalf("read the compact history's retired client: %v", err)
+	}
+	if versions, updates := stored(); !retired || len(updates) != 1 || !slices.Equal(versions, []string{first, second, next}) {
+		t.Fatalf("the accepted upload left %d versions and %d updates (history client retired: %t), want all three versions and only the rebuilt update", len(versions), len(updates), retired)
+	}
+	if text := server.text(t, artifactID); text != next {
+		t.Fatalf("the rebuilt document reads %d bytes starting %.100q, want %d bytes of the accepted upload", len(text), text, len(next))
+	}
 }
 
 func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
