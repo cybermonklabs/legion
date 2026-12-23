@@ -1185,3 +1185,63 @@ func wtobV3TestWB70(t *testing.T) {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB70Answer))
 	}
 }
+
+// wtobV3TestWB79 holds the access line of an unkeyed release the shared agent token sent, as run
+// 20261223T091634Z-9482ef335261-75a9 recorded r4/claim-title/unconfigured/api-host/origin-fallback
+// (access/crlf/v1-delete/nopref, 503 ENVOY_UNAVAILABLE on both): W's shared-token caller beside B's
+// caller of the session the body named, with credential shared-token.
+func wtobV3TestWB79(t *testing.T) {
+	const stream, name, claimant = "access/crlf/v1-delete/nopref", "crlf/v1-delete/nopref", "ahst-claimant-origin-fallback-crlf"
+	releaseBody := func(id string) []byte {
+		return []byte(`{"actor":{"id":"` + id + `","kind":"session"}}`)
+	}
+	type sent struct {
+		method, pattern, key string
+		cred                 identifierCredentialKind
+		wBody, bBody         []byte
+	}
+	release := sent{http.MethodDelete, wtobWB79Pattern, "", credSharedAgent, releaseBody(claimant), releaseBody(claimant)}
+	line := func(attrs ...string) r4LogEntry {
+		return wtobFxLogLine("INFO", identifierAccessLogMessage, append([]string{"method", "DELETE", "status", "503"}, attrs...)...)
+	}
+	wLine := line("caller_kind", "shared-token", "caller", "")
+	bLine := line("caller_kind", "session", "caller", claimant, "credential", "shared-token")
+	build := func(s sent, w, b r4LogEntry) identifierWToBObservationCase {
+		side := func(body []byte, entry r4LogEntry) r4Observation {
+			req := &identifierSentRequest{Method: s.method, Pattern: s.pattern, Path: "/api/v1/issues/AHST-1/claim", Body: body, IdempotencyKey: s.key, Credential: s.cred}
+			return r4Observation{Answers: map[string]identifierObservedAnswer{name: {Method: s.method, Status: http.StatusServiceUnavailable, Sent: req}},
+				Logs: map[string][]r4LogEntry{stream: {entry}}}
+		}
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/claim-title/unconfigured/api-host/origin-fallback", W: side(s.wBody, w), B: side(s.bBody, b)}
+	}
+	with := func(edit func(*sent)) sent {
+		s := release
+		edit(&s)
+		return s
+	}
+	recorded := build(release, wLine, bLine)
+	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
+	wtobFxExpect(t, "the recorded release's caller", true, wtobFxR4(compareWToB, recorded, wtobWB79Observation))
+	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB79Observation))
+	wtobFxExpect(t, "no rule", false, wtobFxR4(compareWToB, recorded, noRule))
+	wtobFxExpect(t, "the claim route's POST", false, wtobFxR4(compareWToB, build(with(func(s *sent) { s.method = http.MethodPost }), wLine, bLine), wtobWB79Observation))
+	wtobFxExpect(t, "another attribute that differs", false, wtobFxR4(compareWToB,
+		build(release, wLine, line("caller_kind", "session", "caller", claimant, "credential", "shared-token", "status", "500")), wtobWB79Observation))
+	for label, tc := range map[string]struct {
+		c    identifierWToBObservationCase
+		want string
+	}{
+		"a keyed release":         {build(with(func(s *sent) { s.key = "k-1" }), wLine, bLine), "the release is keyed"},
+		"a person's cookie":       {build(with(func(s *sent) { s.cred = credPersonCookie }), wLine, bLine), "sent with the person-cookie credential"},
+		"two bodies":              {build(with(func(s *sent) { s.bBody = releaseBody("ahst-other") }), wLine, bLine), "were not sent one body"},
+		"a body with no actor":    {build(with(func(s *sent) { s.wBody, s.bBody = []byte(`{}`), []byte(`{}`) }), wLine, bLine), "names no session actor"},
+		"W naming a session":      {build(release, line("caller_kind", "session", "caller", "ahst-other"), bLine), "W's line names"},
+		"W naming a credential":   {build(release, line("caller_kind", "shared-token", "caller", "", "credential", "shared-token"), bLine), "W's line names"},
+		"B naming another one":    {build(release, wLine, line("caller_kind", "session", "caller", "ahst-other", "credential", "shared-token")), "not the session"},
+		"B naming another kind":   {build(release, wLine, line("caller_kind", "user", "caller", claimant, "credential", "shared-token")), "not the session"},
+		"B's other credential":    {build(release, wLine, line("caller_kind", "session", "caller", claimant, "credential", "token:ada@example.test")), "not shared-token"},
+		"B's credential left out": {build(release, wLine, line("caller_kind", "session", "caller", claimant)), "not shared-token"},
+	} {
+		wtobV3ExpectNamed(t, label, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB79Observation))
+	}
+}
