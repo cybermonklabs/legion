@@ -75,10 +75,16 @@ export function TreeRows({
   const agentText = useAgentText(namingSource);
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const admissions = useDocumentAdmissions();
-  const lastChild =
-    childPageStatus === undefined
-      ? -1
-      : rows.findLastIndex((row) => row.kind === "node" && row.node.type === "child_issue");
+  let lastChild = -1;
+  if (childPageStatus !== undefined) {
+    for (let index = rows.length - 1; index >= 0; index--) {
+      const row = rows[index];
+      if (row?.kind === "node" && row.node.type === "child_issue") {
+        lastChild = index;
+        break;
+      }
+    }
+  }
   return (
     <>
       {lastChild === -1 ? childPageStatus : null}
