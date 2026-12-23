@@ -25,6 +25,7 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
+    size = "medium",
     srcs = [
         "auth_test.go",
         "codes_test.go",
