@@ -173,7 +173,6 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-changie",
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
-		"uses ./.github/actions/install-model-tools",
 		"Pull the test container images",
 		"Set up Bazel",
 	} {
