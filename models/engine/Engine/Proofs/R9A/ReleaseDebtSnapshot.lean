@@ -26,21 +26,19 @@ private theorem configuredFinishPreservesDrain (r : Runner Original) {limits : L
 private theorem finishRecordedArchitect {s : RuleRunner.State} {f : TimedFleet.State} {limits episode key}
     (cfg : s.native.limits = some limits) (active : (fleet s).release = .active episode)
     (owed : ArchitectOwed s key) : (s.native.captureFleet s.fleet (.finishRelease episode) f).releaseDebt.architect episode key := by
-  simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.native.limits with
-    | none => s.native.releaseDebt.architect episode key
-    | some _ => episode = episode ∧ (fleet s).release = .active episode ∧ ArchitectOwed s key)
-  rw [cfg]
+  cases s
+  expose_names
+  cases native
+  cases cfg
   exact ⟨rfl, active, owed⟩
 
 private theorem finishRecordedWorker {s : RuleRunner.State} {f : TimedFleet.State} {limits episode key id}
     (cfg : s.native.limits = some limits) (active : (fleet s).release = .active episode)
     (owed : WorkerOwed s key id) : (s.native.captureFleet s.fleet (.finishRelease episode) f).releaseDebt.worker episode key id := by
-  simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.native.limits with
-    | none => s.native.releaseDebt.worker episode key id
-    | some _ => episode = episode ∧ (fleet s).release = .active episode ∧ WorkerOwed s key id)
-  rw [cfg]
+  cases s
+  expose_names
+  cases native
+  cases cfg
   exact ⟨rfl, active, owed⟩
 
 /-- Reopening samples the same current obligations as the preceding active
@@ -58,8 +56,8 @@ theorem finishSnapshotsReleaseDebt (r : Runner Original) {limits : Limits}
   · intro key owed
     have before : ArchitectOwed (r.state n) key := by
       unfold ArchitectOwed at owed ⊢
-      change (r.state (n+1)).fleet.fleet.admission.wanted key ∧
-        ¬ LiveOrReplacing (r.state (n+1)).fleet.fleet.engine.world key ∧
+      change (timed (r.state (n+1))).fleet.admission.wanted key ∧
+        ¬ LiveOrReplacing (timed (r.state (n+1))).fleet.engine.world key ∧
         RuleRunner.nativeDeciderOwns (r.state (n+1)).native.drain (timed (r.state (n+1))) key at owed
       rw [after, control] at owed
       exact owed
@@ -145,24 +143,20 @@ private theorem captureIssuesArchitect {s : RuleRunner.State} {t : TimedFleet.St
     (cfg : s.native.limits = some limits) (ready : (fleet s).release = .ready ep)
     (owed : s.native.releaseDebt.architect ep key) :
     (s.native.captureFleet s.fleet (.start key id) t).releaseDebt.issued id := by
-  simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.native.limits with
-    | none => s.native.releaseDebt.issued id
-    | some _ => s.native.releaseDebt.issued id ∨ id = id ∧ ∃ gap,
-        (fleet s).release = .ready gap ∧ s.native.releaseDebt.architect gap key)
-  rw [cfg]
+  cases s
+  expose_names
+  cases native
+  cases cfg
   exact Or.inr ⟨rfl, ep, ready, owed⟩
 
 private theorem captureIssuesWorker {s : RuleRunner.State} {t : TimedFleet.State} {limits ep key id}
     (cfg : s.native.limits = some limits) (ready : (fleet s).release = .ready ep)
     (owed : s.native.releaseDebt.worker ep key id) :
     (s.native.captureFleet s.fleet (.worker key id) t).releaseDebt.issued id := by
-  simp only [RuleRunner.NativeState.captureFleet, cfg, Option.isSome_some, ite_true]
-  change (match s.native.limits with
-    | none => s.native.releaseDebt.issued id
-    | some _ => s.native.releaseDebt.issued id ∨ id = id ∧ ∃ gap,
-        (fleet s).release = .ready gap ∧ s.native.releaseDebt.worker gap key id)
-  rw [cfg]
+  cases s
+  expose_names
+  cases native
+  cases cfg
   exact Or.inr ⟨rfl, ep, ready, owed⟩
 
 private theorem workerRoute {e : RuleRunner.Event} {key : EscalationKey} {id : Nat}
@@ -201,6 +195,8 @@ theorem releaseDebtIssuesExactTicket (r : Runner Original) {limits : Limits}
   have label := startWrittenHasLabel r n id ticket written
   have raw := r.nativeStepAt n (r.event n) rfl (by
     intro action wrong
+    change timedEvent (r.event n) = some (.start ticket.key id) ∨
+      timedEvent (r.event n) = some (.worker ticket.key id) at label
     rw [wrong] at label
     rcases label with bad | bad <;> cases bad)
   have move : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=

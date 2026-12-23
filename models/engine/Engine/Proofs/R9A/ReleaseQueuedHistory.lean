@@ -128,8 +128,8 @@ theorem pendingTicketHistory (r : Runner Original) (boot : Boots r) (before last
     cases Option.some.inj (still.symm.trans pending.2.2.2)
     exact noPending rfl
   refine ⟨stored, unsent, fresh, ?_⟩
-  cases a
-  simpa only [exactKey, exactRole, phase] using known
+  exact known.trans (congrArg (fun a : Attempt => some a)
+    (by cases a; simp only [exactKey, exactRole, phase]))
 
 /-- Exact launch availability at an arbitrary pending cut forces that same
 queue entry to leave pending at or after that cut. -/
