@@ -37,7 +37,7 @@ private structure IdleFleet (f : TimedFleet.State) : Prop where
   owed : ∀ k, f.fleet.engine.owed k = none
 
 private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) : IdleFleet (timed ((staleAbortTail merge).state n)) := by
-  constructor <;> first | rfl | (intros; rfl)
+  constructor <;> try (intros; rfl)
   case issues =>
     funext id
     by_cases same : id = 0
