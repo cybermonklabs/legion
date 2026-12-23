@@ -629,10 +629,8 @@ _REAL_BROWSER_DATA = [
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 
-_browser_group_test = bun_script_test
-
 [
-    _browser_group_test(
+    bun_script_test(
         name = "e2e_full_shard_%d" % group["number"],
         size = "medium",
         command = [
