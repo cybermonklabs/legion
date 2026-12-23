@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -161,7 +162,7 @@ func (s *liveGoingStream) rest(t *testing.T) []liveGoingFrame {
 	for {
 		read := s.next(t, fmt.Sprintf("frame %d of the stream, or its end", len(s.frames)+1))
 		if read.err != nil {
-			if len(s.frames) == 0 || !(going.Event{Name: s.frames[len(s.frames)-1].name}).Terminal() {
+			if len(s.frames) == 0 || !(goingevent.Event{Name: s.frames[len(s.frames)-1].name}).Terminal() {
 				t.Fatalf("the stream stopped after %d frames (%v), want it to end on its terminal frame", len(s.frames), read.err)
 			}
 			return s.frames
@@ -359,8 +360,8 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 // what the model wrote and the repeat is not ANSWER_NOT_KEPT.
 func TestGoingRequestUnderOneKeyRecordsOneRun(t *testing.T) {
 	t.Parallel()
-	answerer := &fakeAnswerer{frames: []going.Event{
-		going.Text("Once, "), going.Text("and only once."), going.End(4, 0),
+	answerer := &fakeAnswerer{frames: []goingevent.Event{
+		goingevent.Text("Once, "), goingevent.Text("and only once."), goingevent.End(4, 0),
 	}}
 	rig := newGoingRoutesRig(t, answerer)
 	question := map[string]any{"words": "how many runs does one key make?"}
@@ -552,7 +553,7 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 	}
 	run := decodeBody[askedRun](t, response)
 	testwait.Eventually(t, "the model call to be out", func() bool { return model.Calls() >= 1 })
-	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, goingevent.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 		t.Fatalf("end the run under its answer: %v", err)
 	}
 	close(hold)

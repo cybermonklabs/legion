@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -59,7 +60,7 @@ const goingStreamGrace = 5 * time.Second
 type Answerer interface {
 	// Run answers the request, handing emit each frame of the stream in order with exactly one
 	// terminal frame last; the error it answers is emit's own.
-	Run(ctx context.Context, request going.Request, emit func(going.Event) error) error
+	Run(ctx context.Context, request going.Request, emit func(goingevent.Event) error) error
 }
 
 // createGoingRequestInput is one question as a caller asks it: the words, and the project they
@@ -262,7 +263,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
 	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, goingevent.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
@@ -270,7 +271,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
 	record := modelrun.Record{Aid: "bar-card", Run: request.ID, Outcome: "failed", Build: s.deps.BuildCommit, Started: s.clock().Now()}
-	emit := func(event going.Event) error {
+	emit := func(event goingevent.Event) error {
 		if event.Terminal() {
 			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
 			if err == nil && event.Name == contracts.GoingEventEnd {
@@ -514,7 +515,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case state.PastDeadline:
-			if _, err := endGoingRun(ctx, s.deps.Store.Pool, id, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+			if _, err := endGoingRun(ctx, s.deps.Store.Pool, id, goingevent.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
 				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
 				return
 			}

@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -43,11 +44,11 @@ func withdrawnGoingStream(sequence int) string {
 // quotingFrames are the frames of an answer that quotes phrase and cites the post it was read
 // from, kind and id: a text frame carrying the post's words, an item frame naming the post, and
 // the end.
-func quotingFrames(kind, id, phrase string) []going.Event {
-	return []going.Event{
-		going.Text("The note says " + phrase + "."),
+func quotingFrames(kind, id, phrase string) []goingevent.Event {
+	return []goingevent.Event{
+		goingevent.Text("The note says " + phrase + "."),
 		going.Item(going.Hit{Kind: kind, ID: id, Title: "Posts an answer reads", Href: "/items/" + id}),
-		going.End(4, 1),
+		goingevent.End(4, 1),
 	}
 }
 
@@ -209,19 +210,19 @@ func TestGoingStreamOfARunGivenOnlyStandingPostsIsUnchanged(t *testing.T) {
 // and says what storing rest answered on stored.
 type heldAnswerer struct {
 	searches string
-	first    going.Event
-	rest     []going.Event
+	first    goingevent.Event
+	rest     []goingevent.Event
 	release  chan struct{}
 	stored   chan error
 }
 
-func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+func (h *heldAnswerer) Run(ctx context.Context, request going.Request, emit func(goingevent.Event) error) error {
 	hits, err := request.Search(ctx, h.searches)
 	if err != nil {
-		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 	}
 	if _, err := request.Bodies(ctx, hits); err != nil {
-		return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+		return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 	}
 	if err := emit(h.first); err != nil {
 		return err
@@ -252,7 +253,7 @@ func TestGoingRunStillAnsweringAtTheDeleteSlipsNoFramePastIt(t *testing.T) {
 	const phrase = "zarquonheldcomment"
 	answerer := &heldAnswerer{
 		searches: phrase,
-		first:    going.Text("Before the delete, "),
+		first:    goingevent.Text("Before the delete, "),
 		release:  make(chan struct{}),
 		stored:   make(chan error, 1),
 	}
@@ -452,7 +453,7 @@ func TestTheGraphReadOfARunWithdrawnBeforeItsEndingAnswersWhatItsStreamWillAnswe
 	if err := rig.server.recordGoingPosts(ctx, run.ID, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: body}}); err != nil {
 		t.Fatalf("record the comment as given to run %s: %v", run.ID, err)
 	}
-	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("The note says "+phrase+".")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, goingevent.Text("The note says "+phrase+".")); err != nil {
 		t.Fatalf("store the frame of run %s: %v", run.ID, err)
 	}
 	stored := rig.storedFrames(t, run.ID)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -156,7 +157,7 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	if got := stream.count(contracts.GoingEventItem); got != 1 {
 		t.Fatalf("the stream holds %d item frames, want the one the answer linked: %v", got, stream.names())
 	}
-	if item, ok := stream.first(t, contracts.GoingEventItem).Data.(going.ItemData); !ok || item.Href != search.hits[2].Href || item.ID != "SEED-3" {
+	if item, ok := stream.first(t, contracts.GoingEventItem).Data.(goingevent.ItemData); !ok || item.Href != search.hits[2].Href || item.ID != "SEED-3" {
 		t.Errorf("the item frame is %+v, want hit 3's own href %s", item, search.hits[2].Href)
 	}
 	if got, want := stream.answer(), shownAs("The third seed item holds it: SEED-3, not SEED-17."); got != want {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -142,7 +143,7 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 			}
 			emit := stream.emit
 			if c.panicky {
-				emit = func(event going.Event) error {
+				emit = func(event goingevent.Event) error {
 					if event.Terminal() {
 						panic("the writer panicked")
 					}

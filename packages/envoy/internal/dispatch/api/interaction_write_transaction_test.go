@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -299,7 +299,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 		"going_requests", "graph_tuples "+graphstore.KindInteraction+"/"+run.ID+" "+graphstore.TupleAuthoredBy)
 	for _, moment := range []string{"before", "after"} {
 		failed, stood := failedByProbe(t, database, "going_events", moment, func() error {
-			_, err := appendGoingEvent(ctx, pool, run.ID, going.Text("A frame the probe fails "+moment+" its row."))
+			_, err := appendGoingEvent(ctx, pool, run.ID, goingevent.Text("A frame the probe fails "+moment+" its row."))
 			return err
 		})
 		if failed != run.ID || !stood["frame"] || stood["row"] != (moment == "after") {
@@ -310,7 +310,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 			t.Errorf("the frame of run %s failed %s its row left %+v, want neither its value nor its row", run.ID, moment, held)
 		}
 	}
-	if sequence, err := appendGoingEvent(ctx, pool, run.ID, going.Text("The frame one transaction writes.")); err != nil || sequence != 1 {
+	if sequence, err := appendGoingEvent(ctx, pool, run.ID, goingevent.Text("The frame one transaction writes.")); err != nil || sequence != 1 {
 		t.Fatalf("append a frame of run %s: sequence %d, %v", run.ID, sequence, err)
 	}
 	frame, _ := statementsOfRun(t, database, run.ID, mark)
@@ -336,7 +336,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	}
 	failedOlder := older()
 	if _, stood := failedByProbe(t, database, "going_events", "before", func() error {
-		_, err := appendGoingEvent(ctx, pool, failedOlder, going.Text("A frame of the older pod's run."))
+		_, err := appendGoingEvent(ctx, pool, failedOlder, goingevent.Text("A frame of the older pod's run."))
 		return err
 	}); !stood["node"] || !stood["frame"] {
 		t.Errorf("the frame of the older pod's run %s failed before its row stood with %v: the node and the value come first", failedOlder, stood)
@@ -349,7 +349,7 @@ func requireAProjectedRowIsWrittenInItsNodesTransaction(t *testing.T, server *se
 	var sequence int
 	err = heldOpen(t, database, "going_events", func() error {
 		var err error
-		sequence, err = appendGoingEvent(ctx, pool, heldOlder, going.Text("A frame held open."))
+		sequence, err = appendGoingEvent(ctx, pool, heldOlder, goingevent.Text("A frame held open."))
 		return err
 	}, func() {
 		second, err := pool.Acquire(ctx)
@@ -431,12 +431,12 @@ func requireTwoFrameWritersQueueAtTheRunsNode(t *testing.T, server *server, data
 	secondDone := make(chan error, 1)
 	err = heldOpen(t, database, "going_events", func() error {
 		var err error
-		first, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The first writer's frame. "))
+		first, err = appendGoingEvent(ctx, database.Pool, run.ID, goingevent.Text("The first writer's frame. "))
 		return err
 	}, func() {
 		go func() {
 			var err error
-			second, err = appendGoingEvent(ctx, database.Pool, run.ID, going.Text("The second writer's frame."))
+			second, err = appendGoingEvent(ctx, database.Pool, run.ID, goingevent.Text("The second writer's frame."))
 			secondDone <- err
 		}()
 		waitUntil(t, "the second writer waiting on the run's interaction row while the first held it", func() bool {

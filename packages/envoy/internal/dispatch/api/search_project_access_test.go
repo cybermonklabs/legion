@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -353,7 +354,7 @@ type accessTransitionAnswerer struct {
 	resume        chan struct{}
 }
 
-func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(goingevent.Event) error) error {
 	hits, err := request.Search(ctx, projectAccessWord)
 	a.first <- accessTransitionResult{hits: hits, err: err}
 	if err != nil {
@@ -369,7 +370,7 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 	if err != nil {
 		return err
 	}
-	return emit(going.End(0, 0))
+	return emit(goingevent.End(0, 0))
 }
 
 // TestAnswererUsesCurrentProjectAccessBetweenSearches changes the asker's access while one

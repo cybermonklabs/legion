@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -105,7 +106,7 @@ func (request *goingRequest) shape(reader *displayTreeReader) {
 // the stream writes as the frame's id so a reader that reconnects resumes after it.
 type goingEvent struct {
 	Sequence int
-	Event    going.Event
+	Event    goingevent.Event
 }
 
 // goingRunState is what a reader needs to decide whether a stream is over: the sequence of the
@@ -279,7 +280,7 @@ const goingFrameRow = `
 // step a keyed request's context carries (store.WithoutBeforeCommit): the answer's context is
 // derived from its POST's, and a frame that committed while that POST was still answering would
 // otherwise mark the POST's key, or be rolled back with a key a repeat had taken over.
-func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
+func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event goingevent.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
 		return 0, err
@@ -398,10 +399,10 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 // the run first. A run is ended once, by the table and not by whoever got there first, so a
 // writer that loses reports the stored frame rather than storing its own at the next sequence:
 // the answer, the reader at the deadline and the sweep then all say the same thing about one
-// run. event must be terminal (going.Event.Terminal); anything else would end no run and is
+// run. event must be terminal (goingevent.Event.Terminal); anything else would end no run and is
 // refused here rather than stored as a frame no reader stops on. A run the record no longer
 // holds is errGoingRunGone.
-func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (goingEvent, error) {
+func endGoingRun(ctx context.Context, pool *store.Pool, requestID string, event goingevent.Event) (goingEvent, error) {
 	if !event.Terminal() {
 		return goingEvent{}, fmt.Errorf("end going run %s: %s is not a terminal event", requestID, event.Name)
 	}
@@ -675,7 +676,7 @@ func sweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) e
 // process's sweep or, during a roll, by a process of the release before - stores nothing
 // (errGoingRunGone) and is passed over.
 func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) error {
-	deadline := going.Fault(contracts.GoingErrorAnswerDidNotArrive)
+	deadline := goingevent.Fault(contracts.GoingErrorAnswerDidNotArrive)
 	return eachGoingRun(ctx, pool, "read the overdue runs", goingOverdueRuns, []any{cut}, func(id string) error {
 		if _, err := endGoingRun(ctx, pool, id, deadline); err != nil && !errors.Is(err, errGoingRunGone) {
 			return err

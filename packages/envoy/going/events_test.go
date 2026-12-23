@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -16,27 +17,27 @@ import (
 func TestEventsAreTheContractsFramesAndEndOnlyOnEndAndError(t *testing.T) {
 	hit := going.Hit{Kind: "issue", ID: "INFRA-1279", Title: "Answer a question", Href: "/issues/INFRA-1279"}
 	for _, tc := range []struct {
-		event    going.Event
+		event    goingevent.Event
 		wantName string
 		wantData string
 		terminal bool
 	}{
-		{going.Text("half an "), contracts.GoingEventText, `{"text":"half an "}`, false},
+		{goingevent.Text("half an "), contracts.GoingEventText, `{"text":"half an "}`, false},
 		{
 			going.Item(hit),
 			contracts.GoingEventItem,
 			`{"kind":"issue","id":"INFRA-1279","href":"/issues/INFRA-1279","title":"Answer a question"}`,
 			false,
 		},
-		{going.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
-		{going.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
-		{going.None(), contracts.GoingEventNone, `{}`, false},
-		{going.Replace(), contracts.GoingEventReplace, `{}`, false},
-		{going.Wait(time.Date(2026, 12, 4, 11, 5, 1, 0, time.FixedZone("UTC+1", 3600))), contracts.GoingEventWait, `{"until":"2026-12-04T10:05:01Z"}`, false},
-		{going.Wait(time.Time{}), contracts.GoingEventWait, `{}`, false},
-		{going.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
+		{goingevent.Cut(120), contracts.GoingEventCut, `{"words":120}`, false},
+		{goingevent.Changed(3), contracts.GoingEventChanged, `{"dropped":3}`, false},
+		{goingevent.None(), contracts.GoingEventNone, `{}`, false},
+		{goingevent.Replace(), contracts.GoingEventReplace, `{}`, false},
+		{goingevent.Wait(time.Date(2026, 12, 4, 11, 5, 1, 0, time.FixedZone("UTC+1", 3600))), contracts.GoingEventWait, `{"until":"2026-12-04T10:05:01Z"}`, false},
+		{goingevent.Wait(time.Time{}), contracts.GoingEventWait, `{}`, false},
+		{goingevent.End(42, 2), contracts.GoingEventEnd, `{"words":42,"items":2}`, true},
 		{
-			going.Fault(contracts.GoingErrorAnswerFailed),
+			goingevent.Fault(contracts.GoingErrorAnswerFailed),
 			contracts.GoingEventError,
 			`{"code":"ANSWER_FAILED"}`,
 			true,

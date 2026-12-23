@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -21,14 +22,14 @@ const outsideHref = "/issues/INFRA-9999"
 
 // stream is one filter and everything it emitted, so a test reads the stream as a reader does.
 type stream struct {
-	events []Event
+	events []goingevent.Event
 	// failAt is the event the writer fails at, counted from one; zero never fails.
 	failAt int
 	fault  error
 }
 
 // emit is the stream's writer, which fails at failAt so a test can prove the filter stops there.
-func (s *stream) emit(event Event) error {
+func (s *stream) emit(event goingevent.Event) error {
 	s.events = append(s.events, event)
 	if s.failAt > 0 && len(s.events) == s.failAt {
 		s.fault = errors.New("the stream's writer failed")
@@ -62,16 +63,16 @@ func (s *stream) text() string {
 	var out strings.Builder
 	for _, event := range s.events {
 		if event.Name == contracts.GoingEventText {
-			out.WriteString(event.Data.(TextData).Text)
+			out.WriteString(event.Data.(goingevent.TextData).Text)
 		}
 	}
 	return out.String()
 }
 
 // only is the one event named, and fails the test when the stream holds none or several.
-func (s *stream) only(t *testing.T, name string) Event {
+func (s *stream) only(t *testing.T, name string) goingevent.Event {
 	t.Helper()
-	var found []Event
+	var found []goingevent.Event
 	for _, event := range s.events {
 		if event.Name == name {
 			found = append(found, event)
@@ -101,13 +102,13 @@ func (s *stream) dropped(t *testing.T) int {
 	if s.count(contracts.GoingEventChanged) == 0 {
 		return 0
 	}
-	return s.only(t, contracts.GoingEventChanged).Data.(ChangedData).Dropped
+	return s.only(t, contracts.GoingEventChanged).Data.(goingevent.ChangedData).Dropped
 }
 
 // terminal checks the one rule every run of the filter keeps: exactly one terminal event, last.
-func (s *stream) terminal(t *testing.T) Event {
+func (s *stream) terminal(t *testing.T) goingevent.Event {
 	t.Helper()
-	var terminals []Event
+	var terminals []goingevent.Event
 	for _, event := range s.events {
 		if event.Terminal() {
 			terminals = append(terminals, event)
@@ -363,7 +364,7 @@ func TestFilterCutsTheAnswerAtTheWordCap(t *testing.T) {
 		t.Errorf("answer carries %d words, want %d", got, contracts.GoingAnswerWordMax)
 	}
 	cut := emitted.only(t, contracts.GoingEventCut)
-	if got := cut.Data.(CutData).Words; got != contracts.GoingAnswerWordMax {
+	if got := cut.Data.(goingevent.CutData).Words; got != contracts.GoingAnswerWordMax {
 		t.Errorf("cut words = %d, want %d", got, contracts.GoingAnswerWordMax)
 	}
 	for i, event := range emitted.events {
@@ -382,7 +383,7 @@ func TestFilterCutsTheAnswerAtTheWordCap(t *testing.T) {
 	if got, want := emitted.names()[len(emitted.events)-1], contracts.GoingEventEnd; got != want {
 		t.Errorf("stream ends with %s, want %s after a cut: %v", got, want, emitted.names())
 	}
-	if got := emitted.terminal(t).Data.(EndData).Words; got != contracts.GoingAnswerWordMax {
+	if got := emitted.terminal(t).Data.(goingevent.EndData).Words; got != contracts.GoingAnswerWordMax {
 		t.Errorf("end words = %d, want %d", got, contracts.GoingAnswerWordMax)
 	}
 }
@@ -435,7 +436,7 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 					continue
 				}
 				// An item frame's href is exactly a cited hit's own: it is the answer's link.
-				if href := event.Data.(ItemData).Href; citationsOf(citedIssue, citedComment)[href].Href != href {
+				if href := event.Data.(goingevent.ItemData).Href; citationsOf(citedIssue, citedComment)[href].Href != href {
 					t.Errorf("an item's href = %q, want a cited hit's own href", href)
 				}
 				break
@@ -447,10 +448,10 @@ func TestFilterKeepsALinkInTheCitationSet(t *testing.T) {
 				t.Errorf("changed dropped = %d, want none for a link the model was given", dropped)
 			}
 			end := emitted.terminal(t)
-			if items := end.Data.(EndData).Items; items != tc.items {
+			if items := end.Data.(goingevent.EndData).Items; items != tc.items {
 				t.Errorf("end items = %d, want %d", items, tc.items)
 			}
-			if got, want := end.Data.(EndData).Words, len(strings.Fields(emitted.text())); got != want {
+			if got, want := end.Data.(goingevent.EndData).Words, len(strings.Fields(emitted.text())); got != want {
 				t.Errorf("end words = %d, want %d", got, want)
 			}
 			if first := emitted.events[0]; first.Name != contracts.GoingEventText {
@@ -913,7 +914,7 @@ func TestFilterSaysNoneOnlyWhenTheModelWroteNothing(t *testing.T) {
 					t.Errorf("stream holds a %s event before its tail, want cleared text alone: %v", name, emitted.names())
 				}
 			}
-			if got := emitted.terminal(t).Data.(EndData).Items; got != 0 {
+			if got := emitted.terminal(t).Data.(goingevent.EndData).Items; got != 0 {
 				t.Errorf("end items = %d, want 0", got)
 			}
 		})
@@ -1058,7 +1059,7 @@ func TestFilterDropsAHeldLinkTheCutWouldSplit(t *testing.T) {
 	if count := len(strings.Fields(got)); count != contracts.GoingAnswerWordMax {
 		t.Errorf("answer carries %d words, want the %d the cap allows", count, contracts.GoingAnswerWordMax)
 	}
-	if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
+	if words := emitted.only(t, contracts.GoingEventCut).Data.(goingevent.CutData).Words; words != contracts.GoingAnswerWordMax {
 		t.Errorf("cut words = %d, want %d", words, contracts.GoingAnswerWordMax)
 	}
 	if got := emitted.count(contracts.GoingEventChanged); got != 0 {
@@ -1090,7 +1091,7 @@ func TestFilterDropsAHeldWordTheCutWouldSplit(t *testing.T) {
 	if got := len(strings.Fields(emitted.text())); got != contracts.GoingAnswerWordMax {
 		t.Errorf("answer carries %d words, want %d", got, contracts.GoingAnswerWordMax)
 	}
-	if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
+	if words := emitted.only(t, contracts.GoingEventCut).Data.(goingevent.CutData).Words; words != contracts.GoingAnswerWordMax {
 		t.Errorf("cut words = %d, want %d", words, contracts.GoingAnswerWordMax)
 	}
 }
@@ -1169,7 +1170,7 @@ func TestFilterCountsTheWordsStringsFieldsCounts(t *testing.T) {
 		answer := "Dispatch keeps the broadcast order on [Answer a question](/issues/INFRA-1279) itself, not on the comment."
 		emitted := drive(t, citationsOf(citedIssue), pieces(answer, size)...)
 		want := len(strings.Fields(emitted.text()))
-		if got := emitted.terminal(t).Data.(EndData).Words; got != want {
+		if got := emitted.terminal(t).Data.(goingevent.EndData).Words; got != want {
 			t.Errorf("deltas of %d bytes: end words = %d, want strings.Fields' own %d", size, got, want)
 		}
 	}
@@ -1241,7 +1242,7 @@ func TestFilterPassesOnATimeLink(t *testing.T) {
 				var sent strings.Builder
 				for _, event := range emitted.events {
 					if event.Name == contracts.GoingEventText {
-						sent.WriteString(event.Data.(TextData).Text)
+						sent.WriteString(event.Data.(goingevent.TextData).Text)
 						plainText(t, timeWords(sent.String()))
 					}
 				}
@@ -1252,7 +1253,7 @@ func TestFilterPassesOnATimeLink(t *testing.T) {
 				if items := emitted.count(contracts.GoingEventItem); items != tc.items {
 					t.Errorf("deltas of %d bytes: stream holds %d item events, want %d: %v", size, items, tc.items, emitted.names())
 				}
-				if got, want := emitted.terminal(t).Data.(EndData).Words, len(strings.Fields(timeWords(got))); got != want {
+				if got, want := emitted.terminal(t).Data.(goingevent.EndData).Words, len(strings.Fields(timeWords(got))); got != want {
 					t.Errorf("deltas of %d bytes: end words = %d, want the %d words a reader reads", size, got, want)
 				}
 			}
@@ -1318,7 +1319,7 @@ func TestFilterDropsATimeLinkTheCutWouldSplit(t *testing.T) {
 				size, got[max(0, len(got)-40):], want[len(want)-40:])
 		}
 		plainText(t, got)
-		if words := emitted.only(t, contracts.GoingEventCut).Data.(CutData).Words; words != contracts.GoingAnswerWordMax {
+		if words := emitted.only(t, contracts.GoingEventCut).Data.(goingevent.CutData).Words; words != contracts.GoingAnswerWordMax {
 			t.Errorf("deltas of %d bytes: cut words = %d, want %d", size, words, contracts.GoingAnswerWordMax)
 		}
 		if got := emitted.count(contracts.GoingEventChanged); got != 0 {

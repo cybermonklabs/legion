@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -181,7 +181,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("record alice's run: %v", err)
 	}
 	runWindowAhead(t, database, run.ID)
-	frames := []going.Event{going.Text("The rollback "), going.Text("is in the plan.")}
+	frames := []goingevent.Event{goingevent.Text("The rollback "), goingevent.Text("is in the plan.")}
 	for index, frame := range frames {
 		if sequence, err := appendGoingEvent(ctx, database.Pool, run.ID, frame); err != nil || sequence != index+1 {
 			t.Fatalf("append frame %d of the run: sequence %d, %v", index+1, sequence, err)
@@ -224,7 +224,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 			t.Fatalf("%s under run %s's header: status=%d body=%s, want %d", write.what, run.ID, response.Code, response.Body.String(), write.status)
 		}
 	}
-	terminal := going.End(6, 0)
+	terminal := goingevent.End(6, 0)
 	if _, err := endGoingRun(ctx, database.Pool, run.ID, terminal); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}

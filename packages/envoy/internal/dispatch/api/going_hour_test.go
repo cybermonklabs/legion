@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -109,7 +109,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record the run asking %q: %v", words, err)
 		}
-		if _, err := appendGoingEvent(ctx, pool, run.ID, going.Text("Half an ")); err != nil {
+		if _, err := appendGoingEvent(ctx, pool, run.ID, goingevent.Text("Half an ")); err != nil {
 			t.Fatalf("append the frame of run %s: %v", run.ID, err)
 		}
 		return run
@@ -269,7 +269,7 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	}
 	streamed := routes.stream(t, live.ID, author, "")
 	wantStream := fmt.Sprintf("id: 1\nevent: %s\ndata: {\"text\":\"Half an \"}\n\nid: 2\nevent: %s\ndata: {\"code\":\"%s\"}\n\n",
-		going.Text("").Name, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
+		goingevent.Text("").Name, contracts.GoingEventError, contracts.GoingErrorAnswerDidNotArrive)
 	if streamed.Code != http.StatusOK || streamed.Body.String() != wantStream {
 		t.Errorf("run %s, asked fifty-nine minutes ago, streams its author %d %q after the sweep, want 200 and %q",
 			live.ID, streamed.Code, streamed.Body.String(), wantStream)

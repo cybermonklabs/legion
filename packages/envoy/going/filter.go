@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -88,7 +89,7 @@ type answerFilter struct {
 	// emit hands one event to the stream's writer. Its failure is handed straight back to the
 	// filter's caller and kept nowhere here: the run already holds that the writer failed, and
 	// a second copy of one state is a second thing to keep true.
-	emit func(Event) error
+	emit func(goingevent.Event) error
 
 	// pending is the raw text of a span no reader has seen: the brackets or the tag whose
 	// closing bytes have not arrived. Nothing leaves it before it is decided.
@@ -145,7 +146,7 @@ type answerFilter struct {
 // nothing else. citations is keyed by the link targets the model was given, each hit's reference
 // number (writeItem), and is read as it stands at each link; a target it does not hold, such as a
 // number that names no hit of the seed, is a link the filter drops.
-func newAnswerFilter(citations map[string]Hit, emit func(Event) error) *answerFilter {
+func newAnswerFilter(citations map[string]Hit, emit func(goingevent.Event) error) *answerFilter {
 	return &answerFilter{citations: citations, emit: emit, named: make(map[string]bool), opened: -1}
 }
 
@@ -188,7 +189,7 @@ func (f *answerFilter) Close() error {
 	if err := f.Settle(); err != nil {
 		return err
 	}
-	return f.emit(End(f.words, len(f.named)))
+	return f.emit(goingevent.End(f.words, len(f.named)))
 }
 
 // Cite names hit as a source the whole answer rests on, once Settle has said what the answer came
@@ -232,7 +233,7 @@ func (f *answerFilter) Settle() error {
 		}
 	}
 	if f.dropped > 0 {
-		if err := f.emit(Changed(f.dropped)); err != nil {
+		if err := f.emit(goingevent.Changed(f.dropped)); err != nil {
 			return err
 		}
 	}
@@ -241,7 +242,7 @@ func (f *answerFilter) Settle() error {
 	// so, and an end that counts 0 items says it rests on no source of Dispatch's, unless it
 	// draws a block, which rests on the read that filled it.
 	if !f.wrote {
-		if err := f.emit(None()); err != nil {
+		if err := f.emit(goingevent.None()); err != nil {
 			return err
 		}
 	}
@@ -392,7 +393,7 @@ func (f *answerFilter) complete() error {
 		f.cut = true
 		f.unopen()
 		if err = f.flush(); err == nil {
-			err = f.emit(Cut(f.words))
+			err = f.emit(goingevent.Cut(f.words))
 		}
 	default:
 		f.words++
@@ -703,7 +704,7 @@ func (f *answerFilter) flush() error {
 	}
 	text := string(f.out)
 	f.out = f.out[:0]
-	return f.emit(Text(text))
+	return f.emit(goingevent.Text(text))
 }
 
 // escape appends text to dst with a backslash before every ASCII punctuation byte, which is

@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -562,7 +562,7 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				write: func() error {
-					_, err := appendGoingEvent(ctx, r.callStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
+					_, err := appendGoingEvent(ctx, r.callStore.Pool, run.ID, goingevent.Text("A frame the lock steps hold."))
 					return err
 				},
 			}
@@ -640,7 +640,7 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
 				write: func() error {
-					sequence, err := appendGoingEvent(ctx, r.callStore.Pool, id, going.Text("A frame of the older pod's run."))
+					sequence, err := appendGoingEvent(ctx, r.callStore.Pool, id, goingevent.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
 						return fmt.Errorf("the frame took sequence %d, want 2, after the older pod's", sequence)
 					}
@@ -707,7 +707,7 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
 			}
-			if _, err := appendGoingEvent(ctx, r.database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
+			if _, err := appendGoingEvent(ctx, r.database.Pool, run.ID, goingevent.Text("A frame the sweep's cascade takes.")); err != nil {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
 			if _, err := r.database.Pool.Exec(ctx, `

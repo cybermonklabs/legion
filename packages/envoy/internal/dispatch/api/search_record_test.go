@@ -25,6 +25,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -317,7 +318,7 @@ type scriptedAnswerer struct {
 	found map[string][]going.Hit
 }
 
-func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit func(goingevent.Event) error) error {
 	searching := ctx
 	if deadline := a.deadlines[request.Words]; deadline != nil {
 		deadline.Context = ctx
@@ -332,10 +333,10 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 		a.found[words] = hits
 		a.mu.Unlock()
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 		}
 	}
-	return emit(going.End(0, 0))
+	return emit(goingevent.End(0, 0))
 }
 
 // wantRecord is the record the answerer's search of words stores for a question login asked of

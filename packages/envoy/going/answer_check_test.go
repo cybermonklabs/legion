@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -226,7 +227,7 @@ func TestAReferenceIsNoNumberOfTheAnswer(t *testing.T) {
 		t.Fatalf("the model served %d calls, want 1: the reply stands with no ask again", len(requests))
 	}
 	askedAgain(t, requests, nil)
-	if item, ok := stream.first(t, contracts.GoingEventItem).Data.(going.ItemData); !ok || item.Href != hits[2].Href {
+	if item, ok := stream.first(t, contracts.GoingEventItem).Data.(goingevent.ItemData); !ok || item.Href != hits[2].Href {
 		t.Errorf("the item frame is %+v, want hit 3, %s", item, hits[2].Href)
 	}
 	if got, want := stream.answer(), shownAs("DEMO-40 has 4 open children."); got != want {
@@ -298,7 +299,7 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 			after := stream.events[slices.Index(names, contracts.GoingEventReplace)+1:]
 			var text strings.Builder
 			for _, event := range after[:len(after)-1] {
-				data, ok := event.Data.(going.TextData)
+				data, ok := event.Data.(goingevent.TextData)
 				if !ok {
 					t.Fatalf("stream %v holds a %s frame among the answer's text, want text frames alone before the end", names, event.Name)
 				}
@@ -307,7 +308,7 @@ func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 			if got, want := text.String(), shownAs(accepted); got != want {
 				t.Errorf("the reader was shown %q as the answer, want the accepted answer alone, %q", got, want)
 			}
-			if end, ok := after[len(after)-1].Data.(going.EndData); !ok || end.Words != len(strings.Fields(accepted)) {
+			if end, ok := after[len(after)-1].Data.(goingevent.EndData); !ok || end.Words != len(strings.Fields(accepted)) {
 				t.Errorf("end = %+v, want the %d words of the accepted answer alone", after[len(after)-1].Data, len(strings.Fields(accepted)))
 			}
 			outcome := stream.reported(t)

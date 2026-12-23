@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -229,7 +229,7 @@ const FrameHeldSQL = `exists (
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
 		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
-// terminalFrameNames are the two frame names that end a run's stream (going.Event.Terminal), the
+// terminalFrameNames are the two frame names that end a run's stream (goingevent.Event.Terminal), the
 // pair the going_events_terminal index holds as literals: every read of a run's ending names them
 // as TerminalFrameNamesSQL writes them (RunEndingSQL).
 var terminalFrameNames = []string{contracts.GoingEventEnd, contracts.GoingEventError}
@@ -285,11 +285,11 @@ func RunWithdrawnSQL(run string) string {
 // run has stored none (api's goingWithdrawal); the graph read of the run's own address answers it
 // in place of every frame the run stored (refs' interactionFrames). Both read this one value, so
 // the two views of a withdrawn run answer one frame.
-var RunWithdrawal = going.Fault(contracts.GoingErrorAnswerWithdrawn)
+var RunWithdrawal = goingevent.Fault(contracts.GoingErrorAnswerWithdrawn)
 
 // RunWithdrawalData is RunWithdrawal's payload as the frame path encodes every frame's for
 // FrameValueSQL (api's appendGoingEvent): the JSON json.Marshal writes of it, encoded once, since
-// going.ErrorData is one string, which json.Marshal cannot fail on. The graph read of a withdrawn
+// goingevent.ErrorData is one string, which json.Marshal cannot fail on. The graph read of a withdrawn
 // run writes the frame's value from it (refs' interactionFrames), so the text it answers is the
 // text the frame path writes of the withdrawal where the stream stores it as the run's ending.
 var RunWithdrawalData = func() []byte {

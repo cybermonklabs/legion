@@ -11,8 +11,8 @@ go_library(
         "answerer.go",
         "blocks.go",
         "estimate.go",
-        "events.go",
         "filter.go",
+        "hit.go",
         "search.go",
         "token.go",
     ],
@@ -20,6 +20,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/going/goingevent",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/text",
@@ -46,6 +47,7 @@ go_test(
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/going/goingevent",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",

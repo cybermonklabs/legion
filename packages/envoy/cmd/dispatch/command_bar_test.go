@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
@@ -186,7 +187,7 @@ func firstCardRequest(t *testing.T) map[string]any {
 			return map[string]going.Body{hit.Key(): {Passage: "Ada has the pager this week."}}, nil
 		},
 	}
-	_ = answerer.Run(t.Context(), request, func(going.Event) error { return nil })
+	_ = answerer.Run(t.Context(), request, func(goingevent.Event) error { return nil })
 	model.mu.Lock()
 	defer model.mu.Unlock()
 	if len(model.bodies) == 0 {

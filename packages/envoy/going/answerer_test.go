@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -73,13 +74,13 @@ var errStreamWriter = errors.New("the reader's connection is gone")
 // the outcome the run reported. It fails at the event failAt names, by its number or by its
 // name, which is how a test proves a run hands the writer's failure back.
 type answerStream struct {
-	events   []going.Event
+	events   []goingevent.Event
 	failAt   int
 	failName string
 	outcomes []going.Outcome
 }
 
-func (s *answerStream) emit(event going.Event) error {
+func (s *answerStream) emit(event goingevent.Event) error {
 	number := len(s.events) + 1
 	if (s.failAt > 0 && number == s.failAt) || (s.failName != "" && event.Name == s.failName) {
 		return errStreamWriter
@@ -118,10 +119,10 @@ func (s *answerStream) text() string {
 }
 
 // textOf is the text of the text frames among events, in order.
-func textOf(events []going.Event) string {
+func textOf(events []goingevent.Event) string {
 	var out strings.Builder
 	for _, event := range events {
-		if data, ok := event.Data.(going.TextData); ok {
+		if data, ok := event.Data.(goingevent.TextData); ok {
 			out.WriteString(data.Text)
 		}
 	}
@@ -199,7 +200,7 @@ func streamedRefusal(replies []goingtest.Reply, askedAt int) bool {
 }
 
 // first is the first event of that name, and fails the test when the stream holds none.
-func (s *answerStream) first(t *testing.T, name string) going.Event {
+func (s *answerStream) first(t *testing.T, name string) goingevent.Event {
 	t.Helper()
 	for _, event := range s.events {
 		if event.Name == name {
@@ -207,12 +208,12 @@ func (s *answerStream) first(t *testing.T, name string) going.Event {
 		}
 	}
 	t.Fatalf("stream holds no %s event, only %v", name, s.names())
-	return going.Event{}
+	return goingevent.Event{}
 }
 
 // terminal checks the one rule every run keeps - exactly one terminal event, and last - and
 // answers it.
-func (s *answerStream) terminal(t *testing.T) going.Event {
+func (s *answerStream) terminal(t *testing.T) goingevent.Event {
 	t.Helper()
 	terminals := 0
 	for _, event := range s.events {
@@ -242,7 +243,7 @@ func (s *answerStream) ended(t *testing.T) {
 func (s *answerStream) code(t *testing.T) string {
 	t.Helper()
 	event := s.terminal(t)
-	data, ok := event.Data.(going.ErrorData)
+	data, ok := event.Data.(goingevent.ErrorData)
 	if !ok {
 		t.Fatalf("stream ended with %s %+v, want an error frame", event.Name, event.Data)
 	}
@@ -446,7 +447,7 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 	if got := stream.count(contracts.GoingEventItem); got != 1 {
 		t.Fatalf("stream holds %d item events, want 1: %v", got, stream.names())
 	}
-	item, ok := stream.first(t, contracts.GoingEventItem).Data.(going.ItemData)
+	item, ok := stream.first(t, contracts.GoingEventItem).Data.(goingevent.ItemData)
 	if !ok || item.Href != routeHit.Href || item.ID != routeHit.ID {
 		t.Errorf("item = %+v, want the hit the answer linked (%s %s)", item, routeHit.ID, routeHit.Href)
 	}
@@ -512,7 +513,7 @@ func TestAnswerThroughAgentloopCutsAtTheWordCap(t *testing.T) {
 	}
 
 	stream.ended(t)
-	cut, ok := stream.first(t, contracts.GoingEventCut).Data.(going.CutData)
+	cut, ok := stream.first(t, contracts.GoingEventCut).Data.(goingevent.CutData)
 	if !ok || cut.Words != contracts.GoingAnswerWordMax {
 		t.Errorf("cut = %+v, want the answer cut at %d words", cut, contracts.GoingAnswerWordMax)
 	}
@@ -537,7 +538,7 @@ func TestAnswerThroughAgentloopDropsALinkOutsideTheCitationSet(t *testing.T) {
 	}
 
 	stream.ended(t)
-	changed, ok := stream.first(t, contracts.GoingEventChanged).Data.(going.ChangedData)
+	changed, ok := stream.first(t, contracts.GoingEventChanged).Data.(goingevent.ChangedData)
 	if !ok || changed.Dropped != 1 {
 		t.Errorf("changed = %+v, want one dropped link", changed)
 	}
@@ -571,7 +572,7 @@ func TestRunSaysNoneWhenTheModelWroteNothing(t *testing.T) {
 				t.Fatalf("Run: %v", err)
 			}
 
-			end, ok := stream.terminal(t).Data.(going.EndData)
+			end, ok := stream.terminal(t).Data.(goingevent.EndData)
 			if !ok || end.Items != 0 {
 				t.Errorf("end = %+v, want an end citing nothing", end)
 			}
@@ -1096,7 +1097,7 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 			replies: []goingtest.Reply{answer(unbacked), answer(listed)},
 			ready: func(_ *testing.T, r *windowRun) {
 				emit := r.emit
-				r.emit = func(event going.Event) error {
+				r.emit = func(event goingevent.Event) error {
 					if event.Name == contracts.GoingEventReplace {
 						r.window.end()
 					}
@@ -1215,7 +1216,7 @@ type windowRun struct {
 	window   *endableDeadline
 	// emit is what the run emits its frames through: the stream's own, unless the row ends the
 	// window at a frame.
-	emit func(going.Event) error
+	emit func(goingevent.Event) error
 	// end waits for what the row ends the window at, then ends it; nil leaves the run to finish.
 	end func()
 }
@@ -1237,14 +1238,14 @@ func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
 	answered := time.Now()
 	stream.ended(t)
 	names := stream.names()
-	var waits []going.WaitData
+	var waits []goingevent.WaitData
 	text := -1
 	for at, event := range stream.events {
 		switch event.Name {
 		case contracts.GoingEventWait:
-			data, ok := event.Data.(going.WaitData)
+			data, ok := event.Data.(goingevent.WaitData)
 			if !ok || text >= 0 {
-				t.Fatalf("stream %v holds the wait frame %+v, want one of going.WaitData, before the answer's text", names, event.Data)
+				t.Fatalf("stream %v holds the wait frame %+v, want one of goingevent.WaitData, before the answer's text", names, event.Data)
 			}
 			waits = append(waits, data)
 		case contracts.GoingEventText:

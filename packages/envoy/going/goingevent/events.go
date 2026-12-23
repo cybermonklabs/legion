@@ -1,14 +1,6 @@
-// Package going answers a question from what Dispatch holds: it searches, shows the hits to a
-// text model, and streams the model's answer to the reader as server-sent events. It sits outside
-// internal/ so the daemon can speak the same stream, and it holds no store, no HTTP route and no
-// model loop of its own: the frames of the stream, the hit they name, the answer call it makes
-// through agentloop.Run, and the filter that clears the model's text before a reader sees a byte
-// of it.
-//
-// Every name, code and bound of the stream comes from contracts, generated from
-// packages/contracts, so the server that writes a frame and the page that reads it cannot drift
-// apart; nothing here declares a second copy of one.
-package going
+// Package goingevent defines the frames of a Dispatch answer stream. Each frame uses the
+// names and payload fields of the generated stream contract.
+package goingevent
 
 import (
 	"time"
@@ -97,16 +89,6 @@ func Text(text string) Event {
 	return Event{Name: contracts.GoingEventText, Data: TextData{Text: text}}
 }
 
-// Item names a hit the answer cites, by the fields the page links and shows.
-func Item(hit Hit) Event {
-	return Event{Name: contracts.GoingEventItem, Data: ItemData{
-		Kind:  hit.Kind,
-		ID:    hit.ID,
-		Href:  hit.Href,
-		Title: hit.Title,
-	}}
-}
-
 // Cut says the answer stopped at its word cap, after words words.
 func Cut(words int) Event {
 	return Event{Name: contracts.GoingEventCut, Data: CutData{Words: words}}
@@ -153,19 +135,3 @@ func End(words, items int) Event {
 func Fault(code string) Event {
 	return Event{Name: contracts.GoingEventError, Data: ErrorData{Code: code}}
 }
-
-// Hit is one search hit as the answerer sees it: what the model may cite, and what the stream
-// names when the answer links it. Snippet is search's own snippet of it, as plain text: the body a
-// hit that names no block is given (Request.Bodies). Block is the block of the hit that search
-// matched (SearchResult.BlockID), empty for none.
-type Hit struct {
-	Kind    string
-	ID      string
-	Title   string
-	Href    string
-	Snippet string
-	Block   string
-}
-
-// Key names a hit across kinds, since an id is unique only within its kind.
-func (h Hit) Key() string { return h.Kind + ":" + h.ID }

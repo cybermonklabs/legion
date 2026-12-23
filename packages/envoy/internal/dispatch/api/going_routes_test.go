@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -35,7 +36,7 @@ import (
 // service and holds no credential.
 type fakeAnswerer struct {
 	// frames are emitted in order, the last of them ending the stream.
-	frames []going.Event
+	frames []goingevent.Event
 	// searches, when set, is what the run searches for before it emits anything; the hits and
 	// their bodies are kept for the test to read.
 	searches string
@@ -52,7 +53,7 @@ type fakeAnswerer struct {
 	searchBegan, searched time.Time
 }
 
-func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
+func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func(goingevent.Event) error) error {
 	f.mu.Lock()
 	f.asked = append(f.asked, request.Words)
 	f.mu.Unlock()
@@ -64,11 +65,11 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 		f.searchBegan, f.searched = began, searched
 		f.mu.Unlock()
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 		}
 		bodies, err := request.Bodies(ctx, hits)
 		if err != nil {
-			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+			return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 		}
 		f.mu.Lock()
 		f.hits, f.bodies = hits, bodies
@@ -76,7 +77,7 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 		if f.again {
 			hits, err := request.Search(ctx, f.searches)
 			if err != nil {
-				return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+				return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 			}
 			f.mu.Lock()
 			f.againHits = hits
@@ -273,7 +274,7 @@ func frozenGoingHits() []displaymodel.SearchResult {
 func TestTheFrozenSearchIsTheCardsSeed(t *testing.T) {
 	t.Parallel()
 	const words = "when do the pelicans arrive?"
-	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	answerer := &fakeAnswerer{searches: words, frames: []goingevent.Event{goingevent.Text("Frozen."), goingevent.End(1, 0)}}
 	frozen := writeGoingFrozenSearch(t, "GFZ", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
@@ -301,7 +302,7 @@ func TestTheFrozenSearchIsTheCardsSeed(t *testing.T) {
 func TestAFrozenSearchHoldsForItsTookMS(t *testing.T) {
 	t.Parallel()
 	const words = "when do the pelicans arrive?"
-	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	answerer := &fakeAnswerer{searches: words, frames: []goingevent.Event{goingevent.Text("Frozen."), goingevent.End(1, 0)}}
 	frozen := writeGoingFrozenSearch(t, "GFH", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20, TookMS: 1000})
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, goingFrozenSearch: frozen})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
@@ -326,7 +327,7 @@ func TestAFrozenSearchHoldsForItsTookMS(t *testing.T) {
 func TestAQuestionTheFrozenSearchDoesNotHoldFailsTheRun(t *testing.T) {
 	t.Parallel()
 	const words = "when do the pelicans arrive?"
-	answerer := &fakeAnswerer{searches: words, frames: []going.Event{going.Text("Unreachable."), going.End(1, 0)}}
+	answerer := &fakeAnswerer{searches: words, frames: []goingevent.Event{goingevent.Text("Unreachable."), goingevent.End(1, 0)}}
 	frozen := writeGoingFrozenSearch(t, "GFN", "another question entirely", displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen})
 	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
@@ -350,7 +351,7 @@ func TestARunTakesOneFrozenRead(t *testing.T) {
 	t.Parallel()
 	const words = "when do the pelicans arrive?"
 	logged, logger := serverLog()
-	answerer := &fakeAnswerer{searches: words, again: true, frames: []going.Event{going.Text("Frozen."), going.End(1, 0)}}
+	answerer := &fakeAnswerer{searches: words, again: true, frames: []goingevent.Event{goingevent.Text("Frozen."), goingevent.End(1, 0)}}
 	frozen := writeGoingFrozenSearch(t, "GFO", words, displaymodel.SearchResponse{Results: frozenGoingHits(), Total: 3, Limit: 20})
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		answerer: answerer, clock: clocktest.Held(), goingFrozenSearch: frozen, logger: logger,
@@ -397,11 +398,11 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	t.Parallel()
 	answerer := &fakeAnswerer{
 		searches: "pelican",
-		frames: []going.Event{
-			going.Text("The pelicans "),
-			going.Text("arrive in spring."),
+		frames: []goingevent.Event{
+			goingevent.Text("The pelicans "),
+			goingevent.Text("arrive in spring."),
 			going.Item(going.Hit{Kind: "issue", ID: "SEED-1", Title: "The pelican migration", Href: "/issues/SEED-1"}),
-			going.End(4, 1),
+			goingevent.End(4, 1),
 		},
 	}
 	rig := newGoingRoutesRig(t, answerer)
@@ -467,7 +468,7 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 // a run.
 func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 	t.Parallel()
-	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{going.End(0, 0)}})
+	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []goingevent.Event{goingevent.End(0, 0)}})
 
 	for name, words := range map[string]any{"missing": nil, "blank": "   "} {
 		t.Run("words "+name, func(t *testing.T) {
@@ -539,12 +540,12 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 		t.Fatalf("record the run: %v", err)
 	}
 	ctx := context.Background()
-	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
+	for _, frame := range []goingevent.Event{goingevent.Text("Nobody "), goingevent.Text("has.")} {
 		if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
 	}
-	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(2, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, goingevent.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -681,7 +682,7 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	if err != nil || staged.RowsAffected() != 1 {
 		t.Fatalf("stage the run's ends_at ahead of the database's now(): %d rows (%v)", staged.RowsAffected(), err)
 	}
-	for _, frame := range []going.Event{going.Text("Nobody "), going.Text("has.")} {
+	for _, frame := range []goingevent.Event{goingevent.Text("Nobody "), goingevent.Text("has.")} {
 		if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, frame); err != nil {
 			t.Fatalf("append %s: %v", frame.Name, err)
 		}
@@ -1006,7 +1007,7 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 // the deployment's paced quota spent on frames every reader of them is answered 404.
 func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
 	t.Parallel()
-	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
+	answerer := &fakeAnswerer{frames: []goingevent.Event{goingevent.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
 
 	asked := rig.askUnder(t, "agent-token", map[string]any{"words": "whose run is this?"})
@@ -1074,10 +1075,10 @@ func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("Nobody has.")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, goingevent.Text("Nobody has.")); err != nil {
 		t.Fatalf("append the answer: %v", err)
 	}
-	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(2, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, goingevent.End(2, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
@@ -1104,7 +1105,7 @@ type cursorAnswerer struct {
 	failed error
 }
 
-func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(going.Event) error) error {
+func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goingevent.Event) error) error {
 	rows, err := c.pool.Query(ctx, `select 1`)
 	if err == nil {
 		close(c.opened)
@@ -1114,7 +1115,7 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 		c.failed = err
 		close(c.opened)
 	}
-	return emit(going.Fault(contracts.GoingErrorAnswerFailed))
+	return emit(goingevent.Fault(contracts.GoingErrorAnswerFailed))
 }
 
 // The run the POST detaches reads the store on a connection mark of its own and never on the
@@ -1174,7 +1175,7 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 // failure it is, never a 201, and that nothing is recorded or asked of the model.
 func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	t.Parallel()
-	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
+	answerer := &fakeAnswerer{frames: []goingevent.Event{goingevent.End(1, 0)}}
 	rig := newGoingRoutesRig(t, answerer)
 	signedIn := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	signedIn.Header.Set("X-Dispatch-User", "alice")

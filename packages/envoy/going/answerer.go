@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/goingevent"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
@@ -256,7 +257,7 @@ type Request struct {
 // changes any other frame.
 // However it ends, the run says the time of each of its steps in one log line as it returns
 // (answerSteps.log).
-func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
+func (a *Answerer) Run(ctx context.Context, request Request, emit func(goingevent.Event) error) error {
 	started := time.Now()
 	run := &answerRun{
 		request:    request,
@@ -289,7 +290,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	items, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
-		return run.send(Fault(run.readFault(ctx, err)))
+		return run.send(goingevent.Fault(run.readFault(ctx, err)))
 	}
 
 	// One filter for the whole run, so every piece of the answer is cleared by the same state
@@ -380,7 +381,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	}
 	if code := a.faultCode(ctx, run, result, runErr); code != "" {
 		run.ended(endedFault, code)
-		return run.end(outcome, func() error { return run.send(Fault(code)) })
+		return run.end(outcome, func() error { return run.send(goingevent.Fault(code)) })
 	}
 	// The model answered, or it spent the call budget: either way what the filter cleared up to
 	// here is a whole answer - the budget is the budget - so the run ends through the filter's
@@ -564,7 +565,7 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 // budgets, the failures that end the run, how it ended, and the times of its steps.
 type answerRun struct {
 	request Request
-	emit    func(Event) error
+	emit    func(goingevent.Event) error
 	// loop makes the attempts' answer calls (Answerer.loop).
 	loop func(context.Context, agentloop.Request) (agentloop.Result, error)
 
@@ -771,7 +772,7 @@ func (r *answerRun) waiting(ctx context.Context, until time.Time) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.send(Wait(until)) != nil {
+	if r.send(goingevent.Wait(until)) != nil {
 		r.stop()
 	}
 }
@@ -872,7 +873,7 @@ func (r *answerRun) restart(filter *answerFilter) {
 	r.fed.Reset()
 	r.fedEnded = false
 	filter.reset()
-	if r.send(Replace()) != nil {
+	if r.send(goingevent.Replace()) != nil {
 		r.stop()
 	}
 }
@@ -894,7 +895,7 @@ func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 
 // send hands one event to the stream's writer and keeps its failure, which is the only error a
 // run reports to its caller.
-func (r *answerRun) send(event Event) error {
+func (r *answerRun) send(event goingevent.Event) error {
 	if err := r.emit(event); err != nil {
 		r.emitErr = err
 		return err
