@@ -378,17 +378,17 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 }
 
 // After a restore of ENVOY_MAILBOXES, the read of the partition's newest copy skips another
-// service's mailbox recount fence, notifications.envoy.mailbox.session.<sid>.recount, though the
-// fence carries the header of one of the partition's copies. Contexts c1 and c2 of the rig's session
-// follow a topic; owner A copies s1 into both and checkpoints it, and s2 is stored; a recount fence
-// of the session is stored, as the operator, with the header A's copy of s2 into c1 carries, under
-// a nonce: A's mailbox fence as its condition, s2's publication digest and source position, and
-// that copy's id; ENVOY_MAILBOXES is snapshotted, so the fence is the newest message under the
-// session mailbox prefix; A copies s2 and s3 and checkpoints s3; the stream is restored from the
-// snapshot under a new identity. Owner B recovers: the rebuild starts before s1, the source of the
-// newest copy the restored stream holds, never at s2, which the fence names, and it takes s1's
-// copies as stored, never the fence's copy id, so each mailbox holds s1's copy once and the
-// rebuilt copies of s2 and s3.
+// service's mailbox recount fence, notifications.envoy.mailbox.session.<sid>.recount.fence, though
+// the fence carries the header of one of the partition's copies. Contexts c1 and c2 of the rig's
+// session follow a topic; owner A copies s1 into both and checkpoints it, and s2 is stored; a
+// recount fence of the session is stored, as the operator, with the header A's copy of s2 into c1
+// carries, under a nonce: A's mailbox fence as its condition, s2's publication digest and source
+// position, and that copy's id; ENVOY_MAILBOXES is snapshotted, so the fence is the newest message
+// under the session mailbox prefix; A copies s2 and s3 and checkpoints s3; the stream is restored
+// from the snapshot under a new identity. Owner B recovers: the rebuild starts before s1, the
+// source of the newest copy the restored stream holds, never at s2, which the fence names, and it
+// takes s1's copies as stored, never the fence's copy id, so each mailbox holds s1's copy once and
+// the rebuilt copies of s2 and s3.
 func TestAMailboxRestoreSkipsARecountFenceInItsNewestCopyRead(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -416,7 +416,7 @@ func TestAMailboxRestoreSkipsARecountFenceInItsNewestCopyRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the header of s2's copy into %s: %v", mailboxes[0], err)
 	}
-	recount := native.SessionMailboxPrefix + sid(0) + ".recount"
+	recount := native.SessionMailboxPrefix + sid(0) + ".recount.fence"
 	if _, err := r.ops.JetStream(native.MailboxStream).PublishMsg(testnats.Context(t), &natsgo.Msg{
 		Subject: recount, Header: header.Map(), Data: []byte(`{"test":"recount"}`),
 	}); err != nil {

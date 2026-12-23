@@ -529,11 +529,20 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 // sequence it starts at, doubling each time it has not found every copy it looks for there.
 const newestCopyWindow = 64
 
-// recountToken is the last token of another service's mailbox recount fence,
-// notifications.envoy.mailbox.session.<sid>.recount, which ENVOY_MAILBOXES stores under the session
-// mailbox prefix beside fan-out's copies, with whatever headers that service writes. A context id
-// is 64 lowercase hexadecimal characters, so the token names no session mailbox.
-const recountToken = "recount"
+// recountFenceTokens are the tokens after the session id of another service's mailbox recount
+// fence, notifications.envoy.mailbox.session.<sid>.recount.fence, which ENVOY_MAILBOXES stores
+// under the session mailbox prefix beside fan-out's copies, with whatever headers that service
+// writes. A session mailbox has one token after the session id, its context id, so no mailbox
+// subject has these.
+const recountFenceTokens = "recount.fence"
+
+// recountFence reports whether subject, a subject under the session mailbox prefix, is a recount
+// fence's: the prefix, a session id and recountFenceTokens, and nothing more.
+func recountFence(subject string) bool {
+	rest, under := strings.CutPrefix(subject, native.SessionMailboxPrefix)
+	sid, tokens, _ := strings.Cut(rest, ".")
+	return under && sid != "" && tokens == recountFenceTokens
+}
 
 // heldCopy is one of the partition's copies a session mailbox holds: the source position it
 // records, its copy id and its sequence.
@@ -552,7 +561,7 @@ type heldCopy struct {
 // its sources in their order, so every copy of that source lies above the partition's newest copy
 // of an earlier one. It reads the session mailboxes' messages at the stream's leader,
 // in stream order, in windows below seq that double in width, down to a copy of an earlier source,
-// and reads no recount fence (recountToken) as a copy.
+// and reads no recount fence (recountFence) as a copy.
 func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
 	fence := native.MailboxFenceSubject(uint64(partition))
 	var newest protocol.Position
@@ -575,7 +584,7 @@ func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq u
 			if msg.Sequence > high {
 				break
 			}
-			if !strings.HasSuffix(msg.Subject, "."+recountToken) {
+			if !recountFence(msg.Subject) {
 				if c, ok := partitionCopy(msg, fence); ok {
 					copies = append(copies, c)
 				}
