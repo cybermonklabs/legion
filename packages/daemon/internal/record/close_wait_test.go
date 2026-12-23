@@ -587,8 +587,6 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 		//
 		// C01: the basis names the newest merge, and the read holds no proof. The check counts.
 		{name: "C01_exact_merge_without_proof", facts: passing(oneCheck(cwAfterMerge("c-after", cwPass)))},
-		// C02: c-after matches the repository and merge despite capitalization. The branch in
-		// c-branch differs; it cannot count without a proof for the fallback basis.
 		{name: "C02_repository_and_sha_case_preserved",
 			facts: passing(CheckReadAnswer{Results: cwResults(
 				cwCheck("c-after", dispatch.CheckAfterMerge, cwFail, cwLinkedBranch(strings.ToUpper(cwRepo), "main", strings.ToUpper(cwMergeSHA))),

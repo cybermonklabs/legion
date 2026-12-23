@@ -319,7 +319,6 @@ type branchRead struct {
 // gives it. A writer's read passes no answers and carry nil, and a read-only read its request's
 // own: a read-only read reads a merge its request learned as that merge's yes at the one place a
 // writer's read reads its row, so both meet the exits after it on the same row, and it reads and
-// writes what it carries where a writer's read reads and writes this process's cache.
 func (c *Branches) readCommitOnBranch(
 	ctx context.Context,
 	pool *store.Pool,
@@ -360,9 +359,6 @@ func (c *Branches) readCommitOnBranch(
 		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
 	}
 	if read != RepositoryReadable {
-		// The repository metadata read failed, and there was no stored membership answer.
-		// No comparison was attempted, so the answer is BranchUnknown rather than BranchUnseen.
-		// DefaultBranchOf tells the caller whether the App could not see the repository.
 		return branchRead{answer: BranchUnknown}
 	}
 	var answer bool
@@ -486,9 +482,6 @@ func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bo
 	return held, found
 }
 
-// isDefaultBranch recognizes an explicitly named default branch so it goes through branchOf,
-// even if the metadata that named it is stale. A request's own metadata takes precedence
-// over the shared cache.
 func (c *Branches) isDefaultBranch(carry *BranchCarry, repo, branch string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

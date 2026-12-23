@@ -64,9 +64,8 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 		partHead = "0123456789abcdef0123456789abcdef01234567"
 		// linkedMerge is the merge of #9 of acme/tools, a repository the issue links.
 		linkedMerge = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-		// m2 is the merge that lands the integration branch on main, and onMain a later commit.
-		m2     = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
-		onMain = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
+		m2          = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+		onMain      = "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3"
 	)
 	mainAtMerge := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main", MergeCommit: merge}}
 	linkedBranches := []CheckBasis{{Kind: CheckBasisBranch, Branch: "main"}, {Kind: CheckBasisBranch, Repo: "acme/tools", Branch: "main", MergeCommit: linkedMerge}}

@@ -580,8 +580,6 @@ func (w *driveWorld) seed(t *testing.T) {
 	// P's command-bar run, stopped, which the run's read and its frame stream read.
 	w.values["goingRun"] = w.stoppedGoingRun(t)
 
-	// The result routes must exercise both pull request discovery and a branch comparison.
-	// GitHub supplies the default-branch merge when the reader discovers the before_merge head.
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)

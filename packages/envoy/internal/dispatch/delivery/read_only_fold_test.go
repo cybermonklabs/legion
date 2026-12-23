@@ -69,17 +69,11 @@ var answeredReads = []string{
 }
 
 // answerShapes is each type that holds GitHub's answers to one results read: the heads one
-// request's read-throughs learned (HeadAnswers), the repository metadata its branch reads
-// carry (BranchCarry), and one read-through's answer as GitHub gave it (CommitPulls).
 // A request makes each of them and drops it with the request. Any other type of the package whose
 // fields hold one, directly or through another such type, keeps answers past the request that
 // read them.
 var answerShapes = []string{"HeadAnswers", "BranchCarry", "CommitPulls"}
 
-// processHolds lists the fields of the shared caches a results request can read. Writers
-// update the repository metadata and the commit pull request claims, settlements, and
-// completion counts. Read-only requests do not. The headsreads analyzer reports fields
-// missing from this list and entries that name a field that no longer exists.
 var processHolds = map[string][]string{
 	"Branches":        {"mu", "known"},
 	"CommitPullReads": {"mu", "holds", "completions"},

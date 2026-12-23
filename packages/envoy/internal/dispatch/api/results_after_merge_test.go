@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The two check kinds differ in how they find the merge required on the default branch.
 const afterMergeChecks = ":::check{#k5 when=\"after_merge\"}\n" +
 	"Production answers at the merged commit.\n" +
 	":::\n\n" +

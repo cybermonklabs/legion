@@ -202,7 +202,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			return http.StatusOK, "diverged"
 		})
 		pair.record(t, issue, "m1", integrationCommit)
-		// A writer's read caches both branch membership and merge containment.
 		stored := pair.writersRead(t, issue, "the writer's read that stores the yes")
 		stored.calls(t, parityCompare, 2)
 		pair.clock.advance(time.Minute)
@@ -217,7 +216,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROD", parityAfterMergeCheck)
 		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 52, issue, "integration/x") })
-		// Neither the side branch nor a possible error from comparing against it should decide.
 		pair.github.answersCompare(func(base, head string) (int, string) {
 			if base == "integration/x" {
 				return http.StatusNotFound, ""
@@ -333,7 +331,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		read.calls(t, parityCompare, 1)
 	})
 
-	// Both results must have their own compare even when a previous read of main returned 404.
 	onDefaultBranch := func(t *testing.T, unseen bool) (*parityPair, string) {
 		t.Helper()
 		pair := newParityPair(t, appKey)
@@ -371,7 +368,6 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair, issue := onDefaultBranch(t, true)
 
 		read := pair.read(t, issue, "the first read")
-		// A refused compare against the default branch neither places the commit nor holds the branch.
 		for index := range 2 {
 			name := fmt.Sprintf("the writer's result %d", index)
 			stands := standsAt(t, read.writer, "m1", pair.writer.ids[index], name, model.CommitUnknown, false)
@@ -875,8 +871,6 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		pair.github.namesLinkedPulls(toolsHead, parityLinkedPull(10, toolsHead, "integration/x", toolsMerge))
 
 		read := pair.read(t, issue, "the first read")
-		// The read-through learns the pull request's final head, but its side-branch merge
-		// does not qualify for k4. The default_branch check still looks for a landing on main.
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 10 at %.7s of %s", toolsHead, parityLinkedRepo))
 		comparedNothing(t, read.writer, "k4", model.ReasonNotMerged, model.PassStandsNo)
 		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitOtherCommit, false)
@@ -1812,8 +1806,6 @@ func parityStateOf(t *testing.T, stack *parityStack) parityState {
 }
 
 // parityInProcess is the in-process state of stack's server that a results read reads and a
-// writer's read writes: commit-pull claims and settlements, and the default-branch cache.
-// fmt prints unexported fields and maps in key order, so the text changes if the read wrote one.
 func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }

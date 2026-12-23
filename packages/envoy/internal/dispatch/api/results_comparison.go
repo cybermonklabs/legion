@@ -30,11 +30,6 @@ import (
 // here is the choice of bases (comparedWith, branchBases, branchesIn) and one memo per read, so a
 // tab listing twenty results against a handful of commits costs a handful of round trips.
 //
-// A read-only call answers as a writer at the same moment would, without writing branch commits,
-// pull request heads, events or process-local comparison state. The GitHub client still caches
-// installation tokens. The read uses the stored commit-pull claims without taking one and lays
-// its own discovered heads and learned default branch over the stored answers so later reads in
-// the request can use them (answers, carried).
 //
 // A discovery of a result commit's pull requests that did not answer is a fact of the read
 // (comparisonReader.failedDiscoveries), never a commit no pull request heads: checks whose
@@ -60,18 +55,6 @@ func (s *server) resultsNow() time.Time {
 // check of its parent. A child carrying part of a parent's requirement proves it with a check of
 // its own whose `serves` names that requirement.
 //
-// An after_merge check needs the newest merge of the issue's work into GitHub's default
-// branch. An attributed or linked merge into a side branch counts only through a later
-// pull request landing it on the default branch. Where no merge reaches the default branch,
-// the check reads not_merged. A default_branch check may count commits before any work merged.
-//
-// An issue whose work spans two repositories links the pull request it has in the second one.
-// Each linked repository with an applicable merge adds a basis (comparison.linked) whether or
-// not there is a result in that repository. A result uses only its own repository's basis:
-// GitHub answers 404 for a commit a different repository alone holds.
-// If only linked work merged, a result in the issue's own repository cannot supply a pass.
-// When the own default branch is unknown, those results stay unknown without hiding linked bases.
-//
 // Three answers the surface used to collapse into one are kept apart here. A check with nothing
 // to compare with — an issue that resolves to no repository, and a `before_merge` check whose
 // issue holds no pull request at all — names model.ReasonNoPullRequestOrBranch, and its
@@ -79,10 +62,6 @@ func (s *server) resultsNow() time.Time {
 // names model.ReasonRepositoryUnreadable, and every result of it is unknown: a `before_merge`
 // check whose repository the App cannot read, where nothing can have taught Dispatch that
 // commit's pull request, so "no head" is no evidence that the work has moved on; and a branch
-// check of a repository no read of this process ever named a default branch for. A branch check
-// Dispatch can name a branch for goes on comparing with it while the App cannot read the
-// repository, since the stored answer is keyed by that name and a yes stands for good.
-// Dispatch's own failed read is model.ReasonReadFailed for the
 // same reason: the read of the merges of an issue, the resolve of the repository the check's
 // issue names at all (repositoryOf), and a read of the repository itself that failed for any
 // reason but the App not seeing it, a 5xx or a rate limit (delivery.RepositoryReadFailed), among
@@ -161,7 +140,6 @@ type comparisonReader struct {
 	// stores all it finds leaves this empty, which reads the stored rows alone. It is dropped with
 	// the read.
 	answers delivery.HeadAnswers
-	// carried holds repository metadata learned by a read-only caller for this request alone.
 	carried delivery.BranchCarry
 	// spellings is the one spelling this read walks each linked repository by, by its name
 	// lowercased: the first spelling of it the read met (spelledOnce, which commitRepositoryName,
@@ -225,8 +203,6 @@ type comparisonKey struct {
 const noCommitNamed = ""
 
 // comparison is what one check's results are compared with: the bases, in the order they are
-// asked about, and the reason if it cannot name any. unread records why this repository's
-// comparison was incomplete, such as a failed pull request discovery or default branch read. For a
 // `before_merge` check, a commit no basis names is unknown and no gate answer stands, since a
 // head may be missing (headBases, commitStands). For a branch comparison of an issue with a
 // known merge, it concerns this comparison's repository alone: that repository's results are
@@ -371,7 +347,6 @@ func newComparisonReader(ctx context.Context, s *server, at string) *comparisonR
 // between two packages that either could end without a compiler saying so.
 const noMergedBranch = ""
 
-// Without a default branch name, Dispatch cannot use a pull request's base as a guess.
 const noDefaultBranchNamed = ""
 
 // answer fills in what one check compared its results with, where each of its results stands,
@@ -403,8 +378,6 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 // prefetchDefaultBranch covers the independent historical walk: exactly one relevant basis,
 // already resolved as this repository's default branch. Multiple bases, a basis of a linked
 // repository (a check `ci_repo` scopes to one) and linked results stay serial, so no comparison
-// is speculated past an early exit. Workers write indexed outcomes only; all reader maps and
-// delivery state stay serial.
 func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
 	c.branchFetches = nil
 	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
@@ -530,7 +503,6 @@ func (c *comparisonReader) clearHeadComparisons() {
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
 // With no known merge in the repositories the check counts, a failed discovery in one of them
 // marks the whole comparison (mergeUnread) and keeps every basis it names: the missed pull
-// request could supply the missing merge. Repository-scoped checks use only applicable work.
 func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
@@ -598,7 +570,6 @@ func (c *comparisonReader) afterMergeBases(ctx context.Context, check displaymod
 	} else {
 		compared.reason = ""
 		if own.merge.state == mergeAbsent {
-			// When only linked work merged, the own branch can be shown but cannot place a result.
 			branch, read := c.defaultBranchIn(ctx, repo)
 			if branch != noDefaultBranchNamed {
 				compared.bases = branchComparison(branch, own.merge).bases
@@ -658,7 +629,6 @@ func (c *comparisonReader) repositoryBranchBases(ctx context.Context, check disp
 	return compared
 }
 
-// Where only linked work merged, the issue's own branch names no merge and cannot place a result.
 // Where the issue holds a known merge, a failed discovery in this repository leaves its
 // requirements unread, without discarding the known bases or changing the results of another
 // repository (onNamedBranch); with no known merge the caller marks the whole comparison instead.
@@ -741,7 +711,6 @@ func branchReadReason(read delivery.RepositoryRead) string {
 // another read's claim on a result's commit completed after this read began, whose store its bases
 // may lack (delivery.CommitPullReads.CompletedSince), or found a discovery failed
 // (readThroughHead), reads the bases of every check again: such a head is
-// now a row, and so a basis, a merge can now supply the merge a branch check requires, and a
 // failed discovery leaves the checks whose heads or merge requirements it could change unknown
 // (headBases, branchBases). A read-only caller's read stores no pull request head: it reads the
 // bases again as they would stand had it stored what GitHub named (answers), so the same heads
@@ -1200,13 +1169,8 @@ func (c *comparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	return nil
 }
 
-// onNamedBranch assesses the result's own repository. A known merge must be in the commit's
-// history, even though that commit is on the branch. Equality needs no GitHub read.
-//
 // A failed discovery in this repository leaves its merge requirements unread and the result
 // unknown before any branch can place it; another repository's discovery changes nothing.
-// A carried commit with an unknown merge or a failed containment read is unknown. An absent
-// merge needs no branch lookup.
 // Stored branch and containment answers remain usable when the App cannot read the repository.
 // Unknown names repository_unreadable where the App cannot see the repository, and read_failed
 // otherwise, a read of the repository that failed for another reason among them.
@@ -1784,9 +1748,6 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	return branch, read
 }
 
-// onBranch memoizes a membership answer for the current results read. A writer persists a
-// successful compare in branch_commits. A read-only caller uses the current request's discovered
-// merges and default branch without adding a stored answer.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {

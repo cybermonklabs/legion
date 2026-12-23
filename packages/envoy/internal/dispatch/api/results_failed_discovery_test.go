@@ -1235,8 +1235,6 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		})
 	})
 
-	// Missing a pull request in the scoped repository can hide its merge. A failed discovery
-	// elsewhere cannot supply an after_merge check's missing default-branch merge.
 	t.Run("a branch check scoped by ci_repo with no known merge reads unknown for read_failed when commit-pulls exhausts its 502 retries", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {

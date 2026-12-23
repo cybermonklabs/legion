@@ -18,7 +18,6 @@ import (
 // they make are results_comparison.go's (branchBases, branchesIn) and results_linked.go's
 // (linkedBranchBases).
 
-// mergeLandings bounds the depth of a proof through successive landing pull requests.
 const mergeLandings = 8
 
 // mergeState is what a branch basis of a check compared with a branch asks of a result's commit.
@@ -199,7 +198,6 @@ func mergeRepoKey(repo string, linked bool) string {
 // mergesIn is the merged pull requests of issueKey in repo, read once per read of the results: for
 // the repository the issue resolves to, the ones attributed to it
 // (delivery.Attributor.MergeOfIssue), and for a linked one, the ones its external links name there
-// (delivery.Attributor.MergeIn). The two check kinds order different subsets of these rows.
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
@@ -307,9 +305,6 @@ func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery
 	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
 }
 
-// A pull request advances the work if its final head contains any merge already reached.
-// Walk in depth order so the first proof of each merge leaves the most room to follow it.
-// A known earlier landing cannot hold the source merge; missing times leave that to ancestry.
 func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
 	states := make(map[int]mergeState, len(queue)+len(candidates))
 	for _, step := range queue {

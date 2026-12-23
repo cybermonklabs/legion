@@ -201,8 +201,6 @@ func TestRepositoryScopedAfterMergeChecksWaitForTheirOwnDefaultBranch(t *testing
 	requireScopedCloseHeld(t, r, "a pass at the side-only source merge with the primary proof")
 
 	oldMain := source.commitOnMain(doneByChecksLaterCommit)
-	// The new head descends from the side merge. Dispatch learns of this landing from GitHub,
-	// not from an issue link; the original source pull request remains the issue's linked merge.
 	source.openOn(landingPull, sourceRelease, landingHead, "main")
 	source.merge(landingPull, landingMerge)
 	pull, held := source.pullRequest(landingPull)

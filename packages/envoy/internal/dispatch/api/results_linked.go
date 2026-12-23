@@ -538,8 +538,6 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 	return repo
 }
 
-// A linked after_merge check cannot borrow a merge or a failed discovery from the issue's
-// own repository. A default_branch check can still use a landing and the issue-wide merge state.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -587,7 +585,6 @@ type linkedMergesAnswer struct {
 	read  bool
 }
 
-// linkedMergeCandidates enumerates linked repositories with merged rows, regardless of eligibility.
 func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
 		return answer

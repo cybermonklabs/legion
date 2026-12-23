@@ -1782,7 +1782,6 @@ func TestAfterMergeResultWaitsForADefaultBranchMerge(t *testing.T) {
 	if stood := checkOf(t, read, "k5").PassStands; stood.Answer != model.PassStandsNo {
 		t.Fatalf("the default-branch check answers pass_stands %+v, want no", stood)
 	}
-	// Neither check needs a compare while the work has not reached the default branch.
 	before := calls.Load()
 	readResults(t, handler, issue.Key)
 	if spent := calls.Load(); before != 0 || spent != 0 {
@@ -2073,7 +2072,6 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	if stood := checkOf(t, read, "k2").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != "not_placed" {
 		t.Fatalf("the check answers pass_stands %+v, want unknown: its newer result could not be placed", stood)
 	}
-	// GitHub's refusal leaves no new branch membership answer, but it does explain why.
 	unplaced := standsAt(t, read, "k2", stray.Result.ID,
 		"an after-merge result at a commit nothing is stored for, the App having lost the repository",
 		model.CommitUnknown, false)
@@ -4335,7 +4333,6 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		onIntegration := record("k4", integrationCommit)
 		onDefault := record("k4", mergeCommit)
 		onTrunk := record("k5", mergeCommit)
-		// The landing brings the issue's work to main even though the landing PR is not attributed to it.
 		landingMerge := strings.Repeat("f1", 20)
 		landingAt := time.Date(2026, time.November, 6, 7, 15, 8, 0, time.UTC)
 		if err := delivery.UpsertPullRequestHead(context.Background(), rig.database.Pool, nil, delivery.PullRequestHead{
@@ -4351,7 +4348,6 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		`, mergeCommit, landingMerge, landingAt); err != nil {
 			t.Fatalf("store the fixture's commit-history facts: %v", err)
 		}
-		// The discovered merge supplies the before-merge head and the proof for following the landing.
 		github.answersPulls(func(repo, sha string) string {
 			if sha != headCommit {
 				return `[]`
@@ -4371,7 +4367,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
 			pullAsks:    1,
-			compareAsks: 3, // Main lacks two side commits; both branch checks share the positive answer.
+			compareAsks: 3,
 			stored:      storedRows{heads: 1, branches: 4, events: 1},
 		})
 		for _, answered := range []struct {
