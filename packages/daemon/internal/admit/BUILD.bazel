@@ -104,6 +104,7 @@ go_test(
         "fact_pass_test.go",
         "finished_records_test.go",
         "finished_root_test.go",
+        "flow_entry_atomic_test.go",
         "flow_member_restart_test.go",
         "flow_pass_test.go",
         "flow_restart_test.go",
