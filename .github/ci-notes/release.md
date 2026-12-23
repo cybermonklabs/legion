@@ -122,18 +122,13 @@ build constraint keeps to one target links its imports into that target's binary
 what the binary links moves:
   CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> go list -deps ./cmd/legion | grep '^github.com/sjawhar/envoy' |
     sed 's#^github.com/sjawhar/envoy#packages/envoy#' | sort
-Two checks cover the paths the daemon build reads. packages/daemon/cmd/legion/release_list_test.go
-(TestTheReleaseListNamesWhatLegionIsBuiltFrom, a test of the daemon's Bazel targets) runs that
-command for each target and fails naming each package the list misses, with the targets that link
-it, or that no target links any longer. It fails too naming each module file the build reads that
-no listed path covers: the go.mod of each first-party module it links, and go.work. The Bazel test
-`//.github/scripts:check_legion_release_paths` holds the list to what the release builds legion
-from (.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its
-data, which hold legion's Go, the release scripts and release.yaml: it reads the step that
-expands LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it,
-and the files git reads them as, so it also holds go.work, the release scripts and the target list,
-which no `go list` names. The check's header says which program it asks each question of, and
-what it fails on.
+The Bazel test `//.github/scripts:check_legion_release_paths` covers the paths the daemon build
+reads: it holds the list to what the release builds legion from
+(.github/scripts/check-legion-release-paths.sh), in a test leg wherever a change reaches its data,
+which hold legion's Go, the release scripts and release.yaml: it reads the step that expands
+LEGION_VERSION_ARGS as GitHub Actions runs it, the paths release-push.sh parses out of it, and the
+files git reads them as, so it also holds go.work, the release scripts and the target list. The
+check's header says which program it asks each question of, and what it fails on.
 
 The list also includes `tools/moves/cmd/` and `tools/moves/internal/`, beside the `tools/go.mod` and `tools/go.sum` it holds because the root go.work uses `./tools`.
 The worker image compiles `legion-carry` from those paths and those module files, though the daemon binary does not link it.
@@ -361,6 +356,10 @@ DEPLOY_KEY and PRIVATE_NAME_TERMS are secrets of the `release` GitHub Environmen
 A push or a dispatched run of any other branch runs that branch's own workflow files, and a pull request's jobs run its own, so a repository secret could be printed by any change that edits a workflow before a person reviews it; an Environment secret reaches a job only when the run is on main, whose workflow files came through review and the merge queue.
 Each names and publish job that reads a stored secret names `environment: release` itself, with `deployment: false`.
 The names jobs call the scanner action from their own steps: an Environment secret resolves to an empty string in a reusable workflow if the caller does not pass it.
+So release.yaml's listener and infra jobs, which call release-envoy-listener.yaml and release-envoy-infra.yaml, pass each secret those workflows' jobs read by its own name (`DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`): GitHub's reusable-workflow guide ("Using inputs and secrets in a reusable workflow") says a secret passed by name reaches a called job that names the Environment holding it, and that one the call does not pass is an empty string there, with no error.
+Each called workflow declares them under `on.workflow_call.secrets` with `required: true`, so GitHub refuses a call that drops one at startup, before any build, rather than letting the run fail at the tag push.
+The calls name the secrets rather than pass `secrets: inherit`, which would hand each workflow every secret the caller can read.
+Rule 8 of `.github/scripts/check-workflow-files.sh` refuses any call of this repository's workflows that passes less than the called workflow reads (GITHUB_TOKEN, which every job gets, and secrets the called workflow declares without `required: true` aside), and rule 4 of `.github/scripts/check-release-credentials.sh` holds these two calls to exactly these secrets.
 The Environment and its branch policy are repository settings.
 
 ## What the publish job runs, and why one job publishes all four packages

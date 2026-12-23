@@ -54,8 +54,8 @@ const testMainEnv = "LEGION_CMD_TEST_MAIN"
 // the leak guard's curl reads run (leakguardCurl), and the curl probe of the record of a TLS
 // handshake timeout (tlsTimeoutCurl). A run that names none has leakguardtest.NoCurl, a path with
 // no file, for both, and so has every guard and record of this binary's own process unless its
-// test sets leakguardCurl: no guard here runs the system's /usr/bin/curl. The `legion`
-// these tests build links the same path (legionBuild).
+// test sets leakguardCurl: no guard here runs the system's /usr/bin/curl. Bazel
+// links the same path into the standalone CLI fixture.
 const testCurlEnv = "LEGION_CMD_TEST_CURL"
 
 // testTLSStampsEnv and testTLSBoundEnv name, to this package's test binary run as `legion`
@@ -77,13 +77,13 @@ const tlsTimeoutStamps = "/nonexistent/legion-test-names-no-tls-timeout-stamps"
 
 // noRoleState is the role state volume base directory (ghRoleStateBase) of every run of `legion`
 // these tests make that names none: a path with no directory, which no keep writes under, so no
-// run reaches the pod's real /var/run/legion/state (TestMain, legionBuild).
+// run reaches the pod's real /var/run/legion/state.
 const noRoleState = "/nonexistent/legion-test-names-no-role-state"
 
 // noPrepushList and noPrepushCheck are the push step's trusted list (prepushRepositoriesFile) and
 // script (prepushCheckPath) of every in-process test and every run of this binary as `legion`
-// (TestMain) that names no list and step of its test's own (testPrepushListEnv,
-// testPrepushCheckEnv), and of every `legion` these tests build (legionLinkFlags): paths with no
+// (TestMain) that names no list and step of its own (testPrepushListEnv,
+// testPrepushCheckEnv), and of the standalone CLI fixture: paths with no
 // directory, so no such run reads the pod's real /var/run/legion/gh/prepush-repositories.txt or
 // runs the image's /opt/legion/githooks/prepush-check, which a pod that ships them holds.
 const (
@@ -94,7 +94,7 @@ const (
 // testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
 // (TestMain), a test's own trusted list and push step: the one way a test here gives a run of
 // `legion` a list or a step of its own, since no build of `legion` these tests make links any but
-// noPrepushList and noPrepushCheck (legionLinkFlags). Each is read on its own, so a test that
+// noPrepushList and noPrepushCheck (its Bazel x_defs). Each is read on its own, so a test that
 // names one of the two gets that one, and the other stays noPrepushList or noPrepushCheck. Only
 // this test binary reads the variables; the legion binary moves neither path but at link time.
 const (
@@ -138,6 +138,13 @@ const testJJWordBoundEnv = "LEGION_TEST_JJ_WORD_BOUND"
 const testJJArgMaxEnv = "LEGION_TEST_JJ_ARG_MAX"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--test-private-names-graphql-stdin" {
+		if err := privateNamesGraphQLStdin(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--test-gh-relay-standin" {
 		os.Exit(ghRelayStandIn(os.Args[2:]))
 	}
@@ -220,9 +227,10 @@ func TestMain(m *testing.M) {
 				*bound = n
 			}
 		}
-		// The bounds legion sets on a program it starts, at what is left of the deadline of the
-		// test binary that started this run (boundByTheDeadline). Only this test binary reads the
-		// variable; the legion binary has none.
+		// The bounds legion sets on a program it starts, at the span the test binary that started
+		// this run names, or what is left of its deadline where that comes first
+		// (boundByTheDeadline). Only this test binary reads the variables; the legion binary has
+		// none.
 		if err := boundByTheEnvironment(); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(2)
@@ -262,12 +270,12 @@ func TestMain(m *testing.M) {
 	// The tests run real git and jj, in-process and as children (fixtureenv.MustGuard).
 	// LEGION_GH_PATH is kept: it names the real gh a capture test runs, a binary and no credential.
 	fixtureenv.MustGuard("LEGION_GH_PATH")
-	// The bounds legion sets on a program it starts, at what is left of this binary's deadline
-	// (testwait.BinaryDeadline), here and in every run of it as `legion`, and in the `legion` it
-	// builds (boundByTheDeadline). After MustGuard, which takes LEGION_* variables out of the
-	// environment.
+	// The bounds legion sets on a program it starts, at testwait.DefaultSpan from each wait's start,
+	// or what is left of this binary's deadline (testwait.BinaryDeadline) where that comes first,
+	// here, in every run of it as `legion`, and in the standalone CLI fixture (boundByTheDeadline).
+	// After MustGuard, which takes LEGION_* variables out of the environment.
 	if deadline, ok := testwait.BinaryDeadline(); ok {
-		if err := boundByTheDeadline(deadline); err != nil {
+		if err := boundByTheDeadline(deadline, testwait.DefaultSpan); err != nil {
 			fmt.Fprintln(os.Stderr, "TestMain:", err)
 			os.Exit(1)
 		}
@@ -324,8 +332,8 @@ func legionCopyRefusal() error {
 }
 
 // runWithoutTheOperatorsJJConfig runs the package's tests with a jj configuration directory of
-// their own, a directory for the one `legion` the command-line tests build (legionBuild) and a role
-// state directory, and removes each afterwards. The removal is deferred, so it also runs when the
+// their own, a directory for the standalone CLI fixture, and a role state
+// directory, and removes each afterwards. The removal is deferred, so it also runs when the
 // setup below panics.
 // A run killed by a signal still keeps the directories, which nothing here can help.
 func runWithoutTheOperatorsJJConfig(m *testing.M) int {
@@ -344,16 +352,13 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		return 1
 	}
-	buildDir, err := os.MkdirTemp("", "legion-test-build")
+	fixtureDir, err := os.MkdirTemp("", "legion-test-fixture")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
 		return 1
 	}
-	defer os.RemoveAll(buildDir)
-	legionBuildDir = buildDir
-	// A run of the whole package builds `legion` beside its serial tests, and waits for that build
-	// before the deferred removal above takes its directory (startLegionBuild).
-	defer startLegionBuild()()
+	defer os.RemoveAll(fixtureDir)
+	legionFixtureDir = fixtureDir
 	roleStateDir, err := os.MkdirTemp("", "legion-test-role-state")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -911,7 +916,8 @@ var demoCheckConfigOK = "Config OK: project=DEMO design-gate-steps=spec\n" + dem
 // carry (with the keys written out, so no command runs at boot), and a deliberately unreachable
 // Postgres, as legionConfig's is — every test of it stops before a store is opened. `state_dir`
 // and `projects` are no part of it: each caller writes its own temporary directory and its own
-// projects block.
+// projects block. The refusal-table fixtures read it too (troubleshooting_refusals_test.go), so
+// a key a passing file needs is added once.
 const tmuxCheckKeys = `project: DEMO
 port: 13370
 postgres_dsn: postgres://legion:legion@127.0.0.1:1/legion
@@ -1218,9 +1224,7 @@ func TestStartRefusesAConfigurationGivenAsAnArgument(t *testing.T) {
 // and that the daemon accepts all the same, since nothing reads them and a refusal here would stop
 // a deployment over a word in a file. `legion config check` exits 0 and prints one warning line,
 // naming the key, after Config OK and before the project's production-check line and the
-// capability gaps; the warning's words are the loader's own (config's warnedKeys). The refused
-// keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control
-// that the two kinds stay apart.
+// capability gaps; the warning's words are the loader's own (config's warnedKeys).
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState).
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {

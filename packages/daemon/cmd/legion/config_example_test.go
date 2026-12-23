@@ -57,8 +57,7 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 
 // stageShippedExample writes the shipped example as edit leaves it beside the files it names,
 // and answers the configuration's path, ready for `legion config check` to be run over
-// it: the check that passes (checkShippedExample) and the check a bad value makes fail
-// (TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor) stage the same files.
+// it (checkShippedExample).
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
 	legionState(t)

@@ -37,7 +37,7 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 
 // ghShimScript is a stand-in for a role's `legion worker-shim`, run as `sh worker-shim <args>` in
 // its own directory so that its argv[1] is `worker-shim`, as the shim's is: it names itself to the
-// command (testGhShimPIDEnv) and runs `legion gh <args>`
+// command (testGhShimPIDEnv) unless LEGION_TEST_SHIM_UNNAMED is set, and runs `legion gh <args>`
 // with that command's standard output and standard error in files of the test's (both in the
 // output's file, as `2>&1` puts them, under LEGION_TEST_SHIM_MERGE), and keeps its own standard
 // error, the container's log, a pipe the test reads. The command runs in a subshell that execs it,
@@ -45,7 +45,12 @@ const testGhShimPIDEnv = "LEGION_TEST_SHIM_PID"
 // shim's own standard error would then be the file; the shell waits for the subshell, so the shim
 // stays the command's parent.
 const ghShimScript = `cd "$LEGION_TEST_SHIM_DIR" || exit 125
-` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `
+[ -n "$LEGION_TEST_SHIM_UNNAMED" ] || { ` + testGhShimPIDEnv + `=$$; export ` + testGhShimPIDEnv + `; }
+if [ -n "$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT" ]; then
+  LEGION_GH_OWNERS_DIR=$LEGION_TEST_SHIM_QUOTA_OTHER_ROOT
+  GH_CONFIG_DIR=$LEGION_GH_OWNERS_DIR/acme
+  export LEGION_GH_OWNERS_DIR GH_CONFIG_DIR
+fi
 if [ "$LEGION_TEST_SHIM_CREDENTIAL" = 1 ]; then
   set -- git-credential "$@"
 elif [ "$LEGION_TEST_SHIM_PRE_PUSH" = 1 ]; then
@@ -95,7 +100,8 @@ func ghCallLines(t *testing.T, log string) []map[string]any {
 
 // ghShim starts `legion gh args…` as legionCommand builds it, in dir with stdin, under the
 // stand-in shim, with the caller's standard error at callerErr (a file of the test's where it is
-// "", which the run then reads), and returns a wait for its end.
+// "", which the run then reads), and returns a wait for its end. The shim is killed at the end of
+// testwait.Context's span from this call, and the wait then fails the test naming it.
 func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin string, args ...string) (log *testlog.Buffer, wait func() ghShimRun) {
 	t.Helper()
 	shimDir, records := t.TempDir(), t.TempDir()
@@ -108,7 +114,8 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 		callerErr = filepath.Join(records, "stderr")
 	}
 	legion := legionCommand(t, dir, env, "gh")
-	shim := exec.Command("/bin/sh", append([]string{"worker-shim"}, args...)...)
+	shimEnd := testwait.Context(t)
+	shim := exec.CommandContext(shimEnd, "/bin/sh", append([]string{"worker-shim"}, args...)...)
 	shim.Dir = shimDir
 	shim.Env = append(legion.Env, "LEGION_TEST_SHIM_DIR="+dir, "LEGION_TEST_SHIM_LEGION="+legion.Path,
 		"LEGION_TEST_SHIM_OUT="+out, "LEGION_TEST_SHIM_ERR="+callerErr)
@@ -132,6 +139,9 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 	return log, func() ghShimRun {
 		t.Helper()
 		err := shim.Wait()
+		if shimEnd.Err() != nil {
+			t.Fatalf("the stand-in shim had not ended at the end of its span: %v", err)
+		}
 		code := 0
 		var exited *exec.ExitError
 		switch {
@@ -146,18 +156,6 @@ func ghShim(t *testing.T, dir, callerErr string, env map[string]string, stdin st
 			run.stderr = readRecord(t, callerErr)
 		}
 		return run
-	}
-}
-
-// The legion binary takes a `worker-shim` as the role's, and writes a `legion gh` call's line on
-// its standard error, only where the shim's environment names a role (ghRoleShim).
-func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
-	t.Parallel()
-	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {
-		t.Error("ghRoleShim refused the shim above a role's process")
-	}
-	if ghRoleShim(map[string]string{}, 2) {
-		t.Error("ghRoleShim took a shim above a process that names no role")
 	}
 }
 
@@ -863,7 +861,8 @@ func ghReportLine(t *testing.T, record *ghCallRecord, final bool) map[string]any
 		t.Fatal(err)
 	}
 	defer read.Close()
-	record.sinkRead, record.sink = true, write
+	record.sinkOnce.Do(func() {})
+	record.sink = write
 	record.report(final, 0)
 	_ = write.Close()
 	record.sink = nil
@@ -1047,7 +1046,8 @@ func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 	}
 	_ = read.Close()
 	_ = write.Close()
-	record.sinkRead, record.sink = true, write
+	record.sinkOnce.Do(func() {})
+	record.sink = write
 	record.report(false, 0)
 	line := ghReportLine(t, record, true)
 	if number(line, "guard_rest") != 1 || number(line, "charged") != 1 || number(line, "unwritten") != 1 {
