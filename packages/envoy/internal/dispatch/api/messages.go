@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -47,6 +48,7 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	mentionPeople  *[]string
 	// recordWith queues a caller's own record of the message in the transaction that stores it,
 	// after its first delivery attempt, so no reader can find the message sent and that record
 	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
@@ -112,12 +114,16 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	var people []string
+	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withAdvice(newShapedMessage(message, wantsDisplayTrees(r)), advice))
+	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
+		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+	}, advice))
 }
 
 // createAgentMessageInput is the body of POST /api/v1/agents/{session_id}/messages and of POST
@@ -575,6 +581,11 @@ func (s *server) createStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
+		if input.mentionPeople != nil {
+			inbox.RecordMentions(b, inbox.MentionWrite{
+				ThreadID: root, Kind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor,
+			}, bodyPersonMentions(input.Body, s.deps.Origins), nil, mentionedPeople(input.mentionPeople))
+		}
 		// A direct Send's request key commits with its message (message_send_request_keys), so
 		// the author's read finds the key as soon as it finds the message.
 		if input.sendRequestKey != nil {

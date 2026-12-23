@@ -1537,7 +1537,6 @@ The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mo
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
 Production stays in off or print mode until the owner's cutover approval.
-`DISPATCH_MERGE_BOT_RETRY_RECORD` has no separate component input and remains unset, so flaky-test retries stay off. The generated server configuration reference describes its activation and refusals.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
@@ -6132,20 +6131,6 @@ The command lives in package `roles`, beside `seed`, `render`, `buckets`, `route
 Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
 They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
 
-`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
-It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
-Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
-`-v` prints its log:
-
-```sh
-GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
-```
-
-It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
-It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
-It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
-
 ### The released command
 
 `scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
@@ -7629,9 +7614,11 @@ notification stream's info request, its stored-message get
 `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the read `legion state` makes of each durable
 consumer's oldest waiting message, whose time is that consumer's lag; it reads one stored message
 at a time and can create, change or delete nothing), the info, create and next-message requests of
-any consumer of that stream, and their acknowledgements. It subscribes to the daemon's role-lane
-delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the daemon's
-own three,
+any consumer of that stream, and their acknowledgements. It also publishes the daemon's GitHub API
+use, `notifications.envoy.github_rate.>`, and no other notification subject; the notification
+stream stores each such message and acknowledges it on a reply inbox. It subscribes to the daemon's
+role-lane delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to the
+daemon's own three,
 so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client

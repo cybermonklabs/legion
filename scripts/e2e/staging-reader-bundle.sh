@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run in a trusted build checkout, not in the read-only staging Job.
 set -euo pipefail
 umask 077
 fail() { printf 'staging-reader-bundle: %s\n' "$*" >&2; exit 1; }
@@ -41,7 +40,6 @@ if ! (cd -- "$source_tree" &&
   cat "$work/build.log" >&2
   fail 'reader bundle failed to rebuild'
 fi
-# Bun reports built-ins without the node: prefix in input imports, even when output imports is empty.
 jq -e --arg entry "$entry" '
   (.outputs | length == 1 and all(.[]; .entryPoint == $entry)) and
   (.inputs | length > 0 and has($entry)) and

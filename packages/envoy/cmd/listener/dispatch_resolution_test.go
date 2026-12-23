@@ -226,8 +226,8 @@ func listenerRigLog(t *testing.T, name string) (*logging.Logger, *cmdtest.Locked
 // names the durable in d.consumer, as main does, for a test that reads what it acknowledged.
 func startListenerDelivery(t *testing.T, d *listenerDeps, configureRelay ...func(*sessionRelays)) *cmdtest.LockedBuffer {
 	t.Helper()
-	dedupeCache := dedupe.New(10 * time.Minute)
-	attemptCache := dedupe.New(5 * time.Minute)
+	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
+	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
 	t.Cleanup(dedupeCache.Stop)
 	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()

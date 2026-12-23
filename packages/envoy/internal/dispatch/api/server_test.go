@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -217,8 +218,9 @@ type testServerOptions struct {
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
-	app           *auth.AppConfig
-	githubAPIBase string
+	app                      *auth.AppConfig
+	githubAPIBase            string
+	resultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
 	// is the deployment with none, which refreshes no linked account's token and revokes none.
 	githubOAuth *githuboauth.Client
@@ -245,6 +247,12 @@ type testServerOptions struct {
 	// oidc is the service-account token verifier; nil is the unconfigured
 	// deployment, whose bearer handling is untouched by that feature.
 	oidc ServiceTokenVerifier
+	// admins and accessAccounts are DepsInput.Admins and DepsInput.AccessAccounts: the people the
+	// member routes and every project's access record admit, and the service-account tokens, each a
+	// subject of its issuer, the access answers admit. Nil names none, as a deployment that sets
+	// neither.
+	admins         []string
+	accessAccounts []ServiceSubject
 	// brokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme. It is built from the test's own database, as the persistence seam below
 	// is, because the verifier's DPoP replay store is a table of it (dpopreplay.NewDPoPProofs); nil
@@ -712,31 +720,32 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		questionMapKeys = testSigningKey.Derive(QuestionMapETagKeyInfo)
 	}
 	deps, err := NewDeps(DepsInput{
-		Store:            database,
-		Identity:         people,
-		IdentityCache:    options.identityCache,
-		IdentityCacheOff: options.identityCacheOff,
-		AgentTokens:      sharedAgentTokens(t, "agent-token"),
-		CIStamps:         options.ciStamps,
-		Telemetry:        options.telemetry,
-		NewIssueLabel:    options.newIssueLabel,
-		NewIssueSession:  options.newIssueSession,
-		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:        testServerURL,
-		ServedOrigins:    options.servedOrigins,
-		FormerOrigins:    options.formerOrigins,
-		Docs:             documentService,
-		Events:           broker,
-		MergeWindowRepos: options.mergeWindowRepos,
-		ConflictWorker:   options.conflictWorker,
-		App:              options.app,
-		GitHubAPIBase:    options.githubAPIBase,
-		GitHubTokenKeys:  testSigningKey,
-		GitHubOAuth:      options.githubOAuth,
-		TestHooksEnabled: options.testHooks,
-		CredentialCheck:  options.credentialCheck,
-		EnvoyURL:         options.envoyURL,
-		EnvoyTimeout:     options.envoyTimeout,
+		Store:                    database,
+		Identity:                 people,
+		IdentityCache:            options.identityCache,
+		IdentityCacheOff:         options.identityCacheOff,
+		AgentTokens:              sharedAgentTokens(t, "agent-token"),
+		CIStamps:                 options.ciStamps,
+		Telemetry:                options.telemetry,
+		NewIssueLabel:            options.newIssueLabel,
+		NewIssueSession:          options.newIssueSession,
+		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:                testServerURL,
+		ServedOrigins:            options.servedOrigins,
+		FormerOrigins:            options.formerOrigins,
+		Docs:                     documentService,
+		Events:                   broker,
+		MergeWindowRepos:         options.mergeWindowRepos,
+		ConflictWorker:           options.conflictWorker,
+		App:                      options.app,
+		GitHubAPIBase:            options.githubAPIBase,
+		ResultsGitHubTokenSource: options.resultsGitHubTokenSource,
+		GitHubTokenKeys:          testSigningKey,
+		GitHubOAuth:              options.githubOAuth,
+		TestHooksEnabled:         options.testHooks,
+		CredentialCheck:          options.credentialCheck,
+		EnvoyURL:                 options.envoyURL,
+		EnvoyTimeout:             options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
@@ -750,6 +759,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonStallAfter:        horizontest.StallWarning,
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,
+		Admins:                   options.admins,
+		AccessAccounts:           options.accessAccounts,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,

@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { answerAsk, createAsk, getArtifact, getAsk } from "./api";
+import { answerAsk, createAsk, getArtifact, getAsk, seedAskWithQuestion } from "./api";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import { issuePage, presetRow } from "./issue-page";
@@ -199,17 +199,17 @@ export interface DecisionsLayoutSeed {
  *  short question of the planner's whose words hold a markdown link. */
 export async function seedDecisionsLayout(): Promise<DecisionsLayoutSeed> {
   const seeded = await seedWholeIssue();
-  const answered = await createAsk(
+  const answered = await seedAskWithQuestion(
     seeded.key,
     { question: longWords("asked", 160), urgency: "high" },
     asPlanner
   );
   await answerAsk(answered.id, {
-    expected_edited_at: null,
+    expected_edited_at: answered.edited_at ?? null,
     selected: [],
     text: "The first of the two.",
   });
-  const waiting = await createAsk(
+  const waiting = await seedAskWithQuestion(
     seeded.key,
     { question: longWords("waits", 160), urgency: "high" },
     asPlanner

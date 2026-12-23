@@ -60,9 +60,11 @@ CHECKOUT_BUILDS = [
 # alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotOneJobLandRead",
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+    "TestMergeGroupCIAndDispatchResultsAreIndependent",
 ]
 
 # The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
@@ -182,10 +184,12 @@ go_library(
         "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
@@ -265,6 +269,7 @@ go_library(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
@@ -305,6 +310,7 @@ go_binary(
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
@@ -415,6 +421,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//:.github/workflows/ci.yaml",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
+    # TestTheRecordNamesItsChosenModel reads the committed measurement as data.
+    "//packages/envoy/going:decision_models.json",
     "//packages/envoy/infra/gcp:dispatch.go",
     "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",
     # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go of
@@ -467,16 +475,22 @@ go_test(
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/checknames",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/contractshape",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cipherclient/accountsessiontest",
@@ -530,6 +544,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -567,6 +582,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
@@ -642,11 +658,15 @@ go_test_part(
 
 # The driver receives each service and binary independently. The receiver
 # starts no browser and never touches the dashboard or the released CLI.
+# Each test below carries issue_create_inner's args and data, which go_test_part
+# gives the inner, and issue-create.sh passes the args on to it
+# (bazel/test-inventory.sh).
 # keep
 _ISSUE_CREATE_DATA = [
     "issue-create.sh",
     ":dispatch_test_plain",
     ":issue_create_inner",
+    ":test_files",
     "//:bazel_pins",
     "//packages/envoy/cmd/cipherd",
     "//packages/envoy/scripts:issue_create_producer",
@@ -671,6 +691,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateReceiverLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
     deadline = 720,
@@ -691,6 +712,7 @@ with_tools_test(
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
         "TestIssueCreateClientsLive",
+        "-test.paniconexit0",
     ],
     data = _ISSUE_CREATE_DATA + [
         "//packages/dispatch:package.json",
@@ -896,7 +918,7 @@ go_test_part(
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
+        "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
     ],
     deadline = 600,
     env = {

@@ -115,6 +115,18 @@ type Deps struct {
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
 	CIStamps      CIStamps
+	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
+	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
+	// and reads and changes every project's access record (routeRow.AdminsReach,
+	// project_access.go), though none of a private project's content its list does not give them;
+	// an agent's credential acting for one is held to its own list (adminReaches). Empty names
+	// nobody.
+	Admins []string
+	// AccessAccounts are the verified service-account tokens that read the project and person
+	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
+	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
+	// routes admit no caller.
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -158,6 +170,8 @@ type Deps struct {
 	// (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT), which the capability route names so an
 	// operator compares deployments; "" where no model is configured.
 	AnswerModel string
+	// Decider serves typed decisions on the leased command-bar socket.
+	Decider *Decider
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
@@ -173,6 +187,9 @@ type Deps struct {
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
+	// ResultsGitHub supplies repository reads for result attribution and comparison without a
+	// GitHub App key. Other GitHub work must use GitHub.
+	ResultsGitHub *githubapp.Client
 	// GitHubConnections opens user tokens for verified browser principals only. Nil is public-only.
 	GitHubConnections *store.GitHubConnections
 	// GitHubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth): what
@@ -516,6 +533,9 @@ type DepsInput struct {
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
 	CIStamps         CIStamps
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
+	Admins         []string
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -574,6 +594,8 @@ type DepsInput struct {
 	Answerer Answerer
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string
+	// Decider serves typed decisions; see Deps.Decider.
+	Decider *Decider
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
@@ -595,8 +617,9 @@ type DepsInput struct {
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
-	App           *auth.AppConfig
-	GitHubAPIBase string
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// GitHubTokenKeys seal connection tokens. Empty keys disable linked-reader access.
 	GitHubTokenKeys auth.SigningKeys
 	// GitHubOAuth is the GitHub App's OAuth client of the account link, which the router builds of
@@ -750,7 +773,16 @@ func NewDeps(input DepsInput) (Deps, error) {
 	if input.Store != nil {
 		githubOptions = append(githubOptions, githubapp.WithLimits(ratelimit.New(input.Store.Pool)))
 	}
-	github, err := githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+	var github, resultsGitHub *githubapp.Client
+	var err error
+	if input.ResultsGitHubTokenSource != nil {
+		if err := RefuseMixedGitHubCredentials(input.App, input.ResultsGitHubTokenSource); err != nil {
+			return Deps{}, err
+		}
+		resultsGitHub, err = githubapp.NewRepositoryReader(input.GitHubAPIBase, input.ResultsGitHubTokenSource, githubOptions...)
+	} else {
+		github, err = githubapp.New(input.App, input.GitHubAPIBase, githubOptions...)
+	}
 	if err != nil {
 		return Deps{}, err
 	}
@@ -776,6 +808,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
 		CIStamps:                 input.CIStamps,
+		Admins:                   input.Admins,
+		AccessAccounts:           input.AccessAccounts,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -785,12 +819,14 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
 		AnswerModel:              input.AnswerModel,
+		Decider:                  input.Decider,
 		RewriteDefine:            input.RewriteDefine,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
 		GitHub:                   github,
+		ResultsGitHub:            resultsGitHub,
 		GitHubConnections:        connections,
 		GitHubOAuth:              input.GitHubOAuth,
 		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
@@ -842,12 +878,28 @@ func NewDeps(input DepsInput) (Deps, error) {
 	return deps, nil
 }
 
+// RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
+func RefuseMixedGitHubCredentials(app *auth.AppConfig, source githubapp.RepositoryTokenSource) error {
+	if source != nil && app != nil && app.PEM != "" {
+		return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
+	}
+	return nil
+}
+
+func (d *Deps) resultsGitHub() *githubapp.Client {
+	if d.ResultsGitHub != nil {
+		return d.ResultsGitHub
+	}
+	return d.GitHub
+}
+
 // server holds the construction fields used by named composite literals and one embedded state
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
 	deps           Deps
 	goingRunEvents *GoingRunEventSignal
+	agentReads     http.Handler
 	goingReaders   goingRunReaders
 	// telemetry is Deps.Telemetry, the reads of the event store's views, nil where the deployment
 	// configures none; each read takes a Scope of one project for one caller (telemetryScope).
@@ -1006,6 +1058,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 func (s *server) background() Background {
 	return Background{
 		Wait:                      s.waitBackground,
+		ListenAgent:               s.listenAgentAtItsDirectory,
 		ArmExit:                   s.natsExit.arm,
 		SettleDeliveries:          s.settleOwedDeliveries,
 		EventHead:                 s.eventFeedHead,
@@ -1027,6 +1080,8 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
+	// ListenAgent binds the private socket the worker supervisor uses.
+	ListenAgent func(runtime string) (*AgentListener, error)
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -1357,6 +1412,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// write nothing judged, so the table is refused rather than mounted (project_scope.go).
 		panic("api.Register: the route table holds a mutating row the project-scope check cannot decide: " + strings.Join(undecidable, "; "))
 	}
+	if misplaced := controllerRuleFaults(routes); len(misplaced) > 0 {
+		// The controller rule admits a writer without the scopes the row names, so a row that
+		// names it anywhere but in place of settings on a project's write is refused rather than
+		// mounted (controller_rule.go).
+		panic("api.Register: the route table names the controller rule where it may not stand: " + strings.Join(misplaced, "; "))
+	}
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating
@@ -1418,8 +1479,14 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, routes)
+	agentReads := http.NewServeMux()
+	s.agentReads = agentReads
 	for _, route := range routes {
-		mux.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
+		handler := s.routeHandler(route)
+		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
+		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
+			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+		}
 	}
 	if websocket, ok := deps.Docs.(documentSocket); ok {
 		// The chain that admits a document socket, a sign-in or a broker-issued token, is
@@ -1566,6 +1633,12 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
 		handler = s.gateDelegatedWrite(route, decoder, handler)
+		// Just inside the project check, once the project the row writes is known and a
+		// credential named for another project was refused it, and outside the keyed layer, so a
+		// row that names the controller rule admits its project's controller there, or refuses
+		// a credential that lacks the row's scopes before it claims an idempotency key
+		// (gateControllerRule).
+		handler = s.gateControllerRule(route, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1621,7 +1694,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// idempotency key, so the person who ticks the scope back is not answered the stored
 		// refusal under the same key. It is inside the drain, so a client that asked to be
 		// told to continue is handled as it is for every other early answer.
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+		handler = s.gateRouteScopes(route, handler)
 	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row
@@ -1738,7 +1811,7 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 // routeContext is the request context of a row of the route table, made in one copy of the
 // request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
 // makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read tags its
-// own calls narrower (resultsCaller, deriveCIResults).
+// own calls narrower (ResultsCaller, deriveCIResults).
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
@@ -1747,7 +1820,7 @@ func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 
 // GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
 // (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
-// process's own calls by, unless a narrower kind tags the call: the results read's (resultsCaller).
+// process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
 // GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes
@@ -2287,11 +2360,11 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment
 // rather than of one request — a browser's cookie holds every scope (model.Scopes: person,
-// approve, p0 and issue-create), the shared agent token holds none, and a verified service-account
-// token of the one bare issuer URL holds none with ServiceAccount set — and the cookie's is on the
-// dashboard's hottest path, so allocating any of them per request would be waste. Nothing writes a
-// Credential or appends to its Scopes: Holds reads, actScopes copies the slice header onto the act
-// it records, and tokenScopes builds a set of its own.
+// approve, p0, settings and issue-create), the shared agent token holds none, and a verified
+// service-account token of the one bare issuer URL holds none with ServiceAccount set — and the
+// cookie's is on the dashboard's hottest path, so allocating any of them per request would be
+// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the
+// slice header onto the act it records, and tokenScopes builds a set of its own.
 var (
 	scopelessCredential      = &model.Credential{}
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
@@ -2304,13 +2377,15 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
-// verified token resolves only as a listed subject of its own issuer on the project repositories
-// route, and is otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know
-// (servesServiceToken, errServiceTokenOffItsRoute): no other workload of a trusted cluster is an
-// unscoped caller, a service account of a listed name in another trusted cluster among them, and
-// the broker's own credential reads nothing else. The access-log line still names its subject,
-// with its issuer's name where DISPATCH_OIDC_ISSUER names its issuers (serviceCaller).
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
+// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
+// its own issuer on the project repositories route, or as an entry of its own issuer that
+// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
+// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
+// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
+// another trusted cluster among them, and the broker's own credential reads nothing else. The
+// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
+// its issuers (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -2586,21 +2661,23 @@ func missingScopeError(scope, message string) *apiError {
 // credential holds is said once, on routeDecl.OAuthScopes. The first scope the credential lacks,
 // in the order the row declares them, is 403 OAUTH_SCOPE_REQUIRED (refuseMissingScope); a caller
 // that does not resolve at all answers through writeAuthenticationError, as every gate on this
-// server does.
+// server does. On a row that names the controller rule (routeRow.OAuthAlternative), a credential
+// that proves a session is let through without the scopes, since the rule needs the project the
+// row writes, which is known only further in: gateControllerRule decides it there.
 //
 // The caller it resolved rides along (resolvedCallerKey), so no layer behind it verifies the
 // same bearer twice or presents the same DPoP proof twice.
 //
 // The gate's work, the resolution it makes included, is the request's time on authentication
 // (authTime), which ends before anything is answered or the handler runs.
-func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http.HandlerFunc {
+func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		actor, human, err := s.optionalActor(r)
 		lacked := -1
-		if err == nil {
-			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
 				return !actor.Credential.Holds(scope)
 			})
 		}
@@ -2610,8 +2687,8 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 			return
 		}
 		if lacked >= 0 {
-			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
-				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			refuseMissingScope(w, r, route.OAuthScopes[lacked], fmt.Sprintf(
+				"this request's credential does not hold the %s scope, which this route requires", route.OAuthScopes[lacked]))
 			return
 		}
 		handler(w, r.WithContext(context.WithValue(
@@ -3040,6 +3117,12 @@ func queryNamesAsOf(raw string) bool {
 // parameter is the one the decoder read (requestSession, R4); on every other route it is read off
 // the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, ok := s.actingPersonWithCredential(w, r)
+	actor.Credential = nil // Writers record a person, not the credential used to resolve them.
+	return actor, ok
+}
+
+func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -3080,7 +3163,7 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
 	// login, a personal or broker-issued token the owner it names.
-	return model.Actor{Kind: "user", ID: person, Act: act, Proven: true}, true
+	return model.Actor{Kind: "user", ID: person, Act: act, Credential: credential, Proven: true}, true
 }
 
 // personLogin is the person a credential acts for, as actingPerson records them: the cookie
@@ -3095,6 +3178,20 @@ func personLogin(actor model.Actor) (string, bool) {
 		person = *actor.Owner
 	}
 	return model.CanonicalLogin(person), true
+}
+
+func (s *server) settingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.callerHoldsScope(r, model.ScopePerson) {
+		return s.actingPerson(w, r)
+	}
+	if !actorNamesWriter(supplied) {
+		sent := requestSessionSent(r)
+		warnOfALoneCR(r, "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.requireActor(w, r, supplied)
 }
 
 // actSessionFromBody records on actor's act the session the request body names, for the
