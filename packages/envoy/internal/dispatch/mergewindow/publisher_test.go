@@ -1,9 +1,12 @@
 package mergewindow_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -476,6 +479,38 @@ func TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
 	if writes := f.Posted(); out.Patched != 1 || out.Complete || len(writes) != 3 || writes[2].Head != older.Head {
 		t.Fatalf("one attempt of the half, another publisher, want the older run patched: %+v, writes=%+v", out, writes)
 	}
+}
+
+// TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour: the line of a refused write gives the
+// installation's attempts of the last minute and of the last hour that the reservation read found,
+// so a reader of the log tells a refusal at the half from one at the whole bound.
+func TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour(t *testing.T) {
+	f := newPublisher(t)
+	var logged bytes.Buffer
+	f.publisher.Log = slog.New(slog.NewTextHandler(&logged, nil))
+	post := f.post("failure")
+	if out := f.publish(post); out.Created != 1 || !out.Complete {
+		t.Fatalf("first run: %+v", out)
+	}
+	// With the create, half of the hour, three attempts of it in the last minute.
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,$2)`,
+		f.Clock.Now().Add(-10*time.Minute), mergewindow.CapWaitPostsPerHour-3)
+	f.Exec(`insert into merge_window_post_attempts (installation, attempted_at) select 'installation:1', $1 from generate_series(1,2)`,
+		f.Clock.Now().Add(-30*time.Second))
+	post.Title = "Updated output"
+	if out := f.publish(post); out.Patched != 0 || out.RetryAt.IsZero() {
+		t.Fatalf("a title patch on a full half: %+v", out)
+	}
+	want := fmt.Sprintf("minute_attempts=3 hour_attempts=%d", mergewindow.CapWaitPostsPerHour)
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "check-write budget refused") {
+			if !strings.Contains(line, want) {
+				t.Fatalf("the refusal logged %q, want %s", line, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("no refusal logged:\n%s", logged.String())
 }
 
 func TestAGroupCommitsCreateReservesAtTheFullBound(t *testing.T) {
