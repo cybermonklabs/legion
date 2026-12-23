@@ -243,6 +243,23 @@ bun_test(
     tags = _STALL_TAGS,
 )
 
+# The standalone NKey stack links the same natsd and listener as the other live tests.
+bun_test(
+    name = "bun_test_standalone_nkey",
+    srcs = ["src/__tests__/standalone-nkey.test.ts"],
+    bun_args = [
+        "--timeout",
+        "45000",
+        "src/__tests__/standalone-nkey.test.ts",
+    ],
+    data = _STALL_DATA,
+    deadline = 900,
+    env = _STALL_ENV,
+    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    script = None,
+    tags = _STALL_TAGS,
+)
+
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
 # lane below.
 [

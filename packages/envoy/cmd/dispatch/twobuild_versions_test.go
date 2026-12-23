@@ -725,38 +725,38 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 // approval's content hash. The text at the cut must be the chain's version 3, and the manifest
 // must hold answers, versions and approvals, or the comparison would hold nothing.
 //
-// Then this build starts beside the previous build, which runs its migrations, with its version
-// pass calling each 200 ms. Once the pass has nothing left (waitForVersionPass), every version is
-// stored in the form the storage rule gives it (assertVersionForms), and once every pass its boot
-// started has run, every answer of this build equals the manifest: its status; every
-// header as the server sent it (readThrough), Content-Encoding and Vary among them, its presence
-// and its values, but the values of those a server makes again on each read (unreadHeaders), of
-// which Content-Length's presence is held, and an ETag's value, since both builds send an ETag or
-// neither does and its value is each build's own validator; and its body, decoded from its
-// Content-Encoding, but the members a server makes again on each read (unreadMembers)
-// and each member the previous release does not send, an addition a deployed client ignores, which
-// the test names in its output and does not compare. So does every answer of the previous build,
-// which still serves beside it, where a member one answer holds and the other lacks differs; each
-// version keeps its id and raw SHA-256 and each approval its content hash; and none the previous
-// build wrote before the record holds a schema version. A difference names the build, the
-// version or list, the route and the request. The subtest restore dumps the database whole
-// (storetest.Dump, whose tools storetest.RequireDumpTools finds before the first write), restores
-// the dump into an empty database and starts this build on it with no pass and a NATS of its own,
-// while the pair still serves: every read of the manifest answers there as the manifest holds it,
-// the as-of reads at the cut and each document's live text, which its room loads from its stored
-// updates, among them. Its control restores a dump without the version forms' rows, where the
-// read of each version the pass made a delta differs from the manifest. Outside that comparison,
-// this build answers a change set from a former file version of a document, on both APIs, with
-// 400 NOT_DOCUMENT naming that version: a change set compares two versions that store document
-// text, and the previous release can answer that one otherwise. Then this build approves each
-// version the previous build approved, and its approval's content hash is the one the previous
-// build's holds. Last, this build writes the chain's next versions (writeHeadVersions): an
-// upload, an edit through the document's socket where its page may write, and an unchanged named
-// save, the version before it approved. Once the pass has nothing left again, every version is in
-// its rule's form, both builds read each new version as this build wrote it, and the approval's
-// content hash is its text's SHA-256. Each control first finds this build's answer to its read
-// equal to the manifest's, then changes one answer, or one byte of the stored delta it reads, and
-// must fail the comparison with a line naming that version and route.
+// Then this build's migrate step runs its migrations and this build starts beside the previous
+// build, with its version pass calling each 200 ms. Once the pass has nothing left
+// (waitForVersionPass), every version is stored in the form the storage rule gives it
+// (assertVersionForms), and once every pass its boot started has run, every answer of this build
+// equals the manifest: its status; every header as the server sent it (readThrough),
+// Content-Encoding and Vary among them, its presence and its values, but the values of those a
+// server makes again on each read (unreadHeaders), of which Content-Length's presence is held, and
+// an ETag's value, since both builds send an ETag or neither does and its value is each build's own
+// validator; and its body, decoded from its Content-Encoding, but the members a server makes again
+// on each read (unreadMembers) and each member the previous release does not send, an addition a
+// deployed client ignores, which the test names in its output and does not compare. So does every
+// answer of the previous build, which still serves beside it, where a member one answer holds and
+// the other lacks differs; each version keeps its id and raw SHA-256 and each approval its content
+// hash; and none the previous build wrote before the record holds a schema version. A difference
+// names the build, the version or list, the route and the request. The subtest restore dumps the
+// database whole (storetest.Dump, whose tools storetest.RequireDumpTools finds before the first
+// write), restores the dump into an empty database and starts this build on it with no pass and a
+// NATS of its own, while the pair still serves: every read of the manifest answers there as the
+// manifest holds it, the as-of reads at the cut and each document's live text, which its room
+// loads from its stored updates, among them. Its control restores a dump without the version
+// forms' rows, where the read of each version the pass made a delta differs from the manifest.
+// Outside that comparison, this build answers a change set from a former file version of a
+// document, on both APIs, with 400 NOT_DOCUMENT naming that version: a change set compares two
+// versions that store document text, and the previous release can answer that one otherwise. Then
+// this build approves each version the previous build approved, and its approval's content hash is
+// the one the previous build's holds. Last, this build writes the chain's next versions
+// (writeHeadVersions): an upload, an edit through the document's socket where its page may write,
+// and an unchanged named save, the version before it approved. Once the pass has nothing left
+// again, every version is in its rule's form, both builds read each new version as this build
+// wrote it, and the approval's content hash is its text's SHA-256. Each control first finds this
+// build's answer to its read equal to the manifest's, then changes one answer, or one byte of the
+// stored delta it reads, and must fail the comparison with a line naming that version and route.
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
@@ -831,9 +831,10 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.cut, abbreviatedBody(textAtTheCut.body), readBackChainAtTheCut, abbreviatedBody(versionAtTheCut.body))
 	}
 
+	builds.migrateLane(t, builds.executable)
 	current := builds.startCurrent(t, versionPassEvery200ms())
 	if !hasTable(t, builds.database, "artifact_version_forms") {
-		t.Fatalf("the %s started on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
+		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
 	// Every pass the boot started runs first, so no settlement writes a version once the version
 	// pass has nothing left and the forms are read.
@@ -1234,6 +1235,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	if hasTable(t, builds.database, "server_process_version_forms") {
 		previousForms = strconv.Itoa(registeredVersionForms)
 	}
+	builds.migrateLane(t, builds.executable)
 	builds.startCurrent(t, versionPassOff())
 	sides := builds.documentSides(t)
 	previousSide, currentSide := &sides[0], &sides[1]
@@ -1965,7 +1967,7 @@ func requireReadingBuildReadsDeltas(t *testing.T, builds *twoBuilds) {
 		return found[0], true
 	})
 	if forms != strconv.Itoa(registeredVersionForms) {
-		t.Fatalf("the %s, commit %s, registers version forms %s in server_process_version_forms, want %d: it reads a delta row as a file version, so it is no reading build. PREVIOUS_RELEASE_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt must pin a release that registers them.",
+		t.Fatalf("the %s, commit %s, registers version forms %s in server_process_version_forms, want %d: it reads a delta row as a file version, so it is no reading build. VERSION_PASS_FLOOR_COMMIT in packages/envoy/scripts/dispatch-build-pins.txt, the previous build of dispatch_twobuild_version_pass_previous_test, must pin a release that registers them.",
 			builds.previousName(), builds.build.commit, forms, registeredVersionForms)
 	}
 }

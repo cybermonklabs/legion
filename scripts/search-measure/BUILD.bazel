@@ -25,6 +25,7 @@ deadline_test(
         "quality_rerank_test",
         "quality_outcome_test",
         "quality_gate_test",
+        "quality_leave_out_test",
         "quality_candidates_test",
         "dispatch_read_test",
         "copy_frames_test",
