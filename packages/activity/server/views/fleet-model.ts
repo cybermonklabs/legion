@@ -16,8 +16,18 @@ export interface FleetSession {
   title: string;
 }
 
+export interface PodRecord {
+  at: number;
+  startedAt: number;
+  sourceHost: string;
+}
+
 interface FleetInput {
+  to: number;
+  hours?: number;
+  dispatchOrigin?: string;
   imports?: ReadonlyMap<string, { at: number; covered: ReadonlySet<string> }>;
+  podRecords?: ReadonlyMap<string, PodRecord>;
   newerLocalFiles?: ReadonlySet<string>;
   quietMs: number;
   roster: FleetPlacement[];
@@ -30,7 +40,11 @@ interface FleetInput {
 }
 
 export function buildFleet({
+  to,
+  hours = 24,
+  dispatchOrigin,
   imports,
+  podRecords,
   newerLocalFiles,
   quietMs,
   roster,
@@ -41,6 +55,7 @@ export function buildFleet({
   ties,
   usage,
 }: FleetInput) {
+  const timelineWindow = hours <= 6 ? 6 : hours <= 24 ? 24 : hours <= 72 ? 72 : 168;
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const live = new Map(roster.map((row) => [row.id, row]));
   const parents = new Map<string, string>();
@@ -71,18 +86,41 @@ export function buildFleet({
         ? { kind: "typed" }
         : { kind: "unknown" };
     const lastActivity = activity?.get(id) ?? null;
-    const frontier = imports?.get(placement.host);
-    const sameHost = lastActivity && (!lastActivity.host || lastActivity.host === placement.host);
+    const hostImport =
+      lastActivity && (!lastActivity.host || lastActivity.host === placement.host)
+        ? imports?.get(placement.host)
+        : undefined;
+    const podRecord = podRecords?.get(id);
+    const matchedPod =
+      lastActivity &&
+      podRecord &&
+      lastActivity.host === podRecord.sourceHost &&
+      lastActivity.at >= podRecord.startedAt
+        ? podRecord
+        : undefined;
+    const frontierAt = hostImport?.at ?? matchedPod?.at;
     const activityCoverage: FleetRow["activityCoverage"] =
-      sameHost && frontier && frontier.at - lastActivity.at <= quietMs
-        ? "current"
+      lastActivity && frontierAt !== undefined && frontierAt - lastActivity.at <= quietMs
+        ? to - frontierAt <= 3_600_000
+          ? "current"
+          : "near-import"
         : newerLocalFiles?.has(id)
           ? "unimported"
-          : sameHost && frontier?.covered.has(id)
+          : hostImport?.covered.has(id) || matchedPod
             ? "quiet"
             : "unknown";
     const quiet = activityCoverage === "quiet";
     if (quiet) quietCount++;
+    const issueTies =
+      ties
+        ?.get(id)
+        ?.toSorted(
+          (a, b) =>
+            Number(b.level === "direct") - Number(a.level === "direct") ||
+            a.issueKey.localeCompare(b.issueKey)
+        ) ?? [];
+    const issue = issueTies[0]?.issueKey;
+    const livePath = `/agents/${encodeURIComponent(id)}/live`;
     return {
       ...placement,
       title: placement.title || byId.get(id)?.title || "Unnamed session",
@@ -91,7 +129,15 @@ export function buildFleet({
       lastCall: lastCalls?.get(id) ?? null,
       quiet,
       activityCoverage,
-      ties: ties?.get(id) ?? [],
+      ties: issueTies,
+      links: {
+        live: dispatchOrigin
+          ? new URL(livePath, dispatchOrigin).href
+          : `dispatch://agent/${encodeURIComponent(id)}`,
+        timeline: issue
+          ? `/timeline?root=${encodeURIComponent(issue)}&related=&hours=${timelineWindow}`
+          : null,
+      },
     };
   });
 

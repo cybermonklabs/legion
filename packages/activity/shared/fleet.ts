@@ -23,6 +23,7 @@ export interface FleetCall {
   firstAt: number | null;
   count: number;
   detail: string | null;
+  argumentSummary: string | null;
 }
 
 export type FleetStarter =
@@ -36,7 +37,8 @@ export interface FleetRow extends FleetPlacement {
   lastActivity: FleetActivity | null;
   lastCall: FleetCall | null;
   quiet: boolean;
-  activityCoverage: "current" | "quiet" | "unknown" | "unimported";
+  activityCoverage: "current" | "near-import" | "quiet" | "unknown" | "unimported";
+  links: { live: string; timeline: string | null };
 }
 
 export interface FleetUsage {
@@ -65,7 +67,12 @@ export interface FleetReading {
   readAt: number;
   historical: boolean;
   coverage: string[];
-  frontiers: { host: string; kind: FleetPlacement["kind"]; at: number | null }[];
+  frontiers: {
+    host: string;
+    kind: FleetPlacement["kind"];
+    at: number | null;
+    source: "records" | "load" | "session" | null;
+  }[];
   rows: FleetRow[];
   trees: FleetTree[];
   quietCount: number;

@@ -113,6 +113,7 @@ export async function readRoster(cutoff: number | null, signal: AbortSignal) {
     else liveOnPod.set(row.host, [row]);
   }
   let missingPodIdentity = false;
+  const podStarts = new Map<string, number>();
   for (const source of podResults) {
     if (source.status !== "fulfilled") continue;
     for (const pod of source.value.items) {
@@ -134,6 +135,7 @@ export async function readRoster(cutoff: number | null, signal: AbortSignal) {
       const identities = entries?.length ? entries : id ? [{ session_id: id, title: "" }] : [];
       if (!identities.length) missingPodIdentity = true;
       for (const row of identities) {
+        podStarts.set(row.session_id, Date.parse(startedAt));
         placements.set(row.session_id, {
           id: row.session_id,
           title: row.title,
@@ -154,5 +156,5 @@ export async function readRoster(cutoff: number | null, signal: AbortSignal) {
     );
   if (placements.size === 0)
     coverage.push("No running session could be confirmed in the sources read.");
-  return { roster: [...placements.values()], coverage };
+  return { roster: [...placements.values()], coverage, podStarts };
 }

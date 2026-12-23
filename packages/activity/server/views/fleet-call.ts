@@ -7,7 +7,7 @@ export interface LastCallRow {
   at: number;
   firstAt: number | null;
   count: number;
-  command: string | null;
+  argumentSummary: string | null;
   intent: string | null;
 }
 
@@ -18,6 +18,7 @@ export function readCallEvidence(row: LastCallRow): FleetCall {
     at: Number(row.at),
     firstAt: row.firstAt === null ? null : Number(row.firstAt),
     count: Number(row.count),
-    detail: row.tool === "wait" && row.command === "{}" ? "{}" : row.intent || null,
+    detail: row.intent || null,
+    argumentSummary: row.argumentSummary,
   };
 }

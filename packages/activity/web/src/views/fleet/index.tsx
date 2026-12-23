@@ -3,16 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import type { FleetReading } from "../../../../shared/fleet";
 import { api } from "../../lib/api";
+import { useTimeWindow } from "../../lib/time-window";
 import { Sessions } from "./Sessions";
 import { Trees } from "./Trees";
 import "./fleet.css";
 
-const windows = [
-  [6, "6 hours"],
-  [24, "One day"],
-  [72, "3 days"],
-  [168, "7 days"],
-] as const;
 const thresholds = [
   [15, "15 minutes"],
   [30, "30 minutes"],
@@ -36,7 +31,8 @@ const clock = new Intl.DateTimeFormat(undefined, {
 const selectStyle = "min-h-8 rounded-md border border-border bg-bg px-2 text-sm";
 
 export function FleetView() {
-  const [hours, setHours] = useState(24);
+  const window = useTimeWindow();
+  const hours = Math.round((Date.parse(window.to) - Date.parse(window.from)) / 3_600_000);
   const [quiet, setQuiet] = useState(60);
   const [at, setAt] = useState<string>();
   const [draft, setDraft] = useState("");
@@ -64,7 +60,10 @@ export function FleetView() {
     ["trees", result?.trees.length, "Launch trees"],
     [
       "quiet",
-      result?.rows.some((row) => row.activityCoverage === "current" || row.quiet)
+      result?.rows.some(
+        (row) =>
+          row.activityCoverage === "current" || row.activityCoverage === "near-import" || row.quiet
+      )
         ? result.quietCount
         : undefined,
       "No activity recorded",
@@ -85,20 +84,6 @@ export function FleetView() {
           >
             {at ? "Past moment ▾" : "Now ▾"}
           </Button>
-          <label className="flex items-center gap-1 text-xs text-text-muted">
-            Window{" "}
-            <select
-              className={selectStyle}
-              value={hours}
-              onChange={(event) => setHours(Number(event.currentTarget.value))}
-            >
-              {windows.map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
           <Button
             variant="ghost"
             pending={reading.isFetching}
@@ -186,12 +171,12 @@ export function FleetView() {
         <div className="shrink-0 space-y-1 text-xs text-text-muted">
           {result.frontiers
             .filter(({ kind }) => kind === "box")
-            .map(({ host, at }) => (
+            .map(({ host, at, source }) => (
               <p key={host}>
                 {host} ·{" "}
                 {at
-                  ? `Box records imported up to ${time.format(at)}`
-                  : "Box import time not recorded"}
+                  ? `${source === "load" ? "Last import" : "Box records through"} ${time.format(at)}`
+                  : "Import time unknown"}
               </p>
             ))}
           {result.frontiers.some(({ kind }) => kind === "pod") && (
@@ -200,12 +185,12 @@ export function FleetView() {
               <ul className="max-h-24 space-y-1 overflow-auto p-2">
                 {result.frontiers
                   .filter(({ kind }) => kind === "pod")
-                  .map(({ host, at }) => (
+                  .map(({ host, at, source }) => (
                     <li key={host}>
                       {host} ·{" "}
                       {at
-                        ? `Records imported up to ${time.format(at)}`
-                        : "Import time not recorded"}
+                        ? `${source === "load" ? "Last import" : source === "session" ? "Stored session records through" : "Pod records through"} ${time.format(at)}`
+                        : "Import time unknown"}
                     </li>
                   ))}
               </ul>
@@ -227,12 +212,7 @@ export function FleetView() {
         (tab === "trees" ? (
           <Trees trees={result.trees} />
         ) : (
-          <Sessions
-            rows={result.rows}
-            quietOnly={tab === "quiet"}
-            hours={hours}
-            frontiers={result.frontiers}
-          />
+          <Sessions rows={result.rows} quietOnly={tab === "quiet"} hours={hours} />
         ))}
       <details className="shrink-0 text-xs text-text-muted">
         <summary className="cursor-pointer rounded py-1">What the records can show</summary>
