@@ -166,12 +166,15 @@ theorem NativeState.captureGapKeepsLimits (s : NativeState) (before after : Time
   cases configured : s.limits <;> cases event <;>
     simp [NativeState.captureGap, NativeState.captureFleet, NativeState.afterFleet, configured]
 
-def NativeState.afterAttachedMode (s : NativeState) (issue : IssueId) (next : OpaqueModeDrain.State)
-    (event : OpaqueModeDrain.Event) : NativeState :=
-  { s with drain := if s.limits.isSome then s.drain.followAttached issue next event else s.drain }
+noncomputable def NativeState.afterAttachedMode (s : NativeState) (fleet : TimedFleet.State) (issue : IssueId)
+    (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) : NativeState :=
+  { s with drain := if s.limits.isSome then
+      (s.drain.switchAttachedGrants fleet issue next event).followAttached issue next event
+    else s.drain }
 
-theorem NativeState.afterAttachedModeDefault (issue : IssueId) (next : OpaqueModeDrain.State)
-    (event : OpaqueModeDrain.Event) : ({} : NativeState).afterAttachedMode issue next event = {} := rfl
+theorem NativeState.afterAttachedModeDefault (fleet : TimedFleet.State) (issue : IssueId)
+    (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
+    ({} : NativeState).afterAttachedMode fleet issue next event = {} := rfl
 
 -- A cutover trace attaches the opaque ledger to one Dispatch issue. The
 -- fleet row and the ledger change in the same mode step.
@@ -729,7 +732,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
         mode := t
         gap := s.gap.map fun cursor =>
           { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published }
-        native := s.native.afterAttachedMode issue t e }
+        native := s.native.afterAttachedMode s.fleet issue t e }
   | admission (s : State) {p e t} (move : AdmissionControls.MoveWith rules.admission s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)

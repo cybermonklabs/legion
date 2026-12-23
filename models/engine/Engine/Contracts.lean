@@ -1220,8 +1220,9 @@ def AppliedFleetEffect {rules : Rules} (r : Runner rules) (n : Nat) (issue : Iss
   (kind = .start ∧ ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.send id)) ∨
   (kind = .executionGrant ∧
     ∃ a, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧ Seen r n (.connected id)) ∨
-  (kind = .admissionGrant ∧
-    ∃ res grant, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
+  (∃ generation, kind = .admissionGrant generation ∧
+    ∃ res grant x, (fleet s).grants id = some res ∧ res.key.issue = issue ∧
+      (world s).dispatch.issues issue = some x ∧ x.modeEpoch = generation ∧
       (fleet s).grantReplies id = none ∧ (fleet t).grantReplies id = some (.committed grant)) ∨
   (kind = .reportAcceptance ∧ ∃ report, (world s).dispatch.recordedReports id = none ∧
     (world t).dispatch.recordedReports id = some report ∧ report.key.issue = issue) ∨
@@ -1262,6 +1263,29 @@ theorem appliedTypedReceiptHasCapture {rules : Rules} (r : Runner rules) (n issu
 
 #print axioms appliedTypedReceiptHasCapture
 
+/-- The mode compare-and-set passes one outstanding grant generation to the
+new decider. It carries the same reservation and canonical reply identity. -/
+def GrantHandoverAt {rules : Rules} (r : Runner rules) (n issue id old new : Nat) : Prop :=
+  let s := r.state n
+  let t := r.state (n + 1)
+  r.owner n = .dispatch ∧
+  ((∃ epoch target, r.event n = .drain (.finishSwitch issue epoch target) ∧ new = epoch) ∨
+    (∃ epoch, r.event n = .drain (.abortSwitch issue epoch) ∧ new = epoch + 1) ∨
+    (s.modeIssue = some issue ∧
+      ((∃ epoch target, r.event n = .mode (.finishSwitch epoch target) ∧ new = epoch) ∨
+       (∃ epoch, r.event n = .mode (.abortSwitch epoch) ∧ new = epoch + 1)))) ∧
+  NativeDrain.HeldPendingGrant (timed s) issue id ∧
+  (fleet t).occupied = (fleet s).occupied ∧ (world t).daemon.slots = (world s).daemon.slots ∧
+  (fleet t).grants id = (fleet s).grants id ∧ (fleet t).grantReplies id = none ∧ old < new ∧
+  ((s.native.drain.rows issue).effects (.admissionGrant old, id)).isSome = true ∧
+  (s.native.drain.rows issue).receipts (.admissionGrant old, id) = none ∧
+  (s.native.drain.rows issue).dispositions (.admissionGrant old, id) = none ∧
+  (t.native.drain.rows issue).dispositions (.admissionGrant old, id) = some (.grantHandedOver new) ∧
+  (s.native.drain.rows issue).effects (.admissionGrant new, id) = none ∧
+  ∃ x, (world t).dispatch.issues issue = some x ∧ x.modeEpoch = new ∧
+    (t.native.drain.rows issue).effects (.admissionGrant new, id) =
+      some ⟨id, .admissionGrant new, NativeDrain.issueMode x, new⟩
+
 def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n effect, r.event n = .mode (.commit effect) → effect.kind ≠ .mergeAuthorization →
     ∃ issue x, (r.state n).modeIssue = some issue ∧ (world (r.state n)).dispatch.issues issue = some x ∧
@@ -1291,8 +1315,9 @@ def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
       ((r.state n).modeIssue = some issue ∧ ∃ epoch target, r.event n = .mode (.finishSwitch epoch target))) →
     (∀ old target, (b.modeLedger (n + 1) issue).phase ≠ .draining old target) →
     ∀ addr effect, (b.modeLedger n issue).effects addr = some effect → effect.kind ≠ .mergeAuthorization →
-    ∃ d, (b.modeLedger n issue).nativeDispositions addr = some d ∧
-      (b.modeLedger (n + 1) issue).nativeDispositions addr = some d) ∧
+    (∃ d, (b.modeLedger n issue).nativeDispositions addr = some d ∧
+      (b.modeLedger (n + 1) issue).nativeDispositions addr = some d) ∨
+    ∃ old new, addr = (.admissionGrant old, effect.id) ∧ GrantHandoverAt r n issue effect.id old new) ∧
   (∀ n issue addr d, (b.modeLedger (n + 1) issue).nativeDispositions addr = some d →
     (b.modeLedger n issue).nativeDispositions addr ≠ some d →
     (b.modeLedger n issue).nativeDispositions addr = none ∧
@@ -1307,7 +1332,9 @@ def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           ∃ obligation owed, b.drainTransfer n issue addr obligation ∧
             (world (r.state n)).dispatch.obligations obligation = none ∧
             (world (r.state (n + 1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
-            (∀ deadline, dl = some deadline → owed.deadline = deadline))) ∧
+            (∀ deadline, dl = some deadline → owed.deadline = deadline)
+      | .grantHandedOver new => ∃ old, addr = (.admissionGrant old, effect.id) ∧
+          GrantHandoverAt r n issue effect.id old new)) ∧
   (∀ n issue id, b.cancelledStart n id →
     (∃ a, (world (r.state n)).daemon.attempts id = some a ∧ a.key.issue = issue) →
     ∃ x effect, (world (r.state n)).dispatch.issues issue = some x ∧
@@ -1593,9 +1620,9 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
     (match effect.kind with
      | .start => effect.epoch = x.modeEpoch ∧
          ∃ ticket, StartWritten r n id ticket ∧ ticket.key.issue = issue
-     | .admissionGrant =>
-         effect.epoch = x.modeEpoch ∧ ∃ res, (fleet s).grants id = none ∧
-           (fleet t).grants id = some res ∧ res.key.issue = issue
+     | .admissionGrant generation =>
+         effect.epoch = x.modeEpoch ∧ generation = effect.epoch ∧
+           ∃ res, (fleet s).grants id = none ∧ (fleet t).grants id = some res ∧ res.key.issue = issue
      | .executionGrant =>
          ∃ a before ticket, (world s).daemon.attempts id = some a ∧ a.key.issue = issue ∧
            StartSent r n id a.key ∧ before < n ∧ StartWritten r before id ticket ∧
@@ -1625,6 +1652,9 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
 def ModeQueueAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
     (effect : OpaqueModeDrain.Effect) : Prop :=
   NativeModeQueue r n issue effect ∨
+  (∃ old new x, GrantHandoverAt r n issue effect.id old new ∧
+    (world (r.state (n + 1))).dispatch.issues issue = some x ∧
+    effect = ⟨effect.id, .admissionGrant new, NativeDrain.issueMode x, new⟩) ∨
     ((r.state n).modeIssue = some issue ∧ r.event n = .mode (.queue effect))
 
 def ModeCommitAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
