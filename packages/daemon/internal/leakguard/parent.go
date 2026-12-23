@@ -62,7 +62,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 
 	p.consequence = "only the parent tips the clone has count as held"
-	p.scratch, err = g.parentScratch(ctx, url)
+	p.scratch, err = g.historyScratch(ctx, "sha1", "legion-leak-parent-")
 	if err != nil {
 		p.readErr = err
 		return p
@@ -71,7 +71,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		p.readErr = err
 		return p
 	}
-	env := g.parentObjects(p.scratch)
+	env := g.historyObjects(p.scratch)
 	not, _, _, err := g.commitTips(ctx, req.Dir, missing, env)
 	if err != nil {
 		p.readErr = fmt.Errorf("git cat-file of the parent's fetched tips: %w", err)
@@ -122,7 +122,7 @@ func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, er
 	return g.runParentGit(ctx, url, "git ls-remote "+url, nil, "ls-remote", "--heads", "--tags", "--", url)
 }
 
-func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
+func (g *Guard) historyScratch(ctx context.Context, format, prefix string) (string, error) {
 	base := value(g.base(), "TMPDIR")
 	if base == "" {
 		base = cmp.Or(g.processTempDir, os.TempDir())
@@ -131,13 +131,13 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve the scratch repository's temporary directory: %w", err)
 	}
-	scratch, err := os.MkdirTemp(base, "legion-leak-parent-")
+	scratch, err := os.MkdirTemp(base, prefix)
 	if err != nil {
 		return "", fmt.Errorf("make the scratch repository: %w", err)
 	}
 	gitDir := "--git-dir=" + scratch
-	if _, err := g.runParentGit(ctx, url, "git init of the scratch repository", nil, gitDir,
-		"init", "--bare", "--quiet", "--object-format=sha1"); err != nil {
+	if _, err := g.gitFed(ctx, child{dir: "/", env: readsNoConfigFile, inherit: heldReadInherits}, nil, gitDir,
+		"init", "--bare", "--quiet", "--template=", "--object-format="+format); err != nil {
 		return scratch, err
 	}
 	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)
@@ -192,13 +192,21 @@ func (g *Guard) runParentGit(ctx context.Context, url, step string, stdin io.Rea
 	return out, nil
 }
 
-func (g *Guard) parentObjects(scratch string) []string {
-	objects := filepath.Join(scratch, "objects")
-	if strings.ContainsRune(objects, os.PathListSeparator) {
-		objects = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(objects) + `"`
-	}
-	if existing := value(g.base(), "GIT_ALTERNATE_OBJECT_DIRECTORIES"); existing != "" {
-		objects = existing + string(os.PathListSeparator) + objects
+func (g *Guard) historyObjects(scratch ...string) []string {
+	objects := value(g.base(), "GIT_ALTERNATE_OBJECT_DIRECTORIES")
+	for _, dir := range scratch {
+		if dir == "" {
+			continue
+		}
+		path := filepath.Join(dir, "objects")
+		if strings.ContainsRune(path, os.PathListSeparator) {
+			path = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(path) + `"`
+		}
+		if objects == "" {
+			objects = path
+		} else {
+			objects += string(os.PathListSeparator) + path
+		}
 	}
 	return slices.Concat(fetchesNothing, []string{"GIT_ALTERNATE_OBJECT_DIRECTORIES=" + objects})
 }

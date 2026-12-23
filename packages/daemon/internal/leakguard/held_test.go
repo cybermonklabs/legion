@@ -301,7 +301,7 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 		"-c", "credential.https://github.com.helper=",
 		"-c", "credential.https://github.com.helper="+workspace.GitHubCredentialHelper,
 		"-c", "credential.https://github.com.useHttpPath=true",
-		"ls-remote", "--heads", "--tags", "--", req.URL)[1:], " ")
+		"ls-remote", "--symref", "--", req.URL, "HEAD", "refs/heads/*", "refs/tags/*")[1:], " ")
 	if read["argv"] != want {
 		t.Errorf("the read ran as git %s, want git %s", read["argv"], want)
 	}
@@ -392,7 +392,17 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 			if tc.token != "" {
 				kept = append(kept, tc.token)
 			}
-			gone := slices.Concat(trust, []string{"GIT_DIR=" + filepath.Join(dir, ".git")})
+			gone := slices.Concat(trust, []string{
+				"GIT_DIR=" + filepath.Join(dir, ".git"),
+				"GIT_ALTERNATE_OBJECT_DIRECTORIES=/invented/alternate",
+				"GIT_COMMON_DIR=/invented/common",
+				"GIT_INDEX_FILE=/invented/index",
+				"GIT_NAMESPACE=invented",
+				"GIT_OBJECT_DIRECTORY=/invented/objects",
+				"GIT_SHALLOW_FILE=/invented/shallow",
+				"GIT_WORK_TREE=/invented/work",
+				"GIT_QUARANTINE_PATH=/invented/quarantine",
+			})
 			for _, name := range proxyNames {
 				if entry := name + "=" + tc.proxies[name]; slices.Contains(tc.dropped, name) {
 					gone = append(gone, entry)
@@ -401,7 +411,7 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 				}
 			}
 			guard := New(Options{Env: slices.Concat(kept, gone, configuration)})
-			_, err := guard.destinationTips(bound(t), dir, theURL)
+			_, _, err := guard.advertised(bound(t), PushRequest{Dir: dir, URL: theURL})
 			if err == nil || !strings.HasPrefix(err.Error(), "git ls-remote "+theURL+" exited 128: ") {
 				t.Fatalf("the read answered %v, want the stand-in git's exit 128", err)
 			}

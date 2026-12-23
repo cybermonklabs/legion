@@ -636,6 +636,92 @@ func TestAForwardMergeReadsNoCommitTheDestinationHolds(t *testing.T) {
 	}
 }
 
+func TestAForwardMergeSkipsTheMainHistoryBehindAnUnfetchedTip(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	remote, repo, writer := filepath.Join(root, "remote=history.git"), filepath.Join(root, "repo"), filepath.Join(root, "writer")
+	git := fixturegit.Isolated(t, t.TempDir())
+	git.Run(root, fixturegit.InitBare(remote, "main")...)
+	git.Run(remote, "git", "config", "uploadpack.allowFilter", "true")
+	git.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	commit := func(dir, message string) string {
+		git.Run(dir, "git", "commit", "--quiet", "--allow-empty", "-m", message)
+		return git.Run(dir, "git", "rev-parse", "HEAD")
+	}
+	base := commit(repo, "base")
+	git.Run(repo, "git", "checkout", "--quiet", "-b", "work")
+	oldWork := commit(repo, "the published work tip")
+	git.Run(repo, "git", "checkout", "--quiet", "-b", "previous", base)
+	oldForce := commit(repo, "the published tip of a different line of work")
+	git.Run(repo, "git", "checkout", "--quiet", "main")
+	commit(repo, "the runner answers at "+leakguardtest.RulesHost)
+	for range 4 {
+		commit(repo, "another change to main")
+	}
+	main := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(repo, "git", "remote", "add", "origin", remote)
+	git.Run(repo, "git", "push", "--quiet", "origin", "main", "work", "previous")
+	git.Run(repo, "git", "fetch", "--quiet", "origin")
+	git.Run(repo, "git", "checkout", "--quiet", "work")
+	own := commit(repo, "the new work commit")
+	git.Run(repo, "git", "merge", "--quiet", "--no-ff", "-m", "merge main into work", "origin/main")
+	merge := git.Run(repo, "git", "rev-parse", "HEAD")
+	git.Run(root, "git", "clone", "--quiet", "--no-local", remote, writer)
+	advanced := commit(writer, "main advances once more")
+	git.Run(writer, "git", "push", "--quiet", "origin", "main")
+	git.Run(writer, "git", "checkout", "--quiet", "-b", "unrelated")
+	unrelated := commit(writer, "a new commit on an unrelated branch")
+	git.Run(writer, "git", "push", "--quiet", "origin", "unrelated")
+	if tracking := git.Run(repo, "git", "rev-parse", "origin/main"); tracking != main {
+		t.Fatalf("origin/main = %s, want %s", tracking, main)
+	}
+	for _, id := range []string{advanced, unrelated} {
+		if _, err := git.Try(repo, "git", "cat-file", "-e", id); err == nil {
+			t.Fatalf("the client unexpectedly has advertised tip %s", id)
+		}
+	}
+
+	for _, tc := range []struct {
+		name, ref, old string
+		want           []string
+	}{
+		{"forward update", "work", oldWork, []string{short(own), short(merge)}},
+		{"force update", "previous", oldForce, []string{short(own), short(merge)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			calls := filepath.Join(t.TempDir(), "calls")
+			recordingGit(t, bin, realGit(t), calls)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public, pathWith(bin))
+			req := PushRequest{
+				Dir: repo, Remote: "origin", URL: remote,
+				Updates: []Update{{LocalRef: "refs/heads/work", LocalSHA: merge, RemoteRef: "refs/heads/" + tc.ref, RemoteSHA: tc.old}},
+			}
+			got := readCommits(t, guard, req)
+			slices.Sort(got)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("scanned commits = %v, want %v", got, tc.want)
+			}
+			if err := guard.Push(bound(t), req); err != nil {
+				t.Errorf("the guard refused a commit message already on main: %v", err)
+			}
+			var fetched []string
+			for _, call := range gitCalls(t, calls) {
+				if slices.Contains(call.args, "fetch") {
+					fetched = append(fetched, strings.TrimSpace(call.stdin))
+				}
+			}
+			if !slices.Equal(fetched, []string{advanced, advanced}) {
+				t.Errorf("both reads should fetch only the missing default tip %s; got %q", advanced, fetched)
+			}
+			if _, err := git.Try(repo, "git", "cat-file", "-e", advanced); err == nil {
+				t.Errorf("the guard wrote the advertised tip %s into the pushing clone", advanced)
+			}
+		})
+	}
+}
+
 func readCommits(t *testing.T, guard *Guard, req PushRequest) []string {
 	t.Helper()
 	var commits []string
