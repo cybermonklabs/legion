@@ -706,7 +706,7 @@ func resolveTestModels(env settingValues, problems *settingProblems) map[string]
 		return err
 	})
 	problems.judge(env, testModelsSetting, "invalid", func(env settingValues) error {
-		if strings.TrimSpace(env.get(testModelsSetting)) != "" && strings.TrimSpace(env.get("DISPATCH_TEST_HOOKS")) != "1" {
+		if strings.TrimSpace(env.get(testModelsSetting)) != "" && env.get("DISPATCH_TEST_HOOKS") != "1" {
 			return testHooksRequired(testModelsSetting)
 		}
 		return nil

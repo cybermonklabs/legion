@@ -2491,6 +2491,11 @@ func r1Named(t *testing.T) []r1Case {
 				"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE: required",
 			},
 		},
+		{
+			name: "a test-hooks value of 1 inside spaces leaves the hooks off for an azure test model",
+			env:  map[string]string{"DISPATCH_TEST_HOOKS": " 1 ", testModelsSetting: "gm-1=azure"},
+			want: []string{"DISPATCH_TEST_MODELS: invalid"}, binary: true,
+		},
 	}
 }
 
