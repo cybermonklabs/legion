@@ -33,6 +33,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -47,15 +48,16 @@ import (
 // with its bm25 read, its meaning statement and a cancel after its bound, and the keyword fallback
 // transaction runKeywordSearch opens for the same search, after the meaning statement's bound
 // (runMeaningSearchWithFallback) or beside it (runHedgedMeaningSearch). An entry names the
-// statement's kind, bm25-read, meaning, fallback or other (settings, savepoints and the fill's
-// progress read), whether the keyword-only search sends the same query id
-// (keyword_only_shared), whether any transaction outside that exclusion may send it
-// (outside_exclusion_shared), and how the generator established that (sharing_evidence). The rule
-// the catalog follows: a sampled query id ties a transaction to a search by meaning alone only
-// where no transaction outside that exclusion sends the statement, so only an entry not shared
-// outside the exclusion ties one, and only a meaning statement can be one, shown from the tested
-// commit's code; where that evidence is missing, the entry is marked shared. The transaction
-// recipe's analysis reads it (packages/envoy/scripts/short-transactions.ts, --meaning-catalog).
+// statement's kind, bm25-read, meaning, fallback or other (settings, savepoints, the fill's
+// progress read and the read of the caller's projects), whether the keyword-only search sends
+// the same query id (keyword_only_shared), whether any transaction outside that exclusion may
+// send it (outside_exclusion_shared), and how the generator established that (sharing_evidence).
+// The rule the catalog follows: a sampled query id ties a transaction to a search by meaning
+// alone only where no transaction outside that exclusion sends the statement, so only an entry
+// not shared outside the exclusion ties one, and only a meaning statement can be one, shown from
+// the tested commit's code; where that evidence is missing, the entry is marked shared. The
+// transaction recipe's analysis reads it (packages/envoy/scripts/short-transactions.ts,
+// --meaning-catalog).
 //
 // The test below is its generator too. Run with none of the variables below set, it runs on its
 // own database (storetest.Open) and writes the catalog of that database to a file of its own.
@@ -216,11 +218,12 @@ func meaningCatalogStatements(text string) []string {
 }
 
 // meaningCatalogMeaning reports whether statement, sent on a meaning transaction, is its meaning
-// statement: neither a setting, a savepoint, a statement of the bm25 read nor the read of the
-// embeddings project_key fill's progress (embeddingProjectKeysFilled).
+// statement: neither a setting, a savepoint, a statement of the bm25 read, the read of the
+// embeddings project_key fill's progress (embeddingProjectKeysFilled) nor the read of the
+// projects the request's caller sees, in the transaction's own snapshot (snapshotViewerOf).
 func meaningCatalogMeaning(statement string) bool {
 	return !meaningCatalogUtility(statement) && !meaningCatalogBoundSetting(statement) && !meaningCatalogBM25Read(statement) &&
-		statement != embeddingProjectKeysFilledQuery
+		statement != embeddingProjectKeysFilledQuery && statement != access.VisibleProjectsSQL
 }
 
 // meaningCatalogBoundSetting reports whether statement is a setting of the transaction's bound
@@ -1175,7 +1178,7 @@ type meaningCatalogEntry struct {
 
 // meaningCatalogKinds is each statement kind an entry names: a statement of the bm25 read, the
 // meaning statement, a statement of the keyword fallback, and every other statement (settings,
-// savepoints and the fill's progress read).
+// savepoints, the fill's progress read and a meaning transaction's read of the caller's projects).
 var meaningCatalogKinds = []string{"bm25-read", "meaning", "fallback", "other"}
 
 // meaningCatalogEntryFields is each field of an entry, each of which an entry read back must name.
@@ -1247,6 +1250,8 @@ func meaningCatalogEntries(
 			case fallback:
 				entry.Statement = "fallback"
 				entry.SharingEvidence = "runKeywordSearch's own transaction, which every keyword search opens"
+			case text == access.VisibleProjectsSQL:
+				entry.SharingEvidence = "the read of the projects a request's caller sees (access.Resolve), which transactions outside a search by meaning send too"
 			default:
 				entry.Statement = "meaning"
 			}
