@@ -74,6 +74,7 @@ import {
 } from "../src/envoy-channel-server"
 import { inboxAttemptUUID } from "../src/inbox-uuid"
 import {
+  InboxNotTakenError,
   type InboxReceiptsHost,
   type InboxRows,
   InboxUnansweredError,
@@ -3349,6 +3350,428 @@ test("in a terminal session, after a plugin restart, a frame of the event id a S
     expect(handedOver(restarted)).toEqual([])
   } finally {
     await restarted.session.close()
+  }
+})
+
+// A terminal Send each of whose writes the mod answered late, as where its answers were lost: each
+// write may have run, so the record is saved as one whose write ended unanswered, and before the
+// Send's bound its frame hands it over again, which the mod's write-once record of the event
+// answers. Past the bound, its person's wait start plus `UNKNOWN_SEND_BOUND_MS`, its frame hands
+// nothing over, and it gets its cannot-tell reply once, which stands. Control: a frame that hands
+// the Send over after its bound as before it (`hands-over-after-bound`).
+test("in a terminal session, a Send each of whose writes the mod answered late is handed over no more past its bound, and gets its cannot-tell reply once", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const writes = [lateAnswer(), lateAnswer()]
+  const live = await sameWordsSession(
+    writes.map((write) => write.answer),
+    { now: () => clock },
+  )
+  try {
+    for (const [index, write] of writes.entries()) {
+      const sending = live.send(MESSAGE)
+      await waitFor(
+        async () => live.mod.madeOf("session.message").length === index + 1,
+        "the write",
+      )
+      write.late()
+      await expect(sending).rejects.toThrow(ModRequestUnansweredError)
+      clock += 10_000
+    }
+    expect(live.session.state.record(key)).toMatchObject({ state: "handed", wrote: "unknown" })
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await expect(live.send(MESSAGE)).rejects.toThrow()
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    await live.send(MESSAGE).catch(() => undefined)
+    await live.session.recover()
+    await live.session.router.idle()
+    expect(cannotTellOn(live, MESSAGE)).toBe(1)
+    expect(handedOver(live)).toEqual([MESSAGE, MESSAGE])
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A terminal Send whose write a restart of the plugin cut short: the restarted process reads that
+// write as one that may have run. Past the Send's bound its frame of the same event id hands
+// nothing over, and the Send gets its cannot-tell reply once. Control: a frame that hands the
+// Send over after its bound as before it (`hands-over-after-bound`).
+test("in a terminal session, a Send whose write a restart cut short is handed over no more past its bound, and gets its cannot-tell reply once", async () => {
+  const directory = turnDirectory()
+  const write = pendingAnswer()
+  const first = await sameWordsSession([write.answer], { directory, now: () => 1_000_000 })
+  try {
+    void first.send(MESSAGE).catch(() => undefined)
+    await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  } finally {
+    await first.session.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([], {
+    directory,
+    now: () => 1_000_000 + UNKNOWN_SEND_BOUND_MS,
+  })
+  try {
+    await expect(restarted.send(MESSAGE)).rejects.toThrow()
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    expect(handedOver(restarted)).toEqual([])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+/** The cannot-tell replies the session `session` posted. */
+function cannotTellReplies(session: Harness): number {
+  return session.replies.filter((reply) => reply.error === NATIVE_WRITE_UNKNOWN_REPLY).length
+}
+
+/** A bridge's answer that the connection ended before it answered the line of `MESSAGE`. */
+const unansweredLine = (): never => {
+  throw new InboxUnansweredError(MESSAGE, new Error("the bridge's connection ended"))
+}
+
+// In a Legion pane whose bridge writes each line under the attempt's own id, a Send whose lines'
+// connections each ended before the bridge answered: each line may have run, so the record is
+// saved as one whose write ended unanswered, and before the Send's bound its frame gives the
+// bridge the line again. Past the bound its frame gives the bridge nothing, and the Send gets its
+// cannot-tell reply once, as a Stop's unknown mark gets it. That reply is not final beside this
+// bridge: after a restart, before any live row, the restore's read of the transcript finds the
+// line's own row, and its write receipt posts once. Control: a frame that hands the Send over
+// after its bound as before it (`hands-over-after-bound`).
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose lines the bridge left unanswered is handed over no more past its bound and gets its cannot-tell reply, and after a restart the read of its own row posts one write receipt", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const lines: unknown[] = []
+  const receipts: string[] = []
+  const confirmed = async (id: string): Promise<void> => {
+    receipts.push(id)
+  }
+  const live = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(confirmed),
+    inbox: async (line) => {
+      lines.push(line)
+      return unansweredLine()
+    },
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  try {
+    for (const _offer of [1, 2]) {
+      await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(
+        InboxUnansweredError,
+      )
+      clock += 10_000
+    }
+    expect(lines).toHaveLength(2)
+    expect(live.state.record(key)).toMatchObject({ state: "handed", wrote: "unknown" })
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow()
+    await live.recover()
+    expect(cannotTellReplies(live)).toBe(1)
+    expect(lines).toHaveLength(2)
+    expect(receipts).toEqual([])
+  } finally {
+    await live.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(confirmed),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "attempt",
+    nativeRows: new Set([MESSAGE_ATTEMPT_1_ROW]),
+    now: () => clock,
+  })
+  try {
+    await restarted.recover()
+    await waitFor(async () => receipts.length === 1, "the write receipt")
+    await restarted.recover()
+    expect(receipts).toEqual([MESSAGE])
+    expect(cannotTellReplies(restarted)).toBe(0)
+    expect(lines).toHaveLength(2)
+  } finally {
+    await restarted.close()
+  }
+})
+
+// The same pane, where the bridge first refuses the Send's line having written nothing, so the
+// record goes back to reserved, and then the connection of its next line ends before the bridge
+// answered. The person's wait start and the write that may have run survive the refusal and a
+// restart, so past the bound from that first start the restarted process gives the bridge nothing
+// and the Send gets its cannot-tell reply once. Control: a frame that hands the Send over after its
+// bound as before it (`hands-over-after-bound`).
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send the bridge refused and then left unanswered keeps its wait start and its unanswered write across a restart, and past its bound gets its cannot-tell reply and no line", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const lines: unknown[] = []
+  const answers = [
+    () => {
+      throw new Error("the bridge refused the line")
+    },
+    unansweredLine,
+  ]
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return (answers.shift() ?? unansweredLine)()
+    },
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  try {
+    await expect(first.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      "the bridge refused the line",
+    )
+    clock += 10_000
+    await expect(first.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      InboxUnansweredError,
+    )
+  } finally {
+    await first.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
+  expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
+    state: "handed",
+    wrote: "unknown",
+    since: 1_000_000,
+  })
+  clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "attempt",
+    nativeRows: new Set<string>(),
+    now: () => clock,
+  })
+  try {
+    await expect(restarted.router.route(frame(personSends("ship it")))).rejects.toThrow()
+    await restarted.recover()
+    expect(cannotTellReplies(restarted)).toBe(1)
+    await restarted.recover()
+    expect(cannotTellReplies(restarted)).toBe(1)
+    expect(lines).toHaveLength(2)
+  } finally {
+    await restarted.close()
+  }
+})
+
+// The same pane, where a restart cut the Send's first line short and the bridge then refused the
+// restarted process's line having written nothing: the record goes back to reserved, keeping the
+// write that may have run, and the turn file keeps it across the next restart. Past the Send's
+// bound that process gives the bridge nothing, and the Send gets its cannot-tell reply once.
+// Control: a turn file that keeps no write history, so the next restart reads a reservation no
+// write of which may have run (`wrote-unsaved`).
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose cut write was followed by a refusal is handed over no more past its bound after a restart, and gets its cannot-tell reply", async () => {
+  let clock = 1_000_000
+  const directory = turnDirectory()
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: () => new Promise(() => undefined),
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  void first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+  await waitFor(
+    async () => first.state.record(`${MESSAGE}#1`)?.state === "handed",
+    "the Send's handed save",
+  )
+  await first.close()
+  resetUserTurnAcceptsForTests()
+  clock += 10_000
+  const second = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async () => {
+      throw new Error("the bridge refused the line")
+    },
+    inboxRows: "attempt",
+    nativeRows: new Set<string>(),
+    now: () => clock,
+  })
+  await expect(second.router.route(frame(personSends("ship it")))).rejects.toThrow(
+    "the bridge refused the line",
+  )
+  await second.close()
+  resetUserTurnAcceptsForTests()
+  clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+  const lines: unknown[] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "attempt",
+    nativeRows: new Set<string>(),
+    now: () => clock,
+  })
+  try {
+    await expect(restarted.router.route(frame(personSends("ship it")))).rejects.toThrow()
+    await restarted.recover()
+    expect(cannotTellReplies(restarted)).toBe(1)
+    expect(lines).toEqual([])
+  } finally {
+    await restarted.close()
+  }
+})
+
+// In a Legion pane beside a released bridge, the bridge wrote a Send's line and then answered that
+// Claude Code ended the step without taking it: the line may still have run, so the record stays
+// handed, saved as one whose write ended unanswered. Its frame that comes back gives the bridge
+// nothing, and the Send gets its cannot-tell reply at its bound, and none before. Control: a turn
+// state that keeps the write open, as before this answer (`wrote-unsaved`).
+test("in a Legion pane beside a released bridge, a Send whose line the bridge answered not taken stays handed with its write unknown, its frame gives the bridge nothing, and it gets its cannot-tell reply at its bound", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const lines: unknown[] = []
+  const live = await harness({
+    link: fakeMod({}).link,
+    now: () => clock,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      throw new InboxNotTakenError(MESSAGE)
+    },
+    inboxRows: "message",
+  })
+  try {
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      InboxNotTakenError,
+    )
+    expect(live.state.record(key)).toMatchObject({ state: "handed", wrote: "unknown" })
+    clock += 10_000
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow()
+    await live.recover()
+    expect(cannotTellReplies(live)).toBe(0)
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS - 1
+    await live.recover()
+    expect(cannotTellReplies(live)).toBe(0)
+    clock += 1
+    await live.recover()
+    expect(cannotTellReplies(live)).toBe(1)
+    expect(lines).toHaveLength(1)
+  } finally {
+    await live.close()
+  }
+})
+
+// In a Legion pane beside a released bridge, which sends no bound answer of its own, a lone Send
+// whose line the bridge has not answered: its write stops holding its words group's end at its
+// bound, and the first pass at it gives the Send its cannot-tell reply while the write is still
+// open, and none before or after. Control: a lone writer that holds its group's end until the
+// bridge answers (`released-write-holds`).
+test("in a Legion pane beside a released bridge, a lone Send whose line the bridge has not answered gets its cannot-tell reply at its bound while its write is open", async () => {
+  let clock = 1_000_000
+  const lines: unknown[] = []
+  const open = Promise.withResolvers<never>()
+  void open.promise.catch(() => undefined)
+  const live = await harness({
+    link: fakeMod({}).link,
+    now: () => clock,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return open.promise
+    },
+    inboxRows: "message",
+  })
+  try {
+    void live.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await waitFor(async () => lines.length === 1, "the line to the bridge")
+    clock += UNKNOWN_SEND_BOUND_MS - 1
+    await live.recover()
+    await live.router.idle()
+    expect(cannotTellReplies(live)).toBe(0)
+    clock += 1
+    await live.recover()
+    await live.router.idle()
+    expect(cannotTellReplies(live)).toBe(1)
+    await live.recover()
+    await live.router.idle()
+    expect(cannotTellReplies(live)).toBe(1)
+  } finally {
+    await live.close()
+  }
+})
+
+// Refusals are not bounded: a Send whose every write was refused having written nothing goes back
+// to reserved, and its frame after the Send's bound hands it over again, in a terminal session
+// whose mod refused it and in a pane whose bridge refused its line. Control: a bound that ends a
+// refused Send's offers too (`refusal-bounded`).
+test("in a terminal session, a Send whose write the mod refused having written nothing is handed over again past its bound", async () => {
+  let clock = 1_000_000
+  const live = await sameWordsSession(
+    [failedWrite("the mod could not session.message: the composer is busy", "nothing")],
+    { now: () => clock },
+  )
+  try {
+    await expect(live.send(MESSAGE)).rejects.toThrow("the composer is busy")
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    expect(await live.send(MESSAGE)).toBe(true)
+    expect(handedOver(live)).toEqual([MESSAGE, MESSAGE])
+    expect(cannotTellOn(live, MESSAGE)).toBe(0)
+  } finally {
+    await live.session.close()
+  }
+})
+
+test("in a Legion pane whose bridge writes under the attempt's own id, a Send whose line the bridge refused having written nothing is given to the bridge again past its bound", async () => {
+  let clock = 1_000_000
+  const lines: unknown[] = []
+  const answers = [
+    () => {
+      throw new Error("the bridge refused the line")
+    },
+  ]
+  const live = await harness({
+    link: fakeMod({}).link,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return (answers.shift() ?? (() => "taken" as const))()
+    },
+    inboxRows: "attempt",
+    now: () => clock,
+  })
+  try {
+    await expect(live.router.route(frame(personSends("ship it")))).rejects.toThrow(
+      "the bridge refused the line",
+    )
+    clock = 1_000_000 + UNKNOWN_SEND_BOUND_MS
+    expect(await live.router.route(frame(personSends("ship it")))).toBe(true)
+    expect(lines).toHaveLength(2)
+    expect(cannotTellReplies(live)).toBe(0)
+  } finally {
+    await live.close()
   }
 })
 
