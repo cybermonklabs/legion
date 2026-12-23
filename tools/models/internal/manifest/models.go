@@ -182,26 +182,98 @@ type Depth struct {
 	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
 }
 
-// Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
-// decide.
+// Part names one kind of independently required check in a partitioned CI depth.
+type Part string
+
+const (
+	PartScripted  Part = "scripted"
+	PartInductive Part = "inductive"
+	PartHold      Part = "hold"
+	PartWitness   Part = "witness"
+	PartFaults    Part = "faults"
+)
+
+func (p Part) stages() []string {
+	switch p {
+	case PartScripted:
+		return []string{"typecheck", "test"}
+	case PartInductive:
+		return []string{"inductive"}
+	default:
+		return []string{"simulate"}
+	}
+}
+
+func (p Part) sharded() bool { return p == PartHold || p == PartWitness }
+
+// Leg is a depth's stage selection or one separately required part of its CI checks.
 type Leg struct {
 	Name          string
 	Stages        []string
 	Properties    []string
-	Part          string
+	Part          Part
 	Members       []string
 	Shard, Shards uint64
+	Seed          string
+	Samples       uint64
 }
 
 func (l Leg) ChecksProperty(p Property) bool {
-	switch l.Part {
-	case "scripted", "faults", "witness":
-		return true
-	case "hold":
-		return p.Kind == "hold" && p.ChecksStage("simulate")
-	}
 	return (l.Properties == nil || slices.Contains(l.Properties, p.Name)) &&
 		slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(l.Stages, stage) })
+}
+
+// Select returns the properties and patches this leg executes or needs to attribute its faults.
+// Its input has already been filtered to the requested depth and properties.
+func (l Leg) Select(m Model) Model {
+	if l.Stages == nil {
+		return m
+	}
+	if l.Part == "" {
+		m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p Property) bool { return !l.ChecksProperty(p) })
+		return m
+	}
+	var faults []Fault
+	if l.Part == PartScripted || l.Part == PartFaults {
+		for _, f := range m.Faults {
+			if (l.Part == PartScripted && f.InTest() || l.Part == PartFaults && slices.Contains(l.Members, f.Name)) &&
+				slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates }) {
+				faults = append(faults, f)
+			}
+		}
+	}
+	var props []Property
+	for _, p := range m.Properties {
+		include := false
+		switch l.Part {
+		case PartInductive:
+			include = p.ChecksStage("inductive")
+		case PartHold:
+			include = p.Kind == "hold" && p.ChecksStage("simulate")
+		case PartWitness:
+			include = p.Kind == "witness" || p.ChecksStage("inductive")
+		case PartScripted, PartFaults:
+			include = slices.ContainsFunc(faults, func(f Fault) bool { return f.Violates == p.Name })
+		}
+		if include {
+			props = append(props, p)
+		}
+	}
+	m.Properties, m.Faults = props, faults
+	return m
+}
+
+// Decides reports whether the leg owes a verdict on the unpatched property, as opposed to
+// running a patch or collecting supporting observations on this sample shard.
+func (l Leg) Decides(p Property) bool {
+	switch l.Part {
+	case PartScripted, PartFaults:
+		return false
+	case PartWitness:
+		return slices.Contains(l.Members, p.Name)
+	default:
+		return true
+	}
 }
 
 // Leg returns the leg of the depth named name.
@@ -337,29 +409,30 @@ func runnerDepth(o object) Depth {
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg {
 			leg := Leg{Name: l.text("name"), Stages: texts(l, "stages")}
-			leg.Part, leg.Members = l.text("part"), texts(l, "members")
-			switch leg.Part {
-			case "scripted":
-				leg.Stages = []string{"typecheck", "test"}
-			case "inductive":
-				leg.Stages = []string{"inductive"}
-			case "hold", "witness", "faults":
-				leg.Stages = []string{"simulate"}
+			leg.Part, leg.Members = Part(l.text("part")), texts(l, "members")
+			if leg.Part != "" {
+				leg.Stages = leg.Part.stages()
 			}
 			if l.has("properties") {
 				leg.Properties = texts(l, "properties")
 			}
 			return leg
 		})
-		totals, next := map[string]uint64{}, map[string]uint64{}
+		totals, next := map[Part]uint64{}, map[Part]uint64{}
 		for _, leg := range legs {
 			totals[leg.Part]++
 		}
+		sim := o.obj("simulate")
+		base, _ := ParseSeed(sim.text("seed"))
+		total, _ := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
 		for i := range legs {
-			part := legs[i].Part
-			if part == "hold" || part == "witness" {
-				legs[i].Shard, legs[i].Shards = next[part], totals[part]
-				next[part]++
+			leg := &legs[i]
+			if leg.Part.sharded() {
+				leg.Shard, leg.Shards = next[leg.Part], totals[leg.Part]
+				next[leg.Part]++
+				seed, samples, _ := SampleShard(base, total, leg.Shard, leg.Shards) // Checked by ciParts.
+				leg.Seed = "0x" + strconv.FormatUint(seed, 16)
+				leg.Samples = samples
 			}
 		}
 	}

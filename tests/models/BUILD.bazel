@@ -140,11 +140,11 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# These tests keep the formal model placement. The scripted part keeps the original label;
-# the other parts each have their own deadline, and formal_models_listed checks the inventory.
+# Sample parts run one Quint worker. A fault part runs up to three checkers. The scripted
+# checks and Apalache proof run alone so other tests do not contend with their checker processes.
 [
     step_test(
-        name = "formal_model_agentsession" + ("" if part == "scripted" else "_" + part.replace("-", "_")),
+        name = "formal_model_agentsession_" + part.replace("-", "_"),
         size = "small",
         command = [
             "bash",
@@ -157,11 +157,9 @@ step_test(
         deadline = 59,
         env_inherit = ["MODELS_TOOLS_DIR"],
         tags = [
-            "cpu:16",
-            "exclusive-if-local",
             "no-sandbox",
             "requires-network",
-        ],
+        ] + (["cpu:16", "exclusive-if-local"] if part in ["scripted", "inductive"] else ["cpu:3"] if part.startswith("fault-") else []),
     )
     for part in _AGENTSESSION_PARTS
 ]

@@ -70,8 +70,8 @@ func matrixLegs(ctx context.Context, root string, catalog []manifest.Model, o Op
 			}
 			leg := m
 			leg.Stages = split.Stages
-			leg.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool { return !split.ChecksProperty(p) })
-			if split.Properties != nil && len(o.Properties) != 0 && len(leg.Properties) == 0 {
+			leg.Model, leg.Leg = split.Select(m.Model), split
+			if (split.Properties != nil || split.Part != "") && len(o.Properties) != 0 && len(leg.Properties) == 0 {
 				continue
 			}
 			legs = append(legs, selectedLeg{matrixLeg(leg, o.Depth, m.ID+"/"+split.Name, split.Name), leg})

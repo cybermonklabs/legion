@@ -19,31 +19,22 @@ import (
 // expression in that batch is checked on every share. Each witness has one share whose test
 // requires a hit; the other shares can miss it, but must finish and cannot hide a violation.
 func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manifest.Search) error {
-	part := m.Part
-	base, _ := manifest.ParseSeed(bounds.Seed)
-	total, _ := strconv.ParseUint(bounds.Samples.String(), 10, 64)
-	start, samples, ok := manifest.SampleShard(base, total, part.Shard, part.Shards)
-	if !ok {
-		return fmt.Errorf("invalid sample shard %d of %d for %d samples", part.Shard+1, part.Shards, total)
-	}
-	bounds.Seed = fmt.Sprintf("0x%x", start)
-	bounds.Samples = json.Number(strconv.FormatUint(samples, 10))
+	part := m.Leg
+	bounds.Seed = part.Seed
+	bounds.Samples = json.Number(strconv.FormatUint(part.Samples, 10))
 	q, err := s.newSearch(ctx, m.Model, "simulate", bounds)
 	if err != nil {
 		return err
 	}
 	var holds, witnesses []manifest.Property
 	for _, p := range m.Properties {
-		if part.Part == "hold" && p.Kind == "hold" && p.ChecksStage("simulate") || part.Part == "witness" && p.Stage == "inductive" {
+		if p.Kind == "witness" {
+			witnesses = append(witnesses, p)
+		} else {
 			holds = append(holds, p)
 		}
-		if part.Part == "witness" && p.Kind == "witness" {
-			// This part's member list, not the property's stage, decides which misses fail.
-			p.Stage = ""
-			witnesses = append(witnesses, p)
-		}
 	}
-	if part.Part == "witness" {
+	if len(witnesses) != 0 {
 		q = q.forProperty(witnesses[0])
 	}
 	flags := []string{"--no-invariant"}
@@ -58,21 +49,23 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 		return err
 	}
 	defer os.RemoveAll(tree)
+	var seed string
 	out, used := measure(ctx, func(ctx context.Context) checker.Output {
-		out, _ := q.run(ctx, tree, check{flags: flags}, part.Part, "")
+		out, actualSeed := q.run(ctx, tree, check{flags: flags}, string(part.Part), "")
+		seed = actualSeed
 		return out
 	})
 	q.limits += fmt.Sprintf(" shard=%d/%d", part.Shard+1, part.Shards)
-	s.time(m.ID, "simulate", part.Part+" "+q.limits, out.Elapsed, used)
+	s.time(m.ID, "simulate", string(part.Part)+" "+q.limits, out.Elapsed, used)
 	explored := verdict.QuintExplored(out, false, "")
-	if part.Part == "hold" && explored.Explored == nil {
+	if part.Part == manifest.PartHold && explored.Explored == nil {
 		// Quint prints no sample count on this command without observations. Its successful
 		// non-stopping completion is the runner's evidence that it exhausted the bound.
 		explored = verdict.QuintExplored(out, false, bounds.Samples)
 	}
 	record := func(name string, v verdict.Verdict) {
-		row := q.row(name, part.Part, "", v)
-		row.Seed, row.Elapsed = bounds.Seed, out.Elapsed
+		row := q.row(name, string(part.Part), "", v)
+		row.Seed, row.Elapsed = seed, out.Elapsed
 		s.record(row)
 	}
 	holdRows := verdict.QuintHolds(out, holds, false, bounds.Samples)
@@ -81,13 +74,13 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 			record(p.Name, v)
 		}
 	}
-	if out.Incomplete() || out.Code != 0 || explored.Explored == nil || *explored.Explored != samples {
-		v := noResult(fmt.Sprintf("shard did not complete %d samples (exit %d; %s)", samples, out.Code, explored.Label()))
+	if out.Incomplete() || out.Code != 0 || explored.Explored == nil || *explored.Explored != part.Samples {
+		v := noResult(fmt.Sprintf("shard did not complete %d samples (exit %d; %s)", part.Samples, out.Code, explored.Label()))
 		v.Trace, v.Exploration = out.Text, explored
 		record("", v)
 		return interruptErr(ctx)
 	}
-	if part.Part == "hold" {
+	if part.Part == manifest.PartHold {
 		for _, p := range holds {
 			v, ok := holdRows[p.Name]
 			if !ok {
@@ -100,8 +93,8 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 	observed := verdict.QuintWitnesses(out, witnesses)
 	for _, p := range witnesses {
 		v := observed[p.Name]
-		if v.Status == "" {
-			if !slices.Contains(part.Members, p.Name) {
+		if v.Status != verdict.Pass && v.Status != verdict.NoResult {
+			if !part.Decides(p) {
 				continue
 			}
 			v = verdict.Verdict{Status: verdict.Fail, Detail: "no trace reached required witness " + p.Name, Exploration: explored}
@@ -116,15 +109,15 @@ func (s *session) ciSample(ctx context.Context, m selection.Model, bounds manife
 // ciFaults runs the original patch, property, seed and limits for each named fault. Its clean
 // baseline is required in a separate target in the same CI inventory, not repeated here.
 func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manifest.Search) error {
+	if len(m.Faults) == 0 {
+		return fmt.Errorf("fault part %s has no selected faults", m.Leg.Name)
+	}
 	q, err := s.newSearch(ctx, m.Model, "simulate", bounds)
 	if err != nil {
 		return err
 	}
-	tasks := make(faultTasks, len(m.Part.Members))
+	tasks := make(faultTasks, len(m.Faults))
 	for _, f := range m.Faults {
-		if !slices.Contains(m.Part.Members, f.Name) {
-			continue
-		}
 		i := slices.IndexFunc(m.Properties, func(p manifest.Property) bool { return p.Name == f.Violates })
 		if i < 0 {
 			return fmt.Errorf("fault %s has no selected property %s", f.Name, f.Violates)
@@ -134,7 +127,7 @@ func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manife
 			return oneCheck(ctx, func(ctx context.Context) []report.Row {
 				tree, err := s.faultTree(ctx, m.Model, f, treeOptions{})
 				if err != nil {
-					row := q.row(p.Name, "fault", f.Timeout, verdict.Verdict{})
+					row := q.forProperty(p).row(p.Name, "fault", f.Timeout, verdict.Verdict{})
 					row.Fault = f.Name
 					return faultTreeError(ctx, row, err)
 				}
@@ -142,9 +135,6 @@ func (s *session) ciFaults(ctx context.Context, m selection.Model, bounds manife
 				return []report.Row{q.one(ctx, tree, p, "fault", f, f.Stage != "simulate")}
 			})
 		}
-	}
-	if len(tasks) != len(m.Part.Members) || len(tasks) == 0 {
-		return fmt.Errorf("fault part %s has an incomplete fault inventory", m.Part.Name)
 	}
 	s.runFaults(ctx, m.Model, tasks, 1, nil)
 	return interruptErr(ctx)

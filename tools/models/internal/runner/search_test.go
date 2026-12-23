@@ -613,7 +613,7 @@ func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
 				{Name: "picked", Kind: "witness"},
 				{Name: "missed", Kind: "witness", Stage: "simulate"},
 			}
-			part := manifest.Leg{Part: "witness", Shard: 1, Shards: 2, Members: []string{tc.required}}
+			part := manifest.Leg{Part: manifest.PartWitness, Shard: 1, Shards: 2, Seed: "0x100000051a7", Samples: 50, Members: []string{tc.required}}
 			s.Capture = func(_ context.Context, c checker.Command) checker.Output {
 				for _, arg := range []string{"--seed=0x100000051a7", "--max-samples=50", "--max-steps=12", "safe", "picked", "missed"} {
 					if !slices.Contains(c.Args, arg) {
@@ -622,7 +622,7 @@ func TestCISamplePartRequiresCompletedShareAndAssignedWitness(t *testing.T) {
 				}
 				return checker.Output{Text: "[warning] No violation found, but no trace reached missed\n" + tc.output}
 			}
-			s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}, Part: part}, nil)
+			s.model(t.Context(), selection.Model{Model: *m, Stages: []string{"simulate"}, Leg: part}, nil)
 			if status := s.results.ExitCode(); status != tc.want {
 				t.Fatalf("part status=%d, want %d: %v", status, tc.want, s.results.Rows)
 			}

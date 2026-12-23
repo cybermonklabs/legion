@@ -30,7 +30,7 @@ type Options struct {
 type Model struct {
 	manifest.Model
 	Stages        []string
-	Part          manifest.Leg
+	Leg           manifest.Leg
 	usesPinnedBun bool
 }
 
@@ -145,23 +145,16 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg.Stages == nil || leg.ChecksProperty(p)) {
+			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}
+		m.Properties = props
+		m = leg.Select(m)
 		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
 		checksModel := leg.Stages != nil && (leg.Properties == nil || len(o.Properties) == 0) && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
-		if len(stages) != 0 && (len(props) != 0 || checksModel) {
-			m.Properties = props
-			switch leg.Part {
-			case "scripted":
-				m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !f.InTest() })
-			case "faults":
-				m.Faults = slices.DeleteFunc(slices.Clone(m.Faults), func(f manifest.Fault) bool { return !slices.Contains(leg.Members, f.Name) })
-			case "inductive", "hold", "witness":
-				m.Faults = nil // Clean parts do not run or report the controls of another part.
-			}
-			candidate := Model{Model: m, Stages: stages, Part: leg}
+		if len(stages) != 0 && (len(m.Properties) != 0 || checksModel) {
+			candidate := Model{Model: m, Stages: stages, Leg: leg}
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

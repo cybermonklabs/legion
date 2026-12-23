@@ -259,10 +259,10 @@ func (s *session) runChecks(ctx context.Context, model selection.Model, depth ma
 // faults start after both search stages, as each checker runs alone.
 func (s *session) quintChecks(ctx context.Context, model selection.Model, depth manifest.Depth, checks modelChecks) error {
 	m := model.Model
-	switch model.Part.Part {
-	case "hold", "witness":
+	switch model.Leg.Part {
+	case manifest.PartHold, manifest.PartWitness:
 		return s.stage("simulate", func() error { return s.ciSample(ctx, model, *depth.Simulate) })
-	case "faults":
+	case manifest.PartFaults:
 		return s.stage("faults", func() error { return s.ciFaults(ctx, model, *depth.Simulate) })
 	}
 	if slices.Contains(model.Stages, "typecheck") {
@@ -452,8 +452,8 @@ func (s *session) leanChecks(ctx context.Context, model selection.Model, depth m
 }
 
 func (s *session) recordMissing(model selection.Model, start int, fuzz, expired string) {
-	switch model.Part.Part {
-	case "hold", "witness", "faults":
+	switch model.Leg.Part {
+	case manifest.PartHold, manifest.PartWitness, manifest.PartFaults:
 		return // A CI part's own command accounts for every check it owns.
 	}
 	m, stages := model.Model, model.Stages

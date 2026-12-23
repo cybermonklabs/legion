@@ -246,8 +246,8 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		d.has("inductive") && d.obj("inductive").get("faults") != false {
 		return v.error(field, "parts require simulation without exhaustive, a fault module, or inductive fault checks")
 	}
-	want := map[string]set{"witness": {}, "faults": {}}
-	needed := map[string]bool{"scripted": true}
+	want := map[Part]set{PartWitness: {}, PartFaults: {}}
+	needed := map[Part]bool{PartScripted: true}
 	for _, p := range facts.props {
 		if !p.routing().ChecksAt("ci") {
 			continue
@@ -256,26 +256,29 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		case p.goTest || p.temporal:
 			return v.error(field, "parts do not support Go or temporal properties")
 		case p.stage == "inductive":
-			needed["inductive"] = true
+			needed[PartInductive] = true
 		case p.kind == "hold":
-			needed["hold"] = true
+			needed[PartHold] = true
 		case p.kind == "witness":
-			needed["witness"] = true
-			want["witness"][p.name] = true
+			needed[PartWitness] = true
+			want[PartWitness][p.name] = true
 		default:
 			return v.error(field, "parts do not support property "+p.name)
 		}
 	}
 	for _, f := range facts.faults {
-		if len(f.tests) == 0 && slices.ContainsFunc(facts.props, func(p property) bool {
-			return p.name == f.violates && p.routing().ChecksAt("ci")
-		}) {
-			needed["faults"] = true
-			want["faults"][f.name] = true
+		i := slices.IndexFunc(facts.props, func(p property) bool { return p.name == f.violates && p.routing().ChecksAt("ci") })
+		if len(f.tests) != 0 || i < 0 {
+			continue
 		}
+		if facts.props[i].stage != "inductive" {
+			return v.error(field, "parts search only faults of inductive holds: "+f.name)
+		}
+		needed[PartFaults] = true
+		want[PartFaults][f.name] = true
 	}
-	assigned := map[string]set{"witness": {}, "faults": {}}
-	names, count := make(set), make(map[string]int)
+	assigned := map[Part]set{PartWitness: {}, PartFaults: {}}
+	names, count := make(set), make(map[Part]int)
 	for i, item := range items {
 		where := fmt.Sprintf("%s[%d]", field, i)
 		leg, err := v.fields(item, where, "name part", "members")
@@ -285,15 +288,15 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		if err := v.unique(leg.get("name"), names, where+".name", modelIDPattern); err != nil {
 			return err
 		}
-		part := leg.text("part")
+		part := Part(leg.text("part"))
 		if !needed[part] {
-			return v.error(where+".part", "no CI checks for part "+part)
+			return v.error(where+".part", "no CI checks for part "+string(part))
 		}
 		count[part]++
-		if (part == "scripted" || part == "inductive") && count[part] != 1 {
-			return v.error(where+".part", part+" must run exactly once")
+		if (part == PartScripted || part == PartInductive) && count[part] != 1 {
+			return v.error(where+".part", string(part)+" must run exactly once")
 		}
-		if !leg.has("members") && part != "faults" {
+		if !leg.has("members") && part != PartFaults {
 			continue
 		}
 		if want[part] == nil {
@@ -318,24 +321,24 @@ func (v validator) ciParts(facts modelFacts, d object, items []any, field string
 		}
 	}
 	for _, p := range facts.props {
-		if want["witness"][p.name] && !assigned["witness"][p.name] {
+		if want[PartWitness][p.name] && !assigned[PartWitness][p.name] {
 			return v.error(field, "no witness part requires "+p.name)
 		}
 	}
 	for _, f := range facts.faults {
-		if want["faults"][f.name] && !assigned["faults"][f.name] {
+		if want[PartFaults][f.name] && !assigned[PartFaults][f.name] {
 			return v.error(field, "no fault part checks "+f.name)
 		}
 	}
 	sim := d.obj("simulate")
 	base, seedErr := ParseSeed(sim.text("seed"))
 	samples, sampleErr := strconv.ParseUint(number(sim, "samples").String(), 10, 64)
-	for _, part := range []string{"scripted", "inductive", "hold", "witness", "faults"} {
+	for _, part := range []Part{PartScripted, PartInductive, PartHold, PartWitness, PartFaults} {
 		n := count[part]
 		if n == 0 && needed[part] {
-			return v.error(field, "no part runs "+part)
+			return v.error(field, "no part runs "+string(part))
 		}
-		if n == 0 || part != "hold" && part != "witness" {
+		if n == 0 || !part.sharded() {
 			continue
 		}
 		if sampleErr != nil || uint64(n) > samples {

@@ -470,6 +470,7 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 		{"scripted", "scripted", []string{"typecheck PASS", "test PASS"}, 0},
 		{"proof", "inductive", []string{"proved inductive PASS"}, 0},
 		{"hold", "hold", []string{"mutex simulate PASS"}, 0},
+		{"unconfirmed hold", "hold", []string{"simulate NORESULT"}, 1},
 		{"witness", "witness", []string{"reached simulate PASS", "simulate PASS"}, 0},
 		{"caught fault", "faults", []string{"proved planted simulate PASS"}, 0},
 		{"escaped fault", "faults", []string{"proved planted simulate NOTRUN"}, 3},
@@ -481,8 +482,8 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 			ci.Legs = []manifest.Leg{
 				{Name: "scripted", Part: "scripted", Stages: []string{"typecheck", "test"}},
 				{Name: "inductive", Part: "inductive", Stages: []string{"inductive"}},
-				{Name: "hold", Part: "hold", Stages: []string{"simulate"}, Shards: 1},
-				{Name: "witness", Part: "witness", Stages: []string{"simulate"}, Shards: 1, Members: []string{"reached"}},
+				{Name: "hold", Part: manifest.PartHold, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100},
+				{Name: "witness", Part: manifest.PartWitness, Stages: []string{"simulate"}, Shards: 1, Seed: "0x51a7", Samples: 100, Members: []string{"reached"}},
 				{Name: "faults", Part: "faults", Stages: []string{"simulate"}, Members: []string{"planted"}},
 			}
 			m.Depths["ci"] = ci
@@ -493,6 +494,9 @@ func TestCIPartsRunOnlyTheirOwnChecks(t *testing.T) {
 						t.Fatal(err)
 					}
 					return checker.Output{}
+				}
+				if tc.name == "unconfirmed hold" {
+					return checker.Output{Text: "checker did not report a model verdict"}
 				}
 				return capture(ctx, c)
 			}
