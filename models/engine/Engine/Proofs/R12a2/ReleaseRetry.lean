@@ -46,7 +46,8 @@ private theorem queueStart {s : RuleRunner.State} {key id row} (cut : RetryCut s
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, j⟩ e authored
     cases kind <;> try cases authored
-    change (if NativeDrain.authors s.fleet t (.start key id) i (.start, j) then
+    change (if decide (id = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+        (t.starts j).any (fun ticket => decide (ticket.key = key)) then
       ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
       else none) = some e at authored
     split at authored
@@ -192,12 +193,13 @@ private theorem retryWritesIntent {s : RuleRunner.State} {key id row} (cut : Ret
   have ticket : t.starts id = some (startTicket s key) := by simp [t, beginFleet, put]
   have queued : NativeDrain.captureQueue s.native.drain s.fleet t (.start key id) key.issue (.start, id) =
       some ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ := by
-    change (if NativeDrain.authors s.fleet t (.start key id) key.issue (.start, id) then
+    change (if decide (id = id ∧ key.issue = key.issue ∧ s.fleet.starts id = none) &&
+        (t.starts id).any (fun clock => decide (clock.key = key)) then
       ((NativeDrain.world s.fleet).dispatch.issues key.issue).map
-        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = _
+        (fun x => (⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
     have source : (NativeDrain.world s.fleet).dispatch.issues key.issue = some row := cut.issue
     rw [source]
-    simp [NativeDrain.authors, cut.noPriorTicket, ticket, startTicket]
+    simp [cut.noPriorTicket, ticket, startTicket]
   change (((s.native.captureFleet s.fleet (.start key id) t).drain).rows key.issue).effects (.start, id) = _
   unfold NativeState.captureFleet
   rw [cut.configured]
@@ -238,7 +240,7 @@ theorem retryThenSend {s : RuleRunner.State} {key id row} (cut : RetryCut s key 
     rw [captured]
     exact noDisposition
   have pending : t.fleet.pending id (startTicket s key) := by
-    exact ⟨by simp [t, allocated, beginFleet, put], cut.unanswered, by simp [t, allocated, beginFleet, put]⟩
+    exact ⟨by simp [t, allocated, beginFleet, put], cut.unanswered, by simp [t, allocated, beginFleet, put, startTicket]⟩
   have service : SendCut t id (startTicket s key) row :=
     ⟨cut.configured, cut.quiet, cut.ungapped, cut.unattached, pending, rfl, root, cut.issue,
       cut.current, cut.active, a2, cut.openRelease, Rules.permitsEpochZero _ _ _ epochKey, written,

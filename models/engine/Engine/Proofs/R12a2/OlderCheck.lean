@@ -744,7 +744,7 @@ private theorem cleanCutHasNoOutstandingHandlers (merge : OpaqueMerge.State) (wr
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
     noReleaseActor := ?_, ready := ?_, attemptsEnded := ?_
     noCandidates := noCandidateAtCloseCut merge wrong
-    noSlots := ?_, noEligibleAge := ?_, noRetry := ?_, noPersonWait := ?_
+    noSlots := ?_, noEligibleAge := ?_, noRetry := (by intro; cases wrong <;> exact .inl rfl), noPersonWait := ?_
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_

@@ -122,6 +122,49 @@ private theorem tickEarly (merge : OpaqueMerge.State) :
     (.inr (by simp [ParentCapacityControls.removedRule])) ⟨rfl, trivial⟩
     (noQueueOrReceipt (.inl rfl) rfl)
 
+private def failedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let f := (bumped merge).fleet
+  { f with
+    fleet := f.afterFailure 3 ticket .firstTurnTimedOut
+    results := put f.results 3 (some (.timedOut f.now)) }
+
+private def failed (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := bumped merge
+  let f := failedFleet merge
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.timeout 3) f }
+
+private theorem expireReadyFirst (merge : OpaqueMerge.State) :
+    RuleRunner.Step earlyTimeout (bumped merge) .daemon (.fleet (.timeout 3)) (failed merge) := by
+  have move : TimedFleet.Step (bumped merge).fleet .daemon (.timeout 3) (failedFleet merge) :=
+    .timeout _ _ ticket ⟨rfl, rfl, rfl⟩ (Nat.le_refl 1)
+  exact .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨rfl, rfl⟩ (noQueueOrReceipt (.inr rfl) rfl)
+
+private def discarded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := failed merge
+  { s with native := { s.native with pendingInput := none } }
+
+private theorem discardAfterTimeout (merge : OpaqueMerge.State) :
+    RuleRunner.Step earlyTimeout (failed merge) .daemon (.discardReady 3) (discarded merge) := by
+  refine .discardReady _ _ rfl ?_
+  rintro ⟨_, _, pending, _⟩
+  have answered := pending.2.1
+  change some (StartResult.timedOut 1) = none at answered
+  cases answered
+
+/-- The mutant clears the same ingress via a real discard, after storing the
+timeout. Neither arm starts its continuation with a fabricated empty buffer. -/
+theorem configuredTimeoutClearsIngress (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (buffered merge) .daemon (.acceptReady 3) (accepted merge) ∧
+    RuleRunner.Step earlyTimeout (buffered merge) .daemon (.fleet .tick) (bumped merge) ∧
+    RuleRunner.Step earlyTimeout (bumped merge) .daemon (.fleet (.timeout 3)) (failed merge) ∧
+    RuleRunner.Step earlyTimeout (failed merge) .daemon (.discardReady 3) (discarded merge) ∧
+    (accepted merge).native.pendingInput = none ∧ (discarded merge).native.pendingInput = none ∧
+    (timed (discarded merge)).results 3 = some (.timedOut ticket.dueAt) :=
+  ⟨connected merge, tickEarly merge, expireReadyFirst merge, discardAfterTimeout merge, rfl, rfl, rfl⟩
+
+#print axioms configuredTimeoutClearsIngress
+
 /-- With the ready frame at the same sample in both arms, removing the
 priority rule permits the exact sent ticket to time out instead of running. -/
 theorem configuredReadyThenTimeout (merge : OpaqueMerge.State) :
@@ -135,13 +178,8 @@ theorem configuredReadyThenTimeout (merge : OpaqueMerge.State) :
       RuleRunner.Step earlyTimeout later .daemon (.fleet (.timeout 3)) timeout ∧
       (timed live).results 3 = some (.running (timed input).now) ∧
       (timed timeout).results 3 = some (.timedOut ticket.dueAt) := by
-  let later := bumped merge
-  have timeout := TimedFleet.Step.timeout later.fleet 3 ticket ⟨rfl, rfl, rfl⟩ (Nat.le_refl 1)
-  have stopped := RuleRunner.Step.fleet (rules := earlyTimeout) later (.native timeout)
-    (by intro _ impossible; cases impossible) rfl trivial (.inl rfl) ⟨rfl, rfl⟩
-    (noQueueOrReceipt (.inr rfl) rfl)
-  refine ⟨sent merge, buffered merge, accepted merge, later, _, ?_, .ingress _ _, .ingress _ _, rfl,
-    connected merge, tickEarly merge, stopped, rfl, rfl⟩
+  refine ⟨sent merge, buffered merge, accepted merge, bumped merge, failed merge, ?_, .ingress _ _,
+    .ingress _ _, rfl, connected merge, tickEarly merge, expireReadyFirst merge, rfl, rfl⟩
   exact .next (.next (.next (.next (.next (.next .initial
     (grantLaunchStep merge 0 (by decide))) (grantLaunchStep merge 1 (by decide)))
     (grantLaunchStep merge 2 (by decide))) (grantLaunchStep merge 3 (by decide)))

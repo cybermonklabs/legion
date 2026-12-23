@@ -1714,7 +1714,7 @@ private theorem secondSettled (merge : OpaqueMerge.State) (bad : Bool) :
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
     noReleaseActor := ?_, ready := ⟨2, ?_⟩, attemptsEnded := ?_
     noCandidates := secondNoCandidate merge bad
-    noSlots := ?_, noEligibleAge := ?_, noRetry := ?_, noPersonWait := ?_
+    noSlots := ?_, noEligibleAge := ?_, noRetry := (by intro; cases bad <;> exact .inl rfl), noPersonWait := ?_
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_
@@ -3628,5 +3628,97 @@ private theorem firstReleaseOpensChoiceAtZero (merge : OpaqueMerge.State) :
   exact .openChoice s key 30 0 {} configured event ready fresh undecided
 
 #print axioms firstReleaseOpensChoiceAtZero
+
+private def originalReleasePrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let read := readReleaseChoice merge 0
+  let due := steppedClock read 1
+  let nudged := nudgedReleaseState due due.fleet.now
+  let replaced := choiceReplacementCut merge 0
+  if n ≤ 12 then releasePrefixState merge n else
+    match n with
+    | 13 => sent merge
+    | 14 => drainedPause merge
+    | 15 => readyAtPause merge
+    | 16 => connectedAtPause merge
+    | 17 => openReleaseChoice merge 0
+    | 18 => read
+    | 19 => due
+    | 20 => nudged
+    | 21 => elapsed nudged
+    | 22 => replaced
+    | 23 => elapsed replaced
+    | 24 => queueNext (elapsed replaced) 2
+    | 25 => ended (elapsed replaced) 2
+    | 26 => firstRetryGap merge 0
+    | 27 => ReleaseRetry.allocated (firstRetryGap merge 0) key 4
+    | 28 => firstRetrySent merge 0
+    | _ => originalBeginsQueued (firstRetrySent merge 0) 3
+
+private def originalReleasePrefixEvent (n : Nat) : RuleRunner.Event :=
+  if n < 12 then releasePrefixEvent n else
+    match n with
+    | 12 => .fleet (.send 3)
+    | 13 => .fleet (.beginRelease 2)
+    | 14 => .ingress (.ready 3)
+    | 15 => .acceptReady 3
+    | 16 => .openChoice key 30
+    | 17 => .dutyInput (.work 30) 3
+    | 18 | 20 | 22 => .fleet .tick
+    | 19 => .fleet (.base (.engine (.engine (.nudgeArchitect 30))))
+    | 21 => .replaceSilent 30 3
+    | 23 => .queueRelease 3 actor
+    | 24 => .releaseEndInput 2
+    | 25 => .fleet (.finishRelease 2)
+    | 26 => .fleet (.start key 4)
+    | 27 => .fleet (.send 4)
+    | _ => .fleet (.beginRelease 3)
+
+private def originalReleasePrefixOwner (n : Nat) : Part :=
+  if n = 16 then .dispatch else releasePrefixOwner n
+
+private theorem originalReleasePrefixStep (merge : OpaqueMerge.State) (n : Nat) (before : n < 29) :
+    ComposedStep Original (originalReleasePrefixState merge n) (releasePrefixSender n)
+      (originalReleasePrefixOwner n) (originalReleasePrefixEvent n) (releasePrefixSenderEvent n)
+      (originalReleasePrefixState merge (n + 1)) (releasePrefixSender (n + 1)) := by
+  by_cases common : n < 12
+  · have here : n ≤ 12 := by omega
+    have next : n + 1 ≤ 12 := by omega
+    have notChoice : n ≠ 16 := by omega
+    simp only [originalReleasePrefixState, originalReleasePrefixEvent, originalReleasePrefixOwner,
+      here, next, common, notChoice, ite_true, ite_false]
+    exact sharedReleasePrefix merge n common Original (.inl rfl)
+  have phase : n = 12 ∨ n = 13 ∨ n = 14 ∨ n = 15 ∨ n = 16 ∨ n = 17 ∨ n = 18 ∨ n = 19 ∨
+      n = 20 ∨ n = 21 ∨ n = 22 ∨ n = 23 ∨ n = 24 ∨ n = 25 ∨ n = 26 ∨ n = 27 ∨ n = 28 := by omega
+  rcases phase with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact localEdge (sendOriginal merge) rfl
+  · exact localEdge (queuedPauseAfterSend merge) rfl
+  · exact localEdge (.ingress _ _ rfl) rfl
+  · exact ⟨connectInSecondPause merge, rfl, .inr (.inr ⟨.ready 3, rfl,
+      (show NativeUrgency.handles (.ready 3) (.acceptReady 3) from .inl rfl)⟩)⟩
+  · exact localEdge (firstReleaseOpensChoiceAtZero merge) rfl
+  · exact localEdge (readsReleaseChoice merge 0) rfl
+  · exact localEdge (livePauseTick _ _ (choiceClockFrame merge 0 0)) rfl
+  · obtain ⟨time, duty, openDuty, fresh, live⟩ := choiceClockValues merge 0 1
+    exact localEdge
+      (nudgeRelease (choiceClockFrame merge 0 1) duty (Nat.le_of_eq time.symm) openDuty fresh live) rfl
+  · exact localEdge (replaceReleaseChoice merge 0).1 rfl
+  · exact localEdge (replaceReleaseChoice merge 0).2 rfl
+  · exact localEdge (firstRetryGapEdges merge 0).1 (choiceReplacementFacts merge 0).2.2.2.2.2.1
+  · exact localEdge (firstRetryGapEdges merge 0).2.1 rfl
+  · exact localEdge (firstRetryGapEdges merge 0).2.2.1 rfl
+  · exact localEdge (firstRetryGapEdges merge 0).2.2.2 rfl
+  · exact localEdge (firstRetryEdges merge 0).1 (firstOriginalRetryCut merge 0).1.quiet
+  · exact localEdge (firstRetryEdges merge 0).2 (firstOriginalRetryCut merge 0).1.quiet
+  · exact localEdge (firstRetryLetsReleaseBegin merge 0) (firstOriginalRetryCut merge 0).1.quiet
+
+private def originalReleasePrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 29 where
+  state := originalReleasePrefixState merge
+  sender := releasePrefixSender
+  owner := originalReleasePrefixOwner
+  event := originalReleasePrefixEvent
+  senderEvent := releasePrefixSenderEvent
+  valid := originalReleasePrefixStep merge
+
+#print axioms originalReleasePrefix
 
 end Engine.V7.Contracts.Proofs.R12a2
