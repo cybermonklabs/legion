@@ -9,8 +9,6 @@ import (
 	"testing"
 )
 
-// agentEnd builds the frame that actually gets chunked: the only worker frame whose size grows
-// with the whole transcript (worker-rpc.ts:65-68).
 func agentEnd(t *testing.T, size int) []byte {
 	t.Helper()
 	head := `{"type":"agent_end","messages":[{"role":"user","content":"`
@@ -21,7 +19,6 @@ func agentEnd(t *testing.T, size int) []byte {
 	return []byte(head + strings.Repeat("x", size-len(head)-len(tail)) + tail)
 }
 
-// mustSplit is SplitChunks of frame under id, failing t on its error.
 func mustSplit(t *testing.T, id string, frame []byte) []RPCChunk {
 	t.Helper()
 	chunks, err := SplitChunks(id, frame)
@@ -31,8 +28,6 @@ func mustSplit(t *testing.T, id string, frame []byte) []RPCChunk {
 	return chunks
 }
 
-// chunkLine is one real rpc_chunk line — a full 256 KiB payload, ~350 KiB on the wire — for the
-// reader and writer tests that need a line no single transport read or write will carry.
 func chunkLine(t *testing.T) []byte {
 	t.Helper()
 	chunks, err := SplitChunks("agent-end-1", agentEnd(t, 3<<20+17))
@@ -46,8 +41,6 @@ func chunkLine(t *testing.T) []byte {
 	return line
 }
 
-// The round trip the protocol exists for: a frame far over the plain-frame limit goes out as
-// 256 KiB base64 slices in order (fake-omp-rpc.ts:50-65) and comes back byte for byte.
 func TestAThreeMebibyteFrameRoundTripsThroughChunks(t *testing.T) {
 	frame := agentEnd(t, 3<<20+17)
 	chunks, err := SplitChunks("agent-end-1", frame)
@@ -57,7 +50,6 @@ func TestAThreeMebibyteFrameRoundTripsThroughChunks(t *testing.T) {
 	if want := (len(frame) + ChunkPayloadBytes - 1) / ChunkPayloadBytes; len(chunks) != want {
 		t.Fatalf("SplitChunks produced %d chunks, want %d", len(chunks), want)
 	}
-	// The encoder's own slicing: chunk i is base64 of the frame's i-th 256 KiB slice.
 	if want := base64.StdEncoding.EncodeToString(frame[:ChunkPayloadBytes]); chunks[0].Data != want {
 		t.Fatalf("chunk 0 payload is not the frame's first %d bytes", ChunkPayloadBytes)
 	}
@@ -82,9 +74,6 @@ func TestAThreeMebibyteFrameRoundTripsThroughChunks(t *testing.T) {
 	}
 }
 
-// A frame that fits one line is sent as one line; the decoder refuses a sequence declaring less
-// than the plain-frame limit (worker-rpc.ts:262), so producing one would be sending a sequence
-// no peer will accept.
 func TestSplitRefusesAFrameThatFitsOneLine(t *testing.T) {
 	_, err := SplitChunks("agent-end-1", agentEnd(t, MaxFrameBytes-1))
 	if !errors.Is(err, ErrFrameFitsOneLine) {
@@ -92,8 +81,6 @@ func TestSplitRefusesAFrameThatFitsOneLine(t *testing.T) {
 	}
 }
 
-// The reassembly ceiling (worker-rpc.ts:263): a frame over it is refused at the source, so the
-// peer never has to discover it 64 MiB in.
 func TestSplitRefusesAFrameOverTheReassemblyLimit(t *testing.T) {
 	_, err := SplitChunks("agent-end-1", make([]byte, MaxReassembledBytes+1))
 	if !errors.Is(err, ErrFrameTooLarge) {
@@ -101,16 +88,11 @@ func TestSplitRefusesAFrameOverTheReassemblyLimit(t *testing.T) {
 	}
 }
 
-// Every bound the shipped decoder enforces (worker-rpc.ts:248-330), each refused by name rather
-// than dispatched as a short frame. A sequence claiming more than 64 MiB — by declared length,
-// by chunk count, or by the bytes it actually sends — never completes.
 func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 	payload := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), ChunkPayloadBytes))
 	chunk := func(index, count, byteLength int) RPCChunk {
 		return RPCChunk{ChunkID: "c1", Index: index, Count: count, ByteLength: byteLength, Data: payload}
 	}
-	// The smallest length a sequence may declare is the plain-frame limit itself
-	// (worker-rpc.ts:262) — four full payloads, so four chunks carry it exactly.
 	const declared = MaxFrameBytes
 	const chunks = declared / ChunkPayloadBytes
 	for _, tc := range []struct {
@@ -161,9 +143,6 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 			ErrChunkData,
 			false,
 		},
-		// Of another id than the chunk the case sends next: the later chunks of a sequence joined
-		// after its start are passed over quietly, which
-		// TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce holds.
 		{"a sequence that does not start at index 0", nil, RPCChunk{ChunkID: "c0", Index: 1, Count: chunks, ByteLength: declared, Data: payload}, ErrChunkSequence, false},
 		{
 			"a chunk id that changes mid-sequence",
@@ -194,8 +173,6 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 			true,
 		},
 		{
-			// The declared length is reached at chunk 3 of 8: the sequence is still expecting
-			// more, and the bytes it is about to receive cannot belong to it.
 			"more bytes than the sequence declared",
 			[]RPCChunk{
 				chunk(0, 2*chunks, declared),
@@ -234,7 +211,6 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 			if reassembler.Building() {
 				t.Fatal("the sequence survived its own refusal")
 			}
-			// A noninitial chunk either belongs to a sequence already dropped or has no start.
 			want := ErrChunkSequence
 			if tc.skipRemainder {
 				want = nil
@@ -246,8 +222,6 @@ func TestEveryBrokenChunkSequenceIsRefusedByName(t *testing.T) {
 	}
 }
 
-// What the bytes have to be once they are back together (worker-rpc.ts:312-329): valid UTF-8,
-// valid JSON, and an object — the same three things a plain line has to be.
 func TestAReassembledPayloadThatIsNotAFrameIsRefusedByName(t *testing.T) {
 	invalidUTF8 := agentEnd(t, MaxFrameBytes+2)
 	invalidUTF8[len(invalidUTF8)-8] = 0xff
@@ -278,8 +252,6 @@ func TestAReassembledPayloadThatIsNotAFrameIsRefusedByName(t *testing.T) {
 	}
 }
 
-// A plain frame arriving mid-sequence means the sender abandoned it; the half-built frame is
-// dropped and named rather than joined to whatever comes next (worker-rpc.ts:348-349).
 func TestAnInterruptedSequenceIsDroppedByName(t *testing.T) {
 	var reassembler Reassembler
 	if err := reassembler.Interrupt(); err != nil {
@@ -300,10 +272,6 @@ func TestAnInterruptedSequenceIsDroppedByName(t *testing.T) {
 	}
 }
 
-// A stream can join a sequence after its start: an older shim's backlog carried the rest of a
-// frame whose head went to a connection that is gone. That sequence is dropped and named once, at
-// the first of its chunks, and the rest of them are passed over without a word until a chunk of
-// another sequence or a whole frame ends the skip; the next sequence reassembles as any other.
 func TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce(t *testing.T) {
 	joined := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
 	other := mustSplit(t, "agent-end-2", agentEnd(t, 3<<20))
@@ -318,11 +286,9 @@ func TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce(t *testing.T) {
 			t.Fatalf("Push(chunk %d of the dropped sequence) = %d bytes, %v; want it passed over quietly", chunk.Index, len(frame), err)
 		}
 	}
-	// A whole frame ends the skip without a word, as it ends nothing else.
 	if err := reassembler.Interrupt(); err != nil {
 		t.Fatalf("Interrupt while passing a sequence over = %v, want nil: nothing was being built", err)
 	}
-	// So does a chunk of another sequence, and one joined after its start is named in its turn.
 	if _, err := reassembler.Push(joined[3]); !errors.Is(err, ErrChunkSequence) {
 		t.Fatalf("Push(chunk 3 after a whole frame) = %v, want ErrChunkSequence", err)
 	}
@@ -337,10 +303,6 @@ func TestASequenceWhoseStartWasNotOnTheStreamIsDroppedOnce(t *testing.T) {
 	}
 }
 
-// A missing chunk, a payload that is not canonical base64, an empty or oversized payload,
-// or numbers no chunk may carry break the sequence being built. Push drops and names it once
-// at that chunk. The rest of its chunks pass over quietly, since their sequence's start was
-// on the stream, and the next sequence reassembles whole.
 func TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -381,9 +343,6 @@ func TestASequenceWhoseOwnChunkIsRefusedIsDroppedOnce(t *testing.T) {
 	}
 }
 
-// A sequence's chunk 0 always starts it. A sequence it cuts short was abandoned by its sender and
-// is named once, as Interrupt names one; one being passed over ends quietly. Either way the new
-// sequence is read whole rather than dropped beside the old one.
 func TestAChunkZeroStartsItsSequenceWhateverCameBefore(t *testing.T) {
 	cut := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
 	next := agentEnd(t, MaxFrameBytes+5)
@@ -413,10 +372,6 @@ func TestAChunkZeroStartsItsSequenceWhateverCameBefore(t *testing.T) {
 	}
 }
 
-// A stream can also join a sequence after its start while another is being built. One chunk
-// loses both, so one error names both: the sequence being built, which its sender abandoned, and
-// the arriving one, dropped because its start was not on this stream. The rest of the arriving
-// one is passed over without a word, and the next sequence reassembles as any other.
 func TestASequenceJoinedAfterItsStartWhileAnotherIsBuiltIsOneErrorNamingBoth(t *testing.T) {
 	built := mustSplit(t, "agent-end-1", agentEnd(t, 3<<20))
 	joined := mustSplit(t, "agent-end-2", agentEnd(t, 3<<20))
@@ -444,8 +399,6 @@ func TestASequenceJoinedAfterItsStartWhileAnotherIsBuiltIsOneErrorNamingBoth(t *
 	}
 }
 
-// pushSequence pushes chunks, which must be accepted without a word, and returns the frame the
-// last of them completes.
 func pushSequence(t *testing.T, reassembler *Reassembler, chunks []RPCChunk) []byte {
 	t.Helper()
 	for i, chunk := range chunks {
@@ -464,8 +417,6 @@ func pushSequence(t *testing.T, reassembler *Reassembler, chunks []RPCChunk) []b
 	return nil
 }
 
-// rawChunks slices arbitrary bytes into a well-formed sequence, so a test can put a payload
-// through the transport that the splitter itself would never produce.
 func rawChunks(t *testing.T, chunkID string, payload []byte) []RPCChunk {
 	t.Helper()
 	count := (len(payload) + ChunkPayloadBytes - 1) / ChunkPayloadBytes
