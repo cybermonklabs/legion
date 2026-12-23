@@ -18,7 +18,7 @@ body: |-
     a restart relaunches it, and it is launched at the window's end; a request the wake pacing
     holds can start its process later. An operator's retry that takes over a launch waiting for
     its paced turn is launched at the window's end the same way. A phase worker's retry records
-    its phase's restart at once, and the outbox makes that start at the window's end. An operator's
+    its phase's restart at once, and the outbox starts it at the window's end. An operator's
     task over a launch parked above the role's running process leaves that launch to its paced
     turn inside the window, rather than running it at once. Every end of a role's
     work — an operator's or the controller's stop, a close, or a move of its issue out of the

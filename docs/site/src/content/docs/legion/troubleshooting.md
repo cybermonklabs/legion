@@ -1863,7 +1863,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the spawn's task once ready. A daemon restart before then relaunches the claim. An operator's
   retry of a claim whose launch waited for its paced turn logs `supervise: an operator's retry
   took over a paced launch; it waits out the window after a refused claim write and is made at
-  the window's end` instead, and is launched at `writesWaitUntil` the same way.
+  the window's end` instead, and is launched at `writesWaitUntil` the same way. A phase worker's
+  retry that restarts its phase logs neither line: it records its phase's restart at once, and the
+  outbox starts it at the window's end.
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
   daemon makes right before it starts an agent's process: the claim's state, the launch's saved
