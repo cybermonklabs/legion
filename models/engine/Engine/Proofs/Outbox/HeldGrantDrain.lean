@@ -51,7 +51,8 @@ private theorem heldDrainDispositionUnchanged (r : Runner Original) (boot : Boot
   obtain ⟨steps, rfl⟩ := Nat.exists_eq_add_of_le later
   clear later
   induction steps with
-  | zero => exact heldGrantKeepsDisposition r boot limits configured fence res.key.issue id generation drain.heldAtFence
+  | zero =>
+    exact heldGrantKeepsDisposition r boot limits configured fence res.key.issue id generation drain.heldAtFence
       (heldImpliesUnanswered drain.heldAtFence) (fenceNotExit drain.fenceLabel)
   | succ k ih =>
     let n := fence+1+k
