@@ -167,7 +167,9 @@ func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 			fmt.Fprintf(rw, `{"key":%q,"project":"TEST","status":"in_progress","last_seq":10}`, c.Issue)
 		case http.MethodPost:
 			var fact engineevent.EngineSessionFactRequest
-			if err := json.NewDecoder(r.Body).Decode(&fact); err != nil {
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&fact); err != nil {
 				http.Error(rw, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -188,7 +190,9 @@ func TestA2AgentKeyLostStartsFresh(t *testing.T) {
 		t.Fatalf("a missing keyed session did not reserve a fresh session for the same attempt: prior %+v, fresh %+v, facts %d, error %v", prior, fresh, len(facts), err)
 	}
 	lost := <-facts
-	if lost.State != "starting" || lost.Cause != "keyed_session_lost" || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
+	if lost.State != "starting" || lost.Cause != "keyed_session_lost" ||
+		lost.RequestIDOfSession == nil || *lost.RequestIDOfSession != requested.Payload.RequestID ||
+		lost.SessionAttempt != prior.AttemptID || lost.SessionID == nil || *lost.SessionID != fresh.SessionID ||
 		lost.AgentKey == nil || *lost.AgentKey != "builder" || lost.RequestID == original.RequestID {
 		t.Fatalf("wrong keyed-session loss fact: %+v", lost)
 	}
