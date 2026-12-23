@@ -10,6 +10,7 @@ import Engine.Proofs.R9ARecovery.IssueFootprint
 import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R9ARecovery.DecisionService
 import Engine.Proofs.R9ARecovery.TerminalIntent
+import Engine.Proofs.R9ARecovery.AskService
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 

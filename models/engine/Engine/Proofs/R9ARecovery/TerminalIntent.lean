@@ -45,7 +45,7 @@ private theorem terminalPutKeeps {s t : TerminalState} {p e}
 private theorem fleetKeepsTerminalRows {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
     (id : Nat) (good : TerminalRows s id) : TerminalRowsNext s t id := by
   cases move <;> try exact ⟨good, good⟩
-  exact terminalPutKeeps (‹TerminalStep _ _ _ _›) id good
+  exact terminalPutKeeps (s := s.terminal) (‹TerminalStep _ _ _ _›) id good
 
 private theorem timedKeepsTerminalRows {s t : TimedFleet.State} {p e} (move : TimedFleet.Step s p e t)
     (id : Nat) (good : TerminalRows s.fleet id) : TerminalRowsNext s.fleet t.fleet id :=
