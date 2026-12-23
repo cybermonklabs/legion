@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -19,8 +20,9 @@ import (
 // first work, x's step, comes in its start prompt, and it completes it; the plan its architect gave
 // then hands the same claim y's step, whose prompt reaches the session and which no turn takes, as
 // a delivery the session lost leaves it: the claim between turns, holding y's delivery
-// unconfirmed. The plugin asks claims/task as it does between turns, and is answered the stored
-// request: y's task under y's delivery id (D3), with no launch.
+// unconfirmed. The test holds that premise before it asks: a fixture that let a turn take y fails
+// there, not at the ask. The plugin then asks claims/task as it does between turns, and is answered
+// the stored request: y's task under y's delivery id (D3), with no launch.
 //
 // It fails where the route reads the claim's position from the entry the claim serves, which is
 // still x's (api's completionStanding, runOfServedEntry): x is complete, so y's pending delivery
@@ -35,6 +37,9 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("x")
 	agent := starts["x"].agent
+	// The rig's panes begin a turn as each prompt arrives (stepClaimant.turnsAtArrival). x's prompt
+	// is taken already; y's must reach the session with no turn taking it.
+	agent.turnsAtArrival.Store(false)
 	first, _ := taskStepOf(starts["x"].prompt)
 	r.workStep(agent, first)
 
@@ -49,6 +54,16 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	}
 	if next, ok := taskStepOf(prompt); !ok || next.task != "y" || next.place != 1 {
 		t.Fatalf("after completing x, k's agent was given %q, want the step of y", prompt.Message)
+	}
+	var held api.OperatorClaim
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		held = r.d.claim(agent.token)
+		return (held.State == string(supervise.StateIdle) || held.State == string(supervise.StateReady)) &&
+			held.Pending != nil && held.Pending.ID == prompt.DeliveryID && held.Pending.ConfirmedAt == nil
+	}) {
+		view, _ := json.Marshal(held)
+		t.Fatalf("k's claim never stood between turns holding y's delivery %s unconfirmed, the premise of this test: %s\n%s",
+			prompt.DeliveryID, view, r.diagnose())
 	}
 	launches := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume"))
 
@@ -65,8 +80,9 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		return status == http.StatusOK && json.Unmarshal(body, &answer) == nil && answer.DeliveryID != ""
 	})
 	if !answered || answer.DeliveryID != prompt.DeliveryID {
-		t.Fatalf("k's plugin asking claims/task while y's delivery %s stood unconfirmed was answered %s, want y's stored request under %s (D3)\n%s",
-			prompt.DeliveryID, last, prompt.DeliveryID, r.diagnose())
+		view, _ := json.Marshal(r.d.claim(agent.token))
+		t.Fatalf("k's plugin asking claims/task while y's delivery %s stood unconfirmed was answered %s, want y's stored request under %s (D3); the claim: %s\n%s",
+			prompt.DeliveryID, last, prompt.DeliveryID, view, r.diagnose())
 	}
 	if !strings.Contains(answer.Task, "Task: y.") {
 		t.Fatalf("the answer's task is %q, want y's", answer.Task)
