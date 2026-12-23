@@ -45,7 +45,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.New("ci-reconcile")
+	logger := ciReconcileLogger()
 	open := func() (cireconcile.Writer, error) {
 		if !natsClient.Connected() {
 			return nil, errors.New("NATS is not connected, so the CI record writer cannot be bound yet")
@@ -86,7 +86,14 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+// ciReconcileLogger is the logger the CI reconcile's record writers and its verify watch log
+// through, which cistore takes as a *logging.Logger: built over the default logger's handler, so
+// its lines are the process's one form with machine_id ci-reconcile beside each.
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

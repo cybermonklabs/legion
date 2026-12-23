@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -182,13 +183,13 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	appCtx.Architecture().ScheduledLog = slog.New(logging.NewCloudHandler(os.Stderr))
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		go runRateReading(ctx, gitHub, slog.Default(),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")

@@ -15,7 +15,7 @@ type Logger struct {
 	logger *slog.Logger
 }
 
-// Option configures a Logger New or NewWithWriter builds.
+// Option configures a Logger New, NewWithWriter or NewWithHandler builds.
 type Option func(*options)
 
 type options struct {
@@ -36,6 +36,14 @@ func New(machineID string, opts ...Option) *Logger {
 
 // NewWithWriter is New writing to w instead of stderr, so a test can read the lines back.
 func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
+	return NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo}), opts...)
+}
+
+// NewWithHandler is New writing through handler, for a process whose every line goes through one
+// handler: Dispatch builds its CI reconcile's logger over its default's (NewCloudHandler), so
+// those lines carry the same keys and severity as the rest of its log, with machine_id, instance
+// and ts as New's carry them.
+func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Logger {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -44,17 +52,16 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
 // NewCloudHandler is the handler for a process whose stderr Cloud Logging reads, as the secrets
-// broker's is: one JSON object per line, at INFO and above, in the shape Cloud Logging turns into
-// a structured entry. The level is written as severity in Cloud Logging's LogSeverity names, so
-// an entry's severity is its level and not the stream's; the message is written as message; time
-// is RFC 3339 with nanoseconds, in UTC; and every attribute is a field of its own. A
-// time.Duration attribute is written as Go's duration string (1m30s), not as slog's integer
-// nanoseconds, so a reader of the log reads the duration a person would.
+// broker's and Dispatch's are: one JSON object per line, at INFO and above, in the shape Cloud
+// Logging turns into a structured entry. The level is written as severity in Cloud Logging's
+// LogSeverity names, so an entry's severity is its level and not the stream's; the message is
+// written as message; time is RFC 3339 with nanoseconds, in UTC; and every attribute is a field
+// of its own. A time.Duration attribute is written as Go's duration string (1m30s), not as slog's
+// integer nanoseconds, so a reader of the log reads the duration a person would.
 func NewCloudHandler(w io.Writer) slog.Handler {
 	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
 }
@@ -95,16 +102,16 @@ func cloudSeverity(level slog.Level) string {
 }
 
 // Slog is this logger as a plain *slog.Logger carrying the machine id and instance, to hand to a
-// package that takes one (store.WithLogger). Its records are the JSON the wrapper's own calls
-// produce, so a query keyed on msg, machine_id or instance finds them both. It carries no ts
+// package that takes one (store.WithLogger). Its records go through the wrapper's own handler,
+// so a query keyed on the message, machine_id or instance finds them both. It carries no ts
 // attribute: the JSON handler already stamps every record with time, and only the wrapper's own
 // calls add the duplicate.
 //
 // It is not for slog.SetDefault. That would also route the stdlib log package into this handler,
 // and the deployed CloudWatch metric filters for publish failures, webhook refusals and dropped
 // stream subjects are space-delimited text patterns anchored on that package's date and time
-// prefix. The handler for slog.SetDefault is NewCloudHandler's, which the secrets broker
-// installs, since Cloud Logging reads its stderr.
+// prefix. The handler for slog.SetDefault is NewCloudHandler's, which the secrets broker and
+// Dispatch install, since Cloud Logging reads their stderr.
 func (l *Logger) Slog() *slog.Logger {
 	return slog.New(l.logger.Handler().WithAttrs(l.ids))
 }
