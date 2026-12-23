@@ -27,7 +27,8 @@ import (
 // Dispatch, testdata/send-maybe-stored-answers.json and testdata/stalled-session-read-answer.json,
 // and TestTheTooLargeNoticeFixtureIsTheBuildersOwn writes
 // packages/contracts/fixtures/relay-too-large-notice.json, each run at this tree. testdata/README.md
-// has each command.
+// has the command of each but TestTheTooLargeNoticeFixtureIsTheBuildersOwn, whose comment has its
+// own.
 var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, or testdata/send-maybe-stored-answers.json, testdata/stalled-session-read-answer.json or packages/contracts/fixtures/relay-too-large-notice.json, at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the

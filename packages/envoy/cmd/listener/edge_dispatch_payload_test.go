@@ -99,26 +99,23 @@ func payloadJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
-// readdressed is the frame dispatchFramesFile holds under name, on topic in place of
-// payloadSession's agent subject. The outbox's copies of one event differ in their topic alone
-// (TestTwoSessionsCopiesOfAnEventDifferOnlyInTheirTopic in internal/dispatch/outbox), so the
-// readdressed frame is the one Dispatch writes to topic. A frame that names payloadSession
-// anywhere but its topic, its dedupe key or its payload among them, is refused: a new topic
-// would leave that name behind.
-func readdressed(t *testing.T, name, topic string) []byte {
+// readdressed is the frame dispatchFramesFile holds under name, on session's agent subject in
+// place of payloadSession's. The outbox's copies of one event to two sessions differ in their
+// topic alone (TestTwoSessionsCopiesOfAnEventDifferOnlyInTheirTopic in internal/dispatch/outbox),
+// and a frame whose payload names payloadSession is refused, since a new topic would leave that
+// name behind.
+func readdressed(t *testing.T, name, session string) contracts.Envelope {
 	t.Helper()
 	var item contracts.Envelope
 	if err := json.Unmarshal(dispatchFrame(t, name), &item); err != nil {
 		t.Fatal(err)
 	}
-	own := item.Topic
-	item.Topic = ""
-	if rest := payloadJSON(t, item); own != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(rest, payloadSession) {
-		t.Fatalf("frame %q is on %s and holds %.300s: only a frame on %s's agent subject that names no session elsewhere can be readdressed",
-			name, own, rest, payloadSession)
+	if item.Topic != contracts.LegacyAgentSubject(payloadSession) || strings.Contains(item.Payload, payloadSession) {
+		t.Fatalf("frame %q is on %s with payload %.200s: only a frame on %s's agent subject whose payload names no session can be readdressed",
+			name, item.Topic, item.Payload, payloadSession)
 	}
-	item.Topic = topic
-	return []byte(payloadJSON(t, item))
+	item.Topic = contracts.LegacyAgentSubject(session)
+	return item
 }
 
 // withPayload is frame, an envelope, with its payload replaced by payload.
