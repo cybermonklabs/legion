@@ -403,7 +403,7 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 		t.Helper()
 		return testwait.Until(t, run.name+": "+what, func() (proxyRecord, bool) {
 			bridge.alive(what)
-			posts := heldReportsTo(r.proxy.since(mark), route)
+			posts := heldReportsTo(r.proxy.since(t, mark), route)
 			if len(posts) == 0 {
 				return proxyRecord{}, false
 			}
@@ -431,7 +431,7 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 	// heldReports.Close), and a clear cut in flight is recorded as the proxy's own 502.
 	testwait.Until(t, run.name+": Dispatch's answer to the attempt's clear", func() (int, bool) {
 		bridge.alive("its clear of the attempt answered")
-		posts := len(heldReportsTo(r.proxy.since(mark), attemptRoute))
+		posts := len(heldReportsTo(r.proxy.since(t, mark), attemptRoute))
 		return posts, posts >= 2
 	})
 	if run.taken {
@@ -442,7 +442,7 @@ func (w *heldWorld) runBridge(run heldBridgeRun) []proxyRecord {
 		})
 	}
 	bridge.hangUp()
-	records := r.proxy.since(mark)
+	records := r.proxy.since(t, mark)
 	status, code := http.StatusOK, ""
 	if !run.taken {
 		status, code = http.StatusForbidden, "HELD_NOT_PROVEN"
@@ -754,7 +754,7 @@ func TestHeldReportsRollOutBehindDispatch(t *testing.T) {
 		paneEnv := []string{"HOME=" + w.role.home, "PATH=" + os.Getenv("PATH"), "DISPATCH_URL=" + w.r.url, "DISPATCH_TOKEN_FILE=" + w.pane}
 		bridge := startHeldBridge(t, baseLegion, w.role.session, w.role.home, paneEnv)
 		bridge.hangUp()
-		for _, record := range w.r.proxy.since(mark) {
+		for _, record := range w.r.proxy.since(t, mark) {
 			if strings.Contains(record.Route, "held-reports") || record.Status/100 != 2 {
 				t.Errorf("main's bridge made %s %s, answered %d %q; want no held report and no refusal", record.Method, record.Route, record.Status, record.Code)
 			}
@@ -785,7 +785,7 @@ func TestHeldReportsRollOutBehindDispatch(t *testing.T) {
 		end := bridge.announce(message, 1)
 		reports := testwait.Until(t, "the bridge sending its refused report again", func() ([]proxyRecord, bool) {
 			bridge.alive("its report sent again")
-			posts := heldReportsTo(r.proxy.since(mark), attemptRoute)
+			posts := heldReportsTo(r.proxy.since(t, mark), attemptRoute)
 			return posts, len(posts) >= 2
 		})
 		for i, record := range reports {
