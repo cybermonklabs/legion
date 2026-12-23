@@ -832,6 +832,11 @@ type RequestStop struct {
 	Claim claim.Token
 	By    SuspendSource
 	Asked bool
+
+	// The pre-lock stop may already have tried to reserve its order. Zero after a failed
+	// attempt lets the retirement write take its own mark when the store can write it.
+	retirementMark int64
+	markAttempted  bool
 }
 
 // RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
@@ -4350,7 +4355,8 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // The controller's stop of an agent the operator's suspension holds is refused before any of that
 // (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
+	request := ev.(RequestStop)
+	by := request.By
 	if err := askedBy(m, "stop", by); err != nil {
 		return err
 	}
@@ -4358,12 +4364,9 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
-		// A start queued while release or the claim write waits comes after the stop.
-		ordering, cancel := m.bounded(ctx)
-		mark, err := m.deps.Store.NextRetirementMark(ordering)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("order the stop of %s: %w", m.claim.Token, err)
+		mark := request.retirementMark
+		if !request.markAttempted {
+			mark = m.reserveStopMark(ctx, request.Claim)
 		}
 		return m.end(ctx, endStopped, mark)
 	}
@@ -4372,6 +4375,18 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+}
+
+func (m *Machine) reserveStopMark(ctx context.Context, token claim.Token) int64 {
+	ordering, cancel := m.bounded(ctx)
+	mark, err := m.deps.Store.NextRetirementMark(ordering)
+	cancel()
+	if err != nil {
+		m.log.WarnContext(ctx, "supervise: could not reserve the stop's order; retirement will take its order when written",
+			"claim", token, "error", err)
+		return 0
+	}
+	return mark
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the

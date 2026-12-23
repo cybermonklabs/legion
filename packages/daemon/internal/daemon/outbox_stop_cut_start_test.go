@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,6 +116,78 @@ func TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain
 	}
 	if waited {
 		t.Error("the stop waited 10 s behind the start row's launch, which it should have cut short")
+	}
+}
+
+func TestAStartQueuedWhileTheStopCutsTheLaunchCanStillRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
+	putOutboxIssue(t, pool, records, issue)
+	claims := outboxTreeStore(t, pool, issue.Tree)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	onTheClaimsStore(sup, claims, true)
+	rt.InPod = true
+	token := mustClaimToken(t, issue.Key, claim.RoleTester)
+	m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the queued tester: %v", err)
+	}
+	entered, cut, finish := make(chan struct{}), make(chan error, 1), make(chan struct{})
+	letLaunchReturn := sync.OnceFunc(func() { close(finish) })
+	defer letLaunchReturn()
+	var spawns atomic.Int32
+	rt.OnSpawn = func(ctx context.Context) error {
+		if spawns.Add(1) > 1 {
+			return nil
+		}
+		close(entered)
+		select {
+		case <-ctx.Done():
+			cut <- context.Cause(ctx)
+			<-finish
+			return ctx.Err()
+		case <-finish:
+			return nil
+		}
+	}
+	now := time.Now()
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
+		now: func() time.Time { return now }, stateDir: t.TempDir(), handlers: []intake.Handler{&claimFailures{}}}
+	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Work on it."}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, start, now))
+	ran := make(chan error, 1)
+	go func() { ran <- runner.RunOnce(ctx) }()
+	testwait.Receive(t, "the first outbox launch reaching the runtime", entered)
+	stopped := make(chan error, 1)
+	go func() {
+		stopped <- m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByController, Asked: true})
+	}()
+	if cause := testwait.Receive(t, "the stop cutting the first launch", cut); !errors.Is(cause, supervise.ErrStartStopped) {
+		t.Fatalf("launch cut by %v, want the stop's cause", cause)
+	}
+	// The first launch still holds the claim lock, so the later start is committed before the stop retires it.
+	start.Task = "Work on the later request."
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, start, now))
+	letLaunchReturn()
+	if err := testwait.Receive(t, "the controller stop", stopped); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if err := testwait.Receive(t, "the cut launch's outbox run", ran); err != nil {
+		t.Fatalf("run the first start: %v", err)
+	}
+	if got := m.Claim().State; got != supervise.StateRetired {
+		t.Fatalf("after the stop: state %s, want retired", got)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the later start: %v", err)
+	}
+	if got, launches := m.Claim().State, spawns.Load(); got != supervise.StateLaunching || launches != 2 {
+		t.Fatalf("after the later start: state %s after %d launch attempts, want launching after 2", got, launches)
 	}
 }
 

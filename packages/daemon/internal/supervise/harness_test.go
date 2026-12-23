@@ -440,6 +440,9 @@ func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
 func (s *memStore) NextRetirementMark(context.Context) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.failures["NextRetirementMark"]; err != nil {
+		return 0, err
+	}
 	s.retirementMark++
 	return s.retirementMark, nil
 }

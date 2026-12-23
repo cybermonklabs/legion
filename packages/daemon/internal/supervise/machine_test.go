@@ -599,6 +599,21 @@ func TestStopReleasesAndRetiresTheClaim(t *testing.T) {
 	})
 }
 
+func TestAStopWhoseQueueMarkFailsStillReleasesItsClaim(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	loc := h.locator()
+	h.store.fail("NextRetirementMark", errBoom)
+
+	if err := h.handle(RequestStop{Claim: testToken, By: SuspendedByOperator, Asked: true}); err != nil {
+		t.Errorf("the stop of the running claim returned %v", err)
+	}
+
+	wantReleasedAt(t, h, testToken, loc)
+	h.wantState(StateRetired)
+}
+
 // wantReleasedAt is one Release of token at its process loc.
 func wantReleasedAt(t *testing.T, h *harness, token claim.Token, loc runtime.Locator) {
 	t.Helper()

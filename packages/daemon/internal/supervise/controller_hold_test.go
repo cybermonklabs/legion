@@ -380,3 +380,20 @@ func TestAnOperatorsStopOfTheControllerCancelsNoStartInFlight(t *testing.T) {
 		t.Fatalf("the operator's stop of a workflow role cancelled its start in flight %d times, want once", *cancelled)
 	}
 }
+
+func TestAStopWhoseQueueMarkFailsCutsNoStartInFlight(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	cancelled := startInFlight(t, h)
+	h.store.fail("NextRetirementMark", errBoom)
+
+	err := h.handle(RequestStop{Claim: testToken, By: SuspendedByController, Asked: true})
+
+	if *cancelled != 0 {
+		t.Errorf("the stop cancelled the start %d times without reserving a queue mark", *cancelled)
+	}
+	if err != nil {
+		t.Fatalf("the stop after a failed reservation: %v", err)
+	}
+	h.wantState(StateRetired)
+}

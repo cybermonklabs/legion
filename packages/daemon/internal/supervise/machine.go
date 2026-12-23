@@ -3438,7 +3438,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
-			if m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
+			// The cancelled launch finishes its queue row. It can do so only after the stop
+			// has a mark that distinguishes it from starts queued while the launch lets go.
+			request.retirementMark = m.reserveStopMark(ctx, request.Claim)
+			request.markAttempted = true
+			ev = request
+			if request.retirementMark != 0 && m.stopStart("a stop of the claim is waiting for its start", ErrStartStopped) {
 				startCancelled(ctx)
 			}
 		}
