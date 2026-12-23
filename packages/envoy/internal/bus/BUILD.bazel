@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags capture
 # gazelle:build_tags envoy_twobuild
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -215,6 +216,7 @@ go_test(
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
+        "kv_stored_keys_capture_test.go",
         "kv_stored_keys_loss_test.go",
         "kv_stored_keys_test.go",
         "kv_unanswered_test.go",
