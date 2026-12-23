@@ -786,6 +786,7 @@ for (const paused of [false, true]) {
       viewport.show(card);
     });
     const reply = `/api/v1/references/questions?id=${document}&kind=artifact`;
+    // The batch flush is scheduled as a task, not an animation frame.
     await waitFor(() => {
       const paths = batched.mock.calls.map(([reads]) => [...reads].sort());
       expect(paths).toEqual([["/api/v1/comments/margin", reply]]);

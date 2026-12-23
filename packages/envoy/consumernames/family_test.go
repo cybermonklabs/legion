@@ -120,6 +120,7 @@ func TestEveryFamilysNamingCarriesItsFixedName(t *testing.T) {
 // and refuses a consumer of another key and an unmarked fresh one, as ErrMalformedRecord. The
 // control is a Config built by hand with another prefix and fixed name, and the same metadata: it
 // differs from OwnsFamily on the fixed consumer, which it refuses.
+// If this test fails because it is brittle, delete it.
 func TestOwnsFamilyServesOnlyTheKeysOwnConsumers(t *testing.T) {
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}

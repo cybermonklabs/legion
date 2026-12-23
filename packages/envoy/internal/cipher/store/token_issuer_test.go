@@ -29,8 +29,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 		want            *string
 	}
 	var rows []row
-	// credential writes one launcher credential, as the broker writes the row of its kind, recording
-	// issuer (nil for none), and answers its id.
 	credential := func(name string, operator, service, subject, issuer *string, want *string) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -41,7 +39,6 @@ func TestTheFirstIssuerIsRecordedOnEachKubernetesRowThatRecordsNone(t *testing.T
 		rows = append(rows, row{name, "launcher_credentials", id, want})
 		return id
 	}
-	// enrollment writes one enrollment of kind under credentialID, recording issuer (nil for none).
 	enrollment := func(name, kind, credentialID string, subject, issuer *string, want *string) {
 		t.Helper()
 		id := uuid.NewString()
