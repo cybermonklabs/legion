@@ -233,21 +233,24 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     DrainDispositionData s f g event issue addr d := by
   cases edge <;> try exact (different present).elim
   case authorizeStartCancellation =>
+    expose_names
     apply (different ?_).elim
-    simpa [NativeDrain.State.setRows] using present
+    by_cases same : issue = i <;> simpa [NativeDrain.State.setRows, same] using present
   case complete =>
     expose_names
-    obtain ⟨rfl, rfl, rfl⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
+    obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
       (disposition := .completed)
       (fun queried => by
         by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    subst issue; subst addr; subst d
     exact ⟨openRow.2.2.1, effect, openRow.1, _, by assumption, by assumption⟩
   case cancel =>
     expose_names
-    obtain ⟨rfl, rfl, rfl⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
+    obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
       (disposition := .cancelled)
       (fun queried => by
         by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    subst issue; subst addr; subst d
     refine ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, ?_⟩
     rintro kind ⟨ticket, pending, owned⟩
     have atKind : a.1 = effect.kind := (congrArg Prod.fst openRow.1.2.1).symm
@@ -256,19 +259,21 @@ private theorem nativeDispositionData {s t : NativeDrain.State} {f g p event}
     exact (noLiveStart (atKind.trans kind) ticket pending owned).elim
   case cancelStart =>
     expose_names
-    obtain ⟨rfl, rfl, rfl⟩ := exactWrite (s := s) (i := i) (j := issue) (address := (.start, id))
+    obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := (.start, id))
       (disposition := .cancelled)
       (fun queried => by
         by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    subst issue; subst addr; subst d
     refine ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, ?_⟩
     intro _ _
     exact congrArg (NativeDrain.Event.cancelStart i) (congrArg Prod.snd openRow.1.2.1).symm
   case transfer =>
     expose_names
-    obtain ⟨rfl, rfl, rfl⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
+    obtain ⟨sameIssue, sameAddr, sameValue⟩ := exactWrite (s := s) (i := i) (j := issue) (address := a)
       (disposition := .transferred effect.kind.deadline)
       (fun queried => by
         by_cases same : issue = i <;> simp [NativeDrain.State.setRows, NativeDrain.Rows.dispose, put, same]) present different
+    subst issue; subst addr; subst d
     let obligation : OwedRecord := ⟨x.key i, f.now, due⟩
     exact ⟨openRow.1.2.2.1, effect, openRow.1.1, openRow.2, rfl,
       id, obligation, rfl, fresh, by simp [NativeDrain.writeObligation, NativeDrain.world, put], rfl, deadline⟩
@@ -324,11 +329,14 @@ private theorem attachedNativeCovered {s t : RuleRunner.State} {p i event}
       (∃ epoch, event = .abortSwitch epoch)) :
     (s.native.drain.ledger s.fleet i).covered ∧
       (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions := by
-  cases edge
-  rename_i next j move bound observes permits
+  have data : ∃ j, s.modeIssue = some j ∧ Original.permitsAttachedMode s j event ∧
+      (t.native.drain.rows i).dispositions = (s.native.drain.rows i).dispositions := by
+    cases edge
+    exact ⟨_, by assumption, by assumption, attachedDispositions _ _ _ _ _⟩
+  obtain ⟨j, bound, permits, unchanged⟩ := data
   have equal := Option.some.inj (bound.symm.trans attached)
   subst j
-  refine ⟨?_, attachedDispositions _ _ _ _ _⟩
+  refine ⟨?_, unchanged⟩
   cases cfg : s.native.limits with
   | none => simp [cfg] at configured
   | some limits =>
