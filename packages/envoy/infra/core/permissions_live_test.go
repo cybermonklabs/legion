@@ -27,18 +27,16 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
 	const processes = 2
-	server, _, _ := testdb.Server()
-	if _, ok := testdb.MainSlots(server, processes, processes); !ok {
-		os.Exit(1)
-	}
-	os.Exit(cmdtest.Main(m))
+	os.Exit(storetest.RunProcesses(processes, processes, func(int) int {
+		return cmdtest.Main(m)
+	}, false))
 }
 
 const (
