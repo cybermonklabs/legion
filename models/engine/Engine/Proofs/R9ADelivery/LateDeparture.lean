@@ -1,4 +1,5 @@
 import Engine.DeparturePrefix
+import Engine.Proofs.FairContinuation.Prefix
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -523,7 +524,12 @@ private def settleLive (merge : OpaqueMerge.State) : RuleRunner.State :=
   complete (complete (complete (late merge) grant) start) exec
 
 private theorem completeLiveEffects (merge : OpaqueMerge.State) :
-    RuleRunner.Path Original (late merge) (settleLive merge) := by
+    let s := late merge
+    let t := complete s grant
+    let u := complete t start
+    RuleRunner.Step Original s .dispatch (.drain (.complete 0 grant)) t ∧
+    RuleRunner.Step Original t .dispatch (.drain (.complete 0 start)) u ∧
+    RuleRunner.Step Original u .dispatch (.drain (.complete 0 exec)) (settleLive merge) := by
   let s := late merge
   let t := complete s grant
   let u := complete t start
@@ -536,7 +542,7 @@ private theorem completeLiveEffects (merge : OpaqueMerge.State) :
   have x := completes u exec ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
     ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (by change 0 < 1; decide)
     ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl
-  exact .next (.next (.next .initial g) a) x
+  exact ⟨g, a, x⟩
 
 private theorem sameCoveredRows (merge : OpaqueMerge.State) (a : NativeDrain.Addr) :
     ((settleLive merge).native.drain.rows 0).effects a = ((settled merge).native.drain.rows 0).effects a := by
@@ -617,8 +623,9 @@ theorem abortWithStaleIncumbentBlocksNativeResume (merge : OpaqueMerge.State) :
       ¬ ArchitectOwed after key ∧ (∀ next, ¬ RuleRunner.Step Original after .daemon (.retireOlder 3) next) := by
   let s := abortLive merge
   have incumbent : (world s).currentArchitect key 3 := ⟨rfl, rfl⟩
-  refine ⟨late merge, settleLive merge, s, lateEdge merge, completeLiveEffects merge, abortLiveEdge merge,
-    ⟨_, rfl, rfl, rfl⟩, rfl, incumbent, ?_, ?_, ?_⟩
+  have ⟨g, a, x⟩ := completeLiveEffects merge
+  refine ⟨late merge, settleLive merge, s, lateEdge merge, .next (.next (.next .initial g) a) x,
+    abortLiveEdge merge, ⟨_, rfl, rfl, rfl⟩, rfl, incumbent, ?_, ?_, ?_⟩
   · rintro (unconfigured | ⟨_, stamped | unrecorded⟩)
     · cases unconfigured
     · change (s.native.drain.rows 0).effects start = some ⟨3, .start, .a2, 2⟩ at stamped
@@ -631,6 +638,111 @@ theorem abortWithStaleIncumbentBlocksNativeResume (merge : OpaqueMerge.State) :
       (x := {checkedRow with modeEpoch := 2}) incumbent.2 rfl rfl
 
 #print axioms abortWithStaleIncumbentBlocksNativeResume
+
+private abbrev nudgeLabel : TimedFleet.Event := .base (.engine (.engine (.nudgeArchitect 4)))
+
+private def nudged (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := tick (abortLive merge)
+  let f := NativeTiming.mapDaemon s.fleet fun d => {d with nudged := put d.nudged 4 (some s.fleet.now)}
+  {s with fleet := f, native := s.native.captureFleet s.fleet nudgeLabel f}
+
+private theorem nudgeEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (tick (abortLive merge)) .daemon (.fleet nudgeLabel) (nudged merge) := by
+  let s := tick (abortLive merge)
+  let f := (nudged merge).fleet
+  have actual : TimedFleet.Step s.fleet .daemon nudgeLabel f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.nudgeArchitect _ 4 1 ⟨key, 0, 1⟩ 3 rfl rfl (Nat.le_refl 1) rfl rfl) rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet s nudgeLabel f := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible; cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible; cases kind <;> cases impossible
+  exact .fleet s (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+
+private abbrev grantRef : RuleRunner.RequestRef := .grant 3
+private def offeredGrant : RuleRunner.SenderState := {offered := put (fun _ => none) grantRef (some ())}
+private def arrivedGrant : RuleRunner.SenderState := {offeredGrant with arrived := put (fun _ => none) grantRef (some ())}
+private def receivedGrant : RuleRunner.SenderState := {
+  arrivedGrant with reply := put arrivedGrant.reply grantRef (some (.grant (.committed ⟨0, 2⟩))),
+    offered := put arrivedGrant.offered grantRef none, arrived := put arrivedGrant.arrived grantRef none,
+    expired := put arrivedGrant.expired grantRef none }
+
+private def abortPrefixState (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 12 => complete (late merge) grant
+  | 13 => complete (complete (late merge) grant) start
+  | 14 => settleLive merge
+  | 15 => abortLive merge
+  | 16 => tick (abortLive merge)
+  | n => if n ≤ 11 then tape merge n else nudged merge
+
+private def abortPrefixEvent : Nat → RuleRunner.Event
+  | 11 => .drain (.complete 0 grant)
+  | 12 => .drain (.complete 0 start)
+  | 13 => .drain (.complete 0 exec)
+  | 14 => .drain (.abortSwitch 0 1)
+  | 15 => .fleet .tick
+  | 16 => .fleet nudgeLabel
+  | 17 => .sender (.offer grantRef)
+  | 18 => .sender (.arrive grantRef)
+  | 19 => .sender (.receive grantRef)
+  | n => tapeEvent n
+
+private def abortPrefixOwner : Nat → Part
+  | 11 | 12 | 13 | 14 | 17 => .dispatch
+  | 15 | 16 | 18 | 19 => .daemon
+  | n => tapeOwner n
+
+private def abortPrefixSender : Nat → RuleRunner.SenderState
+  | 18 => offeredGrant
+  | 19 => arrivedGrant
+  | n => if 20 ≤ n then receivedGrant else {}
+
+private def abortPrefixSenderEvent : Nat → Option RuleRunner.SenderAction
+  | 17 => some (.offer grantRef)
+  | 18 => some (.arrive grantRef)
+  | 19 => some (.receive grantRef)
+  | _ => none
+
+private theorem abortPrefixEdges (merge : OpaqueMerge.State) (n : Nat) (within : n < 20) :
+    ComposedStep Original (abortPrefixState merge n) (abortPrefixSender n) (abortPrefixOwner n)
+      (abortPrefixEvent n) (abortPrefixSenderEvent n) (abortPrefixState merge (n + 1)) (abortPrefixSender (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact initialEdges merge 0 (by decide)
+  · exact initialEdges merge 1 (by decide)
+  · exact initialEdges merge 2 (by decide)
+  · exact initialEdges merge 3 (by decide)
+  · exact initialEdges merge 4 (by decide)
+  · exact initialEdges merge 5 (by decide)
+  · exact initialEdges merge 6 (by decide)
+  · exact initialEdges merge 7 (by decide)
+  · exact initialEdges merge 8 (by decide)
+  · exact initialEdges merge 9 (by decide)
+  · exact initialEdges merge 10 (by decide)
+  · exact ⟨(completeLiveEffects merge).1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(completeLiveEffects merge).2.1, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨(completeLiveEffects merge).2.2, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨abortLiveEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨clockEdge (abortLive merge) (limits := {}) rfl rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩
+  · exact ⟨nudgeEdge merge, rfl, Or.inr (Or.inl trivial)⟩
+  · refine ⟨rfl, ⟨rfl, .offer _ _ (by intro a h; cases h) ?_ ?_ rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+    · intro h; cases h
+    · intro h; cases h
+  · exact ⟨rfl, ⟨rfl, .arrive _ _ (by intro a h; cases h) rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+  · refine ⟨rfl, ⟨rfl, .receive _ _ _ (by intro a h; cases h) ?_ rfl rfl rfl rfl⟩, Or.inr (Or.inl trivial)⟩
+    intro h; cases h
+  · omega
+
+/-- The finite prefix ends with the repeated nudge and transport selectors
+disabled by their own durable receipts, not by suppressing fair actions. -/
+def staleAbortPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 20 where
+  state := abortPrefixState merge
+  sender := abortPrefixSender
+  owner := abortPrefixOwner
+  event := abortPrefixEvent
+  senderEvent := abortPrefixSenderEvent
+  valid := abortPrefixEdges merge
+
+#print axioms staleAbortPrefix
 
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
