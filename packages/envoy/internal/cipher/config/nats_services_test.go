@@ -2,6 +2,8 @@ package config
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const (
@@ -639,6 +642,89 @@ func TestParseNATSServicesRefusesOneAccountTwiceForTheStepDownUserOrTheServiceUs
 			require.ErrorContains(t, err, "one account connects as one service for each CONNECT user, and both entries are asked for by the user "+strconv.Quote(row.user))
 		})
 	}
+}
+
+// The operator entry is asked for by more than one CONNECT user: service, the hold's census
+// user, and the operator user of each store account of each layout step,
+// operator-<account word>, which each step that declares the account places in it. Every one of
+// them asks for the one entry, so each is answered under the entry's one name. An entry of every
+// other kind is asked for by its one user. The users and accounts below are written by hand,
+// apart from the declaration, so the test holds the declaration to them.
+func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
+	t.Parallel()
+	const operator = "system:serviceaccount:envoy-operator:envoy-operator"
+	text := "operator/-/*=" + operator
+	services, err := ParseNATSServices(text, noIssuers)
+	require.NoError(t, err)
+	require.Len(t, services, 1)
+	entry := services[0]
+	stores := map[natslayout.Step]map[string]string{
+		natslayout.StepFirstHold: {"operator-notifications": "JETSTREAM"},
+		natslayout.StepContainment: {
+			"operator-notifications": "JETSTREAM", "operator-mailboxes": "MAILBOXES", "operator-legacy": "LEGACY",
+			"operator-roleclaims": "ROLECLAIMS", "operator-cistate": "CISTATE", "operator-roleleases": "ROLELEASES",
+			"operator-rolesuccession": "ROLESUCCESSION", "operator-presence": "PRESENCE", "operator-redelivery": "REDELIVERY",
+			"operator-store": "STORE",
+		},
+	}
+	want := []string{"service", "hold-census"}
+	for user := range stores[natslayout.StepContainment] {
+		want = append(want, user)
+	}
+	require.ElementsMatch(t, want, entry.Users(), "the CONNECT users that ask for %q", text)
+	require.Equal(t, natscred.ServiceUser, entry.Users()[0], "service asks for the operator entry first, as it does with no layout")
+	require.Equal(t, "operator/"+operator, entry.Name(), "the operator entry's one name")
+	for step, users := range stores {
+		layout, err := natslayout.Declared(step, natslayout.Inputs{})
+		require.NoError(t, err)
+		var declared []string
+		for _, account := range layout.StoreAccounts() {
+			declared = append(declared, natslayout.OperatorUser(account.Name))
+		}
+		require.ElementsMatch(t, slices.Collect(maps.Keys(users)), declared, "the store accounts' operator users at %s", step)
+		for user, account := range users {
+			require.Equal(t, account, layout.Place(natslayout.Occupant{Kind: string(NATSOperator), User: user}), "%s at %s", user, step)
+		}
+	}
+	candidates := append(slices.Clone(want), natscred.StepDownUser, "operator-unknown", "listener")
+	for _, user := range candidates {
+		require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of the operator entry", user)
+	}
+	for _, other := range []NATSServiceKind{NATSDispatch, NATSDaemon, NATSJSRead, NATSStepDown, NATSProbe, NATSConsumerAge} {
+		entry := NATSService{Kind: other}
+		require.Equal(t, []string{entry.User()}, entry.Users(), "the CONNECT users of a %s entry", other)
+		for _, user := range candidates {
+			require.Equal(t, slices.Contains(entry.Users(), user), entry.HasUser(user), "HasUser(%q) of a %s entry", user, other)
+		}
+	}
+}
+
+// Two entries that one CONNECT user of one account asks for are refused at the broker's start,
+// naming both and the user, whichever of an entry's users it is: the operator entry is asked for
+// by service too, so a listener or a daemon entry of the operator's account is refused beside it.
+// A stepdown entry of that account is asked for by stepdown alone, which no user of the operator
+// entry is, so the two stand side by side.
+func TestTwoEntriesCannotClaimOneUserOfOneAccount(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:envoy-operator:envoy-operator"
+	operator, listener, daemon, stepdown := "operator/-/*="+account, "listener/example-hub/*="+account, "daemon/-/*="+account, "stepdown/-/*="+account
+	for name, row := range map[string]struct {
+		entries       []string
+		first, second string
+	}{
+		"an operator and a listener entry":  {[]string{operator, listener}, operator, listener},
+		"a daemon and an operator entry":    {[]string{daemon, operator}, daemon, operator},
+		"a stepdown between the two claims": {[]string{operator, stepdown, daemon}, operator, daemon},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseNATSServices(strings.Join(row.entries, " "), noIssuers)
+			require.ErrorContains(t, err, fmt.Sprintf("names the account %s in both %s and %s", account, strconv.Quote(row.first), strconv.Quote(row.second)))
+			require.ErrorContains(t, err, "both entries are asked for by the user "+strconv.Quote(natscred.ServiceUser))
+		})
+	}
+	services, err := ParseNATSServices(operator+" "+stepdown, noIssuers)
+	require.NoError(t, err, "an operator and a stepdown entry of one account")
+	require.Len(t, services, 2)
 }
 
 // An edge listener's entry that gives it every project (*) or its exchange's projects (-) is

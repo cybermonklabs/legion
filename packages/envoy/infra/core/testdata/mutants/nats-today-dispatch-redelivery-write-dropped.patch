@@ -1,0 +1,16 @@
+# nats-today-dispatch-redelivery-write-dropped: at the containment cut CLIENTS imports no key write of the webhook redelivery bucket, which Dispatch writes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-dispatch
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -273,6 +273,9 @@
+ 	}
+ 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+ 	for _, bucket := range clientsKeyWrites() {
++		if step == StepContainment && bucket == bus.WebhookRedeliveryBucket {
++			continue
++		}
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: topology.ResponseSingleton, Threshold: CatchupSessionResponseThreshold})

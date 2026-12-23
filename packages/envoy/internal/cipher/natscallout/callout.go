@@ -122,7 +122,8 @@ type Settings struct {
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	// Services are the services it admits by platform identity (config.NATSCallout.Services).
 	Services []config.NATSService
-	// Account is the hub account every user it admits is placed in, the audience of each user
+	// Account is the hub account every user it admits is placed in where the layout step of the
+	// request's server places it nowhere else (Decision.Account), the audience of each such user
 	// JWT it answers (BROKER_NATS_ACCOUNT, config.ParseNATSAccount): the global account, $G, when
 	// empty.
 	Account string
@@ -299,6 +300,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
+	}
+	if _, err := stepLayouts(); err != nil {
+		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
 	}
 	lookup := func(name string) (string, bool) {
 		switch name {
@@ -509,8 +513,8 @@ func (s *Service) Ready(ctx context.Context) error {
 // answerer answers one authorization request.
 type answerer struct {
 	issuer, xkey nkeys.KeyPair
-	// account is the hub account every user it admits is placed in (Settings.Account), as
-	// config.ParseNATSAccount read it.
+	// account is the hub account a user it admits is placed in where its decision names none
+	// (Settings.Account), as config.ParseNATSAccount read it.
 	account     string
 	deps        Deps
 	services    []config.NATSService
@@ -614,6 +618,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		ServerTags: claims.Server.Tags,
 	}
 	kind := credentialKind(req)
 	var decision Decision
@@ -690,15 +695,19 @@ func asRefusal(err error) *Refusal {
 
 // admit is the verdict an answer carries, settled before it is counted: refused when the decision
 // refused, and otherwise the user decision admits, once the grant guard (guard) passes it, placed
-// in account, which the user's audience names: a hub in config mode places the client in the
-// account its user's audience names (nats-server server/auth_callout.go,
-// assignAccountAndPermissions). Every answer the service sends passes here, whatever decided it, so
-// this is the one place the guard runs and the one place the account is named.
+// in decision's account, or in account, the one BROKER_NATS_ACCOUNT names, where the decision
+// names none. The user's audience names it: a hub in config mode places the client in the account
+// its user's audience names (nats-server server/auth_callout.go, assignAccountAndPermissions).
+// Every answer the service sends passes here, whatever decided it, so this is the one place the
+// guard runs and the one place the account is named.
 func admit(account string, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
-	if refused := guard(decision.Grant); refused != nil {
+	if decision.Account != "" {
+		account = decision.Account
+	}
+	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
 	user := jwt.NewUserClaims(req.UserNkey)

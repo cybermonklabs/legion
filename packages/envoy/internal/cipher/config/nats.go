@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -24,13 +26,6 @@ const NATSAccountVariable = "BROKER_NATS_ACCOUNT"
 // account keeps every user and stream in, and the NATS auth service's account when
 // NATSAccountVariable is unset.
 const GlobalNATSAccount = "$G"
-
-// JetStreamNATSAccount is the account a private render of the hub keeps JetStream in and no client
-// (plan C's t-c-29; cybermonklabs/legion#4851's core.JetStreamAccount in packages/envoy/infra/core,
-// a module this one cannot import). NATSAccountVariable never names it: a client placed there could
-// have JetStream store an answer on a subject a stream captures, which the account split exists to
-// stop.
-const JetStreamNATSAccount = "JETSTREAM"
 
 // maxNATSAccountLength is the longest account NATSAccountVariable may name.
 const maxNATSAccountLength = 64
@@ -44,7 +39,8 @@ var natsAccountName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 // a hub in config mode places the client in (nats-server server/auth_callout.go,
 // assignAccountAndPermissions). Unset, it is GlobalNATSAccount, where a hub with no accounts block
 // keeps every user; a hub that keeps JetStream in an account of its own keeps its clients in
-// another, which this names, and never JetStreamNATSAccount, which is refused. Any other value but
+// another, which this names, and never natslayout.JetStreamAccount, where the account layout keeps
+// JetStream and no client may sit, which is refused. Any other value but
 // GlobalNATSAccount or one subject token of [A-Za-z0-9_-], at most maxNATSAccountLength long and
 // holding no nkey seed (bus.HoldsSeed, the module's one seed detector, which finds a seed in any
 // case, behind a prefix or split by '-' or '_', as that token admits), is refused, naming the
@@ -60,8 +56,8 @@ func ParseNATSAccount(raw string) (string, error) {
 		return GlobalNATSAccount, nil
 	case raw == GlobalNATSAccount:
 		return raw, nil
-	case raw == JetStreamNATSAccount:
-		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, JetStreamNATSAccount)
+	case raw == natslayout.JetStreamAccount:
+		return "", fmt.Errorf("%s names %s, the account a private render keeps JetStream in, where no client may sit: name the account its clients sit in", NATSAccountVariable, natslayout.JetStreamAccount)
 	case len(raw) <= maxNATSAccountLength && natsAccountName.MatchString(raw) && !bus.HoldsSeed(raw):
 		return raw, nil
 	}
@@ -180,6 +176,34 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
+}
+
+func parseNATSHoldReaders(raw string, identities boot.Settings) ([]identity.Account, error) {
+	const setting = "BROKER_NATS_HOLD_READERS"
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	var readers []identity.Account
+	seen := make(map[identity.Account]bool)
+	for _, text := range strings.Split(raw, ",") {
+		text = strings.TrimSpace(text)
+		account, err := boot.ParseAccount(setting, text, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s entry %q: %w", setting, text, err)
+		}
+		if !boot.IsHoldReaderKind(account.Kind) {
+			return nil, fmt.Errorf("%s entry %q must name a Google service account", setting, text)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the same account twice, got %q", setting, text)
+		}
+		if err := identities.Serves(account.Kind, identity.UseAPI, identity.Site{Setting: setting, Entry: text}); err != nil {
+			return nil, err
+		}
+		seen[account] = true
+		readers = append(readers, account)
+	}
+	return readers, nil
 }
 
 // edgeEntries is every edge-listener entry of Services, in the order the setting listed them:

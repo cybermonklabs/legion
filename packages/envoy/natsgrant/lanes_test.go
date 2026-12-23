@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
 func publishes(grant natsgrant.Permissions, subject string) bool {
 	matches := func(patterns []string) bool {
@@ -111,14 +111,15 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 // entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
 // built on it, Edge's included, the lanes of each lane's one publisher taken off its own, GitHub's
 // lane and the CI lane taken off Dispatch's too and the resume lane added to it, so Dispatch's deny
-// is the resume lane alone, the CI lane denied in the subscribe of every grant built on the listener
-// grant but Edge's and Dispatch's, neither of whose subscribe allows reaches the lane (Dispatch's
-// may not gain a deny before its pins pass this release: the pin mover holds the broker at a release
-// whose Dispatch grant does not contain every serving Dispatch build's, natsgrant.Dispatch), and no
-// deny in a session's, the daemon's, the measurement job's, the JetStream reader's, the leader
-// step-down service's, the OSS Verify find-index runner's or the grant of the Job that makes its
-// durable. The webhook listener's grants differ from the listener's in that deny and in the CI
-// events stream's calls after the listener's publish list (webhook_ci_stream_test.go holds those).
+// is both stream barriers and the resume lane, the CI lane denied in the subscribe of every grant
+// built on the listener grant but Edge's and Dispatch's, neither of whose subscribe allows reaches
+// the lane (Dispatch's may not gain a deny before its pins pass this release: the pin mover holds
+// the broker at a release whose Dispatch grant does not contain every serving Dispatch build's,
+// natsgrant.Dispatch), and no deny in a session's, the daemon's, the measurement job's, the
+// JetStream reader's, the leader step-down service's, the OSS Verify find-index runner's or the
+// grant of the Job that makes its durable. The webhook listener's grants differ from the
+// listener's in that deny and in the CI events stream's calls after the listener's publish list
+// (webhook_ci_stream_test.go holds those).
 // If this test fails because it is brittle, delete it.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
@@ -132,9 +133,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny, ci},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, ci},
 			"Host":                {natsgrant.Host(id), listenerDeny, ci},
-			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, ci},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, ci},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.envoy.resume.>"}, nil},
+			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, ci},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -183,10 +184,10 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.ListenerHost(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }

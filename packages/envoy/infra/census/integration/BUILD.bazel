@@ -1,0 +1,64 @@
+load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:static_binaries.bzl", "static_binaries")
+
+# keep
+static_binaries(
+    name = "hubruletest_binaries",
+    testonly = True,
+    binaries = {
+        "//packages/envoy/infra/cmd/envoy-infra": "envoy-infra",
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live": "pulumi-resource-envoy-infra",
+    },
+    configuration_tags = ["hubruletest"],
+    visibility = [
+        "//packages/envoy/infra/cmd/envoy-infra:__pkg__",
+        "//packages/envoy/infra/provider:__pkg__",
+    ],
+)
+
+go_test(
+    name = "integration_test",
+    size = "small",  # keep
+    srcs = ["hold_reader_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [
+        ":hubruletest_binaries",  # keep
+        "//packages/envoy/infra/cmd/envoy-infra",  # keep
+    ],
+    deadline = 60,  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "hubruletest",
+                ],
+                "path": "$(rlocationpath :hubruletest_binaries)/envoy-infra",
+            },
+        ],
+        "command": "envoy-infra",
+    })},  # keep
+    services = ["postgres"],  # keep
+    deps = [
+        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/natshold",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsholdwire",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_stretchr_testify//require",
+    ],
+)

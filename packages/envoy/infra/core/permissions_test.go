@@ -149,7 +149,7 @@ var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessio
 
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
 var listenerSubscribeDeny = []string{"notifications.ci.>"}
 
@@ -159,7 +159,7 @@ func TestWebhookListenerHostPermissions(t *testing.T) {
 	require.Equal(t, core.Permissions{
 		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
-			Deny: []string{"notifications.dispatch.>"}},
+			Deny: []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>"), Deny: listenerSubscribeDeny},
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
@@ -402,7 +402,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -414,7 +414,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, "_INBOX.>", own.Subscribe.Allow[0])
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 

@@ -5,6 +5,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 
 	"github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/host"
 )
@@ -31,6 +32,11 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewDispatch),
 			infer.ComponentF(gcp.NewEventStore),
 		).
+		WithFunctions(
+			infer.Function(&ReadLayoutStep{}),
+			infer.Function(&DeclaredGraphDigest{}),
+		).
+		WithResources(infer.Resource(&census.Gate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

@@ -1,0 +1,228 @@
+# Rendered by envoy-infra from placeholder inputs.
+# Public keys only.
+accounts {
+  # Every stream and bucket, out of the global account, and no client: a client here could have JetStream store an answer on a subject a stream captures, so only the held operator's user sits here.
+  JETSTREAM {
+    jetstream: enabled
+    exports: [
+      {"accounts": ["CLICKHOUSE", "ROLE", "FANOUT", "CATCHUP_STORE", "SERVING", "INTAKE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
+      {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.ACK.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.wake"}
+      {"accounts": ["CLIENTS", "FANOUT"], "service": "notifications.legion.*.wake"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.state"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.agents.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.controller"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.reports"}
+      {"accounts": ["CLIENTS"], "service": "notifications.legion.*.worker"}
+      {"accounts": ["CLIENTS"], "service": "notifications.ghostwispr.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.whatsapp.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.team.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.agent.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.exceptions.notifications.team.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.role.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
+      {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.github_rate.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.ci.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_interests.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_roles.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_sessions.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_known_sessions.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.legion_agents.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_ci_state.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_merge_state.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_dpop_proofs.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.session.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.mailbox.fence.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.fanout.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.authority.>"}
+      {"accounts": ["FANOUT"], "service": "notifications.envoy.retire.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.mailbox.role.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.kept.session.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.kept.daemon.>"}
+      {"accounts": ["ROLE"], "service": "notifications.envoy.deadletter.r.*.*"}
+      {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.github.>"}
+      {"accounts": ["INTAKE"], "service": "envoy.intake.deliveries.slack.>"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}
+      {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.C.>"}
+      {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.M.>"}
+      {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
+      {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
+      {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
+      {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
+      {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
+      {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_positions"}
+      {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
+      {"accounts": ["FANOUT"], "response_type": "stream", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout"}
+      {"accounts": ["FANOUT", "ROLE"], "service": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}
+      {"accounts": ["FANOUT"], "service": "private.*.notifications.legion.*.wake"}
+      {"accounts": ["ROLE"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
+      {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.>"}
+    ]
+  }
+  # The callout account: every static user and every admitted kind the step places nowhere else. It holds no JetStream, so each of its requests reaches a store only through a crossing it imports.
+  CLIENTS {
+    users: [
+      # example-auth
+      {"nkey": "UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN", "permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}}
+    ]
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.slack.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.state"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.agents.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.controller"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.reports"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.worker"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.ghostwispr.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.whatsapp.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.team.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.exceptions.notifications.agent.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.exceptions.notifications.team.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.role.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.for.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.cursor.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.github_rate.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.ci.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_interests.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_roles.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_sessions.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_known_sessions.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.legion_agents.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_ci_state.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_merge_state.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_dpop_proofs.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_listener.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_last_seen.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
+      {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
+      {"stream": {"account": "JETSTREAM", "subject": "_INBOX.>"}}
+      {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.>"}}
+    ]
+  }
+  # ClickHouse's reader alone: it subscribes every reply inbox, which in a shared account would receive every other client's replies, and it imports only its two durables' reads.
+  CLICKHOUSE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}}
+    ]
+  }
+  # The role service's storage identity alone, the only account the role service's protected families cross from, so no other identity writes them.
+  ROLE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.deadletter.r.*.*"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}}
+    ]
+  }
+  # Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.
+  FANOUT {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.session.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.fence.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.fanout.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.authority.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.retire.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_presence"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_positions"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.*.wake"}}
+    ]
+  }
+  # Catch-up's storage identity alone, the only account the visibility record crosses from, since any requester beside it could aim an answer at that subject.
+  CATCHUP_STORE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+    ]
+  }
+  # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session and live subjects to CLIENTS.
+  SERVING {
+    exports: [
+      {"accounts": ["CLIENTS"], "response_threshold": "30m0s", "response_type": "singleton", "service": "envoy.catchup.v1.*.session.>"}
+    ]
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+    ]
+  }
+  # The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body would skip the receiver's webhook verification, so no other identity reaches its stores.
+  INTAKE {
+    imports: [
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.intake.deliveries.github.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.intake.deliveries.slack.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.OBJ_envoy_intake_bodies"}}
+      {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.C.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$O.envoy_intake_bodies.M.>"}}
+    ]
+  }
+}
+authorization {
+  auth_callout {
+    issuer: "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G"
+    account: "CLIENTS"
+    auth_users: ["UD5BKU3BU7COAOUCXHGXWOSLNVLL4TEXCWPJHDUQE4C47ZNOYFOZVKUN"]
+    xkey: "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL"
+  }
+  timeout: 2
+}
+# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s
+ping_interval: "20s"
+ping_max: 2
+# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service
+# this hub renders the account layout step first-hold: nats-server names its tag in each authorization request it sends the auth service
+server_tags: ["envoy-private-projects", "envoy-layout-first-hold"]

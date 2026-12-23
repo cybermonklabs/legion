@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -67,8 +68,14 @@ func migratedSchema(ctx context.Context, st *store.Store) (string, error) {
 	return schema, nil
 }
 
-func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, floor *signedrecord.Floor) api.NATSHold {
-	hold := api.NATSHold{Pool: st.Pool, Schema: schema, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor}
+func holdRoutes(cfg config.Config, st *store.Store, schema string, services []config.NATSService, tokens natscallout.PlatformTokens, apiCallers []identity.CallerVerifier, floor *signedrecord.Floor) api.NATSHold {
+	hold := api.NATSHold{
+		Store: natshold.Store{Pool: st.Pool, Schema: schema}, Keys: cfg.NATS.HoldSigningKeys, RowFloor: floor,
+		Readers: cfg.NATSHoldReaders, HoldRead: cfg.NATS.HoldRead,
+	}
+	if len(cfg.NATSHoldReaders) > 0 {
+		hold.ReaderToken = natscallout.PlatformTokens{Verifiers: apiCallers}.Verify
+	}
 	if operator, listed := operatorEntry(services); listed && len(tokens.Verifiers) > 0 {
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}

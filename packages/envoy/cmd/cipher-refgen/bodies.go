@@ -77,6 +77,21 @@ func (g *graph) fields(ref structRef) ([]jsonField, error) {
 	file := ref.src.fileOf(ref.spec)
 	var out []jsonField
 	for _, f := range st.Fields.List {
+		if len(f.Names) == 0 && f.Tag == nil {
+			embedded, ok, err := g.structOf(ref.src, file, f.Type)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, fmt.Errorf("%s: an embedded JSON field must be a struct", ref.src.at(f))
+			}
+			fields, err := g.fields(embedded)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, fields...)
+			continue
+		}
 		if f.Tag == nil || len(f.Names) != 1 {
 			return nil, fmt.Errorf("%s: every field of %s is one named field with a json tag", ref.src.at(f), ref.spec.Name.Name)
 		}

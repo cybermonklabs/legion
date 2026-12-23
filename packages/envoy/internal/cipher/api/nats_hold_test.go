@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/testpool"
@@ -100,7 +101,7 @@ func newHoldRig(t *testing.T) *holdRig {
 		}
 	}
 	rig := &holdRig{t: t, pool: pool, key: private, issuer: issuer, signer: signer, deps: api.Deps{NATSHold: api.NATSHold{
-		Pool: pool, Schema: parsed.Query().Get("search_path"), Keys: []ed25519.PublicKey{public},
+		Store: natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}, Keys: []ed25519.PublicKey{public},
 		OperatorToken: tokens.Verify, OperatorAccount: operator.Account,
 	}}}
 	rig.restart()

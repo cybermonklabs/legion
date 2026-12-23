@@ -1,0 +1,16 @@
+# nats-hub-chart-sets-feature-flag: the clustered hub's chart values merge feature_flags { js_ack_fc_v2: true } into nats.conf, so production's clustered servers write the second flow-control form.
+# package: ./infra/gcp/
+# must fail: TestProductionRenderSetsNoFeatureFlag/clustered-hub
+# must fail: TestProductionRenderSetsNoFeatureFlag/clustered-hub-with-tailnet
+# must fail: TestProductionRenderSetsNoFeatureFlag/clustered-hub-with-tailnet-identity
+--- a/packages/envoy/infra/gcp/clusteredhub_kube.go
++++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
+@@ -415,7 +415,7 @@
+ 			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
+ 		},
+ 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
+-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
++		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf), "feature_flags": pulumi.Map{"js_ack_fc_v2": pulumi.Bool(true)}},
+ 	}
+ 	if websocket != nil {
+ 		config["websocket"] = websocket

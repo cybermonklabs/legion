@@ -24,12 +24,42 @@ const ServiceUser = "service"
 // from the default entry.
 const StepDownUser = "stepdown"
 
+// CaptureReadUser selects an account's capture-read entry and its natsgrant.CaptureRead grant,
+// separately from the default entry.
+const CaptureReadUser = "capture-read"
+
 // ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside
 // its NATS user JWT as the password, the issuer-signed credential BROKER_NATS_CLICKHOUSE_ISSUER
 // admits, a bearer as every service's platform token is: a hub in config mode drops a user JWT a
 // client sends in its CONNECT's own field (nats-server server/client.go, processConnect), and the
 // password reaches the auth service.
 const ClickHouseUser = "clickhouse"
+
+// HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
+// admits only while the hold row reads held, in the system account.
+const HoldCensusUser = "hold-census"
+
+// OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
+// of the account layout, operator-<account word>, which the auth service admits only while the
+// hold row reads held, in that account.
+const OperatorUserPrefix = "operator-"
+
+// IsServiceUser reports whether user is a CONNECT user that a service presents beside its
+// platform identity token: ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser, or
+// OperatorUserPrefix and one account word of lower-case letters, digits and '_'. Every other user
+// is no service's, so the auth service reads no platform token beside it. Which entry a user asks
+// for, and whether a step declares the store account an operator user names, is the auth service's
+// to decide.
+func IsServiceUser(user string) bool {
+	switch user {
+	case ServiceUser, StepDownUser, CaptureReadUser, HoldCensusUser:
+		return true
+	}
+	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
+	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
+	})
+}
 
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a

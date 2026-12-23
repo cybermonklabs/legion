@@ -1,0 +1,75 @@
+package census
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestCensusEvaluatorMatchesOnlyAuthorizedKindsAndUsers(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		connection   Connection
+		kinds, users []string
+		want         string
+	}{
+		{"actual kind", Connection{AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon"}, []string{"daemon"}, nil, "closed_recent"},
+		{"other kind", Connection{AuthorizedUser: "daemon/real", Class: "auth-service", Kind: "daemon"}, []string{"session"}, nil, ""},
+		{"members session", Connection{AuthorizedUser: "UCJMKXFCWVNW2GWIMWLQ7TDNE2ZR57BZAF6YF4DHIXGILV2PLSCPFN3I", Class: "session-user", User: "members"}, nil, []string{"members"}, "closed_recent"},
+		{"listed static", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: "static-user", User: "dispatch"}, nil, []string{"dispatch"}, "closed_recent"},
+		{"literal static", Connection{AuthorizedUser: "legacy", Class: "static-user", User: "legacy"}, nil, []string{"legacy"}, "closed_recent"},
+		{"unlisted nkey", Connection{AuthorizedUser: "UC7QIMKI35H3XKKFQWLMM3CE7AXBDD2UWETORBMKVFEWETW3RL54TVBS", Class: "static-user"}, nil, []string{"not in the hub's configuration"}, ""},
+		{"never signed in", Connection{AuthorizedUser: "session/refused", Class: "no-user", Reason: "Authentication Timeout"}, []string{"session"}, nil, ""},
+	} {
+		for _, state := range []string{"open", "closed"} {
+			t.Run(tc.name+" "+state, func(t *testing.T) {
+				reading := fixtureReading(t)
+				connection := tc.connection
+				connection.CID = "123"
+				connection.State = state
+				connection.Start = "2026-12-23T11:00:00Z"
+				connection.Type = "client"
+				if state == "closed" {
+					connection.Stop = "2026-12-23T11:59:59Z"
+				}
+				reading.Servers[0].Connections = []Connection{connection}
+				reason := evaluate(reading, tc.kinds, tc.users, fixtureRule())
+				if tc.want == "" {
+					require.Nil(t, reason)
+				} else {
+					require.NotNil(t, reason)
+					require.Contains(t, reason.Message, "123")
+					require.Contains(t, reason.Message, connection.AuthorizedUser)
+					require.Contains(t, reason.Message, "hub-2")
+				}
+			})
+		}
+	}
+}
+
+func TestCensusCompletenessPrecedesOldRowFiltering(t *testing.T) {
+	reading := fixtureReading(t)
+	old := reading.Servers[0].Connections[3]
+	rows := make([]Connection, 10000)
+	for i := range rows {
+		rows[i] = old
+		rows[i].CID = fmt.Sprint(i + 10)
+	}
+	recent := reading.Servers[0].Connections[2]
+	rows = append(rows, recent)
+	reading.Servers[0].Connections = rows
+	require.Nil(t, evaluate(reading, nil, nil, fixtureRule()))
+	retained := retainRecent(reading)
+	require.Equal(t, []Connection{recent}, retained.Servers[0].Connections)
+	reading.Servers[0].ClosedWindow = ClosedWindow{Complete: false, Since: "2026-12-23T11:59:00Z"}
+	reason := evaluate(reading, nil, nil, fixtureRule())
+	require.NotNil(t, reason)
+	require.Equal(t, "closed_window", reason.Code)
+	reading.GuardLookbackNanos = fmt.Sprint(int64(3 * time.Minute))
+	reading.Servers[0].ClosedWindow.Since = "2026-12-23T11:57:00Z"
+	reason = evaluate(reading, nil, nil, fixtureRule())
+	require.NotNil(t, reason)
+	require.Equal(t, "closed_window", reason.Code)
+}

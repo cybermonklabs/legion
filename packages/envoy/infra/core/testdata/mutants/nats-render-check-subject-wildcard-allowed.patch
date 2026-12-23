@@ -1,0 +1,15 @@
+# nats-render-check-subject-wildcard-allowed: the render's check passes a literal alias mapped onto a wildcard JetStream API subject, which maps it onto more than one subject.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/subject-not-literal
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -498,9 +498,6 @@
+ 		case slices.Contains(reservedAliasTokens, tokens[1]):
+ 			refuse(clauseReservedToken, "its alias token %s is a token JetStream writes under", tokens[1])
+ 		}
+-		if !literal(i.Subject) {
+-			refuse(clauseSubjectLiteral, "it maps onto more than one subject")
+-		}
+ 		if alias == "" {
+ 			continue
+ 		}

@@ -18,11 +18,11 @@ func serviceAnswers(t *testing.T) map[string]natsgrant.Permissions {
 	answers := map[string][]natsgrant.Permissions{}
 	for _, kind := range config.NATSServiceKinds() {
 		if kind != config.NATSOperator {
-			answers[string(kind)] = admittedServiceGrants(kind, nil)
+			answers[string(kind)] = admittedServiceGrants(t, kind, nil)
 			continue
 		}
 		for _, phase := range operatorPhases {
-			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase})
+			answers[string(kind)+"("+string(phase)+")"] = admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase})
 		}
 	}
 	session, err := natsgrant.Session("ses_a")

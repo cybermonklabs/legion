@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Envoy infrastructure exposes live layout-step and declared-graph invokes, an always-updating
+  census gate, and a shared one-off census reader with an explicit-credential command.
+  The broker supports Google hold-row readers on GET alone and returns a transaction clock
+  beside unchanged signed fields. Census checks require an exact patched-build member mark.
+  Hub renders keep the closed-connection ring at 10000 and make the callout's two-second timeout
+  explicit without changing the clustered hub's callout pod-roll digest.
+time: 2026-12-23T20:24:00Z
+custom:
+  Issue: early-provider

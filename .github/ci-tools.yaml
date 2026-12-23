@@ -653,6 +653,24 @@ tools:
     second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-docker-v4.11.0-linux-amd64.tar.gz
     second_member: ""
 
+  # The Kubernetes provider for the chart-engine tests, matching the SDK in
+  # packages/envoy/infra/go.mod. The release's pulumi-kubernetes_4.35.0_checksums.txt gives
+  # this archive's digest; its GoReleaser configuration publishes the same archive to
+  # get.pulumi.com as well as GitHub.
+  - name: pulumi-kubernetes
+    version: 4.35.0
+    digest: c7e08268a4dc65b1f84bc4ab2dd0d5bf41e883a69bbe26d479019dcd5e454e55
+    digest_of: the release tarball pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz, whole
+    primary_source: github-release
+    primary: https://github.com/pulumi/pulumi-kubernetes/releases/download/v4.35.0/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: pulumi-releases
+    max_time: 60
+    second_url: https://get.pulumi.com/releases/plugins/pulumi-resource-kubernetes-v4.35.0-linux-amd64.tar.gz
+    second_member: ""
+
   # The Pulumi CLI .github/actions/install-pulumi installs. Its two sides are the plugin row's
   # two sides reversed: the vendor serves the bytes first, because that is the address this
   # install reads, and the GitHub release serves them second. One tarball at both addresses,

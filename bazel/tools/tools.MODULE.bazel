@@ -373,6 +373,14 @@ ci_tools_archive(
 )
 
 ci_tools_archive(
+    name = "pulumi_kubernetes_linux_amd64",
+    build_file_content = 'filegroup(name = "plugin", srcs = ["pulumi-resource-kubernetes-v{version}-linux-amd64/pulumi-resource-kubernetes"], visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "pulumi-resource-kubernetes-v{version}-linux-amd64",
+    row = "pulumi-kubernetes",
+)
+
+ci_tools_archive(
     name = "shellcheck_linux_amd64",
     build_file_content = 'exports_files(["shellcheck"])',
     ci_tools = "//:.github/ci-tools.yaml",

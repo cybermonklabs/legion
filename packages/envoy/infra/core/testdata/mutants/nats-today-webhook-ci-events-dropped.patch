@@ -1,0 +1,15 @@
+# nats-today-webhook-ci-events-dropped: at each step CLIENTS imports no stored publish of the CI lane, which the webhook listener publishes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-webhook
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-webhook
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -271,7 +271,6 @@
+ 	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
+ 	}
+-	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+ 	for _, bucket := range clientsKeyWrites() {
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}

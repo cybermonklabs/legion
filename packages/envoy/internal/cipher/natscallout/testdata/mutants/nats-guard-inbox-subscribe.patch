@@ -1,0 +1,24 @@
+# nats-guard-inbox-subscribe: the guard judges the census's grant without an _INBOX.> subscribe, so the census with it added passes.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/added-inbox-subscribe
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -31,6 +31,7 @@
+ 	"encoding/base64"
+ 	"errors"
+ 	"log/slog"
++	"slices"
+ 	"time"
+ 
+ 	"github.com/nats-io/jwt/v2"
+@@ -459,7 +460,9 @@
+ // empty allow list is every subject in that direction, not none, whatever deny list stands beside
+ // it.
+ func guard(account string, d Decision) *Refusal {
+-	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
++	judged := d.Grant
++	judged.Subscribe = slices.DeleteFunc(slices.Clone(judged.Subscribe), func(entry string) bool { return entry == "_INBOX.>" })
++	census, system := natsgrant.IsHoldCensus(judged), account == natslayout.SystemAccount
+ 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
+ 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	}

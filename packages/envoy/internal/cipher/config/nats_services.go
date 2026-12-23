@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // NATSServicesVariable is the setting ParseNATSServices reads.
@@ -47,23 +48,26 @@ type NATSServiceKind string
 // updates it and reads its info, and a create can read every message a filter subject it names
 // admits, and deliver each to a subject of its choosing, so the deployment runs an
 // ossv-find-consumers entry's account only in the Job of its apply. The proof-frontier service
-// (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names.
+// (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. The
+// operator entry is asked for by the hold's census user and each store account's operator user as
+// well as by its User (Users). Each kind's string is natsgrant's name for it, which the account
+// layout places identities by, so a kind has one spelling.
 const (
-	NATSDispatch        NATSServiceKind = "dispatch"
-	NATSListener        NATSServiceKind = "listener"
-	NATSWebhookListener NATSServiceKind = "webhook-listener"
+	NATSDispatch        NATSServiceKind = natsgrant.KindDispatch
+	NATSListener        NATSServiceKind = natsgrant.KindListener
+	NATSWebhookListener NATSServiceKind = natsgrant.KindWebhookListener
 	// NATSIntakeReceiver stores webhook deliveries under its private receiver grant.
-	NATSIntakeReceiver    NATSServiceKind = "intake-receiver"
-	NATSDaemon            NATSServiceKind = "daemon"
-	NATSMeasure           NATSServiceKind = "measure"
-	NATSJSRead            NATSServiceKind = "jsread"
-	NATSProofFrontier     NATSServiceKind = "proof-frontier"
-	NATSStepDown          NATSServiceKind = "stepdown"
-	NATSOSSVFind          NATSServiceKind = "ossv-find"
-	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
-	NATSOperator          NATSServiceKind = "operator"
-	NATSProbe             NATSServiceKind = "probe"
-	NATSEdgeListener      NATSServiceKind = "edge-listener"
+	NATSIntakeReceiver    NATSServiceKind = natsgrant.KindIntakeReceiver
+	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
+	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
+	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
+	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
+	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
+	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
+	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
+	NATSOperator          NATSServiceKind = natsgrant.KindOperator
+	NATSProbe             NATSServiceKind = natsgrant.KindProbe
+	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
 	// NATSTopology is the topology service, the provisioning Job that applies topology's public
 	// table: its grant creates and updates only the declared streams and their declared consumers
 	// (natsgrant.Topology). A stream create or update carries a configuration of the caller's
@@ -71,18 +75,18 @@ const (
 	// runs a topology entry's account only in that Job, an account of its own, since it can hold
 	// no other entry asked for with the CONNECT user service. Its entry takes no machine id and
 	// refuses -; a deployment may list one for each account of its provisioning Job.
-	NATSTopology NATSServiceKind = "topology"
+	NATSTopology NATSServiceKind = natsgrant.KindTopology
 	// NATSConsumerAge is the job that measures the age of the oldest message each of ClickHouse's
 	// durables has not acknowledged: its grant reads the info of ClickHouse's durable of each
 	// stream and one stored message at a time of each, and nothing else
 	// (natsgrant.ConsumerAge). Its entry takes no machine id and refuses -.
-	NATSConsumerAge NATSServiceKind = "consumer-age"
+	NATSConsumerAge NATSServiceKind = natsgrant.KindConsumerAge
 	// NATSConsumerDrill is the one identity that runs the notification consumer drill
 	// (natsgrant.ConsumerDrill). Its entry takes no machine id and requires *.
-	NATSConsumerDrill NATSServiceKind = "consumer-drill"
+	NATSConsumerDrill NATSServiceKind = natsgrant.KindConsumerDrill
 	// NATSCaptureRead allows a Kubernetes workload to read stored notifications and the state
 	// of the notification stream and ClickHouse's consumer (natsgrant.CaptureRead).
-	NATSCaptureRead NATSServiceKind = "capture-read"
+	NATSCaptureRead NATSServiceKind = natsgrant.KindCaptureRead
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
@@ -144,8 +148,9 @@ func (s NATSService) Name() string {
 }
 
 // User is the CONNECT user a client sends with its platform token to ask for this entry
-// (natscallout.decideService). A dedicated user lets the same account hold this entry and a
-// separate entry for the default service user without combining their grants.
+// (natscallout.decideService) when it has one user, and the operator entry's first user (Users). A
+// dedicated user lets the same account hold this entry and a separate entry for the default service
+// user without combining their grants.
 func (s NATSService) User() string {
 	switch s.Kind {
 	case NATSStepDown:
@@ -155,6 +160,25 @@ func (s NATSService) User() string {
 	default:
 		return natscred.ServiceUser
 	}
+}
+
+// Users are every CONNECT user that asks for this entry: for the operator entry, natscred.ServiceUser
+// as with no layout step, the hold's census user (natscred.HoldCensusUser) and the operator user of
+// each store account of each layout step (natslayout.OperatorUsers), each of which the auth service
+// admits only while the writer hold is held; for an entry of every other kind, User alone.
+func (s NATSService) Users() []string {
+	if s.Kind == NATSOperator {
+		return append([]string{natscred.ServiceUser, natscred.HoldCensusUser}, natslayout.OperatorUsers()...)
+	}
+	return []string{s.User()}
+}
+
+// HasUser reports whether user is one of Users, without building that list.
+func (s NATSService) HasUser(user string) bool {
+	if s.Kind == NATSOperator {
+		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+	}
+	return user == s.User()
 }
 
 // noMachineID is how an entry writes a kind that takes no machine id, and allProjectsScope and
@@ -202,8 +226,8 @@ const (
 // namespace's default account, a Google default or service-agent account); the issuer names the
 // account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
 // google: entry, and any while that list is one bare URL or unset); and an account given twice for
-// one CONNECT user (User). The same account may have separate entries for each of the users
-// service, stepdown and capture-read.
+// one CONNECT user (Users), the operator entry's users among them. The same account may have
+// separate entries for each of the users service, stepdown and capture-read.
 func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, error) {
 	var services []NATSService
 	type asked struct{ user, account string }
@@ -214,14 +238,18 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		if err != nil {
 			return nil, err
 		}
-		key := asked{entry.User(), entry.Account.Address}
-		if other, twice := seen[key]; twice {
-			return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, entry.User())
+		users := entry.Users()
+		for _, user := range users {
+			if other, twice := seen[asked{user, entry.Account.Address}]; twice {
+				return nil, fmt.Errorf("%s names the account %s in both %q and %q; one account connects as one service for each CONNECT user, and both entries are asked for by the user %q, so name it once", NATSServicesVariable, entry.Account.Address, other, text, user)
+			}
 		}
 		if other, twice := kinds[entry.Kind]; twice && onlyOne(entry.Kind) {
 			return nil, fmt.Errorf("%s lists a second %s entry, %q, beside %q; a deployment has one %s identity, so list one", NATSServicesVariable, entry.Kind, text, other, entry.Kind)
 		}
-		seen[key] = text
+		for _, user := range users {
+			seen[asked{user, entry.Account.Address}] = text
+		}
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}

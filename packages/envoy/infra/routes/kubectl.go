@@ -45,6 +45,26 @@ type Opener func(target Target) (Source, error)
 // kubeconfig allows it. It needs get on the StatefulSet and on each of its pods, and create on
 // pods/portforward and get on pods/log of each pod, each of which a Role can grant by name.
 func OpenKubectl(target Target) (Source, error) {
+	return openKubectl(target)
+}
+
+// JSONReader reads a cluster's objects through kubectl's get: Cluster reads the context it reads
+// through, as Source's does, and GetJSON is `kubectl get <args> --output json` in the namespace
+// given, which a read of more than one namespace names per call. GetJSON refuses until Cluster has
+// read the context (ErrClusterNotRead).
+type JSONReader interface {
+	Cluster(ctx context.Context) (Cluster, error)
+	GetJSON(ctx context.Context, namespace string, args ...string) ([]byte, error)
+}
+
+// OpenKubectlJSON is the JSONReader the barrier and step reads read a stack through: kubectl, as
+// the caller's kubeconfig allows it, under target's context; target's namespace is the one
+// Cluster's own read runs in.
+func OpenKubectlJSON(target Target) (JSONReader, error) {
+	return openKubectl(target)
+}
+
+func openKubectl(target Target) (*kubectlSource, error) {
 	path, err := exec.LookPath(target.Kubectl)
 	if err != nil {
 		return nil, fmt.Errorf("find %s: %w", target.Kubectl, err)
@@ -76,11 +96,20 @@ func (k *kubectlSource) kubectl(ctx context.Context, args ...string) ([]byte, er
 	if !k.clusterRead {
 		return nil, ErrClusterNotRead
 	}
-	return k.run(ctx, args...)
+	return k.run(ctx, k.Namespace, args...)
 }
 
-func (k *kubectlSource) run(ctx context.Context, args ...string) ([]byte, error) {
-	cmd := k.command(ctx, args...)
+// GetJSON is `kubectl get <args> --output json` in namespace, in place of the target's. It refuses,
+// running nothing, until Cluster has read the context (ErrClusterNotRead).
+func (k *kubectlSource) GetJSON(ctx context.Context, namespace string, args ...string) ([]byte, error) {
+	if !k.clusterRead {
+		return nil, ErrClusterNotRead
+	}
+	return k.run(ctx, namespace, append(append([]string{"get"}, args...), "--output", "json")...)
+}
+
+func (k *kubectlSource) run(ctx context.Context, namespace string, args ...string) ([]byte, error) {
+	cmd := k.command(ctx, namespace, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
@@ -98,25 +127,25 @@ func (k *kubectlSource) redact(stderr string) string {
 	return urlUserInfo.ReplaceAllString(strings.TrimSpace(stderr), "${1}[redacted]@")
 }
 
-func (k *kubectlSource) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, k.path, k.args(args...)...)
+func (k *kubectlSource) command(ctx context.Context, namespace string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, k.path, k.args(namespace, args...)...)
 	cmd.Env = append(os.Environ(), "KUBERC=off")
 	return cmd
 }
 
-func (k *kubectlSource) args(args ...string) []string {
+func (k *kubectlSource) args(namespace string, args ...string) []string {
 	var all []string
 	if k.Context != "" {
 		all = append(all, "--context", k.Context)
 	}
-	return append(append(all, "--namespace", k.Namespace), args...)
+	return append(append(all, "--namespace", namespace), args...)
 }
 
 var caArgs = []string{"config", "view", "--minify", "--flatten", "--allow-missing-template-keys=true", "--output",
 	"jsonpath={.clusters[0].cluster.certificate-authority-data}"}
 
 func (k *kubectlSource) clusterCA(ctx context.Context) ([]byte, error) {
-	cmd := k.command(ctx, caArgs...)
+	cmd := k.command(ctx, k.Namespace, caArgs...)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
@@ -150,7 +179,7 @@ var serviceAccountCA = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
 // that no later error shows it (redact). Every other read refuses until it has returned a cluster
 // (ErrClusterNotRead).
 func (k *kubectlSource) Cluster(ctx context.Context) (Cluster, error) {
-	out, err := k.run(ctx, "config", "view", "--minify", "--output", "json")
+	out, err := k.run(ctx, k.Namespace, "config", "view", "--minify", "--output", "json")
 	if err != nil {
 		host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 		if k.Context == "" && host != "" && port != "" {
@@ -374,7 +403,7 @@ func (k *kubectlSource) forwardTo(ctx context.Context, pod string, port int) (*f
 	if f, ok := k.forwards[key]; ok {
 		return f, nil
 	}
-	cmd := k.command(context.Background(), "port-forward", "pod/"+pod, "--address", "127.0.0.1", ":"+strconv.Itoa(port))
+	cmd := k.command(context.Background(), k.Namespace, "port-forward", "pod/"+pod, "--address", "127.0.0.1", ":"+strconv.Itoa(port))
 	reader, writer := io.Pipe()
 	var stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = writer, &stderr

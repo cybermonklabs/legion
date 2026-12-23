@@ -7,8 +7,9 @@
 // authorization's env stage and checks its routes once authorization is on (package routes);
 // topology applies and checks the hub's declared JetStream stores and consumers (package
 // topology); roles generation advance and show raise and read a role's holder generation in its
-// Cloud Storage object (package roles); and `envoy-infra --version` prints the release it was
-// built as.
+// Cloud Storage object (package roles); barrier-read and step-read are the read-only prerequisite
+// reads of a clustered hub stack before a barrier capture and a layout step (package
+// barrierread); and `envoy-infra --version` prints the release it was built as.
 package main
 
 import (
@@ -19,7 +20,9 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
+	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
 	"github.com/sjawhar/envoy/infra/routes"
@@ -32,13 +35,19 @@ var version = "0.0.0-dev"
 var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager: seed.GCP}
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "census" {
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open)
 	stop()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
+	if len(args) > 0 && args[0] == "census" {
+		return census.Command(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
 	}
@@ -57,6 +66,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && (args[0] == "barrier-read" || args[0] == "step-read") {
+		return barrierread.Command(ctx, args[0], args[1:], stdout, stderr, openStack)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -66,7 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, census, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -75,6 +87,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
+	census.Usage(stderr)
+	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	if help {
 		return 0
 	}

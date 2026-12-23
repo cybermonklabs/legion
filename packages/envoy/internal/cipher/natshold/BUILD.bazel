@@ -19,11 +19,19 @@ go_library(
 go_test(
     name = "natshold_test",
     size = "small",
-    srcs = ["read_test.go"],
+    srcs = [
+        "export_test.go",
+        "read_test.go",
+        "snapshot_test.go",
+    ],
+    embed = [":natshold"],
     services = ["postgres"],
     deps = [
-        ":natshold",
+        "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/natsholdwire",
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

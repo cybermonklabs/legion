@@ -1,0 +1,30 @@
+{
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+    "name": "nats-census-scheduled",
+    "namespace": "census",
+    "uid": "scheduled-job-uid",
+    "labels": {
+      "app": "nats-census"
+    }
+  },
+  "status": {
+    "conditions": [
+      {
+        "lastProbeTime": "2026-12-23T17:42:23Z",
+        "lastTransitionTime": "2026-12-23T17:42:23Z",
+        "reason": "CompletionsReached",
+        "status": "True",
+        "type": "SuccessCriteriaMet"
+      },
+      {
+        "lastProbeTime": "2026-12-23T17:42:23Z",
+        "lastTransitionTime": "2026-12-23T17:42:23Z",
+        "reason": "CompletionsReached",
+        "status": "True",
+        "type": "Complete"
+      }
+    ]
+  }
+}

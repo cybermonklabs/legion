@@ -1,0 +1,80 @@
+package natsversion
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
+	t.Parallel()
+	build := HubBuild{Version: "2.15.4-envoy.1", GitCommit: "abc1234"}
+	other := HubBuild{Version: build.Version, GitCommit: "def5678"}
+	const member = "fix-closed-client-teardown"
+	for _, row := range []struct {
+		name   string
+		rule   HubRule
+		build  HubBuild
+		member string
+		want   bool
+	}{
+		{"exact mark", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, build, member, true},
+		{"missing commit", HubRule{Patched: []HubBuild{{Version: build.Version}}, Marks: []HubBuildMark{{Build: HubBuild{Version: build.Version}, Members: []string{member}}}}, HubBuild{Version: build.Version}, member, false},
+		{"wrong commit", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, other, member, false},
+		{"unmarked listed build", HubRule{Patched: []HubBuild{build}}, build, member, false},
+		{"another member", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{"fix-another-member"}}}}, build, member, false},
+		{"another build's mark", HubRule{Patched: []HubBuild{build, other}, Marks: []HubBuildMark{{Build: other, Members: []string{member}}}}, build, member, false},
+		{"unlisted marked build", HubRule{Marks: []HubBuildMark{{Build: build, Members: []string{member}}}}, build, member, false},
+		{"minimum", HubRule{Minimum: "2.15.5"}, HubBuild{Version: "2.15.5", GitCommit: "123abcd"}, member, false},
+		{"higher upstream release", HubRule{Minimum: "2.15.5"}, HubBuild{Version: "3.0.0", GitCommit: "123abcd"}, member, false},
+		{"empty member", HubRule{Patched: []HubBuild{build}, Marks: []HubBuildMark{{Build: build, Members: []string{""}}}}, build, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := row.rule.Carries(row.build, row.member); got != row.want {
+				t.Errorf("Carries(%+v, %q) = %v, want %v", row.build, row.member, got, row.want)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name    string
+		marks   []HubBuildMark
+		invalid bool
+	}{
+		{"listed", []HubBuildMark{{Build: build, Members: []string{member}}}, false},
+		{"unfamiliar nonempty member", []HubBuildMark{{Build: build, Members: []string{"future-member"}}}, false},
+		{"unlisted build", []HubBuildMark{{Build: other, Members: []string{member}}}, true},
+		{"empty member", []HubBuildMark{{Build: build, Members: []string{""}}}, true},
+		{"duplicate member", []HubBuildMark{{Build: build, Members: []string{member, member}}}, true},
+		{"duplicate marked build", []HubBuildMark{{Build: build, Members: []string{member}}, {Build: build, Members: []string{"future-member"}}}, true},
+	} {
+		t.Run("invalid/"+row.name, func(t *testing.T) {
+			err := (HubRule{Patched: []HubBuild{build}, Marks: row.marks}).Invalid()
+			if (err != nil) != row.invalid {
+				t.Errorf("Invalid() = %v, want invalid %v", err, row.invalid)
+			}
+		})
+	}
+	decoder := json.NewDecoder(strings.NewReader(`{"Patched":[{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"}],"Marks":[{"Build":{"Version":"2.15.4-envoy.1","GitCommit":"abc1234"},"Members":["fix-closed-client-teardown"]}]}`))
+	decoder.DisallowUnknownFields()
+	var rule HubRule
+	if err := decoder.Decode(&rule); err != nil {
+		t.Fatal(err)
+	}
+	if !rule.Carries(build, member) {
+		t.Fatal("the decoded mark does not admit its exact listed build")
+	}
+	if len(hubRule.Marks) != 0 {
+		t.Fatal("the compiled hub rule must mark no build")
+	}
+	cloned := rule.clone()
+	cloned.Marks[0].Members[0] = "changed"
+	cloned.Marks[0].Build.GitCommit = "changed"
+	if !rule.Carries(build, member) {
+		t.Fatal("mutating a copied rule changed the source rule")
+	}
+	got := CurrentHubRule()
+	got.Marks = append(got.Marks, HubBuildMark{Build: build, Members: []string{member}})
+	if CurrentHubRule().Carries(build, member) {
+		t.Fatal("mutating CurrentHubRule's returned rule changed the compiled rule")
+	}
+}

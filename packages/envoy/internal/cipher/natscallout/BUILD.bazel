@@ -1,4 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+
+# The test that lists the grant packages' dependencies with go list, the declared go and module
+# proxy, in the tree of the files natscallout_go_list_test declares (source_tree, testcheckout),
+# which runs it alone, in the sandbox.
+# keep
+GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 
 go_library(
     name = "natscallout",
@@ -10,6 +17,7 @@ go_library(
         "holdview.go",
         "hubclock.go",
         "metrics.go",
+        "placement.go",
         "report.go",
         "scope.go",
         "tokens.go",
@@ -32,6 +40,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -52,6 +61,7 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "deps_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
         "hubclock_test.go",
@@ -59,6 +69,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
+        "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -66,6 +77,7 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
+        "placement_test.go",
         "private_projects_test.go",
         "proof_frontier_test.go",
         "queue_test.go",
@@ -79,6 +91,12 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
+    # The go list test (GO_LIST) runs in natscallout_go_list_test.
+    args = [
+        "-test.skip",
+        anchored(GO_LIST),
+    ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":natscallout"],
     race = "on",  # keep
     services = ["postgres"],  # keep
@@ -121,6 +139,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -162,6 +184,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -203,6 +229,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -244,6 +274,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -285,6 +319,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -326,6 +364,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -367,6 +409,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -408,6 +454,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -449,6 +499,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -490,6 +544,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -531,6 +589,10 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
             "//packages/envoy/testpool",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
@@ -541,4 +603,39 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# The go list test (GO_LIST), in a plain build: go list of the grant packages' dependencies with the
+# declared go and module proxy, in the tree of the files declared here (source_tree, testcheckout),
+# in the sandbox, with no server.
+# keep
+go_test_part(
+    name = "natscallout_go_list_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(GO_LIST),
+    ],
+    data = [
+        ":go_list_go_srcs",
+    ],
+    race = "off",
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The sources natscallout_go_list_test's go list reads: natscallout's and those of the packages it
+# imports, config's, natsgrant's and natslayout's among them, and natslayout/reviewed's, which it
+# does not import and whose dependencies TestTheGrantPackagesLinkNoNatsServer lists.
+# keep
+go_srcs(
+    name = "go_list_go_srcs",
+    deps = [
+        ":natscallout",
+        "//packages/envoy/natslayout/reviewed",
+    ],
 )

@@ -116,10 +116,11 @@ block:
 
 `issuer` and `xkey` are the callout's. `auth_users` is the key of every keyed user, in order, and
 is never given: the server sends a keyed user it does not list to the auth service, even one whose
-nkey signature is valid, and the auth service knows no static client. The authorization block sets
-no `timeout`, so nats-server's default authorization timeout of 2 s (`AUTH_TIMEOUT` in its
-server/const.go) bounds its wait for the auth service's answer to a client, and the auth service
-must answer within 1.5 s. A longer timeout would not give it longer: the server sends a client its
+nkey signature is valid, and the auth service knows no static client.
+The authorization block sets `timeout: 2`, so the auth service must answer within 2 s.
+The explicit value keeps that budget when the client port uses TLS, whose implicit authorization timeout is the TLS timeout plus one second.
+The auth service must answer within 1.5 s.
+A longer timeout would not give older Go clients longer: the server sends a client its
 first PING after 2 s plus up to 20% (nats-server's server/client.go `setFirstPingTimer`), even
 while the client's CONNECT still waits for the callout, and a Go client (nats.go) reads anything
 but PONG there as an error, `nats: expected 'PONG', got 'PING'`, so it fails at about 2 s whatever
@@ -207,34 +208,45 @@ times the payload: about 8 to 17 KB/s. The first PING to a new client stays at 2
 (`client.go:7128-7142`, `server.go:60` `firstClientPingInterval`), so the answer budget above is
 unchanged.
 
-Beside `privateProjects`, the server tag's two lines follow the ping lines and end the text:
+Beside `privateProjects`, with no `accountLayout`, the server tag's two lines follow the ping lines
+and end the text:
 
 ```text
 # this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service
 server_tags: ["envoy-private-projects"]
 ```
 
-nats-server v2.15.1 copies its tags into every authorization request it sends the auth service
-(`server/auth_callout.go:377`). The request's server claim also carries the server's name, host,
+nats-server v2.15.4 copies its tags into every authorization request it sends the auth service
+(`server/auth_callout.go:535-536`). The request's server claim also carries the server's name, host,
 id, version, cluster and xkey, and none of those says how the hub was rendered, so the tag,
 `natsgrant.PrivateProjectsServerTag`, is how a request can show that its hub was rendered with
 `privateProjects`. The auth service does not read it yet: its private-hub admission, which is to
 admit Dispatch's hub-admission proof, and a listener only in required privacy mode, only on a
 request that carries the tag, is later work. The comment line says only what the tag is, so it
-stays true then. Without `privateProjects` no line holds `server_tags`.
+stays true then. With `accountLayout` the layout step's lines end the text in their place: the
+step's tag `envoy-layout-<step>` in one `server_tags` line, beside `envoy-private-projects` with
+`privateProjects` ([The account layout](nats-hub.md#the-account-layout)). With neither, no
+line holds `server_tags`.
 `core/nats_server_tags_test.go` reads the tag off a request an in-process server sends.
 
-`core.Authorization.CalloutLines()` is every line the callout adds: the `auth_callout` block, the
-ping lines and, beside `privateProjects`, the server tag's lines, or `""` without a callout.
-`gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a change
-at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
-reloads `server_tags`, so a change of the tag alone reaches a pod by its reloader before the roll
-restarts it, when the kubelet updates the mounted file, which nothing orders. Each reload decides
-every callout connection again: it closes each client the auth service named, which reconnects
-through the callout. Beside a callout the hub keeps its routes' own ping at 30 s, since the
-top-level `ping_interval` also governs routes (see the hub's
-[reload](nats-hub.md#a-reload-not-a-replacement) and
-[routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)).
+`core.Authorization.CalloutLines()` holds the callout's pod-roll lines: the `auth_callout` block,
+the ping lines and the server tags' lines, `privateProjects`' and the layout step's, or `""` without a callout.
+It excludes the reloadable `authorization.timeout` line.
+`gcp:ClusteredNatsHub` reloads that line without rolling its pods or closing established connections.
+Its write deadline remains 10 seconds, with no `write_deadline` or `write_timeout` in the render.
+`gcp:NatsHub` embeds the configuration in its VM's user data, so a text change still replaces its instance template.
+`gcp:ClusteredNatsHub` rolls its pods when the pod-roll lines change, so that each server takes a
+change at one known moment, its restart, after the chart's ConfigMap is applied.
+nats-server also
+reloads `server_tags`, so a change of the tags alone reaches a pod by its reloader before the roll
+restarts it, when the kubelet updates the mounted file, which nothing orders. A callout connection
+keeps the grant the auth service gave it across a reload: nats-server 2.15.4 closes it only when
+its account is gone from the new configuration, or when the reload changes a callout input, one
+that decides which clients go to the callout, such as the server tags, and each connection it
+closes reconnects through the callout
+([A reload, not a replacement](nats-hub.md#a-reload-not-a-replacement) lists the inputs).
+Beside a callout the hub keeps its routes' own ping at 30 s, since the top-level `ping_interval`
+also governs routes ([routes](nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone-unless-routeauthorization-has-reached-authorization)).
 
 For three keyed users, a pending `example-pending` and `noAuthUser` `example-fallback`, `core`'s
 tests pin this text:
@@ -273,3 +285,9 @@ and port 0 opens no listener where no argument opens one (nats-server v2.15.1 `s
 since their monitoring answers health checks from outside the server, which their own rules bound.
 Each of its refusals is a `core.InputError` naming the input it refuses: `authorization`,
 `configPath`, `serverArgs` or `configHeader`.
+
+Every generated hub configuration must keep `max_closed_clients` at 10000, the pinned server's default.
+The final authorization render, start script and clustered chart ConfigMap data are checked before use.
+An explicit different value or an unreadable setting is a generated-configuration fault, not a refused user input.
+The check resolves only the chart's fixed `auth.conf` include in memory and uses local validation bindings for its generated server-name and route references.
+It reads no included file or process environment and never changes the configuration sent to the server.

@@ -41,7 +41,7 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
 		}
 	}
-	return grant
+	return built(grant)
 }
 
 func publishing(grant Permissions, lanes ...string) Permissions {

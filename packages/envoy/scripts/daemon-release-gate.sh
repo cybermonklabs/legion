@@ -782,6 +782,44 @@ listener() {
   fi
 }
 
+envoy_infra() {
+  if ! fetch "$1/Pulumi.yaml" "$work/project.yaml"; then
+    printf 'UNKNOWN: envoy-infra: %s\n' "$fetch_error"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if ! gate_python "$work/python.out" "$work/project.yaml" <<'PY'; then
+import sys
+
+import yaml
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = yaml.safe_load(handle)
+except UnicodeDecodeError:
+    sys.exit("it is not UTF-8 text")
+except yaml.YAMLError as error:
+    sys.exit(f"it is not YAML: {str(error).splitlines()[0]}")
+packages = document.get("packages") if isinstance(document, dict) else None
+pin = packages.get("envoy-infra") if isinstance(packages, dict) else None
+if pin is None:
+    sys.exit(0)
+if not isinstance(pin, str) or not pin.startswith("envoy-infra@"):
+    sys.exit(f"its envoy-infra package is {pin!r}, not envoy-infra@<version>")
+print(pin.removeprefix("envoy-infra@"))
+PY
+    printf 'UNKNOWN: envoy-infra: cannot read %s %s/Pulumi.yaml: %s\n' "$deployment" "$1" "$(first_line "$work/err")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ ! -s "$work/python.out" ]; then
+    printf 'UNKNOWN: envoy-infra: %s %s/Pulumi.yaml pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)\n' "$deployment" "$1"
+    unknown=$((unknown + 1))
+    return
+  fi
+  judge_release envoy-infra envoy-infra "$(<"$work/python.out")"
+}
+
 gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 readonly gate_lib
 # shellcheck source=lib/daemon-release-gate-read-vm-hub.sh
@@ -805,6 +843,7 @@ if [ "$mode" = listeners ]; then
   listener envoy-cluster envoy-cluster envoyImage
   listener dispatch dispatch listenerImage
   listener dispatch-server dispatch envoyImage
+  envoy_infra envoy-cluster
 else
   load_entries
   if [ "$entries_state" = failed ]; then

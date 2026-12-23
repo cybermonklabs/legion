@@ -66,8 +66,7 @@ func Start(t testing.TB) *Broker {
 	b := &Broker{Pool: pool, SigningKey: key, VerifyKey: pub, deps: api.Deps{
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
 		NATSHold: api.NATSHold{
-			Pool:            pool,
-			Schema:          parsed.Query().Get("search_path"),
+			Store:           natshold.Store{Pool: pool, Schema: parsed.Query().Get("search_path")},
 			Keys:            []ed25519.PublicKey{pub},
 			OperatorToken:   verifyOperatorToken,
 			OperatorAccount: operatorAccount(),
@@ -127,7 +126,7 @@ func (b *Broker) HoldView(second bool) *natscallout.HoldView {
 	if second {
 		floor = b.replicaFloor.Load()
 	}
-	pool, schema := b.Pool, b.deps.NATSHold.Schema
+	pool, schema := b.Pool, b.deps.NATSHold.Store.Schema
 	read := func(ctx context.Context) (natshold.Reading, bool, error) { return natshold.Read(ctx, pool, schema) }
 	return natscallout.NewHoldView(read, []ed25519.PublicKey{b.VerifyKey}, floor, nil)
 }

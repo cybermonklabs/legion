@@ -8,6 +8,7 @@ const (
 	KeySetService      = "service"       // serviceAuth
 	KeySetEdgeListener = "edge listener" // edgeListenerAuth
 	KeySetOperator     = "operator"      // operatorAuth
+	KeySetHoldRead     = "hold read"
 )
 
 // keySetClasses is each authentication of routes() whose caller's bearer token is checked against
@@ -17,6 +18,7 @@ var keySetClasses = map[routeAuth]string{
 	authService:      KeySetService,
 	authEdgeListener: KeySetEdgeListener,
 	authOperator:     KeySetOperator,
+	authHoldRead:     KeySetHoldRead,
 }
 
 // KeySetRoute is one row of routes() whose caller's bearer token the broker checks against an

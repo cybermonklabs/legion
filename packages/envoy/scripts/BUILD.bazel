@@ -8,6 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
+load(":hooked_binaries.bzl", "hooked_test_binaries")
 
 exports_files(
     [
@@ -380,6 +381,91 @@ with_tools_test(
     tools = ["jq"],
 )
 
+hooked_test_binaries(
+    name = "lastseqfault_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+)
+
+hooked_test_binaries(
+    name = "lastseqfault_listener_binaries",
+    testonly = True,
+    srcs = [
+        "forced-order.sh",
+        ":lastseqfault_listener_go_srcs",
+        "//:go_work",
+        "//packages/envoy/internal/testnats:all_files",
+    ],
+    module = "packages/envoy",
+    packages = ["./cmd/listener/"],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./internal/lastseqfault/",
+    ],
+    checkout = True,
+    data = [
+        ":lastseqfault_binaries",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+    ],
+)
+
+# keep
+harness_test(
+    name = "lastseqfault_listener_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-binaries",
+        "$(rootpath :lastseqfault_listener_binaries)",
+        "-tests",
+        "TestLastSeqFault",
+        "-timeout",
+        "12m",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":lastseqfault_listener_binaries",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/internal/lastseqfault:all_files",
+    ],
+    deadline = 900,
+    env = {"LASTSEQFAULT_REQUIRE": "1"},
+    tags = [
+        "merge-group-placement",
+        "no-sandbox",
+    ],
+)
+
 # keep
 go_srcs(
     name = "forced_order_go_srcs",
@@ -397,6 +483,20 @@ go_srcs(
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
+)
+
+# keep
+go_srcs(
+    name = "lastseqfault_listener_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/cmd/listener:listener_test"],
 )
 
 # keep
@@ -594,6 +694,7 @@ sh_binary(
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
+        "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",

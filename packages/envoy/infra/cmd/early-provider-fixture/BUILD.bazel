@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "early-provider-fixture_lib",
+    srcs = [
+        "broker.go",
+        "main.go",
+        "pulumi.go",
+        "verify.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/cmd/early-provider-fixture",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/infra/internal/censusfixture",
+        "//packages/envoy/internal/oidc/oidctest",
+    ],
+)
+
+go_binary(
+    name = "early-provider-fixture",
+    embed = [":early-provider-fixture_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "early-provider-fixture_test",
+    size = "small",  # keep
+    srcs = [
+        "artifacts_test.go",
+        "main_test.go",
+    ],
+    data = ["//packages/envoy/infra/scripts:early-provider-release-check.sh"],  # keep
+    deadline = 60,  # keep
+    embed = [":early-provider-fixture_lib"],
+)

@@ -1172,6 +1172,12 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
 	NATS NATSCallout
+	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
+	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
+	// provider's account rules; malformed, duplicate and non-Google entries refuse startup.
+	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
+	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
+	NATSHoldReaders []identity.Account
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -3564,6 +3570,12 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
+	}
+	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
+		return Config{}, err
+	}
+	for _, reader := range cfg.NATSHoldReaders {
+		callerKinds[reader.Kind] = true
 	}
 	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
 		return Config{}, err

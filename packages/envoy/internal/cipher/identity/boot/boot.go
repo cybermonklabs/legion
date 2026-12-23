@@ -89,6 +89,7 @@ type entry struct {
 	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	holdReader          bool
 	// bindingSettings, parseBindings and loadWithBindings are a provider's service bindings, the
 	// part of its settings that registers policy services (identity.ServicingConfig):
 	// bindingSettings are the settings parseBindings alone reads, and loadWithBindings is load
@@ -425,6 +426,15 @@ func IsPodKind(kind identity.Kind) bool {
 	for _, e := range entries {
 		if e.parsePodAccount != nil {
 			return e.kind == kind
+		}
+	}
+	return false
+}
+
+func IsHoldReaderKind(kind identity.Kind) bool {
+	for _, e := range entries {
+		if e.kind == kind {
+			return e.holdReader
 		}
 	}
 	return false

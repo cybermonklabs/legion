@@ -1,0 +1,17 @@
+# nats-vm-hub-skips-refusal: the VM hub's path holds no user to the protected-subject rule: it gives every permissions user the four denies before the assembly judges it, so a refused user renders.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -319,6 +319,11 @@
+ 	if args.Listener != nil {
+ 		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
+ 	}
++	for _, u := range args.Users {
++		if u.Permissions != nil {
++			u.Permissions.Publish.Deny = append(u.Permissions.Publish.Deny, core.RequiredDenySubjects()...)
++		}
++	}
+ 	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+ 	if err != nil {
+ 		return settings{}, err

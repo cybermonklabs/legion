@@ -7,14 +7,18 @@
 // the server's own per-connection nonce (ciphertoken.VerifyConnectionProof); it is answered with
 // its own delivery channel and nothing of another session's (natsgrant.Session), and refused while
 // Dispatch holds the person its token names (decideSession). A service sends the CONNECT user
-// for its profile (config.NATSService.User) and its platform token as the password: a projected
+// for its profile (config.NATSService.Users) and its platform token as the password: a projected
 // Kubernetes ServiceAccount token or, where the profile allows, a VM's Google identity token.
 // The broker verifies that token and answers with the one grant whose entry in
-// BROKER_NATS_SERVICES matches the verified account and the requested user. ClickHouse's NATS
-// reader, Redpanda Connect, sends user "clickhouse"
-// (natscred.ClickHouseUser) and, as the password, a NATS user JWT that the issuer
-// BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform token is; it is
-// answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is refused.
+// BROKER_NATS_SERVICES matches the verified account and the requested user. The operator's entry
+// is also asked for by the hold's census user and by each store account's operator user, each
+// admitted only while the writer hold is held (decideOperator). ClickHouse's NATS reader, Redpanda
+// Connect, sends user "clickhouse" (natscred.ClickHouseUser) and, as the password, a NATS user JWT
+// that the issuer BROKER_NATS_CLICKHOUSE_ISSUER names signed, a bearer as a service's platform
+// token is; it is answered with natsgrant.ClickHouse (decideClickHouse). Every other connection is
+// refused. Each user is placed in the account that BROKER_NATS_ACCOUNT names, unless the layout
+// step its server's tags name places it elsewhere (requestLayout), and the hold's census user
+// always in the system account.
 //
 // The service runs inside the secrets broker (cmd/cipherd), whose replicas each subscribe the
 // authorization subject in one queue group, so a stopped replica delays no connection.
@@ -41,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // Deps is what the service asks of the broker it runs in.
@@ -107,11 +112,16 @@ type Request struct {
 	// Token and Sig are the CONNECT's token and signature fields: a session's access token
 	// and its proof, which nats.go sends base64url-encoded.
 	Token, Sig string
-	// User and Password are the CONNECT's user and password: a service's profile user and
-	// platform identity token, or natscred.ClickHouseUser and ClickHouse's user JWT.
+	// User and Password are the CONNECT's user and password: a service's profile user, one that
+	// natscred.IsServiceUser takes, and its platform identity token; or natscred.ClickHouseUser and
+	// ClickHouse's user JWT.
 	User, Password string
 	// Host is the client's address, for the log.
 	Host string
+	// ServerTags are the server's tags, which nats-server copies from its configuration into each
+	// authorization request (server/auth_callout.go, claim.Server.Tags), lowercased: the step tag
+	// that names the server's layout step among them (requestLayout).
+	ServerTags []string
 }
 
 // Decision is the user the service answers a connection with.
@@ -125,6 +135,10 @@ type Decision struct {
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
 	Expires time.Time
+	// Account is the account the user is placed in: the one the layout step of the request's server
+	// places it in, the system account for the hold's census user, and "" for the account
+	// BROKER_NATS_ACCOUNT names (admit).
+	Account string
 }
 
 // The credential kinds a request is decided as, the kind label of the decision counter.
@@ -183,15 +197,18 @@ const (
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
 	labelUserJWTInvalid    = "user_jwt_invalid"
+	labelLayoutUnknown     = "layout_unknown"
+	labelOperatorNotHeld   = "operator_user_not_held"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's profile user and password, ClickHouse's user and password, or none of them.
+// a service's profile user (natscred.IsServiceUser) and password, ClickHouse's user and password,
+// or none of them.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case req.Password != "" && (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser || req.User == string(config.NATSCaptureRead)):
+	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
 		return credentialClickHouse
@@ -276,12 +293,6 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
-// withPublish is grant with subjects after its publish allow list.
-func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permissions {
-	grant.Publish = append(grant.Publish, subjects...)
-	return grant
-}
-
 // operatorLife is the longest the operator's user lives from its decision, whatever its token's
 // life: the server closes the connection at the user's expiry (nats-server client.go, the
 // expiration timer), so a long command reconnects and is decided again under the phase the hold
@@ -304,40 +315,95 @@ func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision
 	return decision, nil
 }
 
-// decideOperator is the answer to the operator entry's verified token, which expires at expiry:
-// natsgrant.Operator of the hold row's phase while the row is known, and of released while it is
-// not, so the operator is never refused for the hold's sake and can restore a missing or forged
-// row; its user expires at expiry or operatorLife after the decision, whichever is first.
-func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
+// operatorNotHeldReason is the refusal of user, a store account's operator user or the hold's
+// census user, outside the writer hold or from a server whose layout step declares no store account
+// of user's; its label in the decision counter is labelOperatorNotHeld.
+func operatorNotHeldReason(user string) string {
+	return "operator_user_not_held: the user " + user + " is admitted only while the NATS writer hold is held, where its server's layout step places it"
+}
+
+// decideOperator is the answer to the operator entry's verified token, which expires at expiry, for
+// user, the CONNECT user it sent, from a server whose layout step is layout's. Its user service is
+// answered with natsgrant.Operator of the hold row's phase while the row is known, and of released
+// while it is not, so the operator is never refused for the hold's sake and can restore a missing
+// or forged row; with no layout step, where it sits in the global account every store moves out of
+// at the first hold, a held row also gives it that account's side of those moves
+// (globalSourceRows); under a layout step it sits in the step's CLIENTS, which holds no store, so
+// there a held row gives it prepare's grant, and the held rows go to each store account's operator
+// user. A store account's operator user (natslayout.OperatorUser) is admitted only while the row
+// reads held, and only from a server whose layout step declares that store account, into it, with
+// the held rows of the streams it holds (natsgrant.OperatorHeldIn) and its side of each of the
+// step's moves (moveRows). The hold's census user is admitted only while the row reads held, with no
+// layout step and at each, into the system account with natsgrant.HoldCensus. Each user is answered
+// under the entry's one name, and expires at expiry or operatorLife after the decision, whichever
+// is first.
+func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry time.Time) (Decision, error) {
 	phase, err := deps.Hold.phase(ctx)
-	if err != nil {
-		phase = natsgrant.OperatorPhaseReleased
+	held := err == nil && phase == natsgrant.OperatorPhaseHeld
+	var grant natsgrant.Permissions
+	var account string
+	switch user {
+	case natscred.ServiceUser:
+		switch {
+		case err != nil:
+			phase = natsgrant.OperatorPhaseReleased
+		case held && layout.Step != natslayout.StepNone:
+			phase = natsgrant.OperatorPhasePrepare
+		}
+		grant = natsgrant.Operator(phase)
+		if held && layout.Step == natslayout.StepNone {
+			rows, err := globalSourceRows()
+			if err != nil {
+				return Decision{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(err)
+			}
+			grant = withPublish(grant, rows)
+		}
+		account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
+	case natscred.HoldCensusUser:
+		if !held {
+			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+		}
+		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
+	default:
+		store, declared := storeAccountOf(layout, user)
+		if !held || !declared {
+			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
+		}
+		grant, account = withPublish(natsgrant.OperatorHeldIn(store.JetStream.Streams), moveRows(layout, store.Name)), store.Name
 	}
-	grant, err := scopeGrant(entry, natsgrant.Operator(phase))
+	grant, err = scopeGrant(entry, grant)
 	if err != nil {
 		return Decision{}, err
 	}
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
+	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry, Account: account}, nil
 }
 
+// Decide is the answer to req: the user its credential is admitted as, placed where the layout
+// step of req's server places it (requestLayout), or why it is refused.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+	layout, refused := requestLayout(req)
+	if refused != nil {
+		return Decision{}, refused
+	}
 	switch credentialKind(req) {
 	case credentialSession:
 		decision, err := decideSession(ctx, deps, req)
 		if err != nil {
 			return Decision{}, err
 		}
+		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
 		return outsideTheHold(ctx, deps, decision)
 	case credentialService:
-		return decideService(ctx, deps, services, req)
+		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
 		decision, err := decideClickHouse(deps, req)
 		if err != nil {
 			return Decision{}, err
 		}
+		decision.Account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindClickHouse, User: natscred.ClickHouseUser})
 		return outsideTheHold(ctx, deps, decision)
 	}
 	return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
@@ -356,8 +422,8 @@ const longestClickHouseCredential = 30*24*time.Hour + ciphertoken.ProofClockSkew
 // after its own issue, whatever issue time it names. The JWT is a bearer, as a service's platform
 // token is: a hub in config mode drops a user JWT sent in the CONNECT's own field and asks for no
 // proof of its key (natscred.ClickHouseUser).
-// Its own permissions and limits are not read: the answer is natsgrant.ClickHouse, in the hub
-// account every other client sits in, until the JWT's expiry. No issuer configured admits no JWT.
+// Its own permissions and limits are not read: the answer is natsgrant.ClickHouse, in the account
+// Decide places it in, until the JWT's expiry. No issuer configured admits no JWT.
 func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if deps.ClickHouseIssuer == "" {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
@@ -389,21 +455,29 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
 }
 
-// guard refuses a grant the service must never answer with, whatever produced it; admit
-// (callout.go) runs it on every answer before any user is encoded.
+// guard refuses a decision the service must never answer with, whatever produced it, placed in
+// account, the account the answer names; admit (callout.go) runs it on every answer before any
+// user is encoded.
 //
 // A grant naming a system subject (natsgrant.NamesSystemSubject): the server takes from every
 // client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
 // $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
 // 2.15.1 took only the publish of the first), so such a grant would give a connection every other
-// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
-// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
-// that direction, not none, whatever deny list stands beside it.
-func guard(grant natsgrant.Permissions) *Refusal {
-	if entry, named := natsgrant.NamesSystemSubject(grant); named {
+// system subject it names, and on a server before 2.15.3 the authorization requests too. The one
+// such grant it answers with is the hold census's exact grant (natsgrant.IsHoldCensus) in the
+// system account, where the server answers the census's requests, and the system account holds no
+// other grant it answers with. And a grant that opens a direction (natsgrant.OpenDirection): an
+// empty allow list is every subject in that direction, not none, whatever deny list stands beside
+// it.
+func guard(account string, d Decision) *Refusal {
+	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
+	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
-	if direction, open := natsgrant.OpenDirection(grant); open {
+	if system && !census {
+		return refuse(labelSystemSubject, "the system account holds the hold census's grant alone")
+	}
+	if direction, open := natsgrant.OpenDirection(d.Grant); open {
 		return refuse(labelOpenDirection, openDirectionReason(direction))
 	}
 	return nil
@@ -500,14 +574,16 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 // broker's API already holds its listed callers to.
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
-// decideService is the answer to a service's request: the grant of the entry of services whose
-// account the platform token names and whose CONNECT user (config.NATSService.User) is the one
-// req sent. A token whose account has no entry for the user sent is refused service_not_listed,
-// whatever other entry its account has. The entry is picked by account and user before the
-// token's issuer is judged: the same account name in another cluster is a different ServiceAccount,
-// and each entry can name its own issuers (oidc.NamesIssuer). A proof-frontier or capture-read
-// entry admits only a verified Kubernetes ServiceAccount (boot.IsPodKind).
-func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+// decideService is the answer to a service's request from a server whose layout step is layout's:
+// the grant of the entry of services whose account the platform token names and that the CONNECT
+// user req sent asks for (config.NATSService.Users), the operator's held users for the operator's
+// entry among them. A token whose account has no entry for the user sent is refused
+// service_not_listed, whatever other entry its account has. The entry is picked by account and user
+// before the token's issuer is judged: the same account name in another cluster is a different
+// ServiceAccount, and each entry can name its own issuers (oidc.NamesIssuer). A proof-frontier or
+// capture-read entry admits only a verified Kubernetes ServiceAccount (boot.IsPodKind). Each user
+// but the operator entry's (decideOperator) is placed where layout places its kind's entry.
+func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -523,7 +599,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	var entry *config.NATSService
 	for index := range services {
-		if services[index].Account == caller.Account && services[index].User() == req.User {
+		if services[index].Account == caller.Account && services[index].HasUser(req.User) {
 			entry = &services[index]
 			break
 		}
@@ -537,11 +613,12 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
 	if entry.Kind == config.NATSOperator {
-		return decideOperator(ctx, deps, *entry, caller.Expiry)
+		return decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
 	}
 	grant, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry,
+		Account: layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: req.User})})
 }

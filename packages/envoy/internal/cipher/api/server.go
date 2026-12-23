@@ -201,10 +201,8 @@ type Deps struct {
 	// read on every health request, so it reads nothing itself: cmd/cipherd's answers what its
 	// last beat read. Nil is a broker that never falls behind a head of that kind.
 	PolicyReady func() error
-	// NATSHold is the NATS writer hold's routes, /v1/nats-hold and the three under it, which
-	// the operator alone calls (NATSHold). Every Deps mounts them; the zero NATSHold refuses
-	// every caller 403 not_operator, as a broker whose BROKER_NATS_SERVICES lists no operator
-	// does.
+	// NATSHold separates GET-only readers from signed operator writes. Its zero value admits
+	// neither.
 	NATSHold NATSHold
 	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
 	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
@@ -311,8 +309,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.OAuth != nil && (deps.MachineLogin == nil || deps.DeviceLogin == nil || deps.TokenHooks.Before == nil || deps.TokenHooks.After == nil) {
 		panic("api: Deps.OAuth needs MachineLogin, DeviceLogin and both TokenHooks")
 	}
-	if deps.NATSHold.OperatorToken != nil && (deps.NATSHold.Pool == nil || deps.NATSHold.Schema == "") {
-		panic("api: Deps.NATSHold.OperatorToken needs the Pool and the Schema of the hold's tables")
+	if (deps.NATSHold.OperatorToken != nil || deps.NATSHold.ReaderToken != nil || len(deps.NATSHold.Readers) > 0) &&
+		(deps.NATSHold.Store.Pool == nil || deps.NATSHold.Store.Schema == "") {
+		panic("api: Deps.NATSHold needs Store.Pool and Store.Schema of the hold's tables")
 	}
 	for key := range deps.SettingsFields {
 		if slices.Contains(fixedSettingsFields, key) {
@@ -466,6 +465,11 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
+	case authHoldRead:
+		if s.refuseAccountAddress(w, r) {
+			return caller{}, false
+		}
+		return s.holdReadCaller(w, r)
 	case authEdgeListener:
 		if s.refuseAccountAddress(w, r) {
 			return caller{}, false
@@ -507,6 +511,11 @@ func (c caller) answerCaller(route routeHandler) (class, id string) {
 	case authService:
 		return answer.CallerService, serviceIdentity(c.service)
 	case authOperator:
+		return answer.CallerService, "operator@" + c.operator
+	case authHoldRead:
+		if c.holdReader != "" {
+			return answer.CallerService, "hold-reader@" + c.holdReader
+		}
 		return answer.CallerService, "operator@" + c.operator
 	case authEdgeListener:
 		return answer.CallerEdgeListener, c.edge.Account.Address

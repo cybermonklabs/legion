@@ -193,8 +193,10 @@ now, whose objects Bazel's own caches hold. The race build's host-go reader is
 `forced_order_daemon_test` in ci.yaml's test-x86_64 legs: forced-order.sh runs
 `go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a copy of go.work
 with absolute `use` paths and nats-server replaced by a hooked copy in a new temporary directory.
-`forced_order_intake_test` uses the declared Go tool and caches of its own. Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
+`forced_order_intake_test` uses the declared Go tool and caches of its own.
+forced-order.sh builds with `-trimpath`, which every compile's key holds
+(cmd/go/internal/work/exec.go, `trimpath`).
+The hooked copy's files differ from the module's, so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
 fill built (and in the checkout internal/testnats/hooks.go does not compile under `-tags
 odatrace` at all, since it calls the hooks the patch adds). Of the 58 packages outside the
@@ -297,8 +299,7 @@ fill's build and needed the module cache made writable first.
 
 go-envoy-race holds the race test binary of a package its readers build under -race.
 The envoy-race job fills it on ubuntu-24.04-arm on every push to main.
-ci.yaml's test-arm64 legs restore it for the host-go race builds of `forced_order_test` and `forced_order_v2_10_29_test`.
-`forced_order_linked_test` uses the declared Go tool and caches of its own.
+ci.yaml's test-arm64 legs restore it, but no forced-order target reads it: each builds on the declared Go tool with caches of its own, and the LoadLastSeq fault targets' binaries are built without `-race` by a Bazel action (`hooked_test_binaries`).
 Bazel's own caches hold the objects of the targets Bazel builds. The connection sizing program
 that every leg's `.github/scripts/pg-connection-ceiling.sh` reads is one of them: the script runs
 `bazel run --config=ci //packages/envoy/internal/dispatch/store/cmd/connections`, which the remote
@@ -307,16 +308,15 @@ test-x86_64 leg, which restores no go-envoy-race, that run read go-daemon and go
 neither restored it built in 74 s (106 s of CPU, Go 1.27.3, empty build and module caches) on four
 CPUs of a dev box, against 2 s on a warm leg.
 
-The forced-order targets that run the host go read the race standard library, reusable objects
-from the fill's race build, and their vet facts: forced-order.sh runs `go test -tags odatrace
--race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/` (in
-`forced_order_test`), and on `./internal/testnats/hooktest/` and `./consumernames/` (in
-`forced_order_v2_10_29_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
-(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
-directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
-that import one cannot share an entry with a build of the checkout: they compile in each run,
-whatever the fill built.
+`forced_order_test` and `forced_order_v2_10_29_test` run forced-order.sh's `go test -tags odatrace
+-race` on `./internal/testnats/hooktest/` and `./internal/testnats/hooktest/skiponly/`, and on
+`./internal/testnats/hooktest/` and `./consumernames/`, against a hooked copy of nats-server in a
+new temporary directory, on the declared Go tool with caches of their own.
+forced-order.sh builds with `-trimpath`, which every compile's key holds
+(cmd/go/internal/work/exec.go, `trimpath`).
+The hooked copy's files differ from the module's, so nats-server's packages and the packages that
+import one cannot share an entry with a build of the checkout: they compile in each run, whatever
+the fill built.
 
 The entry's size, measured when the fill built a broader package list than its readers name:
 1.52 GB of build cache and 1.03 GB of module cache on disk, 327 MB and, without the module zips

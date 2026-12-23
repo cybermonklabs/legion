@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "layoutstep",
+    srcs = [
+        "observe.go",
+        "read.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/layoutstep",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/natslayout",
+        "@io_k8s_apimachinery//pkg/api/errors",
+        "@io_k8s_apimachinery//pkg/api/validate/content",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+    ],
+)
+
+go_test(
+    name = "layoutstep_test",
+    size = "small",  # keep
+    srcs = ["read_test.go"],
+    deadline = 60,  # keep
+    deps = [
+        ":layoutstep",
+        "//packages/envoy/natslayout",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//rest",
+    ],
+)
