@@ -50,7 +50,7 @@ function repositoryVariables(): ReadonlySet<string> {
 
 /** `env` less each variable of `repositoryVariables` and each name with no value, so the working
  *  directory alone names the repository git reads. */
-export function withoutRepositoryVariables(
+function withoutRepositoryVariables(
   env: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
   const variables = repositoryVariables();
