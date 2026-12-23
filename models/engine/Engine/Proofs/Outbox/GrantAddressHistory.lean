@@ -118,7 +118,7 @@ private theorem capturedEventNotExit {s : RuleRunner.State} {event : RuleRunner.
   rcases exit with ⟨_, _, tag⟩ | ⟨_, tag⟩ | ⟨_, ⟨_, _, tag⟩ | ⟨_, tag⟩⟩ <;>
     (rw [tag] at captured; cases captured)
 
-private theorem conclusionSettlesPreviousGrant (r : Runner Original) (limits : Limits)
+private theorem conclusionSettlesPreviousGrant (r : Runner Original) (boot : Boots r) (limits : Limits)
     (config : (r.state 0).native.limits = some limits) (n i gen id installed : Nat)
     (selected : Ownership.Concludes (r.state n) (r.event n) i installed)
     (historical : gen ≠ installed) {effect}
@@ -133,11 +133,9 @@ private theorem conclusionSettlesPreviousGrant (r : Runner Original) (limits : L
     · have key : id = old := congrArg Prod.snd address
       subst old
       refine ⟨.grantHandedOver installed, ?_⟩
-      rw [cert.rows]
-      have taken : (OpaqueModeDrain.Kind.admissionGrant gen, id) =
-          (r.state n).native.drain.oldGrantAddr (r.state n).fleet i id ∧
-          (r.state n).native.drain.canHandoverGrant (r.state n).fleet i installed id := ⟨address, eligible⟩
-      simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, taken]
+      rw [cert.rows, address]
+      have fresh := R9.nativeRowsHaveProvenance r boot n i (.admissionGrant installed, id) eligible.2.2.2.2
+      exact (R9.handoverStartsUnanswered mode eligible fresh.1 fresh.2).2.2.2
   · exact (historical ((stamp.grantEpoch gen rfl).symm.trans epoch)).elim
 
 theorem otherGrantGenerationSettled (r : Runner Original) (boot : Boots r) (limits : Limits)
@@ -177,7 +175,7 @@ theorem otherGrantGenerationSettled (r : Runner Original) (boot : Boots r) (limi
     subst last
     have remembered := grantAddressAlreadyPresent r limits config (j+1) n res.key.issue gen id (by omega)
       (grantRecordPersistsSome r (source+1) id known (j+1) (by omega)) noExit seen
-    obtain ⟨d, saved⟩ := conclusionSettlesPreviousGrant r limits config j res.key.issue gen id installed selected
+    obtain ⟨d, saved⟩ := conclusionSettlesPreviousGrant r boot limits config j res.key.issue gen id installed selected
       (fun same => historical (same.trans window.rowEpoch.symm)) remembered
     exact ⟨d, nativeDispositionPersists r (j+1) res.key.issue _ d saved n (by omega)⟩
 
