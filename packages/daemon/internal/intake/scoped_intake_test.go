@@ -281,6 +281,9 @@ func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 			ackOne(old, before.Sequence)
 			pending := publish(t, admin, rankSubject, []byte("unacknowledged rank"))
 			issue := publish(t, admin, issueSubject, []byte("unacknowledged issue"))
+			if _, err := stream.GetMsg(ctx, pending.Sequence); err != nil {
+				t.Fatalf("rank event was not stored before the control: %v", err)
+			}
 			switch mode {
 			case "convert first loses rank":
 				oldConfig.FilterSubject, oldConfig.FilterSubjects = "notifications.dispatch.issue.>", nil
@@ -290,6 +293,13 @@ func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if mode != "restart after rank creation" {
+				testwait.Eventually(t, "rank event lost before replacement opens", func() bool {
+					_, err := stream.GetMsg(ctx, pending.Sequence)
+					return errors.Is(err, jetstream.ErrMsgNotFound)
+				})
+				return
 			}
 			spec.Scoped = true
 			connect := func() jetstream.JetStream {
@@ -322,13 +332,6 @@ func TestScopedDaemonRankHandoffSurvivesRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer resumed.Close()
-			if mode != "restart after rank creation" {
-				testwait.Eventually(t, "rank event lost in unsafe order", func() bool {
-					_, err := stream.GetMsg(ctx, pending.Sequence)
-					return errors.Is(err, jetstream.ErrMsgNotFound)
-				})
-				return
-			}
 			rankConsumer, err := stream.Consumer(ctx, rank)
 			if err != nil {
 				t.Fatal(err)
@@ -372,6 +375,15 @@ func (cut cutMigrationStream) UpdateConsumer(ctx context.Context, config jetstre
 	return cut.Stream.UpdateConsumer(ctx, config)
 }
 
+type cutScopedNaming struct{ consumerNaming }
+
+func (cut cutScopedNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	if config.Durable == "legion-go-CAPTURE-dispatch" {
+		return nil, errMigrationInterrupted
+	}
+	return cut.consumerNaming.open(ctx, config)
+}
+
 func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -400,10 +412,25 @@ func TestScopedDaemonFreshRankStartsAtTheLiveDispatchFloor(t *testing.T) {
 	old.Close()
 	pending := publish(t, js, subject, []byte("pending at migration"))
 	spec.Scoped = true
-	next := openIntake(t, js, pool, spec)
-	defer next.Close()
+	remade := &remadeFailures{}
+	scoped, names, err := openConsumerNaming(ctx, js, testpg.ForProject(pool), spec, remade, "legion-go-CAPTURE-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := &Consumers{spec: spec, pool: testpg.ForProject(pool), js: js, stream: scoped,
+		names: cutScopedNaming{names}, remade: remade, created: scoped.CachedInfo().Created}
+	err = cut.openScoped(ctx)
+	cut.Close()
+	if !errors.Is(err, errMigrationInterrupted) {
+		t.Fatalf("fresh split did not reach the interruption before narrowing Dispatch: %v", err)
+	}
 	const logical = "legion-go-CAPTURE-project"
 	rank := currentName(t, pool, logical)
+	next := openIntake(t, js, pool, spec)
+	defer next.Close()
+	if got := currentName(t, pool, logical); got != rank {
+		t.Fatalf("restarting the split replaced rank consumer %s with %s", rank, got)
+	}
 	info := consumerInfo(t, stream, rank)
 	saved := selectionOf(t, pool, logical).Start
 	if info.Config.OptStartSeq != through.Sequence+1 || saved != through.Sequence+1 {

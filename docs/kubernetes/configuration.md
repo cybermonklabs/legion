@@ -654,8 +654,8 @@ For rollback, restore the broker entry to `*` and reconnect the daemon before di
 
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry. The release must include and enable the per-project wake consumer.
-On the test hub, start `packages/envoy/internal/testnats/cmd/natsd` with `-callout-keys <scratch-keys>`.
+Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry. The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+Use a scratch NATS auth callout configuration that places the daemon in the global account. Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
 Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
 The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
 Give the scratch notification stream both wake subjects and enable direct reads. Start the daemon with a scratch wake boundary so it opens its own project durable.
@@ -664,7 +664,7 @@ The proof verifies the running build and reply inbox, stores one wake for each p
 As the control, run a release without the scoped calls on the same grant in a fresh scratch instance. It must fail before the proof reports a pass.
 
 The narrower grant keeps the shared wake and public role-delivery exceptions. It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects only for the account's exchange projects.
-Each intake consumer has one filter. Boot creates the added public rank consumer at the old Dispatch consumer's acknowledgement floor plus one, then updates the Dispatch and GitHub filters without changing their positions.
+Each intake consumer has one filter. Boot creates the added public rank and access-change consumers at the old Dispatch consumer's acknowledgement floor plus one, then updates the Dispatch and GitHub filters without changing their positions.
 For waiting-message metadata, the daemon opens a short-lived, bounded probe on the consumer's own filter. It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`. The listener family retains that access until its account is separate.

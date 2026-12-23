@@ -168,6 +168,10 @@ def prove(args):
     config = request(args, env, admin, consumer).get('config', {})
     if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
         raise ValueError('the project wake consumer needs its own filter and explicit acknowledgements')
+    # The scratch writer may publish fixtures, but must not advance the wake
+    # consumer. Test that boundary before publishing a real wake.
+    ack = f'$JS.ACK.{STREAM}.{args.consumer}.1.1.1.0.0'
+    refused(args, env, ack, 'Publish', [*admin, 'request', '--raw', ack, '+ACK'])
     event = 'scoped-proof-' + uuid.uuid4().hex
     if applied(args, event):
         raise ValueError('the candidate scratch database already contains the proof event')
@@ -204,8 +208,8 @@ def prove(args):
             if time.monotonic() < deadline:
                 raise
             break
-        # The floor belongs to the durable, not to any connection. Only the
-        # candidate daemon writes the applied-event record in this scratch database.
+        # Only the candidate daemon may acknowledge this scratch consumer and
+        # write the applied-event record in the scratch database.
         if floor == seq and recorded:
             break
         time.sleep(min(0.1, max(0, deadline - time.monotonic())))
@@ -223,6 +227,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+               'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
