@@ -43,13 +43,13 @@ exports_files(
 # keep
 go_vet(
     name = "go_vet_live",
-    variants = {"host": ["natslive,pulumilive"]},
+    variants = {"host": ["clickhouselive,natslive,pulumilive"]},
 )
 
 # keep
 go_vet(
     name = "go_vet_darwin",
-    variants = {"darwin_arm64": ["natslive,pulumilive"]},
+    variants = {"darwin_arm64": ["clickhouselive,natslive,pulumilive"]},
 )
 
 # The stamped provider schema, as release-envoy-infra.yaml's smoke test reads it, through the
