@@ -6,12 +6,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,11 +62,16 @@ func (identify e6IdentityTransport) RoundTrip(req *http.Request) (*http.Response
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+type e6RoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f e6RoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 type e6DaemonFeed struct {
 	r      *engineContractRig
 	client *dispatch.HTTPClient
 	w      *workflowRuntime
 	config string
+	store  *store.Store
 }
 
 func newE6DaemonFeed(t *testing.T, r *engineContractRig) *e6DaemonFeed {
@@ -100,15 +109,20 @@ func newE6DaemonFeed(t *testing.T, r *engineContractRig) *e6DaemonFeed {
 	w := &workflowRuntime{pool: st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", engineFeed: consumer,
 		log: quietLogger(), dispatch: client}
 	w.outbox = &outbox{pool: w.pool, records: w.records, dispatch: client, dispatchProject: "LEGION", log: w.log, now: time.Now}
-	return &e6DaemonFeed{r: r, client: client, w: w, config: cfg}
+	return &e6DaemonFeed{r: r, client: client, w: w, config: cfg, store: st}
+}
+
+func (f *e6DaemonFeed) snapshotAtSavedWatermark(ctx context.Context) (int64, error) {
+	watermark, err := record.EngineWatermark(ctx, f.w.pool, f.w.dispatchProject)
+	if err != nil {
+		return 0, err
+	}
+	return f.w.loadEngineSnapshot(ctx, watermark)
 }
 
 func (f *e6DaemonFeed) start() func() {
 	t := f.r.t
 	t.Helper()
-	if err := f.w.readEngineSnapshotAtBoot(pg.Worker(t.Context(), pg.ClassFacts)); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- f.w.runEngineFeed(pg.Worker(ctx, pg.ClassFacts)) }()
@@ -119,6 +133,7 @@ func (f *e6DaemonFeed) start() func() {
 		}
 	})
 	t.Cleanup(stop)
+	awaitE6Consumer(t, f.w.engineFeed, 0)
 	return stop
 }
 
@@ -164,6 +179,14 @@ func createE6CompanionIssue(t *testing.T, base string) string {
 }
 
 func e6DaemonReplay(t *testing.T) {
+	switch os.Getenv(rigLeaveOutEnv) {
+	case "omit-retained-publication":
+		e6ReplayRetainedAuthority(t)
+		return
+	case "skip-snapshot-after-gap":
+	default:
+		t.Run("retained-authority", e6ReplayRetainedAuthority)
+	}
 	r := startEngineContract(t)
 	d := r.startDispatch()
 	key := createScratchDispatchIssue(t, d.base)
@@ -180,6 +203,14 @@ func e6DaemonReplay(t *testing.T) {
 		}
 	}
 	f := newE6DaemonFeed(t, r)
+	var snapshots atomic.Int64
+	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
+	f.w.dispatch = dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/api/v2/engine/snapshot" {
+			snapshots.Add(1)
+		}
+		return identify.RoundTrip(req)
+	}))
 	move(key, "todo")
 	stop := f.start()
 	f.await(key, "todo", 1)
@@ -221,12 +252,27 @@ func e6DaemonReplay(t *testing.T) {
 			t.Fatalf("held publication %s appeared %d times, want one", event.EventID, count)
 		}
 	}
+	move(other, "todo")
+	barrier, err := f.client.Snapshot(t.Context(), "LEGION")
+	if err != nil || barrier.Watermark <= resumed.AppliedEventSeq {
+		t.Fatalf("UNKNOWN: the pre-watermark replay has no later Dispatch barrier: %+v, %v", barrier, err)
+	}
+	f.await(other, "todo", barrier.Watermark)
+	for _, wire := range beforeRestart.Events {
+		var event engineevent.IssueStatusChangedEngine
+		if err := json.Unmarshal(wire, &event); err != nil {
+			t.Fatal(err)
+		}
+		if count := tap.count(subject, event.EventID); count != 1 {
+			t.Fatalf("held publication %s appeared %d times by the later applied event, want one", event.EventID, count)
+		}
+	}
 	if row := f.view(key); row.RunEpoch != resumed.RunEpoch || row.Revision != resumed.Revision {
 		t.Fatalf("pre-watermark delivery changed the snapshot: before %+v, after %+v", resumed, row)
 	}
 	stop()
 
-	t.Setenv("LEGION_ENGINEFAULT_DROP_EVENTS", "issue.status_changed:1")
+	t.Setenv("LEGION_ENGINEFAULT_DROP_EVENTS", "issue.status_changed:2")
 	if os.Getenv(rigLeaveOutEnv) == "skip-snapshot-after-gap" {
 		t.Setenv("LEGION_ENGINEFAULT_POINT", "skip-snapshot-after-gap")
 		if !enginefault.SkipSnapshotAfterGap() {
@@ -235,15 +281,128 @@ func e6DaemonReplay(t *testing.T) {
 	}
 	f.start()
 	f.await(key, "todo", resumed.AppliedEventSeq)
+	beforeGap := snapshots.Load()
 	move(key, "backlog")
-	move(other, "todo")
-	final, err := f.client.Snapshot(t.Context(), "LEGION")
-	if err != nil || final.Watermark <= resumed.AppliedEventSeq+1 {
-		t.Fatalf("the planted gap did not create two committed facts: %+v, %v", final, err)
+	move(key, "todo")
+	dropped, err := f.client.EngineEventsAfter(t.Context(), "LEGION", barrier.Watermark)
+	if err != nil || len(dropped.Events) != 2 {
+		t.Fatalf("UNKNOWN: expected precisely the stop and return before the gap barrier: %+v, %v", dropped, err)
 	}
-	f.await(other, "todo", final.Watermark)
-	if row := f.view(key); row.Status != "backlog" || row.RunEpoch != resumed.RunEpoch+1 || row.AppliedEventSeq != final.Watermark {
-		t.Fatalf("FAIL: after a dropped stop, the daemon read %s epoch %d at %d; want backlog epoch %d at %d", row.Status, row.RunEpoch, row.AppliedEventSeq, resumed.RunEpoch+1, final.Watermark)
+	for _, wire := range dropped.Events {
+		var event engineevent.IssueStatusChangedEngine
+		if err := json.Unmarshal(wire, &event); err != nil {
+			t.Fatal(err)
+		}
+		tap.await(subject, event.EventID)
+	}
+	move(other, "in_progress")
+	final, err := f.client.Snapshot(t.Context(), "LEGION")
+	if err != nil || final.Watermark != barrier.Watermark+3 {
+		t.Fatalf("UNKNOWN: the planted gap did not create the two edges and one later fact: %+v, %v", final, err)
+	}
+	f.await(other, "in_progress", final.Watermark)
+	if row := f.view(key); row.Status != "todo" || row.RunEpoch != resumed.RunEpoch+1 || row.AppliedEventSeq != final.Watermark {
+		t.Fatalf("FAIL: after a dropped stop, the daemon read %s epoch %d at %d; want todo epoch %d at %d", row.Status, row.RunEpoch, row.AppliedEventSeq, resumed.RunEpoch+1, final.Watermark)
+	}
+	if n := snapshots.Load() - beforeGap; n != 1 {
+		t.Fatalf("gap recovery read %d snapshots, want one", n)
+	}
+	move(other, "todo")
+	f.await(other, "todo", final.Watermark+1)
+	if n := snapshots.Load() - beforeGap; n != 1 {
+		t.Fatalf("applying a later event read additional snapshots: %d since gap, want one", n)
+	}
+}
+
+func e6ReplayRetainedAuthority(t *testing.T) {
+	r := startEngineContract(t)
+	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_HOLD_PUBLISH_TYPES=request.answered")
+	tap := r.startTap(true)
+	issue := createScratchDispatchIssue(t, d.base)
+	db, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	if _, err := db.Exec(t.Context(), `update issues set mode='a2',status='in_progress' where key=$1`, issue); err != nil {
+		t.Fatal(err)
+	}
+	architect, daemon := r.token("architect", "LEGION"), r.token("daemon", "LEGION")
+	path := "/api/v2/issues/" + issue
+	if code, body := dispatchAnswerWith(t, d.base, http.MethodPut, path+"/claim",
+		map[string]any{"actor": map[string]string{"kind": "session", "id": r.caller(architect).Session}}, architect); code != http.StatusOK {
+		t.Fatalf("UNKNOWN: could not establish architect custody: HTTP %d %s", code, body)
+	}
+	grant := func(epoch int64) engineevent.EngineArchitectAuthorityRequest {
+		t.Helper()
+		var revision int64
+		if err := db.QueryRow(t.Context(), `select last_seq from issues where key=$1`, issue).Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		return engineevent.EngineArchitectAuthorityRequest{RequestID: uuid.NewString(), SessionAttempt: uuid.NewString(),
+			RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision, AuthorityEpoch: epoch}
+	}
+	send := func(in engineevent.EngineArchitectAuthorityRequest) []byte {
+		t.Helper()
+		code, body := dispatchAnswerWith(t, d.base, http.MethodPost, path+"/architect-authority", in, daemon)
+		var answer engineevent.EngineHTTPAnswer
+		if err := json.Unmarshal(body, &answer); code != http.StatusOK || err != nil ||
+			answer.RequestID != in.RequestID || answer.Answer != "committed" {
+			t.Fatalf("UNKNOWN: authority %s did not commit: HTTP %d %s (%v)", in.RequestID, code, body, err)
+		}
+		return body
+	}
+	publication := func(id string) (string, int64, bool) {
+		t.Helper()
+		var event string
+		var seq int64
+		var published bool
+		if err := db.QueryRow(t.Context(), `select engine_payload->>'event_id', event_seq, published_at is not null
+			from events where issue_key=$1 and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`,
+			issue, id).Scan(&event, &seq, &published); err != nil || event == "" || seq == 0 {
+			t.Fatalf("UNKNOWN: authority %s has no readable publication identity: %v", id, err)
+		}
+		return event, seq, published
+	}
+	first := grant(1)
+	original := send(first)
+	event, seq, published := publication(first.RequestID)
+	subject := "notifications.dispatch.engine.LEGION." + issue + ".request.answered"
+	if published || tap.count(subject, event) != 0 {
+		t.Fatalf("UNKNOWN: publication %s escaped the pre-crash hold", event)
+	}
+	if err := d.command.Process.Kill(); err != nil {
+		t.Fatalf("UNKNOWN: could not crash Dispatch at the publication barrier: %v", err)
+	}
+	d.command = nil
+	if err := testwait.Receive(t, "crashed Dispatch to exit", d.exited); err == nil {
+		t.Fatal("UNKNOWN: Dispatch did not exit as a crash")
+	}
+	if os.Getenv(rigLeaveOutEnv) == "omit-retained-publication" {
+		tag, err := db.Exec(t.Context(), `update events set published_at=now()
+			where issue_key=$1 and event_seq=$2 and published_at is null`, issue, seq)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("UNKNOWN: could not omit the retained publication for %s: %v, %v", event, tag, err)
+		}
+	}
+	r.restartDispatch()
+	if replay := send(first); !bytes.Equal(original, replay) {
+		t.Fatalf("authority retry changed its answer: first %s, retry %s", original, replay)
+	}
+	second := grant(2)
+	send(second)
+	barrier, _, _ := publication(second.RequestID)
+	tap.await(subject, barrier)
+	if count := tap.count(subject, event); count != 1 {
+		t.Fatalf("FAIL: the committed authority fact lost its retained publication: event %s appeared %d times before later event %s, want one", event, count, barrier)
+	}
+	event2, seq2, _ := publication(first.RequestID)
+	var count, epoch int
+	if err := db.QueryRow(t.Context(), `select (select count(*) from events where issue_key=$1
+		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2), architect_authority_epoch
+		from issues where key=$1`, issue, first.RequestID).Scan(&count, &epoch); err != nil ||
+		count != 1 || epoch != 2 || event2 != event || seq2 != seq {
+		t.Fatalf("authority replay changed effects or identity: answers %d, authority epoch %d, event %s/%d (%v)", count, epoch, event2, seq2, err)
 	}
 }
 
@@ -256,24 +415,104 @@ func e6DaemonFeedBurst(t *testing.T) {
 		t.Fatal("the burst fixture needs two distinct issues")
 	}
 	f := newE6DaemonFeed(t, r)
-	initial, err := f.w.loadEngineSnapshot(t.Context(), 0)
+	const burst = 35_256
+	ordinary := "notifications.dispatch.issue.LEGION." + busy + ".check.state_changed"
+	misplaced := "notifications.dispatch.engine.LEGION." + busy + ".misplaced"
+	unrelated := "notifications.dispatch.engine.LEGION." + other + ".issue.eligibility_changed"
+	meter := &e6BurstMeter{Consumer: f.w.engineFeed, ordinary: ordinary, misplaced: misplaced}
+	measured, err := store.OpenTraced(t.Context(), f.w.pool.Config().ConnString(), meter)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.start()
-	const burst = 35_256
-	ordinary := "notifications.dispatch.issue.LEGION." + busy + ".check.state_changed"
-	misplaced := "notifications.dispatch.engine.LEGION." + busy + ".check.state_changed"
-	unrelated := "notifications.dispatch.engine.LEGION." + other + ".issue.eligibility_changed"
-	for i, subject := range []string{ordinary, misplaced} {
-		if i == 1 {
-			initial++
+	t.Cleanup(measured.Close)
+	f.w.pool, f.w.engineFeed = measured.Pool(), meter
+	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
+	f.w.dispatch = dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		meter.http.Add(1)
+		if meter.inMisplaced.Load() {
+			meter.misplacedHTTP.Add(1)
 		}
-		err = publishE6Burst(t, r.nats.js, subject, unrelated, other, initial+1, burst, f.w.pool)
-		if err != nil {
-			t.Fatal(err)
+		return identify.RoundTrip(req)
+	}))
+	stop := f.start()
+	watermark, err := record.EngineWatermark(pg.Worker(t.Context(), pg.ClassFacts), f.store.Pool(), "LEGION")
+	if err != nil || meter.http.Load() == 0 || meter.tx.Load() == 0 {
+		t.Fatalf("UNKNOWN: the metered feed did not use the HTTP and database witnesses at startup: %v", err)
+	}
+	beforeTx := meter.tx.Load()
+	for i, subject := range []string{ordinary, misplaced} {
+		floor := publishE6Burst(t, r.nats.js, subject, unrelated, other, watermark+1+int64(i)*2, burst, f.store.Pool())
+		awaitE6Consumer(t, meter, floor)
+		wantMisplaced := int64(i * burst)
+		if got := meter.misplacedDeliveries.Load(); got != wantMisplaced || meter.ordinaryDeliveries.Load() != 0 {
+			t.Fatalf("FAIL: engine consumer read %d misplaced and %d ordinary checks, want %d misplaced and no ordinary checks",
+				got, meter.ordinaryDeliveries.Load(), wantMisplaced)
 		}
 	}
+	stop()
+	if meter.tx.Load() <= beforeTx {
+		t.Fatal("UNKNOWN: the SQL witness did not count a transaction for the applying feed")
+	}
+	if h, db := meter.misplacedHTTP.Load(), meter.misplacedSQL.Load(); h != 0 || db != 0 {
+		t.Fatalf("FAIL: misplaced check changes made %d Dispatch HTTP requests and %d database statements, want zero of both", h, db)
+	}
+	t.Logf("the engine consumer acknowledged %d misplaced check changes without a Dispatch HTTP request or database transaction", burst)
+}
+
+type e6BurstMeter struct {
+	jetstream.Consumer
+	ordinary, misplaced                     string
+	inMisplaced                             atomic.Bool
+	ordinaryDeliveries, misplacedDeliveries atomic.Int64
+	http, misplacedHTTP, tx, misplacedSQL    atomic.Int64
+}
+
+func (m *e6BurstMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	if m.inMisplaced.Load() {
+		m.misplacedSQL.Add(1)
+	}
+	if strings.HasPrefix(strings.ToLower(q.SQL), "begin") {
+		m.tx.Add(1)
+	}
+	return ctx
+}
+
+func (*e6BurstMeter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (m *e6BurstMeter) Messages(opts ...jetstream.PullMessagesOpt) (jetstream.MessagesContext, error) {
+	messages, err := m.Consumer.Messages(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &e6BurstMessages{MessagesContext: messages, meter: m}, nil
+}
+
+type e6BurstMessages struct {
+	jetstream.MessagesContext
+	meter *e6BurstMeter
+}
+
+func (m *e6BurstMessages) Next() (jetstream.Msg, error) {
+	m.meter.inMisplaced.Store(false)
+	msg, err := m.MessagesContext.Next()
+	if err == nil {
+		switch msg.Subject() {
+		case m.meter.ordinary:
+			m.meter.ordinaryDeliveries.Add(1)
+		case m.meter.misplaced:
+			m.meter.inMisplaced.Store(true)
+			m.meter.misplacedDeliveries.Add(1)
+		}
+	}
+	return msg, err
+}
+
+func awaitE6Consumer(t *testing.T, consumer jetstream.Consumer, floor uint64) {
+	t.Helper()
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, fmt.Sprintf("engine consumer acknowledgement floor %d", floor), func() bool {
+		info, err := consumer.Info(t.Context())
+		return err == nil && (floor > 0 && info.AckFloor.Stream >= floor || floor == 0 && info.NumWaiting > 0)
+	})
 }
 
 func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject string, count int) error {
@@ -306,45 +545,212 @@ func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject 
 	return nil
 }
 
-func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, issue string, seq int64, count int, pool *store.Pool) error {
+func publishE6Burst(t *testing.T, js jetstream.JetStream, subject, unrelated, issue string, seq int64, count int, pool *store.Pool) uint64 {
 	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	if err := publishE6CheckChanges(ctx, js, subject, count/2); err != nil {
-		return err
+		t.Fatalf("UNKNOWN: could not plant the first half of the burst: %v", err)
 	}
-	wire := fmt.Appendf(nil, `{"type":"issue.eligibility_changed","event_id":"burst-%d","event_seq":%d,"project":"LEGION","issue_key":%q,"revision":%d,"run_epoch":1,"mode":"a1","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"eligible":true,"eligibility_revision":%d}}`, seq, seq, issue, seq, seq)
+	publish := func(seq int64) *jetstream.PubAck {
+		t.Helper()
+		wire := fmt.Appendf(nil, `{"type":"issue.eligibility_changed","event_id":"burst-%d","event_seq":%d,"project":"LEGION","issue_key":%q,"revision":%d,"run_epoch":1,"mode":"a1","mode_epoch":1,"committed_at":%q,"payload":{"eligible":true,"eligibility_revision":%d}}`, seq, seq, issue, seq, time.Now().UTC().Format(time.RFC3339Nano), seq)
+		ack, err := js.Publish(ctx, unrelated, wire)
+		if err != nil || ack.Duplicate {
+			t.Fatalf("UNKNOWN: could not publish independent eligibility %d: %v", seq, err)
+		}
+		return ack
+	}
 	started := time.Now()
-	if _, err := js.Publish(ctx, unrelated, wire); err != nil {
-		return err
-	}
-	published := make(chan error, 1)
-	go func() { published <- publishE6CheckChanges(ctx, js, subject, count/2) }()
+	publish(seq)
+	remaining := make(chan error, 1)
+	go func() { remaining <- publishE6CheckChanges(ctx, js, subject, count-count/2-1) }()
 	timer, cancel := context.WithDeadline(ctx, started.Add(10*time.Second))
 	defer cancel()
 	tick := time.NewTicker(25 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		row, found, err := record.ReadEngineIssue(timer, pool, issue)
-		if err != nil {
-			return fmt.Errorf("FAIL: eligibility during %d %s deliveries: %w", count, subject, err)
+		if err == nil && found && row.Eligible && row.EligibilityRevision == seq {
+			break
 		}
-		if found && row.Eligible && row.EligibilityRevision == seq {
-			elapsed := time.Since(started)
-			if err := testwait.Receive(t, "the burst publication to complete", published); err != nil {
-				return err
-			}
-			t.Logf("eligibility at sequence %d applied in %s; the server acknowledged all %d check changes on %s", seq, elapsed, count, subject)
-			return nil
+		if err != nil && timer.Err() == nil {
+			t.Fatalf("UNKNOWN: could not read eligibility during %d %s deliveries: %v", count, subject, err)
 		}
 		select {
 		case <-tick.C:
 		case <-timer.Done():
-			return fmt.Errorf("FAIL: eligibility at sequence %d did not move within 10s during %s", seq, subject)
+			t.Fatalf("FAIL: eligibility at sequence %d did not move within 10s during %s", seq, subject)
 		}
 	}
+	elapsed := time.Since(started)
+	if err := testwait.Receive(t, "the burst publication to complete", remaining); err != nil {
+		t.Fatalf("UNKNOWN: could not finish publishing the burst: %v", err)
+	}
+	if err := publishE6CheckChanges(ctx, js, subject, 1); err != nil {
+		t.Fatalf("UNKNOWN: could not publish the final burst check: %v", err)
+	}
+	t.Logf("eligibility at sequence %d applied in %s before the last check; the server acknowledged all %d check changes on %s", seq, elapsed, count, subject)
+	return publish(seq + 1).Sequence
 }
 
 func e6DaemonRequestAnswer(t *testing.T) {
+	if os.Getenv(rigLeaveOutEnv) != "skip-request-ledger" {
+		t.Run("keyed-status-and-stop", e6KeyedStatusAnswer)
+	}
+	if os.Getenv(rigLeaveOutEnv) == "omit-status-answer" {
+		return
+	}
+	t.Run("authority-grant", e6AuthorityAnswer)
+	if os.Getenv(rigLeaveOutEnv) == "" {
+		t.Run("decision-to-action", testEngineWorkRecord)
+	}
+}
+
+type e6StatusIssue struct {
+	Key      string `json:"key"`
+	Status   string `json:"status"`
+	LastSeq  int64  `json:"last_seq"`
+	RunEpoch int64  `json:"run_epoch"`
+}
+
+func e6KeyedStatusAnswer(t *testing.T) {
+	r := startEngineContract(t)
+	d := r.startDispatch()
+	key := createScratchDispatchIssue(t, d.base)
+	db, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	path := "/api/v1/issues/" + key
+	read := func() e6StatusIssue {
+		t.Helper()
+		var row e6StatusIssue
+		code, wire := dispatchAnswerAs(t, d.base, http.MethodGet, path, nil, asPerson)
+		if err := json.Unmarshal(wire, &row); code != http.StatusOK || err != nil || row.Key != key || row.RunEpoch < 1 {
+			t.Fatalf("UNKNOWN: could not read the status requester issue: HTTP %d %s (%v)", code, wire, err)
+		}
+		return row
+	}
+	write := func(id, status string, revision int64, identify func(*http.Request), lose bool) (int, string, []byte) {
+		t.Helper()
+		wire, err := json.Marshal(map[string]any{"status": status, "expected_sequence": revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := replyContext(t)
+		defer cancel()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base+path+"/status-change", bytes.NewReader(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", id)
+		identify(req)
+		client := scratchDispatchClient
+		if lose {
+			client = &http.Client{Transport: e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				res, err := http.DefaultTransport.RoundTrip(req)
+				if err != nil || res.StatusCode != http.StatusOK {
+					return res, err
+				}
+				_ = res.Body.Close()
+				return nil, io.ErrUnexpectedEOF
+			})}
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			if lose && errors.Is(err, io.ErrUnexpectedEOF) {
+				return 0, "", nil
+			}
+			t.Fatalf("UNKNOWN: status-change %s did not reach its HTTP handler: %v", id, err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatalf("UNKNOWN: could not read status-change %s: %v", id, err)
+		}
+		return res.StatusCode, res.Header.Get("Idempotency-Replayed"), body
+	}
+	lost := func(label, target string, before e6StatusIssue, epoch int64) e6StatusIssue {
+		t.Helper()
+		id := uuid.NewString()
+		if code, _, body := write(id, target, before.LastSeq, signedInAsThePerson, true); code != 0 {
+			t.Fatalf("UNKNOWN: first %s did not lose a committed answer: HTTP %d %s", label, code, body)
+		}
+		committed := read()
+		if committed.Status != target || committed.RunEpoch != epoch || committed.LastSeq <= before.LastSeq {
+			t.Fatalf("first %s made no matching change: before %+v, after %+v", label, before, committed)
+		}
+		var recovery any = nil
+		if os.Getenv(rigLeaveOutEnv) == "omit-status-answer" {
+			recovery = []byte(`{}`)
+		}
+		tag, err := db.Exec(t.Context(), `update request_keys set status=null, headers=null, response=null,
+			leased_at=now()-interval '2 minutes', recovery=coalesce($2::jsonb,recovery)
+			where idempotency_key=$1 and status=200 and recovery->>'finished'='true'`, id, recovery)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("UNKNOWN: could not interrupt %s after its committed recovery point: %v, %v", label, tag, err)
+		}
+		code, replayed, answer := write(id, target, before.LastSeq, signedInAsThePerson, false)
+		var got struct {
+			Issue   e6StatusIssue `json:"issue"`
+			Changed []struct {
+				Key  string `json:"key"`
+				Prev int64  `json:"previous_last_seq"`
+			} `json:"changed"`
+		}
+		if err := json.Unmarshal(answer, &got); code != http.StatusOK || replayed != "?1" || err != nil ||
+			got.Issue != committed || len(got.Changed) != 1 || got.Changed[0].Key != key || got.Changed[0].Prev != before.LastSeq {
+			t.Fatalf("FAIL: the requester could not recover its status answer for %s: HTTP %d replay=%q %s (%v)", label, code, replayed, answer, err)
+		}
+		againCode, againReplay, again := write(id, target, before.LastSeq, signedInAsThePerson, false)
+		if againCode != code || againReplay != "?1" || !bytes.Equal(answer, again) || read() != committed {
+			t.Fatalf("repeating %s changed its answer or committed issue: HTTP %d %s", label, againCode, again)
+		}
+		return got.Issue
+	}
+
+	before := read()
+	received := lost("status change", "todo", before, before.RunEpoch)
+	stopped := lost("stop", "backlog", received, received.RunEpoch+1)
+
+	architect := r.token("architect", "LEGION")
+	code, body := dispatchAnswerWith(t, d.base, http.MethodPut, "/api/v2/issues/"+key+"/claim",
+		map[string]any{"actor": map[string]string{"kind": "session", "id": r.caller(architect).Session}}, architect)
+	if code != http.StatusOK {
+		t.Fatalf("UNKNOWN: could not establish architect custody: HTTP %d %s", code, body)
+	}
+	beforeCompetingWrite := read()
+	if beforeCompetingWrite.RunEpoch != stopped.RunEpoch {
+		t.Fatalf("stop replay advanced the epoch again: %+v", beforeCompetingWrite)
+	}
+	code, body = dispatchAnswerAs(t, d.base, http.MethodPatch, path, map[string]string{"title": "Competing person update"}, asPerson)
+	if code != http.StatusOK {
+		t.Fatalf("UNKNOWN: could not commit competing write: HTTP %d %s", code, body)
+	}
+	afterCompetingWrite := read()
+	if afterCompetingWrite.LastSeq <= beforeCompetingWrite.LastSeq {
+		t.Fatalf("UNKNOWN: competing update did not advance the sequence: %+v", afterCompetingWrite)
+	}
+	code, _, body = write(uuid.NewString(), "todo", beforeCompetingWrite.LastSeq, architect, false)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &refusal); code != http.StatusConflict || err != nil || refusal.Code != "ISSUE_CHANGED" ||
+		read() != afterCompetingWrite {
+		t.Fatalf("architect did not receive the stale-sequence refusal without effects: HTTP %d %s (%v)", code, body, err)
+	}
+	code, _, body = write(uuid.NewString(), "todo", afterCompetingWrite.LastSeq, signedInAsThePerson, false)
+	if code != http.StatusOK {
+		t.Fatalf("fresh decision after the refusal did not proceed: HTTP %d %s", code, body)
+	}
+	if row := read(); row.Status != "todo" || row.RunEpoch != stopped.RunEpoch {
+		t.Fatalf("fresh decision after the stop left %+v, want todo at epoch %d", row, stopped.RunEpoch)
+	}
+}
+
+func e6AuthorityAnswer(t *testing.T) {
 	r := startEngineContract(t)
 	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_LOSE_ANSWER_KINDS=architect_authority")
 	issue := createScratchDispatchIssue(t, d.base)
@@ -364,7 +770,7 @@ func e6DaemonRequestAnswer(t *testing.T) {
 	}
 	f := newE6DaemonFeed(t, r)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	if err := f.w.readEngineSnapshotAtBoot(ctx); err != nil {
+	if _, err := f.snapshotAtSavedWatermark(ctx); err != nil {
 		t.Fatal(err)
 	}
 	current := f.view(issue)
@@ -406,8 +812,11 @@ func e6DaemonRequestAnswer(t *testing.T) {
 	}
 	var count int
 	if err := dispatchDB.QueryRow(ctx, `select count(*) from events where issue_key=$1
-		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, issue, id).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("FAIL: Dispatch recorded %d answers for the same request %s: %v; want one", count, id, err)
+		and type='request.answered' and engine_payload->'payload'->>'request_id'=$2`, issue, id).Scan(&count); err != nil {
+		t.Fatalf("UNKNOWN: could not read the authority answer count for %s: %v", id, err)
+	}
+	if count != 1 {
+		t.Fatalf("FAIL: Dispatch recorded %d answers for the same request %s; want one", count, id)
 	}
 	finished, found, err := record.ReadEngineRequest(ctx, f.w.pool, id)
 	var granted engineevent.EngineRequestArchitectAuthorityResult
