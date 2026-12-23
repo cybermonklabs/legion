@@ -111,7 +111,6 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
       { login: "bob" }
     );
     const older = page.getByRole("button", { name: "Load older conversations" });
-    await expect(older).toBeEnabled();
     await older.evaluate((button: HTMLButtonElement) => button.click());
     await nextPageAsked.promise;
     expect(

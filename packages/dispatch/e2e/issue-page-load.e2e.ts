@@ -83,12 +83,19 @@ test("Conversation reads one page of each thread type before scrolling", async (
     const turnsDrawn = await turns.evaluateAll((cards) =>
       cards.map((card) => card.getAttribute("data-turn"))
     );
-    const drawnComments = turnsDrawn.filter((id) => id?.startsWith("comment:"));
+    const seededTurns = new Set([
+      ...seed.roots.map((id) => `comment:${id}`),
+      ...seed.asks.map((id) => `ask:${id}`),
+      ...seed.messages.map((id) => `message:${id}`),
+      ...seed.handoffs.map((id) => `handoff:${id}`),
+    ]);
     console.log(
       `page-reads view=Conversation trigger=press width=1440 total=${json + socketBytes} json=${json} socket=${socketBytes} reads=${answers.length} threads=${threads.length} thread_bytes=${threads.reduce((n, read) => n + read.bytes, 0)} cards=${turnsDrawn.length}`
     );
     console.log(JSON.stringify(threads));
-    expect(drawnComments.length).toBeGreaterThan(0);
+    expect(turnsDrawn.length).toBeGreaterThan(0);
+    expect(new Set(turnsDrawn).size).toBe(turnsDrawn.length);
+    expect(turnsDrawn.every((id) => id !== null && seededTurns.has(id))).toBe(true);
     expect(
       threads
         .map(({ path }) => {

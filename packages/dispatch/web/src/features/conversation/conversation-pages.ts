@@ -93,9 +93,10 @@ export function useConversationThreadPages(issueKey: string) {
     if (next !== undefined && !isFetching) void fetchNextPage({ cancelRefetch: false });
   }, [fetchNextPage, isFetching, next]);
   return {
-    asks,
+    asksFailed: asks.isError && !asks.isFetchNextPageError,
     askRows,
-    comments,
+    commentsComplete: comments.data !== undefined && !comments.hasNextPage,
+    commentsFailed: comments.isError && !comments.isFetchNextPageError,
     commentRows,
     frontier,
     hasOlder: next !== undefined,
@@ -104,5 +105,6 @@ export function useConversationThreadPages(issueKey: string) {
     olderError: isFetchNextPageError,
     olderKind: next === "asks" ? "question" : "comment",
     olderLeft: olderRead.data?.pages.at(-1)?.remaining ?? 0,
+    threadsFetched: asks.isFetched && comments.isFetched,
   };
 }

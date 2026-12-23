@@ -137,7 +137,7 @@ async function openIssuePage(
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
-    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key
         ? [commentA, commentB]

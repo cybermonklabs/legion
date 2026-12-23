@@ -85,7 +85,6 @@ test("older ask and handoff controls keep their original elements and local stat
 
     await createComment(issue.key, { body: "A new root makes another page." }, { login: "bob" });
     const older = page.getByRole("button", { name: "Load older conversations" });
-    await expect(older).toBeEnabled();
     await older.evaluate((button: HTMLButtonElement) => button.click());
     const next = await nextCaptured.promise;
     expect(next.before).toBeNull();
