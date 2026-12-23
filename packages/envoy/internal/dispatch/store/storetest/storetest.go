@@ -47,6 +47,8 @@
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
 // 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
 // a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
+// The multiprocess target opts into WAL-logged clones: it makes few databases per server, but
+// their checkpoints compete with live Dispatch processes. Other targets still use file copies.
 //
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
@@ -1172,10 +1174,15 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 	return entry.name, entry.err
 }
 
-// cloneStatement returns the create database that makes name a copy of template's files rather
-// than a copy through the write-ahead log (the package comment says why).
+var walLogClones = os.Getenv("DISPATCH_TEST_WAL_LOG_CLONES") == "1"
+
+// cloneStatement copies the same template under either PostgreSQL clone strategy.
 func cloneStatement(name, template string) string {
-	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
+	strategy := "file_copy"
+	if walLogClones {
+		strategy = "wal_log"
+	}
+	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy " + strategy
 }
 
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of

@@ -765,6 +765,7 @@ go_tagged_test(
     # The tagged cases never use the two filled templates that dispatch_test prewarms.
     env = {
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "DISPATCH_TEST_WAL_LOG_CLONES": "1",
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
     },
     shard_count = 8,
