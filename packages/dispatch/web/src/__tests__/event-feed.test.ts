@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { MeInbox, MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   QueryClient,
@@ -9,7 +10,7 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
   BATCH_WINDOW_MS,
@@ -43,6 +44,7 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
+import { QUERY_RETRY_DELAY_MS, queryRetry, queryRetryDelay } from "../api/query-client";
 import { owesRefresh, ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
@@ -58,7 +60,7 @@ import {
   messageQuery,
 } from "../features/refs/reference-target";
 import { quietConsoleError } from "./act-warnings";
-import { jump, onFakeClock } from "./fake-clock";
+import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -3068,5 +3070,81 @@ test("a claim that moves while the Inbox is in flight sends that issue's later c
   } finally {
     for (const card of cards) card.unmount();
     getInbox.mockRestore();
+  }
+});
+
+// A failed Inbox read is asked again after a delay (`queryRetry`), and the fetch lands one answer
+// whichever attempt made it: an edit heard in that delay, while no request of the read is out, is
+// marked against that fetch as one heard while a request is out is.
+test("an ask edit heard while a failed Inbox read waits out its retry sends the ask's card to the ask endpoint after the retry answers", async () => {
+  const edited = issueAsk({ id: "ask-1" });
+  const answer: MeInbox = {
+    counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+    items: [
+      {
+        ask: edited as unknown as MeInboxEntry["ask"],
+        at: edited.created_at,
+        kind: "ask",
+        type: "question",
+      },
+    ],
+    total: 1,
+  };
+  const getMyInbox = spyOn(api, "getMyInbox")
+    .mockRejectedValueOnce(new ApiError(503, { code: "TEST_REFUSED" }))
+    .mockResolvedValueOnce({ answer, asOf: "2026-10-26T00:00:00Z" });
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
+  });
+  const inboxKey = inboxQuery().queryKey;
+  const reads: string[] = [];
+  const getAskThread = async (id: string): Promise<AskRead> => {
+    reads.push(id);
+    return { ...threadOf(edited), ask: { ...edited, question: "Which approach, after all?" } };
+  };
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  let card: { unmount: () => void } | undefined;
+  try {
+    await onFakeClock(async () => {
+      void client.prefetchQuery(inboxQuery());
+      await onRealTurns(
+        () => client.getQueryState(inboxKey)?.fetchFailureCount === 1,
+        "the Inbox read's first attempt to fail"
+      );
+      expect(getMyInbox).toHaveBeenCalledTimes(1);
+      const edit = event("ask.edited", { anchor: null, id: edited.id });
+      markAskThreadsSeededByAnInFlightInbox(
+        client,
+        eventRefreshTargets(edit, "alice"),
+        askThreadsIssue(edit)
+      );
+      await jump(QUERY_RETRY_DELAY_MS);
+    });
+    await waitFor(() => expect(client.getQueryState(inboxKey)?.status).toBe("success"));
+    expect(getMyInbox).toHaveBeenCalledTimes(2);
+    expect(hasPendingAskThreadInvalidation(client, edited)).toBe(true);
+
+    const mounted = renderHook(
+      () =>
+        useAskAnswerForm({
+          ask: edited,
+          getAskThread,
+          initialThread: threadOf(edited),
+          initialThreadUpdatedAt: Date.now(),
+        }),
+      { wrapper }
+    );
+    card = mounted;
+    await waitFor(() =>
+      expect(mounted.result.current.threadQuery.data?.ask.question).toBe(
+        "Which approach, after all?"
+      )
+    );
+    expect(reads).toEqual([edited.id]);
+  } finally {
+    card?.unmount();
+    getMyInbox.mockRestore();
+    client.clear();
   }
 });

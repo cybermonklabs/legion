@@ -12,7 +12,7 @@ import {
   skipToken,
 } from "@tanstack/react-query";
 
-import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
+import { beginInboxFetch } from "../features/inbox/ask-thread-freshness";
 import {
   INBOX_WAITING_ON_ME,
   inboxAsksOf,
@@ -210,16 +210,11 @@ export const inboxKey = ["inbox"] as const;
 export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
   queryOptions({
     queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
-    queryFn: async ({ client }) => {
-      const fetch = beginInboxFetch(client);
-      let asks: InboxRow[] | undefined;
-      try {
-        asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
-        inboxAnswerTimes.set(asks, Date.now());
-        return asks;
-      } finally {
-        finishInboxFetch(client, fetch, asks);
-      }
+    queryFn: async ({ client, queryKey }) => {
+      beginInboxFetch(client, queryKey);
+      const asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
+      inboxAnswerTimes.set(asks, Date.now());
+      return asks;
     },
     // The event scheduler coalesces this list's visibility reads with event-driven reads.
     refetchOnWindowFocus: false,

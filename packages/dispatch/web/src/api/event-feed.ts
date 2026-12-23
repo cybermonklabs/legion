@@ -102,7 +102,8 @@ export const WHOLE_CACHE_REFRESH_MS = 5_000;
  * landing rows first - so the marker makes the card read the ask endpoint instead of trusting
  * the row it mounted from. An event that moves every thread on an issue (`askThreadsIssue`: a
  * claim, a release, a route change) marks the issue the same way, since its refresh reaches only
- * the threads already cached. Whether an Inbox read is out is the count every list's read keeps
+ * the threads already cached. Whether an Inbox read is out is the count every list's fetch keeps
+ * from its first attempt until TanStack settles it, a retry waiting out its delay included
  * (`inboxFetchInFlight`), any `waiting_on` among them, so an arrival walks no query of the cache.
  * Exported for the tests, which hold an Inbox fetch open around it.
  */

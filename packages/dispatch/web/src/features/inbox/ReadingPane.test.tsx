@@ -6823,8 +6823,8 @@ test("a decision whose ask an event reached while the Inbox's list read was out,
     // reads that from the Inbox fetch count (`inboxFetchInFlight`), which every Inbox read enters.
     seed: (seeded) => {
       void seeded.prefetchQuery({
-        queryFn: ({ client }) => {
-          beginInboxFetch(client);
+        queryFn: ({ client, queryKey }) => {
+          beginInboxFetch(client, queryKey);
           return new Promise<never>(() => {});
         },
         queryKey: inboxQuery().queryKey,
