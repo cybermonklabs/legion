@@ -1,0 +1,231 @@
+diff --git a/packages/dispatch/web/src/__tests__/event-feed.test.ts b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+index 7c39d78626..a822390908 100644
+--- a/packages/dispatch/web/src/__tests__/event-feed.test.ts
++++ b/packages/dispatch/web/src/__tests__/event-feed.test.ts
+@@ -1,11 +1,18 @@
+ import { beforeAll, expect, spyOn, test } from "bun:test";
+-import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
++import {
++  hashKey,
++  QueryClient,
++  QueryClientProvider,
++  type QueryKey,
++  QueryObserver,
++} from "@tanstack/react-query";
+ import { act, renderHook, waitFor } from "@testing-library/react";
+ import { createElement, type ReactNode } from "react";
+ 
+ import { api } from "../api/client";
+ import { subscribeReload } from "../api/event-compatibility";
+ import {
++  BATCH_WINDOW_MS,
+   markAskThreadsSeededByAnInFlightInbox,
+   mergeEventPages,
+   prependEventToLog,
+@@ -35,7 +42,7 @@ import {
+   projectsQuery,
+   userStateQuery,
+ } from "../api/queries";
+-import { refreshQueries } from "../api/query-refresh";
++import { owesRefresh, ownQuery, refreshQueries } from "../api/query-refresh";
+ import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
+ import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
+ import { issueAsk } from "../features/inbox/inbox-fixture";
+@@ -49,6 +56,8 @@ import {
+   issueSummaryQuery,
+   messageQuery,
+ } from "../features/refs/reference-target";
++import { quietConsoleError } from "./act-warnings";
++import { jump, onFakeClock } from "./fake-clock";
+ 
+ // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
+ // random order, so the file loads the engine before its first row, whichever row that is.
+@@ -1782,6 +1791,13 @@ test.each([
+     const reads = [
+       { data: [], key: stopped, stale: true },
+       { data: matching, key: reviewer, stale: true },
++      { data: [], key: [...stopped, "root", root.id], stale: true },
++      { data: matching, key: [...reviewer, "root", root.id], stale: true },
++      {
++        data: [{ message: { id: "unrelated", target: "session:other" } }],
++        key: ["agents", "other", "messages", "root", "unrelated"],
++        stale: false,
++      },
+       {
+         data: [{ message: { id: "unrelated", target: "session:other" } }],
+         key: agentMessagesQuery("other").queryKey,
+@@ -2279,6 +2295,174 @@ test("references.published refreshes nothing and requests no reload", () => {
+   expect(reloadsOnLive(incoming)).toEqual([]);
+ });
+ 
++// An answer composed before an event, whose fetch was out as the event came, can land inside the
++// feed's batch window, before the batch hands the event's refresh to the scheduler. A reader of
++// the debt the event heard (`owesRefresh`) counts it superseded as it lands, as the
++// Inbox's early decision does; the refetch still goes at the batch, and none before it.
++test("an answer that lands inside the batch window after an event it was composed before is owed its refresh as it lands, and the refetch still waits for the batch", async () => {
++  const client = new QueryClient();
++  let receive: EventsHandlers["onEvent"] | undefined;
++  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
++    (handlers) => {
++      receive = handlers.onEvent;
++      return () => {};
++    }
++  );
++  const key = ["block-readiness", "artifact-3", "ship_it", 1, 1];
++  const held = Promise.withResolvers<string>();
++  const reads: number[] = [];
++  const observer = new QueryObserver(client, {
++    queryFn: () => {
++      reads.push(Date.now());
++      return reads.length === 1 ? held.promise : Promise.resolve("read after the event");
++    },
++    queryKey: key,
++  });
++  const unobserve = observer.subscribe(() => {});
++  const owedAsItLanded: boolean[] = [];
++  const unsubscribe = client.getQueryCache().subscribe((change) => {
++    if (
++      change.type === "updated" &&
++      change.action.type === "success" &&
++      change.query.queryHash === hashKey(key)
++    ) {
++      queueMicrotask(() => owedAsItLanded.push(owesRefresh(client, change.query)));
++    }
++  });
++  const hook = renderHook(() => useEventFeed(), {
++    wrapper: ({ children }: { children: ReactNode }) =>
++      createElement(QueryClientProvider, { client }, children),
++  });
++  try {
++    await waitFor(() => expect(reads).toHaveLength(1));
++    const onEvent = receive;
++    if (onEvent === undefined) throw new Error("the feed did not subscribe");
++    const incoming = eventsByType["artifact.version"];
++    await onFakeClock(async () => {
++      const heardAt = Date.now();
++      act(() => onEvent(String(incoming.id), incoming));
++      await act(async () => held.resolve("composed before the event"));
++      expect(owedAsItLanded).toEqual([true]);
++      await jump(BATCH_WINDOW_MS - 2);
++      expect(reads).toHaveLength(1);
++      await jump(0);
++      expect(reads.slice(1)).toEqual([heardAt + BATCH_WINDOW_MS]);
++    });
++  } finally {
++    hook.unmount();
++    unsubscribe();
++    unobserve();
++    subscription.mockRestore();
++    client.clear();
++  }
++});
++
++/** How often the feed walks the query cache for `count` live events of one kind on CORE-1, sent in
++ *  one batch window, its batch's refresh counted; and whether that refresh reached CORE-1's read. */
++async function cacheWalksOfABatch(count: number): Promise<{ refreshed: boolean; walks: number }> {
++  const client = new QueryClient();
++  let receive: EventsHandlers["onEvent"] | undefined;
++  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
++    (handlers) => {
++      receive = handlers.onEvent;
++      return () => {};
++    }
++  );
++  for (const key of [
++    ["issue", "CORE-1"],
++    ["issue", "CORE-9"],
++    ["issues", "project", "CORE"],
++    ["comments", "CORE-1"],
++    ["projects"],
++  ]) {
++    client.setQueryData(key, "answer");
++  }
++  const hook = renderHook(() => useEventFeed(), {
++    wrapper: ({ children }: { children: ReactNode }) =>
++      createElement(QueryClientProvider, { client }, children),
++  });
++  const walks = spyOn(client.getQueryCache(), "getAll");
++  try {
++    const onEvent = receive;
++    if (onEvent === undefined) throw new Error("the feed did not subscribe");
++    const incoming = eventsByType["issue.pull_request_closed"];
++    await onFakeClock(async () => {
++      for (let index = 0; index < count; index += 1) {
++        act(() => onEvent(String(incoming.id + index), incoming));
++      }
++      await jump(BATCH_WINDOW_MS);
++    });
++    return {
++      refreshed: client.getQueryState(["issue", "CORE-1"])?.isInvalidated === true,
++      walks: walks.mock.calls.length,
++    };
++  } finally {
++    walks.mockRestore();
++    hook.unmount();
++    subscription.mockRestore();
++    client.clear();
++  }
++}
++
++// A replay hands the feed many events at once. The batch's refresh walks the cache for them all,
++// so no event's arrival may walk it again.
++test("a batch of twenty live events walks the query cache as often as a batch of one", async () => {
++  const one = await cacheWalksOfABatch(1);
++  const twenty = await cacheWalksOfABatch(20);
++  expect(one.refreshed).toBe(true);
++  expect(twenty).toEqual(one);
++});
++
++// A batch's refresh can throw partway, as an owner's listener that fails does, and the page reports
++// it as a timer's error. The batch still hands over the debts its events heard, so no read stays
++// owed an event's refresh, which the Inbox reads as its answer superseded, until the next batch.
++test("a batch whose refresh throws still drops the debts its events heard", async () => {
++  const client = new QueryClient();
++  let receive: EventsHandlers["onEvent"] | undefined;
++  const subscription = spyOn(liveSocketFor(client), "subscribeEvents").mockImplementation(
++    (handlers) => {
++      receive = handlers.onEvent;
++      return () => {};
++    }
++  );
++  client.setQueryData(["issue", "CORE-1"], "answer");
++  client.setQueryData(["issues", "project", "CORE"], "answer");
++  const owner = ownQuery(client, ["issue", "CORE-1"], () => {
++    throw new Error("the owner's listener failed");
++  });
++  const reported: string[] = [];
++  const onError = (event: ErrorEvent) => reported.push(event.message);
++  window.addEventListener("error", onError);
++  const logged = quietConsoleError();
++  const hook = renderHook(() => useEventFeed(), {
++    wrapper: ({ children }: { children: ReactNode }) =>
++      createElement(QueryClientProvider, { client }, children),
++  });
++  try {
++    const onEvent = receive;
++    if (onEvent === undefined) throw new Error("the feed did not subscribe");
++    const listing = client
++      .getQueryCache()
++      .find({ exact: true, queryKey: ["issues", "project", "CORE"] });
++    if (listing === undefined) throw new Error("the listing was not cached");
++    const incoming = eventsByType["issue.pull_request_closed"];
++    await onFakeClock(async () => {
++      act(() => onEvent(String(incoming.id), incoming));
++      expect(owesRefresh(client, listing)).toBe(true);
++      await jump(BATCH_WINDOW_MS);
++    });
++    expect(reported).toEqual(["the owner's listener failed"]);
++    expect(owesRefresh(client, listing)).toBe(false);
++  } finally {
++    owner.stop();
++    hook.unmount();
++    logged.mockRestore();
++    window.removeEventListener("error", onError);
++    subscription.mockRestore();
++    client.clear();
++  }
++});
++
+ // A record of a run (`step.recorded`, `plan.recorded`) is a row of the event log no issue owns,
+ // which the events view carries to every page with no issue key and no document. No read of this
+ // page shows it, so it refreshes nothing; read as a document's event it would throw for its

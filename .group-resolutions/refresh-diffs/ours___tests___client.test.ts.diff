@@ -1,0 +1,42 @@
+diff --git a/packages/dispatch/web/src/__tests__/client.test.ts b/packages/dispatch/web/src/__tests__/client.test.ts
+index a166cfd4ed..8caccec3b3 100644
+--- a/packages/dispatch/web/src/__tests__/client.test.ts
++++ b/packages/dispatch/web/src/__tests__/client.test.ts
+@@ -2253,6 +2253,21 @@ test("every write method of the client goes through the one keyed path", async (
+     { method: string; path: string; key: string | null; login: string | null }[]
+   >();
+   const silent: string[] = [];
++  const signal = new AbortController().signal;
++  /** The arguments of the methods the census's one stand-in cannot call: each read that takes a
++   *  signal, which a stand-in is not, and the read modules' one read, which takes its route's
++   *  pattern and that route's params. */
++  const fitted: Readonly<Record<string, unknown[]>> = {
++    artifactRetired: [anything, signal],
++    blockReadiness: [anything, anything, 1, 1, signal],
++    get: ["/api/v1/issues/{key}", { key: "CORE-1" }],
++    getAgentStreamHistory: [anything, anything, signal],
++    getAsk: ["ask-1", undefined, signal],
++    getComment: ["comment-1", undefined, signal],
++    getIssue: ["CORE-1", signal],
++    getMessage: ["CORE-1", "message-1", undefined, signal],
++    listAgentMessages: ["planner", undefined, undefined, signal],
++  };
+   for (const name of methods) {
+     const call = Reflect.get(api, name) as (...args: unknown[]) => unknown;
+     const before = stub.requests.length;
+@@ -2261,14 +2276,7 @@ test("every write method of the client goes through the one keyed path", async (
+       const args =
+         prepared !== undefined
+           ? [prepared, anything]
+-          : name === "getAgentStreamHistory"
+-            ? [anything, anything, new AbortController().signal]
+-            : name === "getComment"
+-              ? ["comment-1", undefined, new AbortController().signal]
+-              : // The read modules' one read takes its route's pattern and that route's params.
+-                name === "get"
+-                ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+-                : Array.from({ length: Math.max(call.length, 4) }, () => anything);
++          : (fitted[name] ?? Array.from({ length: Math.max(call.length, 4) }, () => anything));
+       await call.apply(api, args);
+     } catch {
+       // A read the census's answer does not fit; only the requests it made are judged.

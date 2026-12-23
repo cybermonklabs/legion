@@ -1,0 +1,186 @@
+diff --git a/packages/dispatch/web/src/api/client.ts b/packages/dispatch/web/src/api/client.ts
+index f74b780081..7a38eca75c 100644
+--- a/packages/dispatch/web/src/api/client.ts
++++ b/packages/dispatch/web/src/api/client.ts
+@@ -31,6 +31,8 @@ import {
+ import {
+   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+   DISPATCH_ASKS_HEADER,
++  DISPATCH_DOCUMENT_RETIRED_HEADER,
++  DISPATCH_DOCUMENT_RETIRED_VALUE,
+   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+   DISPATCH_MESSAGE_SOURCE_HEADER,
+@@ -40,7 +42,11 @@ import {
+   DISPATCH_WEB_BUILD_HEADER,
+   readGitHubSnippetMetadata,
+ } from "@legion/contracts/dispatch-api-limits";
+-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
++import type {
++  BlockReadiness,
++  CommentBodyInput,
++  CommentBodyV2,
++} from "@legion/contracts/dispatch-api-v2";
+ 
+ import {
+   type BrowserRequestTiming,
+@@ -679,7 +685,9 @@ export function isNoRoute(error: unknown): boolean {
+  *  the pages answered with the route's bare list, as one does while a release rolls out. A page of
+  *  the issue list (`listIssuePage`) rejects the same way: this server and the release before it
+  *  answer a request that names `limit` with the page object, so a bare list there is a wrong
+- *  answer, which a caller would otherwise read as every issue. Built here alone, and recognised by
++ *  answer, which a caller would otherwise read as every issue. A read of one of a session's
++ *  conversations by its root (`listAgentMessages`) rejects the same way where a build from
++ *  before `root` answers its window without that root. Built here alone, and recognised by
+  *  `isNotOfferedYet`. */
+ export function notOfferedYetError(): ApiError {
+   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
+@@ -1687,22 +1695,25 @@ export class DispatchApiClient {
+     );
+   }
+ 
+-  /** The reading pane opts in only for a cold read it started in response to a row press. */
++  /** The reading pane opts in only for a cold read it started in response to a row press.
++   *  `trees: false` sends no `Dispatch-Trees` header, as `get` takes it. */
+   #inboxRead<P extends InboxPressRoute>(
+     pattern: P,
+     params: PathParams<Op<P, "get">>,
+     query: QueryParams<Op<P, "get">> | undefined,
+     press: NamedPress | undefined,
+-    signal?: AbortSignal
++    signal?: AbortSignal,
++    trees = true
+   ): Promise<Json200<Op<P, "get">>> {
+-    const timing = timeInboxRead(pattern, press);
+-    if (timing === undefined) return this.read(pattern, params, query, { signal });
+     return this.exchange(
+       routeUrl(pattern, params, query),
+       { signal },
+       undefined,
+       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+-      timing
++      timeInboxRead(pattern, press),
++      undefined,
++      "exchange",
++      trees
+     );
+   }
+ 
+@@ -1958,8 +1969,8 @@ export class DispatchApiClient {
+     return this.post("/api/v1/issues", {}, input, bounds);
+   }
+ 
+-  getIssue(key: string) {
+-    return this.read("/api/v1/issues/{key}", { key });
++  getIssue(key: string, signal?: AbortSignal) {
++    return this.read("/api/v1/issues/{key}", { key }, undefined, { signal });
+   }
+ 
+   /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes
+@@ -2231,8 +2242,8 @@ export class DispatchApiClient {
+     return this.read("/api/v1/definitions/{id}", { id });
+   }
+ 
+-  getAsk(id: string, press?: NamedPress) {
+-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
++  getAsk(id: string, press?: NamedPress, signal?: AbortSignal) {
++    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press, signal);
+   }
+ 
+   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
+@@ -2437,13 +2448,28 @@ export class DispatchApiClient {
+     return this.send(interruptRequest(sessionID, input), bounds);
+   }
+ 
+-  listAgentMessages(sessionID: string, press?: NamedPress) {
+-    return this.#inboxRead(
++  /** One session's conversations, or with `root` only that conversation, outside the list's
++   *  window too. A build from before `root` ignores it and answers its window, which a row of
++   *  another root shows: the read keeps the root's row where that window holds it, and rejects
++   *  where it does not (`notOfferedYetError`), since a window's omission says nothing of the
++   *  conversation. */
++  async listAgentMessages(
++    sessionID: string,
++    press?: NamedPress,
++    root?: string,
++    signal?: AbortSignal
++  ) {
++    const answer = await this.#inboxRead(
+       DISPATCH_TIMING_GET_ROUTES.live,
+       { session_id: sessionID },
+-      undefined,
+-      press
++      root === undefined ? undefined : { root },
++      press,
++      signal
+     );
++    if (root === undefined || answer.every((read) => read.message.id === root)) return answer;
++    const held = answer.filter((read) => read.message.id === root);
++    if (held.length === 0) throw notOfferedYetError();
++    return held;
+   }
+ 
+   /** One page of a session's earlier turns before the cursor `before`, or, for
+@@ -2476,8 +2502,14 @@ export class DispatchApiClient {
+     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
+   }
+ 
+-  getMessage(key: string, id: string) {
+-    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
++  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
++    return this.#inboxRead(
++      DISPATCH_TIMING_GET_ROUTES.issueMessage,
++      { id, key },
++      undefined,
++      press,
++      signal
++    );
+   }
+ 
+   /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any
+@@ -2638,6 +2670,45 @@ export class DispatchApiClient {
+     return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+   }
+ 
++  /** `GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness`: what the Inbox's early form of
++   *  the decision block `blockId` needs before it draws, read from one state of the document with
++   *  no room or socket: the block's node with its server-owned attributes (`invalid` among them),
++   *  its entry of the text read's asks, the document state both come from, and the admission the
++   *  document's socket would give a page of `schemaVersion` and `schemaCreatable`. A decision
++   *  question's press times it (`press`). It sends no `Dispatch-Trees`: the early form takes the
++   *  ask's answer as words (`askBlockFacts`), so no display tree of it is drawn from this read. */
++  blockReadiness(
++    artifactId: string,
++    blockId: string,
++    schemaVersion: number,
++    schemaCreatable: number,
++    signal?: AbortSignal,
++    press?: NamedPress
++  ): Promise<BlockReadiness> {
++    return this.#inboxRead(
++      DISPATCH_TIMING_GET_ROUTES.readiness,
++      { block_id: blockId, id: artifactId },
++      { schema_creatable: String(schemaCreatable), schema_version: String(schemaVersion) },
++      press,
++      signal,
++      false
++    );
++  }
++
++  /** Whether Dispatch holds document `id` retired now: the header its present read of the
++   *  document answers a retired one with (`DISPATCH_DOCUMENT_RETIRED_HEADER`). A refusal throws,
++   *  and says nothing of retirement. */
++  artifactRetired(id: string, signal?: AbortSignal): Promise<boolean> {
++    return this.exchange(
++      routeUrl("/api/v1/artifacts/{id}", { id }),
++      { signal },
++      undefined,
++      async (response) =>
++        response.headers.get(DISPATCH_DOCUMENT_RETIRED_HEADER)?.trim() ===
++        DISPATCH_DOCUMENT_RETIRED_VALUE
++    );
++  }
++
+   /** `GET …/artifacts/{slug}/text`: the markdown, version and whole-document token of the
+    *  document `owner` holds under `slug`, which may be its slug or its filename, read as
+    *  `getArtifactText` reads it. `404 ARTIFACT_NOT_FOUND` when the owner holds no such document,

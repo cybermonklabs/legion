@@ -1,0 +1,129 @@
+diff --git a/packages/dispatch/web/src/api/client.ts b/packages/dispatch/web/src/api/client.ts
+index f74b780081..063f594362 100644
+--- a/packages/dispatch/web/src/api/client.ts
++++ b/packages/dispatch/web/src/api/client.ts
+@@ -30,6 +30,7 @@ import {
+ } from "@legion/contracts/dispatch-api-constants";
+ import {
+   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
++  DISPATCH_AS_OF_HEADER,
+   DISPATCH_ASKS_HEADER,
+   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
+@@ -40,7 +41,7 @@ import {
+   DISPATCH_WEB_BUILD_HEADER,
+   readGitHubSnippetMetadata,
+ } from "@legion/contracts/dispatch-api-limits";
+-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
++import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+ 
+ import {
+   type BrowserRequestTiming,
+@@ -1343,6 +1344,12 @@ function statesOfList(
+     });
+ }
+ 
++/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at, which
++ *  bounds a write over what it listed (Mark all read, a Select-all dismiss). */
++export interface MyInboxRead {
++  readonly answer: MeInbox;
++  readonly asOf: string;
++}
+ export class DispatchApiClient {
+   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
+    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
+@@ -2040,16 +2047,44 @@ export class DispatchApiClient {
+     return this.read("/api/v1/priorities/{id}/history", { id });
+   }
+ 
+-  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. The Inbox page and its
+-   *  drawer read it (`inboxQuery`) and no other surface does: a count reads the count reads
+-   *  below. */
++  /** `GET /api/v1/inbox`: every open ask the caller's Inbox lists, unpaged. No page reads it: the
++   *  Inbox reads `getMyInbox`. The unit suite answers the one read from it (`__tests__/network.ts`)
++   *  until the route is deleted (INFRA-1152's task E). */
+   getInbox() {
+     return this.read("/api/v1/inbox", {});
+   }
+ 
++  /** `GET /api/v2/me/inbox`: the one Inbox read - the asks waiting on `waiting_on` (`me`, the
++   *  default, one person's email or login, or `anyone`) with each ask's thread, every thread and
++   *  agent conversation in the caller's Inbox, and the counts the Inbox number adds up
++   *  (`counts.needs_you`). `shape: "counts"` answers the counts alone. The time the answer was
++   *  read at comes in the `Dispatch-As-Of` header, which the server sends on every answer, so an
++   *  unchanged re-read keeps its ETag and is answered 304; an answer without it fails the read
++   *  rather than take the browser's clock as that time. The Inbox page, its drawer and the Inbox
++   *  number read it, and nothing else does. */
++  getMyInbox(
++    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
++  ): Promise<MyInboxRead> {
++    return this.exchange(
++      routeUrl("/api/v2/me/inbox", {}, query),
++      {},
++      undefined,
++      async (response) => {
++        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
++        if (asOf === null) {
++          throw new Error(
++            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
++          );
++        }
++        return { answer: (await response.json()) as MeInbox, asOf };
++      }
++    );
++  }
++
+   /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
+-   *  `waitingOnYou` applies to the Inbox's rows, and no ask row: the asks part of the Inbox
+-   *  number (`useInboxCount`). Needs the `person` scope, like the Inbox itself. */
++   *  `waitingOnYou` applies to the Inbox's rows, and no ask row. No page reads it: the Inbox number
++   *  reads `getMyInbox`'s counts. The unit suite answers those counts from it
++   *  (`__tests__/network.ts`) until the route is deleted (INFRA-1152's task E). */
+   getAsksWaitingCount() {
+     return this.read("/api/v1/me/asks/waiting-count", {});
+   }
+@@ -2061,6 +2096,26 @@ export class DispatchApiClient {
+     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+   }
+ 
++  /** `GET /api/v2/projects/{key}/delivery`: the project's lead times and CI runs over the window
++   *  `from` to `to` (RFC 3339, `to` exclusive), each number as Dispatch's telemetry views compute
++   *  it. With no window Dispatch reads the last 7 days. A project the caller cannot see is 404
++   *  `PROJECT_NOT_FOUND`. */
++  getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
++    return this.read(
++      "/api/v2/projects/{key}/delivery",
++      { key },
++      window === undefined ? {} : { from: window.from, to: window.to }
++    );
++  }
++
++  /** `GET /api/v2/projects/{key}/pipeline`: the project's CI runs, slowest and failing jobs and
++   *  lead times over the seven UTC days ending on `at`'s day (RFC 3339; now when absent), each
++   *  number as Dispatch's telemetry views compute it. A project the caller cannot see is 404
++   *  `PROJECT_NOT_FOUND`. */
++  getProjectPipeline(key: string, at?: string) {
++    return this.read("/api/v2/projects/{key}/pipeline", { key }, at === undefined ? {} : { at });
++  }
++
+   /** `GET /api/v1/me/asks/by-session`: for each session that wrote an ask the Inbox lists, its
+    *  asks waiting on the caller, its asks whose turn is the agent's and the keys of the issues
+    *  its asks are on, ordered by session id, and no ask row: what the Agents page and a machine
+@@ -3072,6 +3127,17 @@ export class DispatchApiClient {
+     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
+   }
+ 
++  /** A read of one of Dispatch's event streams (`GET .../stream`): the response, its body the
++   *  caller's to read as `text/event-stream` (`readEventStream`), sent with the headers every read
++   *  carries and `lastEventId` as `Last-Event-ID` where given. A stream is quiet while nothing
++   *  changes, and Dispatch ends each one at its own bound, so no deadline holds it; `signal` ends
++   *  it. */
++  readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
++    const headers: [string, string][] = [["Accept", "text/event-stream"]];
++    if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
++    return this.response(path, { headers, signal }, null);
++  }
++
+   /** `GET /api/v1/credential-requests?approver=me`: every request the viewer may decide - the
+    *  ones naming the viewer, and the ones any signed-in person may decide - as the Inbox's
+    *  credential-requests section lists them, each secret request with the secrets broker's page

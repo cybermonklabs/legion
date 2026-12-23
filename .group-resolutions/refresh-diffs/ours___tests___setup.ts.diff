@@ -1,0 +1,20 @@
+diff --git a/packages/dispatch/web/src/__tests__/setup.ts b/packages/dispatch/web/src/__tests__/setup.ts
+index 3f86fb5d89..49e634aeb0 100644
+--- a/packages/dispatch/web/src/__tests__/setup.ts
++++ b/packages/dispatch/web/src/__tests__/setup.ts
+@@ -15,7 +15,6 @@ import { setDispatchOrigins } from "../api/origins";
+ import { resetReachability } from "../api/reachability";
+ import { resetSendTakes } from "../features/agent-view/send-takes";
+ import { resetFormRefusals } from "../features/doc/form-refusals";
+-import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
+ import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
+ import { resetDraftStorage } from "../features/inbox/draft-store";
+ import { resetReplyDrafts } from "../features/inbox/reply-drafts";
+@@ -28,6 +27,7 @@ import { resetWriteStorage } from "../features/writes/write-storage";
+ import { type Writes, watchWriteStores } from "../features/writes/write-store";
+ import { resetFirstLoads } from "../lib/first-load";
+ import { resetReadObservation } from "../lib/read-observation";
++import { resetWhereThePageLeftIt } from "../lib/readers-offset";
+ import { themeTokenDeclarations } from "../theme/built-css-tokens";
+ import {
+   failOnActMessages,

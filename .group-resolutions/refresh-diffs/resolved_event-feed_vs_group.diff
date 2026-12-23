@@ -1,0 +1,119 @@
+--- /dev/fd/63	2026-12-23 00:46:50.927947143 +0000
++++ packages/dispatch/web/src/api/event-feed.ts	2026-12-23 00:37:41.156428741 +0000
+@@ -1,9 +1,15 @@
+ import { isEventType } from "@legion/contracts/dispatch-api-constants";
+-import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
++import {
++  focusManager,
++  notifyManager,
++  type QueryClient,
++  useQueryClient,
++} from "@tanstack/react-query";
+ import { useEffect } from "react";
+ 
+ import { reaskHeldCredentialList } from "../features/credentials/pending";
+ import {
++  inboxFetchInFlight,
+   markPendingAskThreadInvalidation,
+   markPendingAskThreadsOnIssue,
+ } from "../features/inbox/ask-thread-freshness";
+@@ -13,13 +19,15 @@
+ import { requireEventReload } from "./event-compatibility";
+ import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+ import { liveSocketFor } from "./live-socket";
+-import { inboxAsksKeys, inboxKey, inboxThreadsQuery } from "./queries";
++import { inboxAsksKeys, inboxThreadsQuery } from "./queries";
+ import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
+ import { hearLiveEvent } from "./query-client";
+ import {
++  hearRefresh,
+   type RefreshTarget,
+   refreshOnFocus,
+   refreshQueries,
++  settleHeardRefreshes,
+   trackQueryFetches,
+ } from "./query-refresh";
+ import type { AuthenticatedUser, DispatchEvent } from "./types";
+@@ -94,14 +102,16 @@
+  * landing rows first - so the marker makes the card read the ask endpoint instead of trusting
+  * the row it mounted from. An event that moves every thread on an issue (`askThreadsIssue`: a
+  * claim, a release, a route change) marks the issue the same way, since its refresh reaches only
+- * the threads already cached. Exported for the tests, which hold an Inbox fetch open around it.
++ * the threads already cached. Whether an Inbox read is out is the count every list's read keeps
++ * (`inboxFetchInFlight`), any `waiting_on` among them, so an arrival walks no query of the cache.
++ * Exported for the tests, which hold an Inbox fetch open around it.
+  */
+ export function markAskThreadsSeededByAnInFlightInbox(
+   queryClient: QueryClient,
+   targets: readonly RefreshTarget[],
+   issue: string | null
+ ): void {
+-  if (queryClient.isFetching({ queryKey: inboxKey }) === 0) {
++  if (!inboxFetchInFlight(queryClient)) {
+     return;
+   }
+   for (const { queryKey } of targets) {
+@@ -198,7 +208,11 @@
+         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
+         pendingAll = false;
+         pending = [];
+-        refreshQueries(queryClient, targets);
++        try {
++          refreshQueries(queryClient, targets, { heard: true });
++        } finally {
++          settleHeardRefreshes(queryClient);
++        }
+       }, BATCH_WINDOW_MS);
+     };
+ 
+@@ -228,6 +242,9 @@
+     };
+ 
+     const queueRefresh = (targets: readonly RefreshTarget[]) => {
++      // The batch's debt holds from the event's arrival, so an answer composed before the event
++      // and landing inside the window reads as owed its refresh (`owesRefresh`).
++      hearRefresh(queryClient, targets);
+       // A latched whole-cache refresh subsumes every target, so there is nothing to record.
+       if (!pendingAll) {
+         pending.push(...targets);
+@@ -294,15 +311,23 @@
+           return;
+         }
+         try {
+-          prependEventToLog(queryClient, event);
+-          // A write's own event ends its hold on its queries' reads, so the refresh this event asks
+-          // for, and every read after it, is asked past the hold (`hearLiveEvent`).
+-          hearLiveEvent(queryClient, event, viewer);
+-          // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
+-          // read of the post whose refetch fails keeps the answer this marks. The viewer tells
+-          // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
+-          markCorrectedPost(queryClient, event, viewer);
+-          markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
++          // Every observer of this event's writes is told once, after the last of them: each
++          // write on its own tells its observers at a timer of its own, so React would draw the
++          // event over several commits, the first holding one write without the next. The Inbox
++          // column's document body draws its comment thread again only after the row
++          // (`DocumentPane`), so a reply deleted live would stay drawn through that first commit.
++          // The batch holds this one event's writes, all made here at once, and nothing later.
++          notifyManager.batch(() => {
++            prependEventToLog(queryClient, event);
++            // A write's own event ends its hold on its queries' reads, so the refresh this event
++            // asks for, and every read after it, is asked past the hold (`hearLiveEvent`).
++            hearLiveEvent(queryClient, event, viewer);
++            // Written now, ahead of the batch's refresh, whose stale mark a write would clear: a
++            // read of the post whose refetch fails keeps the answer this marks. The viewer tells
++            // their own edit, whose own read after its save this lets land (`readAfterOwnEdit`).
++            markCorrectedPost(queryClient, event, viewer);
++            markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
++          });
+         } catch (error) {
+           // A fault of this page's own cache writes, not of the event, which it read: the
+           // event's reads still refresh, and no newer build is announced for it.
+@@ -326,6 +351,7 @@
+       window.clearTimeout(flush);
+       window.clearTimeout(wholeCacheTrailing);
+       pending = [];
++      settleHeardRefreshes(queryClient);
+       uncount?.();
+     };
+   }, [queryClient, wholeCacheRefreshMs]);
