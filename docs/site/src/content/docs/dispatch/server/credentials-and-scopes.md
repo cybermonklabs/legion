@@ -206,7 +206,7 @@ After a rename, the writer records a new answer under those short deadlines unle
 [`ARCHITECTURE.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) states, in the Dispatch server's bullets, the rules of the process's memo of whole pull request histories, a results read's GitHub deadline and the process's bound of GitHub calls in flight.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
-While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
+While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`, which is sent while the hold is a REST call's primary limit alone.
 The App's own installation lookups and token mints use the separate `app` scope.
 While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).

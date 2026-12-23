@@ -542,7 +542,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	fetchSideBySide(ctx, c.server.callSlots(), len(keys), nil, func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub,
+			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(),
 			c.answers, carry, key[0], key[1], key[2], c.server.resultsNow())
 	}, nil)
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
@@ -814,7 +814,7 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
-// Before it reads any heads, where Dispatch holds a GitHub App, it reads which result commits a
+// Before it reads any heads, where Dispatch reads GitHub (Deps.resultsGitHub), it reads which result commits a
 // writer's read of any process recorded as answered (readAnsweredElsewhere). Before any
 // read-through it runs resolveUnproven, so the bases it plans and walks by follow that read.
 //
@@ -838,7 +838,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		return
 	}
 	c.learnDocs(checks)
-	if c.server.deps.GitHub != nil {
+	if c.server.deps.resultsGitHub() != nil {
 		c.readAnsweredElsewhere(ctx, checks)
 	}
 	c.resolveUnproven(ctx, checks)
@@ -1066,7 +1066,7 @@ func (f commitPullFetches) wait() {
 // read's slot. A read-only caller's fetches end with its request, since keepFetched keeps nothing
 // for it.
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) commitPullFetches {
-	if c.server.deps.GitHub == nil {
+	if c.server.deps.resultsGitHub() == nil {
 		return commitPullFetches{}
 	}
 	var candidates []commitPullRead
@@ -1593,7 +1593,7 @@ func (c *comparisonReader) onNamedBranch(
 // pull request whose head reaches that commit after the record would never be learned. The read
 // of the repository is that repository's own.
 func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, fetches commitPullFetches) bool {
-	if c.server.deps.GitHub == nil {
+	if c.server.deps.resultsGitHub() == nil {
 		return false
 	}
 	issue, sha := result.CheckIssueKey, result.CommitSHA
@@ -1722,7 +1722,7 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
 		return c.server.deps.Attributor.ReadCommitPulls(
-			ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, c.answers, repo, sha, now)
+			ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, c.answers, repo, sha, now)
 	}
 	// The fetch stamps its heads, but application is the serial read's observation moment.
 	for index := range read.pulls.Heads {
@@ -2132,9 +2132,9 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	answer, memoized := c.defaults[repo]
 	if !memoized {
 		if c.readOnly {
-			answer.branch, answer.read, answer.err = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.GitHub, &c.carried, repo, c.server.resultsNow())
+			answer.branch, answer.read, answer.err = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
 		} else {
-			answer.branch, answer.read, answer.err = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
+			answer.branch, answer.read, answer.err = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
 		}
 		c.defaults[repo] = answer
 	}
@@ -2173,7 +2173,7 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 			carry = &c.carried
 		}
 		answer, err := c.server.branches.ApplyCommitOnBranch(
-			c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, c.server.deps.GitHub, c.answers,
+			c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 			carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 		delete(c.branchFetches, memo)
 		held = heldAnswer[delivery.BranchAnswer]{answer: answer}

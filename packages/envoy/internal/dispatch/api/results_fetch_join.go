@@ -156,7 +156,7 @@ func (c *comparisonReader) fetchPair(ctx, fetchCtx context.Context, read *commit
 	}
 	now := c.server.resultsNow()
 	read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
-		fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, answers, read.repo, read.sha, now)
+		fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, answers, read.repo, read.sha, now)
 	read.fetched, read.whole = true, fetchCtx.Err() == nil
 	if c.server.resultsFetched != nil {
 		c.server.resultsFetched(read.repo, read.sha)

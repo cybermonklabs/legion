@@ -39,7 +39,7 @@ type unprovenRow struct {
 // stamp (nameRefusals), its history read's error, or errStillUnproven. A row fetchSideBySide
 // passed over keeps none (unprovenCause).
 func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []displaymodel.CheckBlock) {
-	if c.server.deps.GitHub == nil {
+	if c.server.deps.resultsGitHub() == nil {
 		return
 	}
 	now := c.server.resultsNow()
@@ -83,11 +83,11 @@ func (c *comparisonReader) resolveUnproven(ctx context.Context, checks []display
 		row := rows[index]
 		fetched[index] = true
 		if c.readOnly {
-			read[index], failed[index] = deps.Attributor.ReadPullRequestHead(fetchCtx, deps.Store.Pool, deps.GitHub, &c.messages,
+			read[index], failed[index] = deps.Attributor.ReadPullRequestHead(fetchCtx, deps.Store.Pool, deps.resultsGitHub(), &c.messages,
 				row.repo, row.number, now, c.answers)
 			return
 		}
-		failed[index] = deps.Attributor.RefreshPullRequestHead(fetchCtx, deps.Store.Pool, deps.GitHub, deps.Events, &c.messages,
+		failed[index] = deps.Attributor.RefreshPullRequestHead(fetchCtx, deps.Store.Pool, deps.resultsGitHub(), deps.Events, &c.messages,
 			row.repo, row.number, now)
 	}, nil)
 	for index, row := range rows {
