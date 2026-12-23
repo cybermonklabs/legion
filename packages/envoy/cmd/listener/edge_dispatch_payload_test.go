@@ -130,6 +130,34 @@ func withTopic(t *testing.T, frame []byte, topic string) []byte {
 	return []byte(payloadJSON(t, item))
 }
 
+func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
+		t.Run(kind, func(t *testing.T) {
+			subject := contracts.DispatchIssueSubject("PRIV", "PRIV-1", kind)
+			for _, row := range []struct {
+				name, child string
+				projects    []string
+				want        frameVerdict
+			}{
+				{"only parent", "OTHER-2", []string{"PRIV"}, frameDrops(withheldProjectNotHeld)},
+				{"both", "OTHER-2", []string{"PRIV", "OTHER"}, framePasses()},
+				{"same project", "PRIV-2", []string{"PRIV"}, framePasses()},
+				{"unreadable child", "not-an-issue", []string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
+			} {
+				payload := map[string]string{"child_key": row.child}
+				if kind == "child.status" {
+					payload["from"], payload["to"] = "todo", "in_progress"
+				}
+				data := routed(t, issueEvent("PRIV", kind, payload), subject, "")
+				if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, data); got != row.want {
+					t.Errorf("%s: verdict %+v, want %+v", row.name, got, row.want)
+				}
+			}
+		})
+	}
+}
+
 func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
