@@ -8,14 +8,10 @@ linters:
   settings:
     depguard:
       rules:
-        # Module rules begin: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
-        # Module rules end: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
   exclusions:
     warn-unused: true
     generated: disable
     rules:
-      # Baseline exclusions begin: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
-      # Baseline exclusions end: filled in a copy by `go run ./cmd/dispatch-modules lint`; committed empty.
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

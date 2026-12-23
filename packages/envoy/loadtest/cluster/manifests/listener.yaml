@@ -1,4 +1,3 @@
-# listener.yaml: the copy's Envoy listener, production's dispatch-listener at
 apiVersion: v1
 kind: Service
 metadata:
