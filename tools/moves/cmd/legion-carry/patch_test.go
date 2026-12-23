@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,7 +81,7 @@ func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	return out.String()
 }
 
-func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *testing.T, dir string)) patchFixture {
+func newPatchFixture(t *testing.T, intervening string, seeds ...func(t *testing.T, dir string)) patchFixture {
 	t.Helper()
 	dir := testrepo.Init(t, map[string]string{
 		"go.mod":            "module example.com/patch\n\ngo 1.27\n",
@@ -109,7 +110,9 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 		Sources: []string{"old/lib"}, Destinations: []string{"new/lib"}, Writes: []string{"old", "new", patchFile, "clean.txt", "delete.txt"}}
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m)}, nil, "kind-only map for diff creation")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
+	if err := apply(t.Context(), dir, patchID, "", false, io.Discard); err != nil {
+		t.Fatalf("apply the fixture's map before it has a patch: %v", err)
+	}
 	preimage := testrepo.Git(t, dir, "rev-parse", ":"+patchFile)
 	kindSource := testrepo.Read(t, dir, patchFile)
 	testrepo.Write(t, dir, map[string]string{
@@ -120,9 +123,25 @@ func newPatchFixture(t *testing.T, bin, intervening string, seeds ...func(t *tes
 	testrepo.Git(t, dir, "restore", "--source=HEAD", "--staged", "--worktree", ".")
 	m.Patches, m.PatchesBase = []string{"diffs/change.diff"}, patchesBase
 	testrepo.Commit(t, dir, map[string]string{patchRegistry + "manifest.json": mapJSON(t, m), patchRegistry + m.Patches[0]: diff}, nil, "full patch map")
-	patchCLI(t, dir, bin, 0, "apply", "-C", dir, patchID)
+	if err := apply(t.Context(), dir, patchID, "", false, io.Discard); err != nil {
+		t.Fatalf("apply the fixture's map with its patch: %v", err)
+	}
 	first := testrepo.Commit(t, dir, nil, nil, "kind then patches")
 	return patchFixture{dir: dir, base: base, first: first, preimage: preimage, diff: diff, m: m}
+}
+
+func (f patchFixture) copyOrigin(t *testing.T) patchFixture {
+	t.Helper()
+	// Copy the object store too: fresh makes the separate transport clone
+	// that must not inherit the unreferenced kind-generated preimage.
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(f.dir)); err != nil {
+		t.Fatalf("copy the patch origin: %v", err)
+	}
+	f.dir = dir
+	f.m.Patches = slices.Clone(f.m.Patches)
+	f.m.Writes = slices.Clone(f.m.Writes)
+	return f
 }
 
 func (f patchFixture) branch(t *testing.T, conflict bool) {
@@ -196,7 +215,8 @@ func requirePatchConflictAt(t *testing.T, dir, path, patchChoice string, interve
 
 func TestPatchCleanApply(t *testing.T) {
 	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, "")
+	origin := newPatchFixture(t, "")
+	f := origin.copyOrigin(t)
 	f.branch(t, false)
 	patchCLI(t, f.dir, bin, 0, "-C", f.dir, "move")
 	got := testrepo.Read(t, f.dir, patchFile)
@@ -206,7 +226,7 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	}
 	t.Run("immutable registry bytes", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		f := origin.copyOrigin(t)
 		f.branch(t, false)
 		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": "not a diff\n"}, nil, "branch replacement registry")
 		patchCLI(t, f.dir, bin, 2, "-C", f.dir, "move")
@@ -218,7 +238,7 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	})
 	t.Run("ordered patches and zero object IDs", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		f := origin.copyOrigin(t)
 		testrepo.Write(t, f.dir, map[string]string{"clean.txt": "clean second\n", "added.txt": "new file\n"})
 		testrepo.Git(t, f.dir, "add", "-N", "added.txt")
 		second := testrepo.Git(t, f.dir, "diff", "--full-index", "--", "clean.txt", "added.txt") + "\n"
@@ -238,7 +258,7 @@ func TestPatchCleanApply(t *testing.T) {
 
 func TestPatchRefusesShortIndex(t *testing.T) {
 	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, "")
+	f := newPatchFixture(t, "")
 	index := regexp.MustCompile(`(?m)^index ([0-9a-f]{40})\.\.([0-9a-f]{40})(.*)$`)
 	headers := index.FindAllString(f.diff, -1)
 	masked := strings.Replace(f.diff, headers[0], headers[0]+"\n"+headers[0], 1)
@@ -313,9 +333,10 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 
 func TestPatchConflictGit(t *testing.T) {
 	bin := patchBinary(t)
+	origin := newPatchFixture(t, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryGit(t, bin))
+			c.check(t, c.carryGit(t, bin, origin))
 		})
 	}
 	for _, tc := range []struct {
@@ -326,7 +347,7 @@ func TestPatchConflictGit(t *testing.T) {
 		{"later patch in same map renames conflict below default similarity", "--find-renames=1%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPatchFixture(t, bin, "")
+			f := origin.copyOrigin(t)
 			const destination = "renamed.go"
 			testrepo.Git(t, f.dir, "mv", patchFile, destination)
 			renamed := strings.Replace(testrepo.Read(t, f.dir, destination), "side-token: BASEONLY", "side-token: second-patch", 1)
@@ -391,7 +412,7 @@ func TestPatchConflictGit(t *testing.T) {
 		})
 	}
 	t.Run("later patch in same map reverses conflicting line", func(t *testing.T) {
-		f := newPatchFixture(t, bin, patchFile)
+		f := newPatchFixture(t, patchFile)
 		testrepo.Write(t, f.dir, map[string]string{
 			patchFile: strings.Replace(testrepo.Read(t, f.dir, patchFile), "const Choice = \"patch-line\"", "const Choice = \"base-line\"", 1),
 		})
@@ -408,7 +429,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("target agrees with head probe", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "")
+		f := origin.copyOrigin(t)
 		source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
 		source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
 		testrepo.Commit(t, f.dir, map[string]string{patchFile: source, "target.txt": "independent target\n"}, nil, "target agrees on conflicting line")
@@ -424,7 +445,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("base deletion mismatch stays an error", func(t *testing.T) {
-		f := newPatchFixture(t, bin, "delete.txt")
+		f := newPatchFixture(t, "delete.txt")
 		f.deletionPatch(t)
 		f.branch(t, false)
 		head := testrepo.Git(t, f.dir, "rev-parse", "HEAD")
@@ -471,9 +492,10 @@ func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 func TestPatchConflictJJ(t *testing.T) {
 	testrepo.RequireJJ(t)
 	bin := patchBinary(t)
+	origin := newPatchFixture(t, "")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
-			c.check(t, c.carryJJ(t, bin))
+			c.check(t, c.carryJJ(t, bin, origin))
 		})
 	}
 	t.Run("settled real path keeps companion", func(t *testing.T) {
@@ -717,13 +739,14 @@ func (c patchCase) exit() int {
 	return 2
 }
 
-func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
+func (c patchCase) fixture(t *testing.T, unseeded patchFixture) patchFixture {
 	t.Helper()
-	var seeds []func(*testing.T, string)
-	if c.seed != nil {
-		seeds = append(seeds, c.seed)
+	var f patchFixture
+	if c.seed == nil {
+		f = unseeded.copyOrigin(t)
+	} else {
+		f = newPatchFixture(t, "", c.seed)
 	}
-	f := newPatchFixture(t, bin, "", seeds...)
 	if c.target != nil {
 		c.target(t, &f)
 	}
@@ -734,9 +757,9 @@ func (c patchCase) fixture(t *testing.T, bin string) patchFixture {
 	return f
 }
 
-func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
+func (c patchCase) carryGit(t *testing.T, bin string, unseeded patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, unseeded)
 	clone := origin.fresh(t)
 	if c.checkout != nil {
 		c.checkout(t, clone.dir)
@@ -746,9 +769,9 @@ func (c patchCase) carryGit(t *testing.T, bin string) patchRun {
 	return r
 }
 
-func (c patchCase) carryJJ(t *testing.T, bin string) patchRun {
+func (c patchCase) carryJJ(t *testing.T, bin string, unseeded patchFixture) patchRun {
 	t.Helper()
-	origin := c.fixture(t, bin)
+	origin := c.fixture(t, unseeded)
 	remote := testrepo.Git(t, origin.dir, "show-ref")
 	dir := filepath.Join(t.TempDir(), "jj")
 	testrepo.JJ(t, filepath.Dir(dir), "git", "clone", origin.dir, dir)
@@ -1340,7 +1363,7 @@ func replaced(t *testing.T, s string, pairs ...string) string {
 
 func TestPatchOlderBranchBase(t *testing.T) {
 	bin := patchBinary(t)
-	f := newPatchFixture(t, bin, patchFile)
+	f := newPatchFixture(t, patchFile)
 	f.branch(t, true)
 	f = f.fresh(t)
 	patchCLI(t, f.dir, bin, 2, "-C", f.dir, "origin/move")
@@ -1349,13 +1372,15 @@ func TestPatchOlderBranchBase(t *testing.T) {
 
 func TestPatchConflictLaterMap(t *testing.T) {
 	bin := patchBinary(t)
+	origin := newPatchFixture(t, patchFile)
 	for _, name := range []string{"a later rename", "b later removal", "c base-only change", "d head-only change", "e unrelated later map", "f one merge brings both"} {
 		t.Run(name, func(t *testing.T) {
-			intervening := patchFile
+			var f patchFixture
 			if name[0] == 'b' {
-				intervening = "intervening.txt"
+				f = newPatchFixture(t, "intervening.txt")
+			} else {
+				f = origin.copyOrigin(t)
 			}
-			f := newPatchFixture(t, bin, intervening)
 			later := manifest.Manifest{ID: laterPatchID, Kind: manifest.FileRename,
 				Sources: []string{"unrelated/old.txt"}, Destinations: []string{"unrelated/new.txt"}, Writes: []string{"unrelated", patchFile, "renamed.go"}}
 			registry := manifest.RegistryDir + "/" + laterPatchID + "/"

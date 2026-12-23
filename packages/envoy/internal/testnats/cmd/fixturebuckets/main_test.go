@@ -41,6 +41,32 @@ func TestFixturebucketsProvisionsPrivateProjectsOnlyWhenAsked(t *testing.T) {
 	}
 }
 
+func TestFixturebucketsLeavesADeletedBucketMissingOnRestart(t *testing.T) {
+	_, uri := testnats.Start(t)
+	conn := testnats.Connect(t, uri)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessions = "envoy_sessions"
+	if err := run([]string{"-url", uri}, io.Discard); err != nil {
+		t.Fatalf("provision the listener's fresh server: %v", err)
+	}
+	if _, err := js.KeyValue(sessions); err != nil {
+		t.Fatalf("the fresh server has no sessions bucket: %v", err)
+	}
+	if err := js.DeleteKeyValue(sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := run([]string{"-url", uri}, io.Discard); err != nil {
+		t.Fatalf("provision the listener's server again: %v", err)
+	}
+	if _, err := js.KeyValue(sessions); !errors.Is(err, natsgo.ErrBucketNotFound) {
+		t.Fatalf("read the deleted sessions bucket after provisioning again: %v, want bucket not found", err)
+	}
+}
+
 func withPassword(t *testing.T, raw string) string {
 	t.Helper()
 	parsed, err := url.Parse(raw)
