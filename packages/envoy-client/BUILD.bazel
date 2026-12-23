@@ -138,6 +138,28 @@ _DELIVERY_TESTS = [
     "src/__tests__/delivery.test.ts",
 ]
 
+_DEVICE_LOGIN = ["src/__tests__/device-login.test.ts"]
+
+_DISPATCH_SUBCOMMANDS = [
+    "src/__tests__/artifact-delete-command.test.ts",
+    "src/__tests__/artifact-held-file-name.test.ts",
+    "src/__tests__/as-of-acknowledged.test.ts",
+    "src/__tests__/as-of-refusals.test.ts",
+    "src/__tests__/comment-mention-person.test.ts",
+    "src/__tests__/comment-mention-role.test.ts",
+    "src/__tests__/doc-read-file-token.test.ts",
+    "src/__tests__/inbox-one-read.test.ts",
+    "src/__tests__/issue-blocker.test.ts",
+    "src/__tests__/kind-left-out-at-cut.test.ts",
+    "src/__tests__/plans-command.test.ts",
+    "src/__tests__/priorities-command.test.ts",
+    "src/__tests__/results-reading-one-line.test.ts",
+    "src/__tests__/spec-form-ref-version.test.ts",
+    "src/__tests__/steps-command.test.ts",
+    "src/__tests__/whoami_cut.test.ts",
+    "src/dispatch-commands/merge-bot-staging.test.ts",
+]
+
 [
     envoy_bun_test(
         name = name,
@@ -159,15 +181,17 @@ _DELIVERY_TESTS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
         ("bun_test_delivery", _DELIVERY_TESTS),
+        ("bun_test_device_login", _DEVICE_LOGIN),
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_cli", _DISPATCH_CLI),
         ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
+        ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
 ]
 
