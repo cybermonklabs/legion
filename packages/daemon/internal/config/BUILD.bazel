@@ -89,6 +89,7 @@ go_test(
         "experiments_test.go",
         "fact_scope_test.go",
         "files_test.go",
+        "flow_target_test.go",
         "git_origin_relative_test.go",
         "git_origin_test.go",
         "github_graphql_share_test.go",

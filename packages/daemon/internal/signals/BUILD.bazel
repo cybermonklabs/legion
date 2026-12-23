@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "signals_test",
     srcs = [
+        "flow_limit_test.go",
         "reducers_test.go",
         "signals_test.go",
     ],
