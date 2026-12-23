@@ -15,8 +15,8 @@ RC = Path(".bazelrc")
 TIMEOUTS = ("short", "moderate", "long", "eternal")
 SIZE_TIMEOUT = dict(zip(SIZES, TIMEOUTS))
 INTERNAL = {"ci-inner", "ci-service-inner"}
-SEED_COMMIT = "7a2ab6a57357e8ab3cd229889a93718950ebc7fd"
-SEED_BLOB = "8a253fe56d6608607a3e0a016c9d56ba1b598ab8"
+SEED_COMMIT = "5b0653a348fec642696a58739b20626dc0af95de"
+SEED_BLOB = "a9ecb2816ebcad68aba862ccf850572b2aeb063d"
 
 
 @dataclass(frozen=True)
@@ -174,17 +174,27 @@ def change_base():
 
 def limits(path):
     flags = []
-    for line in path.read_text().splitlines():
-        fields = line.split(maxsplit=1)
-        if fields and fields[0] == "test:ci":
-            flags.extend(
-                arg
-                for arg in shlex.split(line, comments=True)[1:]
-                if arg == "--test_timeout" or arg.startswith("--test_timeout=")
-            )
-    if len(flags) != 1 or not flags[0].startswith("--test_timeout="):
+    # Bazel joins continued lines before reading their tokens. A flag on another
+    # command can still take effect through --config, and an import can hide flags.
+    for line in path.read_text().replace("\\\n", "").splitlines():
+        tokens = shlex.split(line, comments=True)
+        if not tokens:
+            continue
+        command, *args = tokens
+        if command in ("import", "try-import"):
+            raise ValueError(f"{path}: rc imports can override the test timeouts")
+        flags.extend(
+            (command, arg)
+            for arg in args
+            if arg == "--test_timeout" or arg.startswith("--test_timeout=")
+        )
+    if (
+        len(flags) != 1
+        or flags[0][0] != "test:ci"
+        or not flags[0][1].startswith("--test_timeout=")
+    ):
         raise ValueError(f"{path}: expected one test:ci --test_timeout= line")
-    numbers = flags[0].split("=", 1)[1].split(",")
+    numbers = flags[0][1].split("=", 1)[1].split(",")
     if len(numbers) != len(TIMEOUTS):
         raise ValueError(f"{path}: expected four CI timeout category values")
     return dict(zip(TIMEOUTS, map(seconds, numbers)))
@@ -354,11 +364,11 @@ def check(graph, scratch):
             compare(head, budgets, before, caps, problems)
             summary = f"compared {len(head)} exception{'s' if len(head) != 1 else ''} with {source}"
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        message = str(error)
-        problems.append(
-            message
-            if message.startswith("comparison UNKNOWN")
-            else f"comparison UNKNOWN: {message}"
+        problems.extend(
+            line
+            if line.startswith("comparison UNKNOWN")
+            else f"comparison UNKNOWN: {line}"
+            for line in str(error).splitlines()
         )
     (scratch / "test-size-problems").write_text(
         "".join(f"{problem}\n" for problem in problems)

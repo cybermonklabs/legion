@@ -195,10 +195,33 @@ class SizeRatchetTest(unittest.TestCase):
             ("", "expected one test:ci --test_timeout= line"),
             (RC + RC, "expected one test:ci --test_timeout= line"),
             (RC.replace(",300,", ",301,"), "CI moderate timeout rose from 300 to 301"),
+            (
+                RC + "test:ci --config=ratchet_probe\n"
+                "test:ratchet_probe --test_timeout=600,600,900,4200\n",
+                "expected one test:ci --test_timeout= line",
+            ),
+            (
+                RC + "try-import %workspace%/bazel/ratchet-probe.bazelrc\n",
+                "rc imports can override the test timeouts",
+            ),
         ):
             with self.subTest(text=text):
                 size_ratchet.RC.write_text(text)
                 self.check([rule(deadline=180)], row(), errors=(diagnostic,))
+
+    def test_multiline_base_read_failure_marks_each_line_unknown(self):
+        with patch.object(
+            size_ratchet,
+            "files_at",
+            side_effect=ValueError("unable to read base\nmissing object"),
+        ):
+            self.check(
+                [rule(size="small")],
+                errors=(
+                    "comparison UNKNOWN: unable to read base",
+                    "comparison UNKNOWN: missing object",
+                ),
+            )
 
     def test_ci_uses_its_artifact_and_fails_if_missing_after_checking_head(self):
         os.environ.pop("LEGION_BASE_SHA")
