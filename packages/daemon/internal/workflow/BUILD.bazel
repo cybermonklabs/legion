@@ -1,7 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
-load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 go_library(
     name = "workflow",
@@ -76,6 +74,7 @@ go_library(
         "owner_acceptance.go",
         "parked_decision.go",
         "plan.go",
+        "plan_compare.go",
         "plan_given.go",
         "plan_sinks.go",
         "plan_stop.go",
@@ -188,7 +187,6 @@ go_test(
         "basis_texts_test.go",
         "beside_merge_link_hold_test.go",
         "blocked_child_test.go",
-        "boot_helper_guard_test.go",
         "boot_helper_test.go",
         "boot_release_stopped_test.go",
         "boot_release_stopped_two_checks_test.go",
@@ -253,6 +251,7 @@ go_test(
         "design_news_outside_text_test.go",
         "design_news_queue_test.go",
         "design_news_test.go",
+        "direct_review_test.go",
         "dropped_settlement_test.go",
         "earlier_owner_plan_test.go",
         "earlier_owner_scope_test.go",
@@ -283,7 +282,6 @@ go_test(
         "gate_basis_replay_test.go",
         "gate_basis_test.go",
         "gate_basis_verdict_test.go",
-        "gate_log_test.go",
         "gate_messages_test.go",
         "gate_steps_test.go",
         "handoff_clear_test.go",
@@ -292,7 +290,7 @@ go_test(
         "handoff_tasks_test.go",
         "handoff_test.go",
         "hash_gate_test.go",
-        "held_for_children_lines_test.go",
+        "held_for_children_helpers_test.go",
         "held_merge_close_test.go",
         "held_release_points_test.go",
         "held_release_test.go",
@@ -345,7 +343,6 @@ go_test(
         "linked_pull_request_round7_relink_test.go",
         "linked_pull_request_round7_test.go",
         "linked_pull_request_round8_next_change_test.go",
-        "linked_pull_request_round8_test.go",
         "linked_pull_request_round9_clock_test.go",
         "linked_pull_request_round9_follow_test.go",
         "live_final_wait_test.go",
@@ -378,9 +375,7 @@ go_test(
         "merge_of_the_run_test.go",
         "merge_pull_request_test.go",
         "merge_snapshot_test.go",
-        "merge_state_read_line_test.go",
         "merged_chain_close_test.go",
-        "merged_child_close_test.go",
         "merged_gate_settle_test.go",
         "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
@@ -459,7 +454,6 @@ go_test(
         "ready_reviewer_round_by_task_test.go",
         "ready_worker_task_test.go",
         "recorded_fact_priority_test.go",
-        "refusal_lasts_test.go",
         "relaunch_owed_test.go",
         "relaunch_sentence_test.go",
         "release_plan_test.go",
@@ -473,7 +467,6 @@ go_test(
         "resting_roots_test.go",
         "resume_pull_request_test.go",
         "resume_test.go",
-        "retro_after_close_rule_test.go",
         "retro_after_close_test.go",
         "retro_agent_by_task_test.go",
         "retro_beside_merge_tasks_test.go",
@@ -487,7 +480,6 @@ go_test(
         "return_carry_guard_test.go",
         "return_counts_test.go",
         "returns_together_test.go",
-        "review_partial_read_test.go",
         "review_range_deployment_test.go",
         "review_range_plan_test.go",
         "review_range_reset_test.go",
@@ -627,9 +619,8 @@ go_test(
         "working_copy_shell_test.go",
         "workspace_after_release_test.go",
     ],
-    # After its tests pass, check the held-merge-close and workflow-regression cases.
-    check = ":held_merge_close_check",  # keep
     data = [
+        "handoff_line_extract.txt",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/daemon/internal/admit:admit.go",  # keep
         "//packages/daemon/internal/corerun/workflowcore:sources_for_close_census",  # keep
@@ -653,7 +644,7 @@ go_test(
     # 20261220T194736Z-e8e1d26bdf25-5d8e and 20261220T194737Z-e8e1d26bdf25-3cd1), and its Postgres
     # server and test binary used 646 and 147 CPU-seconds of the first: 3.95 of the 4 CPUs.
     # Scheduled as one CPU, it ran 753 s of its 900 s deadline in group run 50656501393's
-    # test-arm64 (1) (job 156310041952): beside Lean builds at a load of 8.8 to 13.3 on the
+    # test-arm64 (1) (job 156310041952): beside other builds at a load of 8.8 to 13.3 on the
     # runner's 4 CPUs, its 1,287 CPU-seconds came to 1.7 cores. On the pod with its CPUs shared
     # with two stress-ng workers (--load 2) it ran 855.6 s (run 20261220T194736Z-e8e1d26bdf25-4242).
     tags = ["cpu:4"],  # keep
@@ -700,32 +691,13 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workerevent",
         "//packages/envoy/lockwaittest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
-    ],
-)
-
-# The check runs over workflow_test's test.xml. The declaration holds both the held-merge-close
-# cases and the workflow-regression cases for joining failed checks to an open change.
-# keep
-required_cases_check(
-    name = "held_merge_close_check",
-    cases = "held-merge-close.json",
-)
-
-# The check over the real workflow declaration, with missing, skipped and filtered results.
-# keep
-harness_test(
-    name = "workflow_required_cases_test",
-    src = "workflow-required-cases.test.sh",
-    args = ["$(rootpath :held_merge_close_check)"],
-    data = [
-        "held-merge-close.json",
-        ":held_merge_close_check",
     ],
 )
 

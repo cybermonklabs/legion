@@ -1,32 +1,4 @@
 #!/usr/bin/env bash
-# Installs one of this checkout's two Oh My Pi plugins, @sjawhar/pi-envoy (packages/pi-envoy) or
-# @sjawhar/pi-legion (packages/pi-legion), into a named OMP profile, packed exactly as the release
-# packs it, so a stage proof runs the branch-built plugins while the user's own profiles stay
-# untouched. A Legion pane needs both: the daemon's boot gate refuses pi-legion without pi-envoy, so
-# every stage installs each in turn, into a --dest of its own.
-#
-#   scripts/e2e/lib/install-plugin-profile.sh --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--omp <mise tool spec> | --omp-path <binary>]
-#
-# --home is the HOME Oh My Pi runs under for the profile, made by make_omp_home (lib/omp-home.sh): the
-# profile is <home>/.omp/profiles/<name>, and the caller's own HOME is refused.
-#
-# Stdout is one line, the installed manifest's path as `omp plugin list --json` reports the plugin
-# (so a caller can write `manifest=$(…)`); every step's own output goes to stderr.
-#
-# The plugin is packed by lib/pack-plugin.sh, the one pack step every branch-built install shares
-# (its header maps each step to the release's), then:
-#   1. unpack the tarball into <dir>           worker.Dockerfile's `tar xzf ./*.tgz -C /out/<package>`
-#   2. OMP_PROFILE=<name> omp plugin install   worker.Dockerfile's `omp plugin install /opt/legion/<package>`
-#   3. verify with OMP_PROFILE=<name> omp plugin list
-# Steps 2 and 3 run the Oh My Pi the daemon pins (.omp-pin) under HOME=<home>, or the build --omp
-# names: a stage proof passes the one build its daemon and panes run, so the profile is never
-# opened by another. --omp-path names a binary instead, an absolute path to an
-# executable file, which runs directly, with no mise at all, as the daemon runs LEGION_OMP_PATH
-# (ResolveInvocation, packages/daemon/internal/omplaunch): a Legion issue pod's own Oh My Pi, where
-# mise has no build of the pin and installing one downloads it.
-# Each source is cited by what it runs, never by line number: the lines move with every edit
-# above them. The tarball is written under this run's temp directory, so an interrupted run strands
-# no .tgz in the checkout (the release's `rm -f ./*.tgz` guards the same stale-glob case).
 set -euo pipefail
 
 me=install-plugin-profile
@@ -98,19 +70,12 @@ if [ -n "$omp_path" ]; then
   [ -f "$omp_path" ] && [ -x "$omp_path" ] || refuse "--omp-path $omp_path is not an executable file"
 fi
 
-# OMP trims the profile name and reads an empty one or "default" as its default profile
-# (normalizeProfileName, @oh-my-pi/pi-utils dirs.ts), the one every plain `omp` uses. Any other
-# name goes to OMP as given, and OMP refuses one it cannot use.
 trimmed=${profile#"${profile%%[![:space:]]*}"}
 trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
 if [ -z "$trimmed" ] || [ "$trimmed" = default ]; then
   refuse "--profile '$profile' is OMP's default profile, the one plain \`omp\` uses; name a dedicated profile"
 fi
 
-# The profile goes under the run's own home, never the caller's: a proof's profile, and a crashed
-# proof's leftovers, then live in its work directory (lib/omp-home.sh, make_omp_home).
-# An unset or empty HOME is refused first: realpath of it fails inside the substitution, which
-# yields an empty string and would pass the comparison below for any --home.
 [ -n "${HOME:-}" ] || refuse "HOME is unset or empty, so --home cannot be checked against it"
 home=$(realpath -m -- "$home")
 [ "$home" != "$(realpath -m -- "$HOME")" ] || refuse "--home $home is your own HOME; give the profile a home of its own (make_omp_home, lib/omp-home.sh)"
@@ -121,20 +86,10 @@ dest=$(realpath -m -- "$dest")
 case "$dest/" in
 "$root"/*) refuse "--dest $dest is inside the checkout $root, where jj would snapshot the unpacked plugin" ;;
 esac
-# `omp plugin install` links <dir> rather than copying it, so <dir> is the installed plugin for as
-# long as the profile uses it. Unpacking over an earlier build would leave its stale files behind.
 if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A -- "$dest")" ]; }; then
   refuse "--dest $dest exists and is not an empty directory"
 fi
 
-# The Oh My Pi the daemon runs, under the run's home, from the unpacked plugin's directory, where no
-# mise config is. With --omp-path it is that binary, run directly by its real path, as the daemon
-# runs LEGION_OMP_PATH. Otherwise it is --omp's build, else .omp-pin's, under the operator's mise
-# tool store, run as the daemon runs it (packages/daemon/internal/omplaunch): `mise x <pin> --` for
-# the tool's environment, and the install's own bin/omp by its absolute path, never an `omp` looked
-# up on PATH, where an operator's wrapper could answer instead (and a wrapper's own setup could
-# rewrite the profile).
-# omp_named is how a refusal below names the Oh My Pi that ran.
 if [ -n "$omp_path" ]; then
   omp=$(realpath -e -- "$omp_path")
   omp_named=$omp

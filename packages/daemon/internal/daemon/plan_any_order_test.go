@@ -6,6 +6,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -82,6 +83,30 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	}
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
+	testwait.Eventually(t, "the send-back event of the tester's failed handoff", func() bool {
+		for _, publish := range r.notices.acceptedOn("notifications.legion." + r.project + ".worker") {
+			var message struct {
+				Events []struct {
+					Kind, Issue, Role, From, To, Reason string
+					TextSHA256                          string `json:"text_sha256"`
+				} `json:"events"`
+			}
+			if err := json.Unmarshal([]byte(publish.Payload), &message); err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range message.Events {
+				if event.Kind != "send_back" || event.Issue != r.key {
+					continue
+				}
+				if event.Role != "tester" || event.From != "testing" || event.To != "implementing" ||
+					event.Reason != "tester_failed" || event.TextSHA256 != fmt.Sprintf("%x", sha256.Sum256([]byte(told))) {
+					t.Fatalf("send-back = %+v, want tester's move from testing to implementing and digest of the actual prompt", event)
+				}
+				return true
+			}
+		}
+		return false
+	})
 	for _, want := range []string{
 		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d), written for the tester's session %s.",
 			tested.HandoffVersion, r.key, tested.HandoffVersion, tested.HandoffSession),
@@ -155,7 +180,7 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 
 // testerFirstReason is the one reason register_plan gives the plan `tester implementer reviewer`:
 // its first step reads the pull request of an implementer no step before it names.
-const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."
+const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
 // testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
 // reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for

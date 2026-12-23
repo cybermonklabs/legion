@@ -31,7 +31,8 @@ Each item names a step of the run, then what it does.
 
 - The run
 
-  `bun install --frozen-lockfile` in the tree, then, from the tree's `packages/dispatch`, the command [the suite's document](../../../packages/dispatch/e2e/README.md) gives for the mode: `bun run e2e -- --project=chromium --workers=1 --retries=0 --output=<out>/playwright e2e/doc-links.e2e.ts`, with `DOC_LINKS_MODE`, `DOC_LINKS_OUT`, `DOC_LINKS_COMMIT` (the resolved commit) and, in head mode, `DOC_LINKS_BASE`.
+  `bun install --frozen-lockfile` in the tree, then, from the tree's `packages/dispatch`, `bun run build:contracts`, `bun --bun run build:web` and `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 --output=<out>/playwright e2e/doc-links.e2e.ts`, with `DOC_LINKS_MODE`, `DOC_LINKS_OUT`, `DOC_LINKS_COMMIT` (the resolved commit) and, in head mode, `DOC_LINKS_BASE`.
+  The explicit `--bun` builds even an older tree's dashboard on Bun, while Playwright keeps its Node runtime.
   That builds the contracts, the SPA and the Dispatch server of the tree, and starts one stack with a Postgres of its own from `DISPATCH_E2E_PG_BIN`.
   Before it, the script drops every other `DISPATCH_E2E_*`, `PLAYWRIGHT_BASE_URL`, `DATABASE_URL` and `DOC_LINKS_*` the shell exports, and prints each name it drops: each would point the suite at a server, a database or a harness the run did not start.
 

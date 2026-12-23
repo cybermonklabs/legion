@@ -81,6 +81,75 @@ func TestEachNeedOfAPlanIsReadInLinearTime(t *testing.T) {
 	}
 }
 
+// unreadBound is the most CPU time of its own thread that Refusals may spend on the plan of
+// TestAPlanOfManyUnreadRolesIsJudgedInLinearTime.
+const unreadBound = time.Second
+
+// register_plan judges a plan before it reads any role file, each step role no role of the plan
+// defines a role not read yet (Deployment.Unread), and one task's steps can name about 200,000
+// distinct roles within Dispatch's document limit. So the judgment takes time linear in those
+// names: the undefined-role check and the reasons that name a role read one set of them, and the
+// check of a second agent's name (numberedRoleRefusals) indexes the role names once
+// (claim.NumberedAgentRoles). Each plan below, one task of unread roles, is judged within
+// unreadBound of the thread's own CPU time, with refusals of MostReasons second agents' names and
+// one reason that counts the rest, or none:
+//   - 100,000 roles, half of them the name a second agent of the other half takes (`r<n>-2`). The
+//     faults are a scan of Deployment.Unread for each step, and a scan of every role name for each
+//     numbered name: about 5×10⁹ comparisons each. This plan took 14.5 s with both, and 133 ms
+//     without.
+//   - 31,000 names of 32 bytes, one prefix and a zero-padded number (`r-000…002`), which no
+//     NumberedAgentName writes, so none is a second agent's name. The fault is an index that keeps
+//     such a name, which no role answers, so every role that starts with its prefix walks them all:
+//     about 9.6×10⁸ NumberedAgentName calls. This plan took 87.6 s with it, and 38 ms without.
+//
+// The bound catches each fault at these sizes; it proves no bound of time in general.
+func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
+	const half = 50_000
+	secondAgents := numbered("r", half)
+	for i := range half {
+		secondAgents = append(secondAgents, secondAgents[i]+"-2")
+	}
+	padded := make([]string, 31_000)
+	for i := range padded {
+		padded[i] = fmt.Sprintf("r-%030d", i+2)
+	}
+	for _, tc := range []struct {
+		name     string
+		names    []string
+		numbered int
+	}{
+		{name: "100,000 roles, half of them second agents' names", names: secondAgents, numbered: half},
+		{name: "31,000 zero-padded names of 32 bytes", names: padded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := make([]Step, 0, 1+len(tc.names))
+			steps = append(steps, Step{Role: "implementer"})
+			for _, name := range tc.names {
+				steps = append(steps, Step{Role: name})
+			}
+			p := Plan{Tasks: []Task{{ID: "a", Steps: steps}}}
+			d := Deployment{Roles: BuiltinRoles(), Unread: tc.names}
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			before := threadCPU(t)
+			refusals := Validate(p, d)
+			spent := threadCPU(t) - before
+			want := 0
+			if tc.numbered > 0 {
+				want = MostReasons + 1
+			}
+			count := fmt.Sprintf("Legion leaves out %d more of", tc.numbered-MostReasons)
+			if len(refusals) != want || (want > 0 && !strings.HasPrefix(refusals[len(refusals)-1].Reason, count)) {
+				t.Fatalf("Validate of %s = %d refusals, last %+v; want %d, the last counting %d more", tc.name, len(refusals), refusals[max(len(refusals)-1, 0):], want, tc.numbered-MostReasons)
+			}
+			if spent > unreadBound {
+				t.Fatalf("Validate of %s spent %v of its thread's CPU, want at most %v", tc.name, spent, unreadBound)
+			}
+			t.Logf("Validate of %s spent %v of its thread's CPU", tc.name, spent)
+		})
+	}
+}
+
 // parentsBound is the most CPU time of its own thread that FromBlocks may spend reading each plan
 // of TestEachParentOfAPlanIsReadInLinearTime.
 const parentsBound = time.Second
