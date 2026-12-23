@@ -31,11 +31,6 @@ ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
 cache=(e2e/github-snippet-cache.multiprocess.e2e.ts)
 
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
-DISPATCH_E2E_GITHUB_EVENTS='' TEST_UNDECLARED_OUTPUTS_DIR='' XML_OUTPUT_FILE='' \
-  "${playwright[@]}" --list "${ui[@]}"
-DISPATCH_E2E_GITHUB_EVENTS=1 TEST_UNDECLARED_OUTPUTS_DIR='' XML_OUTPUT_FILE='' \
-  "${playwright[@]}" --list "${cache[@]}"
-
 pids=()
 names=()
 logs=$(mktemp -d)
