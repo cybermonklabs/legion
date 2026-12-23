@@ -1970,11 +1970,16 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// Exactly `true` asks for the download, as `blocks=true` asks for the blocks of the /text
 	// routes; any other value, `1` included, answers as without the parameter. `blocks` reads the
 	// same way here.
-	download := r.URL.Query().Get("download") == "true"
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	options := artifactVersionOptions{
+		download:       query.Get("download") == "true",
+		blocks:         query.Get("blocks") == "true",
+		taskIdentities: query.Get("task-identities") == "true",
+	}
 	var shape readShape
-	shape.flag("blocks", withBlocks)
-	shape.flag("download", download)
+	shape.flag("blocks", options.blocks)
+	shape.flag("download", options.download)
+	shape.flag("task-identities", options.taskIdentities)
 	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -1982,26 +1987,35 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, nil)
+	s.serveArtifactVersion(w, r, artifact, number, options, nil)
+}
+
+type artifactVersionOptions struct {
+	download       bool
+	blocks         bool
+	taskIdentities bool
 }
 
 // serveArtifactVersion answers version number of artifact, read as its row alone: the work of
 // the /api/v1 version routes (getArtifactVersion) and of GET
-// /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). download answers a document's
-// Markdown, and every kind's bytes, as a download. withBlocks adds to a document version's JSON
+// /api/v2/artifacts/{id}/versions/{number} (getArtifactVersionV2). Download mode answers a document's
+// Markdown, and every kind's bytes, as a download. Block mode adds to a document version's JSON
 // that version's typed blocks (docs.VersionBlocks), /api/v1's `blocks=true` and /api/v2's
 // `include=blocks`. missing is what a number that names no version of artifact answers, nil for
 // the row it is not (pgx.ErrNoRows, which is /api/v1's 404 NOT_FOUND). What the version stores
 // decides how it is served, not the artifact's kind: a document holds a version that stores bytes
 // and no Markdown when an upload made a file or an image that document (storeArtifact), and that
-// version is served as the file it was. Of the artifact's other versions it reads one fact, and
-// only for an answer that carries a file name: whether a newer one follows (versionName). The
-// version of the route that called it (requestAPIVersion) decides the validator of a download and
+// version is served as the file it was. The calling API version decides the validator of a download and
 // of a file's bytes: /api/v2 tags each with versionETag and answers it 304, while /api/v1's
 // answers do not change (a file keeps its bare stored hash, a download carries no ETag, and
 // neither reads If-None-Match). A document version's JSON on /api/v2 is tagged by the
 // conditional-read layer (tagAnswers).
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool, missing error) {
+// When the answer carries a file name, the read checks whether a newer version follows to
+// decide whether to put the version number in that name (versionName, newerVersionProbe).
+//
+// Only a read with task identities needs the earlier versions' text: the graph address alone
+// does not distinguish tasks that reused a slug.
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {
 		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -2022,7 +2036,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	}
 	if stored != nil {
 		markdown := stored.Text
-		if download {
+		if options.download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -2050,13 +2064,16 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			return
 		}
 		var blocks *[]model.ArtifactBlock
-		if withBlocks {
+		if options.blocks {
 			// The version's own blocks, never the live tree's, and none of what describeBlocks adds
 			// from the live document's rows: a comment count or an embedding state is the live
 			// document's, not this version's. A block's range indexes the rendering it was read
 			// from, so the answer carries that text, its digest and its size. The version is
 			// admitted by the schema version it declares before it is parsed (docs.VersionBlocks).
 			rendered, listed, err := docs.VersionBlocks(*stored)
+			if err == nil && options.taskIdentities {
+				err = docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -2099,7 +2116,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
 }
 
 // newerVersionProbe answers whether the artifact $1 holds a version numbered above $2, by one

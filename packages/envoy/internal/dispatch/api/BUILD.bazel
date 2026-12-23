@@ -87,7 +87,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -206,7 +205,6 @@ CORPUS_MEASUREMENTS = [
     "TestStatementTimings",
     "TestTheLegionReadMatchesACapturedDaemonState",
     "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
-    "TestWriteTheListCorpusForABrowser",
 ]
 
 # The append-cost measurement (priority_members_append_cost_test.go, //go:build !race), which skips
@@ -454,7 +452,6 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -643,7 +640,6 @@ go_test_part(
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_BENCH_TIMING",
         "DISPATCH_EXPERT_PRESS_DATABASE_URL",
-        "DISPATCH_LIST_CORPUS_URL",
         "DISPATCH_NEARCOPY_CORPUS",
         "DISPATCH_RECALL_CORPUS",
         "DISPATCH_RECALL_LATENCY_ISSUE",
@@ -836,32 +832,6 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-)
-
-# The mention sender's claim model, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 300,
-    services = [],
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-test-services",
-        "x86_64",
-    ],
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
@@ -1071,4 +1041,20 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_no_refusal",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-no-refusal.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_skip_v1",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-skip-v1.patch",
 )

@@ -19,7 +19,6 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.checkSourceAccess"}:               "Checks repository rights, takes an installation token, and reads the branch; none changes the repository before the source is saved.",
 	{"api", "server.putUploadedFile"}:                 "Put is keyed by the SHA-256 of the same uploaded bytes. It keeps the existing object without writing it again.",
 	{"api", "server.resolveBroadcastSessions"}:        "Reads the named listener sessions and their current state before writing the broadcast.",
-	{"api", "server.roleHolderMayBe"}:                 "Reads the current role holder to decide whether a delivery has reached its intended session.",
 	{"api", "server.sendResolvedDelivery"}:            "A persisted delivery is sent after its message or comment has committed, using its stable delivery key at the listener.",
 	{"api", "server.publishForRole"}:                  "Publishes a persisted delivery on its role's topic, the branch of sendResolvedDelivery for a role kept for its holder: it runs after the message or comment has committed, under the delivery's stable idempotency key at the listener.",
 	{"api", "server.sendSystemFrame"}:                 "Sends the definition's side question only after its transaction committed, using the definition's stable frame key; the commit prevents another attempt.",
@@ -103,7 +102,6 @@ const goHandoff = "go statement"
 // function.
 var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"api", "server.goReadWorker"}:                  {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
-	{"api", "mentionSender.queueLocked"}:            {reason: "Records an accepted enqueue before exposing it to a worker, under the queue mutex; a rejected enqueue starts no work."},
 	{"api", "server.ensureSearchTermStats"}:         {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
 	{"docs", "Service.failRoomLocked"}:              {reason: "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying."},
 	{"docs", "Service.scheduleSettleAfterLocked"}:   {"Replaces the room's timer and settles the current room state, never the aborted transaction's fork.", "AfterFunc"},

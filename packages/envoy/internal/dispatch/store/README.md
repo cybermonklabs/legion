@@ -276,6 +276,7 @@ A trigger on one of those three tables runs only a function that the migrations 
 `Pool.Begin`, `Pool.BeginTx` and `BeginOn` return the same `pgx.Tx` wrapper.
 It records writes in the active savepoint, keeps them on release, and drops them on rollback.
 `WithBeforeCommit` appends a step; the steps run in order only when a recorded Write or Copy survives rollback.
+`WithBeforeRequestWriteCommit` appends a request-write step, which runs, with the others in order, before every step of `WithBeforeCommit`; `WithoutRequestWriteCommit` takes the request-write steps off a context and keeps the others.
 A step's context carries the transaction's own attempt (`AttemptFrom`), the one of the context it began on, whatever context its commit is given.
 The request-key mark checks for a transaction ID in its update and shares that answer with `Commit` (`RecordTransactionWrote`), which uses it in place of the recorded writes.
 `Pool.Snapshot` and `SnapshotOn` open repeatable-read, read-only transactions that refuse non-read statements and transaction-mode changes before sending them.

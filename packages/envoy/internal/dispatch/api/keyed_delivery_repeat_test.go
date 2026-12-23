@@ -24,8 +24,8 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	const body = "Status before the deploy?"
 	input := map[string]any{"body": body, "target": "session:s1", "delivery": "steer"}
 
-	// What the stopped process committed: the message, and its key holding it, with no attempt
-	// and no stored answer.
+	// What the stopped process committed: the message, its first attempt and the delivery intent
+	// the relay sends it under, and its key holding the message, with no stored answer.
 	author, err := json.Marshal(model.Actor{Kind: "user", ID: "alice"})
 	if err != nil {
 		t.Fatal(err)
@@ -37,6 +37,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	`, issue, author, body).Scan(&messageID); err != nil {
 		t.Fatalf("commit the message: %v", err)
 	}
+	commitKeyedDelivery(t, database, messageID, "steer")
 	holdRequestKey(t, database, heldKey{
 		login: "alice", key: "press-1", pattern: "/api/v1/issues/{key}/messages",
 		request: jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input,
@@ -50,9 +51,14 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 		t.Fatalf("the repeat: status=%d body=%s, want the message replayed", repeat.Code, repeat.Body.String())
 	}
 	answered := decodeBody[model.Message](t, repeat)
-	if answered.ID != messageID || len(answered.Deliveries) != 1 || answered.Deliveries[0].Attempt != 1 ||
-		answered.Deliveries[0].State != "sent" || answered.Deliveries[0].SessionID != "s1" {
-		t.Fatalf("the repeat answered %#v, want message %s with attempt 1 sent to s1", answered, messageID)
+	// The repeat replays the stored answer, whose attempt the relay settles behind it
+	// (dispatch://INFRA-7343), so what the send came to is read off the settled row.
+	if answered.ID != messageID {
+		t.Fatalf("the repeat answered %#v, want message %s replayed", answered, messageID)
+	}
+	if settled := settledMessageDelivery(t, database, messageID, 1); settled.State != "sent" ||
+		settled.SessionID != "s1" {
+		t.Fatalf("the repeat's attempt settled %#v, want it sent to s1", settled)
 	}
 	if keys := keysOf(sends); !equalStrings(keys, []string{messageID + ":steer"}) {
 		t.Fatalf("listener sends = %v, want the message once, in its own mode", keys)
@@ -106,7 +112,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 		t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 	}
 	comment := decodeBody[model.Comment](t, first)
-	// The comment's own send runs after its response (comment_mention_sender.go); the test stands
+	// The comment's own send runs after its response (the outbox's relay); the test stands
 	// the attempt back up only once that send has settled.
 	settledCommentDeliveries(t, database, comment.ID)
 
@@ -119,6 +125,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 	`, comment.ID); err != nil {
 		t.Fatalf("strand the mention's attempt: %v", err)
 	}
+	strandIntentsOf(t, database, comment.ID)
 	loseAnswer(t, database, "mention-1")
 
 	repeat := post()
@@ -130,7 +137,7 @@ func TestARepeatOfACommentDeliversItsOwedMentionOnce(t *testing.T) {
 		answered.Deliveries[0].Attempt != 1 {
 		t.Fatalf("the repeat answered %#v, want comment %s with its one mention on attempt 1", answered, comment.ID)
 	}
-	// The repeat queues the owed attempt on the mention sender's lanes, behind its answer.
+	// The relay sends the owed attempt after the repeat's answer.
 	if settled := settledCommentDeliveries(t, database, comment.ID); !allSent(settled) {
 		t.Fatalf("the attempt after the repeat = %#v, want it sent", settled)
 	}

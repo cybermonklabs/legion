@@ -56,19 +56,48 @@ func ObserveStatements(ctx context.Context, fn func(RanStatement)) context.Conte
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
+type beforeRequestWriteCommitKey struct{}
 type transactionWroteKey struct{}
 
 // WithBeforeCommit appends step to the steps inherited by transactions opened on ctx.
 // Transactions run these steps in registration order.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
-	steps, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	return appendBeforeCommit(ctx, beforeCommitKey{}, step)
+}
+
+// WithBeforeRequestWriteCommit appends step to the request-write steps inherited by transactions
+// opened on ctx. A transaction runs them, in registration order, before the steps of
+// WithBeforeCommit.
+func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+	return appendBeforeCommit(ctx, beforeRequestWriteCommitKey{}, step)
+}
+
+// WithoutRequestWriteCommit takes the request-write steps off ctx and keeps the steps of
+// WithBeforeCommit, for a side effect that writes none of the request's own work.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, []BeforeCommit(nil))
+}
+
+func appendBeforeCommit(ctx context.Context, key any, step BeforeCommit) context.Context {
 	if step == nil {
 		return ctx
 	}
+	steps, _ := ctx.Value(key).([]BeforeCommit)
 	next := make([]BeforeCommit, len(steps)+1)
 	copy(next, steps)
 	next[len(steps)] = step
-	return context.WithValue(ctx, beforeCommitKey{}, next)
+	return context.WithValue(ctx, key, next)
+}
+
+// beforeCommitSteps is the steps a transaction opened on ctx takes: its request-write steps, then
+// the others, each in registration order.
+func beforeCommitSteps(ctx context.Context) []BeforeCommit {
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).([]BeforeCommit)
+	ordinary, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	if len(requestWrite) == 0 {
+		return ordinary
+	}
+	return append(requestWrite[:len(requestWrite):len(requestWrite)], ordinary...)
 }
 
 type transactionWriteCheck struct {
@@ -118,7 +147,7 @@ func beginTransaction(ctx context.Context, db transactionBeginner, options pgx.T
 		tx.state.snapshot = tx.state.snapshot || snapshot
 		return tx, nil
 	}
-	steps, _ := ctx.Value(beforeCommitKey{}).([]BeforeCommit)
+	steps := beforeCommitSteps(ctx)
 	observer, _ := ctx.Value(statementObserverKey{}).(func(RanStatement))
 	state := &transactionState{
 		attempt: AttemptFrom(ctx), steps: steps, observer: observer,

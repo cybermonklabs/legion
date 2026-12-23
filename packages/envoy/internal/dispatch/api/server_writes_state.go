@@ -20,6 +20,11 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// afterControllerAdmitted is called once the controller rule has admitted a settings write
+	// (gateControllerRule), before the write's handler runs, with the request's context; nil,
+	// which every server the deployment builds leaves it, calls nothing. Only a test sets it, to
+	// replace the project's controller between the admission and the write's commit.
+	afterControllerAdmitted func(ctx context.Context)
 	// beforeGoingMembershipRecheck is called as a going call's write transaction rechecks the
 	// membership of the person its run acts for (goingMembershipRecorded), with that person's
 	// login, before it reads their row; nil, which every server the deployment builds leaves it,
@@ -75,11 +80,6 @@ type serverWriteState struct {
 	// builds leaves it, calls nothing. Only a test sets it, to make another writer's write between
 	// two steps of one call.
 	statusChangeAfterStep func(ctx context.Context, step int)
-	// afterMentionCopyRule is called inside a comment mention's send once its copy rule answered
-	// that the send waits for no earlier event, before the re-check of its claim
-	// (deliverResolvedCommentMention); nil, which every server the deployment builds leaves it,
-	// calls nothing. Only a test sets it, to commit a delete of the comment while the copy rule runs.
-	afterMentionCopyRule func()
 	// deleteLeavesSettlement has the delete of a comment whose pending insert suggestion it
 	// rejects leave the document's next version to the settlement the reject arms, as the delete
 	// did before it wrote that version itself (deleteCommentAs, docs.SettleVersion); false, which
