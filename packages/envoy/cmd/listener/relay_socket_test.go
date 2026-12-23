@@ -1235,8 +1235,8 @@ func TestARelaySocketClosesOnAFrameItCannotRead(t *testing.T) {
 			t.Fatalf("no pong after a well-formed sub by the test's give-up; the socket closed past it: %v", err)
 		}
 		t.Fatalf("a well-formed sub closed the socket: %v", err)
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("no pong within the time this package gives a wait, after a well-formed sub")
+	case <-client.giveUp.Done():
+		t.Fatal("no pong after a well-formed sub by the test's give-up")
 	}
 }
 

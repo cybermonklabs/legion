@@ -703,19 +703,13 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 		t.Fatalf("close the socket: %v", err)
 	}
 	testwait.Receive(t, "B's answer to the client's close frame on client.closed", client.closed)
-	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
-		if read, err := send(); err != nil {
-			gaveUp = err
-		} else {
-			state = read
+	testwait.Until(t, "a send to "+s.id+", whose socket closed, to read "+sessionStateStopped, func() (string, bool) {
+		read, err := send()
+		if err != nil {
+			return fmt.Sprintf("its send had no answer by the give-up (%v)", err), false
 		}
-		return state == sessionStateStopped
-	}) {
-		if gaveUp != nil {
-			t.Fatalf("a send to %s, whose socket closed, read %q until the give-up, where its next send had no answer (%v), want %q", s.id, state, gaveUp, sessionStateStopped)
-		}
-		t.Fatalf("a send to %s, whose socket closed, read %q for the time it was given, want %q", s.id, state, sessionStateStopped)
-	}
+		return read, read == sessionStateStopped
+	})
 	rig.requireNoViolation(t)
 }
 
