@@ -507,7 +507,7 @@ export function InPlaceField({
           onClick={() => setOpened(true)}
           type="button"
         >
-          <span className="font-normal">{label}</span>
+          <span className="shrink-0 font-normal">{label}</span>
           <span>{draft === "" ? placeholder : draft}</span>
         </button>
       )}
