@@ -48,9 +48,8 @@ func TestRollCountFollowsGitsGeometricSplit(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	main := o.SHA("main")
@@ -78,6 +77,7 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 		return o.Git(t, clone, append(config, args...)...)
 	}
 	h := conflicts.NewHandler(gitDir, o.URL(), 2)
+	conflicts.DeferMaintenance(t, h, "o/r")
 	t.Cleanup(func() {
 		testwait.Returns(t, "every maintenance pass of h, the handler on the clone, to end", func() { conflicts.WaitMaintenance(h) })
 	})
@@ -182,14 +182,14 @@ func TestMaintenanceRollsTheSmallPacksAndKeepsTheLargeOne(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintenancePassMovesPackRemnantsAside(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	main := o.SHA("main")
 	gitDir := t.TempDir()
 	packDir := filepath.Join(gitDir, "o", "r", "objects", "pack")
 	h := conflicts.NewHandler(gitDir, o.URL(), 1)
+	conflicts.DeferMaintenance(t, h, "o/r")
 	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)

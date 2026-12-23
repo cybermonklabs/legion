@@ -572,9 +572,8 @@ func TestParseMergeTreeFullStdin(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base := o.SHA("main")
@@ -606,6 +605,7 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 	}
 
 	changed := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	conflicts.DeferMaintenance(t, changed, "o/r")
 	t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
 	changedServer := httptest.NewServer(changed)
 	t.Cleanup(changedServer.Close)
@@ -657,9 +657,8 @@ func TestAPassKeepsEachLandingOfItsBase(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base1 := o.SHA("main")
@@ -698,6 +697,7 @@ func TestABaseMoveDropsTheOldBasesResults(t *testing.T) {
 			clone := filepath.Join(gitDir, "o", "r")
 			trashes := filepath.Join(clone, "maintenance-trash")
 			changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+			conflicts.DeferMaintenance(t, changed, "o/r")
 			t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
 			changedServer := httptest.NewServer(changed)
 			t.Cleanup(changedServer.Close)
@@ -807,9 +807,8 @@ func baseHeads(o *mergewindowtest.Origin, protected string) []conflicts.Question
 
 const baseLandings = 4
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base1 := o.SHA("main")
@@ -842,6 +841,7 @@ func TestAnUnreadAncestryKeepsTheNewerBase(t *testing.T) {
 			t.Parallel()
 			gitDir := t.TempDir()
 			changed := conflicts.NewHandler(gitDir, o.URL(), 2)
+			conflicts.DeferMaintenance(t, changed, "o/r")
 			t.Cleanup(func() { conflicts.WaitMaintenance(changed) })
 			changedServer := httptest.NewServer(changed)
 			t.Cleanup(changedServer.Close)
@@ -939,9 +939,8 @@ func TestARequestThatLosesABaseMoveStillRecordsItsBase(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestATrashCollectionWithNoTrashDirectoryDeletesTheTrash(t *testing.T) {
-	conflicts.SetMaintainEvery(t, 1<<62)
+	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
 	work := o.Clone(t)
 	base1 := o.SHA("main")
@@ -949,6 +948,7 @@ func TestATrashCollectionWithNoTrashDirectoryDeletesTheTrash(t *testing.T) {
 	gitDir := t.TempDir()
 	trashes := filepath.Join(gitDir, "o", "r", "maintenance-trash")
 	h := conflicts.NewHandler(gitDir, o.URL(), 2)
+	conflicts.DeferMaintenance(t, h, "o/r")
 	t.Cleanup(func() { conflicts.WaitMaintenance(h) })
 	server := httptest.NewServer(h)
 	t.Cleanup(server.Close)

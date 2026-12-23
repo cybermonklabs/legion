@@ -17,6 +17,15 @@ func SetMaintainEvery(t testing.TB, n int64) {
 	t.Cleanup(func() { maintainEvery = old })
 }
 
+func DeferMaintenance(t testing.TB, h http.Handler, name string) {
+	t.Helper()
+	repo, err := h.(*handler).repository(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo.maintainAt.Store(1 << 62)
+}
+
 func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Helper()
 	old := keepFetchedRefs
