@@ -13,7 +13,7 @@ HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 . "$SCRIPT_DIR/lib/go-overlay.sh"
 
 usage() {
-  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see the header)" >&2
+  echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold|production|production-proof, with its inputs in variables (see scripts/README.md)" >&2
   exit 2
 }
 refuse() {
@@ -118,7 +118,7 @@ if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then
 fi
 
 for name in CIPHER_BINARY CIPHER_COMMIT BROKER_TEST_DATABASE_URL REVOCATION_CHECK_SUMMARY; do
-  [ -n "${!name:-}" ] || refuse "set $name (see the header)"
+  [ -n "${!name:-}" ] || refuse "set $name (see scripts/README.md)"
 done
 ADMIN_URL="$BROKER_TEST_DATABASE_URL"
 if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
