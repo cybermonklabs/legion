@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -75,7 +76,7 @@ func TestWakeTrustKeepsTheSharedPathAndAppliesEachTrustedWakeOnce(t *testing.T) 
 				t.Fatal(err)
 			}
 			boundary := put(row.subject, "shared-and-project", bad)
-			data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+			data, err := json.Marshal(listenerwire.WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
 				StreamID: streamID, Sequence: boundary, Private: row.private})
 			if err != nil {
 				t.Fatal(err)
@@ -194,7 +195,7 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	}
 	malformedOld, malformedOldMeta := deliver([]byte("{"))
 	old, oldMeta := deliver(eventBody("old"))
-	config := WakeTrustRecord{Project: spec.Project, Stream: notificationStream, StreamID: streamID, Sequence: oldMeta.Sequence.Stream}
+	config := listenerwire.WakeTrustRecord{Project: spec.Project, Stream: notificationStream, StreamID: streamID, Sequence: oldMeta.Sequence.Stream}
 	write := func() {
 		t.Helper()
 		data, err := json.Marshal(config)
@@ -220,7 +221,7 @@ func TestWakeTrustReplayRefusesOldAndUnverifiedProjectCopies(t *testing.T) {
 	malformedNew, malformedNewMeta := deliver([]byte("{"))
 	evidence := func(message jetstream.Msg, meta *jetstream.MsgMetadata, verify bool) record.IntakeMessage {
 		t.Helper()
-		run := consumerRun{spec: spec}
+		run := consumerRun{spec: spec, projectWake: p}
 		if verify {
 			run.wakeStreamID, err = active.projectWakeEvidence(ctx, p, meta)
 			if err != nil || run.wakeStreamID != streamID {
@@ -273,7 +274,7 @@ const (
 	wakeTestProject  = "legion-go-CAPTURE-wake-project"
 )
 
-func writeWakeTrustRecord(t *testing.T, path string, input WakeTrustRecord) {
+func writeWakeTrustRecord(t *testing.T, path string, input listenerwire.WakeTrustRecord) {
 	t.Helper()
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -320,8 +321,8 @@ func requireProjectWakeAbsent(t *testing.T, stream jetstream.Stream) {
 	}
 }
 
-func wakeTestRecord(seq uint64) WakeTrustRecord {
-	return WakeTrustRecord{Project: "CAPTURE", Stream: notificationStream, StreamID: wakeTestStreamID, Sequence: seq, Private: true}
+func wakeTestRecord(seq uint64) listenerwire.WakeTrustRecord {
+	return listenerwire.WakeTrustRecord{Project: "CAPTURE", Stream: notificationStream, StreamID: wakeTestStreamID, Sequence: seq, Private: true}
 }
 
 func TestWakeTrustRejectsInvalidMountsWithoutRevokingAValidBoundary(t *testing.T) {
@@ -595,7 +596,7 @@ func TestWakeTrustCommitsBeforeItCreatesTheProjectConsumer(t *testing.T) {
 	pool := migratedPool(t)
 	spec := consumerSpec(&lockedBuffer{})
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
-	data, err := json.Marshal(WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+	data, err := json.Marshal(listenerwire.WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
 		StreamID: streamID, Sequence: ack.Sequence, Private: true})
 	if err != nil {
 		t.Fatal(err)
@@ -721,7 +722,7 @@ func TestMissingProjectWakeDurableResumesAfterItsStoredFloor(t *testing.T) {
 	requireWakeTestFact(t, applied, "project-before-pause")
 	assertAcknowledgedThrough(t, stream, wakeTestShared, shared)
 	assertAcknowledgedThrough(t, stream, wakeTestProject, floor)
-	readers.saveWakeFloors(ctx, make(map[string]uint64))
+	readers.saveWakeFloors(ctx, &wakeFloorProgress{})
 	var storedFloor uint64
 	if err := pool.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`,
 		wakeTestProject, wakeTestStreamID).Scan(&storedFloor); err != nil || storedFloor != floor.Sequence {
@@ -756,7 +757,7 @@ func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
 	spec := freshSpec(t, &lockedBuffer{}, js)
 	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
 	boundary := publishWakeTestFact(t, js, subject, "before-fresh-boundary")
-	writeWakeTrustRecord(t, spec.WakeTrustFile, WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
+	writeWakeTrustRecord(t, spec.WakeTrustFile, listenerwire.WakeTrustRecord{Project: spec.Project, Stream: notificationStream,
 		StreamID: id, Sequence: boundary.Sequence})
 	floor := publishWakeTestFact(t, js, subject, "after-fresh-boundary")
 	readers := openIntake(t, js, pool, spec)
@@ -777,7 +778,7 @@ func TestFreshProjectWakeDurableResumesAfterItsSelectedFloor(t *testing.T) {
 	stop := runConsumers(t, readers, wakeTestHandler(applied))
 	requireWakeTestFact(t, applied, "after-fresh-boundary")
 	assertAcknowledgedThrough(t, stream, current, floor)
-	readers.saveWakeFloors(ctx, make(map[string]uint64))
+	readers.saveWakeFloors(ctx, &wakeFloorProgress{})
 	if got := selectionOf(t, pool, wakeTestProject).LastFloor; got == nil || got.Name != current ||
 		got.StreamID != sentinelStreamID || got.Floor != floor.Sequence {
 		t.Fatalf("selected project wake floor = %+v, want %s/%s at %d", got, sentinelStreamID, current, floor.Sequence)

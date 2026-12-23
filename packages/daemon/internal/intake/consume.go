@@ -723,6 +723,11 @@ func openConsumer(ctx context.Context, js jetstream.JetStream, stream jetstream.
 		return nil, err
 	}
 	created := existing.CachedInfo().Config
+	if config.Metadata[wakeGenerationMetadata] != "" {
+		if err := requireProjectWakeGeneration(ctx, js, pool, config, created); err != nil {
+			return nil, err
+		}
+	}
 	config.DeliverPolicy, config.OptStartSeq, config.OptStartTime = created.DeliverPolicy, created.OptStartSeq, created.OptStartTime
 	return stream.UpdateConsumer(ctx, config)
 }
@@ -741,7 +746,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		if err != nil {
 			return nil, err
 		}
-		floor, err := wakeFloor(ctx, pool, current.CachedInfo(), config.Durable)
+		floor, err := wakeGenerationFloor(ctx, pool, current.CachedInfo(), config.Durable, projectDurableGeneration(config))
 		if err != nil {
 			return nil, err
 		}
@@ -1220,7 +1225,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		if p := c.projectWake.Load(); p != nil && progress == p.progress {
-			run.projectWake = p
+			run.projectWake, run.created = p, p.created
 			id, err := c.projectWakeEvidence(ctx, p, metadata)
 			if err != nil {
 				spec := c.spec

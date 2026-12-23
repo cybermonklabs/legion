@@ -107,6 +107,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 	}{
 		{"NoteRedelivery of a message with no row", func(t *testing.T, st *store.Store) {
 			message := wholeMessage("LEGION", 41)
+			message.WakeStreamID, message.WakeRecordGeneration = "stream-1", 2
 			var got IntakeFailure
 			inTx(t, st, func(tx pgx.Tx) {
 				var err error
@@ -413,6 +414,72 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			row.run(t, migratedStore(t))
 		})
 	}
+}
+
+func TestIntakeFailureKeepsTheGenerationOfItsReplayPayload(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	records := NewStore()
+	old := failingMessage("LEGION", 83)
+	old.Consumer, old.Subject = "legion-go-LEGION-wake-project", "notifications.legion.legion.wake"
+	old.WakeStreamID, old.WakeRecordGeneration = "restored-stream", 1
+	old.Payload, old.EventSource, old.EventID = []byte("old wake"), "envoy", "old-wake"
+	first := noteFailureAt(t, st, old, 1, "handler failed", old.StoredAt)
+
+	reused := old
+	reused.WakeRecordGeneration = 2
+	reused.Payload, reused.EventID = []byte("new wake"), "new-wake"
+	later := old.StoredAt.Add(time.Minute)
+	inTx(t, st, func(tx pgx.Tx) {
+		redelivery, err := records.NoteRedelivery(ctx, tx, reused, 2, later)
+		must(t, err)
+		if redelivery.ID != first.ID || redelivery.WakeRecordGeneration != 1 {
+			t.Fatalf("redelivery with the reused key returned id %d, generation %d, want id %d at generation 1",
+				redelivery.ID, redelivery.WakeRecordGeneration, first.ID)
+		}
+		failed, err := records.NoteFailure(ctx, tx, reused, 2, "handler failed again", later)
+		must(t, err)
+		if failed.ID != first.ID || failed.WakeRecordGeneration != 1 {
+			t.Fatalf("failure with the reused key returned id %d, generation %d, want id %d at generation 1",
+				failed.ID, failed.WakeRecordGeneration, first.ID)
+		}
+		got, ok, err := records.RecordUndecodable(ctx, tx, reused, 3, "bad payload", later)
+		must(t, err)
+		if !ok || got.ID != first.ID || got.WakeRecordGeneration != 1 {
+			t.Fatalf("give-up with the reused key returned %t, id %d, generation %d, want id %d at generation 1",
+				ok, got.ID, got.WakeRecordGeneration, first.ID)
+		}
+	})
+
+	// The stream and sequence can repeat; a different stored time gives the new payload its own row.
+	reused.StoredAt = old.StoredAt.Add(time.Microsecond)
+	reused.EventSource, reused.EventID = "", ""
+	var newID int64
+	inTx(t, st, func(tx pgx.Tx) {
+		got, ok, err := records.RecordUndecodable(ctx, tx, reused, 1, "bad payload", later)
+		must(t, err)
+		if !ok || got.ID == first.ID || got.WakeRecordGeneration != 2 {
+			t.Fatalf("give-up with a different key returned %t, id %d, generation %d, want a new id at generation 2",
+				ok, got.ID, got.WakeRecordGeneration)
+		}
+		newID = got.ID
+	})
+
+	inTx(t, st, func(tx pgx.Tx) {
+		claim, err := records.ClaimIntakeReplay(ctx, tx, old.Project, IntakeSelector{Consumer: old.Consumer, ThroughSeq: old.StreamSeq},
+			2, time.Minute, later)
+		must(t, err)
+		if len(claim.Records) != 2 {
+			t.Fatalf("claimed %d records, want an old and a new one", len(claim.Records))
+		}
+		if got := claim.Records[0]; got.ID != first.ID || !reflect.DeepEqual(got.IntakeMessage, old) {
+			t.Fatalf("old replay row = %d, %#v; want %d, %#v", got.ID, got.IntakeMessage, first.ID, old)
+		}
+		if got := claim.Records[1]; got.ID != newID || !reflect.DeepEqual(got.IntakeMessage, reused) {
+			t.Fatalf("new replay row = %d, %#v; want %d, %#v", got.ID, got.IntakeMessage, newID, reused)
+		}
+	})
 }
 
 // A replay's claim holds its record against a second replay and a discard for as long as the

@@ -217,14 +217,19 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 			return g.failed(ctx, replayed, errors.New("project wake intake is not active"))
 		}
 		p := g.projectWake()
-		if !p.accepts(given.Subject, given.WakeStreamID, given.StreamSeq) {
+		if !p.accepts(given.Subject, given.WakeStreamID, given.StreamSeq) ||
+			given.WakeRecordGeneration != p.trust.RecordGeneration {
 			return g.failed(ctx, replayed, errors.New("recorded project wake has no verified sequence above the committed boundary"))
 		}
 		read, cancel := context.WithTimeout(ctx, g.spec.AckWait)
 		stream, err := g.js.Stream(read, notificationStream)
 		cancel()
 		if err == nil {
-			err = p.trust.validate(g.spec.Project, stream.CachedInfo())
+			info := stream.CachedInfo()
+			err = validateWakeTrust(p.trust, g.spec.Project, info)
+			if err == nil && given.StreamSeq > info.State.LastSeq {
+				err = errors.New("the recorded sequence is beyond the current stream")
+			}
 		}
 		if err != nil {
 			return g.failed(ctx, replayed, fmt.Errorf("verify the project wake stream before replay: %w", err))

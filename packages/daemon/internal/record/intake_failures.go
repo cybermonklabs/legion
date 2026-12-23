@@ -83,18 +83,21 @@ const (
 // again. StreamCreated is when the stream that stored the message was made, the first part of its
 // stream position (intake's StreamPoint), zero where the writer read no stream or the record
 // predates the column: a replay orders the message on that stream.
+// WakeStreamID and WakeRecordGeneration identify the activation that verified a project wake.
+// A zero generation carries no wake activation evidence.
 type IntakeMessage struct {
-	Project       string
-	Consumer      string
-	Subject       string
-	StreamSeq     uint64
-	StreamCreated time.Time
-	WakeStreamID  string
-	StoredAt      time.Time
-	Headers       []byte
-	Payload       []byte
-	EventSource   string
-	EventID       string
+	Project              string
+	Consumer             string
+	Subject              string
+	StreamSeq            uint64
+	StreamCreated        time.Time
+	WakeStreamID         string
+	WakeRecordGeneration int64
+	StoredAt             time.Time
+	Headers              []byte
+	Payload              []byte
+	EventSource          string
+	EventID              string
 }
 
 // IntakeFailure is one row of intake_failures. It is an open failure while GivenUpAt is zero, and
@@ -244,7 +247,7 @@ func IntakeHeaders(headers map[string][]string) []byte {
 // among them, which runs at each failed delivery and would otherwise read back a payload of up to
 // the megabyte NATS takes in one message each time for a caller that never looks at it.
 const (
-	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, wake_stream_id, `
+	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, wake_stream_id, wake_record_generation, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
 	ended_delivery, last_error, given_up_at, coalesce(give_up_reason, ''), coalesce(notice_id, 0), replay_claimed_at, closed_at,
 	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, '')`
@@ -267,8 +270,9 @@ func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var seq int64
 	var givenUp, claimed, closed, discarded, streamCreated *time.Time
 	var reason, how string
-	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.WakeStreamID, &f.Headers, &f.Payload, &f.EventSource,
-		&f.EventID, &f.FirstFailedAt, &f.UpdatedAt, &f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason, &f.NoticeID,
+	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.WakeStreamID,
+		&f.WakeRecordGeneration, &f.Headers, &f.Payload, &f.EventSource, &f.EventID, &f.FirstFailedAt, &f.UpdatedAt,
+		&f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason, &f.NoticeID,
 		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason); err != nil {
 		return IntakeFailure{}, err
 	}
@@ -320,6 +324,8 @@ func streamCreatedArg(message IntakeMessage) any {
 // of the same message on conflict and leaves one given up as it is, and answers the row it
 // returns; where it returns none, the record is given up, and it answers that record as it stands.
 // Either is read without the message's bytes (intakeGiveUpColumns), which no caller reads.
+// The inserts keep the stored payload and its wake activation together on a key collision:
+// neither the wake stream ID nor the generation is updated from the incoming message.
 func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, statement string, args ...any) (IntakeFailure, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, statement, args...))
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -348,12 +354,12 @@ func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, st
 // as it is, is a termination that was lost.
 func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12, $13)
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created, wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12, $13, $14)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, streamCreatedArg(message), message.WakeStreamID)...)
+		now, delivered, streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...)
 }
 
 // NoteFailure records that delivery delivered of message failed with lastError, a far side's
@@ -364,13 +370,14 @@ func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message Intake
 // is and answers, and the intake terminates the message.
 func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, $14)
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created,
+		wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13, $14, $15)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
 			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.WakeStreamID)...)
+		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...)
 }
 
 // LockHeldReview takes the kept review reviewID's row for key share, where it is still there,
@@ -451,14 +458,16 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 // count.
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created, wake_stream_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11, $12, $13)
+		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created,
+		wake_stream_id, wake_record_generation)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11, $12, $13, $14)
 		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, deliveries = excluded.deliveries,
 			ended_delivery = excluded.ended_delivery, updated_at = excluded.updated_at
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns,
-		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable), streamCreatedArg(message), message.WakeStreamID)...))
+		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable),
+			streamCreatedArg(message), message.WakeStreamID, message.WakeRecordGeneration)...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IntakeFailure{}, false, nil
 	}
@@ -486,8 +495,8 @@ func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message Int
 func (s *Postgres) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stream_created,
 		stored_at, headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error,
-		given_up_at, give_up_reason)
-		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4
+		given_up_at, give_up_reason, wake_record_generation)
+		select project, consumer, subject, stream_seq, stream_created, stored_at, headers, payload, source, event_id, $2, $2, 1, 0, $3, $2, $4, 0
 		from kept_pull_request_facts where id = $1 and kind = 'review'
 		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, updated_at = excluded.updated_at,

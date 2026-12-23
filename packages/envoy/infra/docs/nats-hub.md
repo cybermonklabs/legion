@@ -29,6 +29,43 @@ other documented purge of the stream, `legacy-subjects-purge.sh`
 (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
 literal subject, none under `dispatch-ci`'s filters.
 
+## Retiring a fixed project wake consumer after a stream rollback
+
+Use `envoy-infra wake-retire` only when a restore keeps the `envoy_stream_id` of
+`ENVOY_NOTIFICATIONS` but lowers its last sequence below the committed wake boundary.
+The command deletes only `legion-go-<KEY>-wake-project`, using an existing NATS
+admin credential. The shared `legion-go-<KEY>-wake` consumer is unchanged.
+
+1. Follow the deployment's rollback procedure to capture the lower tail and archive the old
+   consumer's raw JetStream `ConsumerInfo` JSON. Verify that the project's deployment uses
+   fixed consumer names. Install the superseding wake trust record through the deployment
+   procedure. Confirm that the daemon commits the new boundary and reports `awaiting retire`.
+2. Stop all instances that can recreate the project's fixed wake consumer. Keep them stopped
+   until the command verifies the deletion. Do not replace the stream or change the consumer
+   while the command runs. JetStream deletes by name and cannot make that operation conditional
+   on the consumer's creation time.
+3. Run the command with the archive and superseding record from step 1. Use a new local file
+   for the receipt.
+
+   ```sh
+   envoy-infra wake-retire \
+     --servers "$NATS_URLS" \
+     --seed-file /path/to/operator.seed \
+     --project "$PROJECT_KEY" \
+     --record superseding-wake-trust.json \
+     --before old-consumer-info.json \
+     --receipt wake-retirement.jsonl
+   ```
+
+4. Keep the receipt. Its `prepared` line contains the old consumer's information. Resume the
+   project's daemon only after exit 0 and a `deleted` line, which records that JetStream
+   reported the exact name absent. Verify that the daemon recreates the fixed consumer at the
+   first sequence after the new boundary.
+
+On error, keep the daemon stopped. Compare the live stream identity, consumer creation time
+and start sequence with the saved inputs. Do not retry a delete whose outcome is unconfirmed.
+If the name belongs to a new consumer, the command does not delete it again.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after

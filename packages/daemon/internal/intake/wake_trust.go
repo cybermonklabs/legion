@@ -1,15 +1,12 @@
 package intake
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,118 +15,16 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const WakeTrustPath = "/etc/legion-wake-trust/wake-trust.json"
 
-// WakeTrustRecord is the deployment's retained capture made after all wake publishers are protected.
-type WakeTrustRecord struct {
-	Project  string `json:"project"`
-	Stream   string `json:"stream"`
-	StreamID string `json:"envoy_stream_id"`
-	Sequence uint64 `json:"last_sequence"`
-	Private  bool   `json:"private"`
-}
-
 type projectWake struct {
-	trust    WakeTrustRecord
+	trust    listenerwire.WakeTrustRecord
 	subject  string
+	created  time.Time
 	consumer jetstream.Consumer
 	progress *consumerProgress
-}
-
-func readWakeTrustFile(path string) (*WakeTrustRecord, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	const maxBytes = 8192
-	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxBytes {
-		return nil, errors.New("wake trust record is too large")
-	}
-	var wire struct {
-		WakeTrustRecord
-		Sequence *uint64 `json:"last_sequence"`
-		Private  *bool   `json:"private"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&wire); err != nil {
-		return nil, err
-	}
-	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
-		return nil, errors.New("wake trust file must contain one JSON object")
-	}
-	if wire.Sequence == nil || wire.Private == nil {
-		return nil, errors.New("wake trust record needs last_sequence and private")
-	}
-	wire.WakeTrustRecord.Sequence, wire.WakeTrustRecord.Private = *wire.Sequence, *wire.Private
-	return &wire.WakeTrustRecord, nil
-}
-
-func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) error {
-	switch {
-	case r.Project != project || r.Stream != notificationStream || r.Stream != info.Config.Name:
-		return errors.New("wake trust record names another project or stream")
-	case r.StreamID == "" || r.StreamID != consumernames.StreamIdentity(info):
-		return errors.New("wake trust record does not name the current stream identity")
-	case r.Sequence >= math.MaxInt64 || r.Sequence > info.State.LastSeq:
-		return errors.New("wake trust boundary is beyond the current stream")
-	}
-	_, err := listenerwire.ProjectWakeSubject(project, r.Private)
-	return err
-}
-
-type wakeTrustLookup struct {
-	record        WakeTrustRecord
-	rejectedMount error
-}
-
-func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (wakeTrustLookup, error) {
-	input, mountErr := readWakeTrustFile(file)
-	if mountErr == nil && input != nil {
-		mountErr = input.validate(project, info)
-	}
-	if mountErr != nil {
-		input = nil
-	}
-	id := consumernames.StreamIdentity(info)
-	var record WakeTrustRecord
-	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if input != nil {
-			if _, err := tx.Exec(ctx, `insert into wake_trust (project, stream_id, boundary, private)
-				values ($1, $2, $3, $4) on conflict (project, stream_id) do nothing`,
-				project, id, int64(input.Sequence), input.Private); err != nil {
-				return err
-			}
-		}
-		var seq int64
-		if err := tx.QueryRow(ctx, `select boundary, private from wake_trust where project = $1 and stream_id = $2`, project, id).
-			Scan(&seq, &record.Private); err != nil {
-			return err
-		}
-		record.Project, record.Stream, record.StreamID, record.Sequence = project, notificationStream, id, uint64(seq)
-		return record.validate(project, info)
-	})
-	if errors.Is(err, pgx.ErrNoRows) && mountErr != nil {
-		return wakeTrustLookup{}, mountErr
-	}
-	if err != nil {
-		return wakeTrustLookup{}, err
-	}
-	if input != nil && record != *input {
-		mountErr = errors.New("wake trust record differs from the committed record")
-	}
-	return wakeTrustLookup{record: record, rejectedMount: mountErr}, nil
 }
 
 func projectWakeConsumerName(project string) string { return WakeConsumerName(project) + "-project" }
@@ -138,7 +33,7 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
 	}
-	lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
+	lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info, c.spec.Names != consumernames.ModeFresh)
 	c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows)
 	if c.waitingForWakeTrustMount {
 		return nil, nil
@@ -155,42 +50,22 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 		return nil, err
 	}
 	name := projectWakeConsumerName(trust.Project)
-	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
+	config := jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-		OptStartSeq: trust.Sequence + 1})
+		OptStartSeq: trust.Sequence + 1}
+	if trust.RecordGeneration > 1 {
+		config.Metadata = map[string]string{wakeGenerationMetadata: strconv.FormatInt(trust.RecordGeneration, 10)}
+	}
+	consumer, err := c.open(ctx, config)
 	if err != nil {
 		return nil, fmt.Errorf("open the project wake durable: %w", err)
 	}
-	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
+	p := &projectWake{trust: trust, subject: subject, created: info.Created, consumer: consumer,
 		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
 	c.projectWake.Store(p)
-	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
+	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID,
+		"boundary", trust.Sequence, "record_generation", trust.RecordGeneration)
 	return p, nil
-}
-
-// An absent mount cannot establish a new boundary, but it does not revoke a committed one.
-func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
-	if p := c.projectWake.Load(); p != nil {
-		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
-	}
-	c.spec.Logger.Info("intake: shared wake intake only; waiting to open the project wake durable")
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-ticker.C:
-		}
-		project, err := c.retryProjectWake(ctx)
-		if err != nil {
-			c.spec.Logger.Error("intake: project wake intake refused", "error", err)
-			continue
-		}
-		if project != nil {
-			return c.consumeConsumer(ctx, project.consumer, project.progress, handlers)
-		}
-	}
 }
 
 func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) {
@@ -251,72 +126,11 @@ func (c *Consumers) projectWakeEvidence(ctx context.Context, p *projectWake, met
 		return "", err
 	}
 	info := stream.CachedInfo()
-	if err := p.trust.validate(c.spec.Project, info); err != nil {
+	if err := validateWakeTrust(p.trust, c.spec.Project, info); err != nil {
 		return "", err
 	}
 	if metadata.Sequence.Stream > info.State.LastSeq {
 		return "", errors.New("project wake is beyond the current stream")
 	}
 	return p.trust.StreamID, nil
-}
-
-func wakeFloor(ctx context.Context, pool store.TxPool, stream *jetstream.StreamInfo, consumer string) (uint64, error) {
-	id := consumernames.StreamIdentity(stream)
-	if id == "" {
-		return 0, nil
-	}
-	floor, err := store.ReadOnly(ctx, pool, "read wake acknowledgement floor", func(ctx context.Context, tx pgx.Tx) (uint64, error) {
-		var seq int64
-		err := tx.QueryRow(ctx, `select stream_seq from wake_ack_floors where consumer = $1 and stream_id = $2`, consumer, id).Scan(&seq)
-		return uint64(seq), err
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
-	}
-	if floor > stream.State.LastSeq {
-		return 0, nil
-	}
-	return floor, err
-}
-
-func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) {
-	p := c.projectWake.Load()
-	if p == nil {
-		return
-	}
-	stream, err := c.js.Stream(ctx, notificationStream)
-	if err != nil {
-		c.spec.Logger.Warn("intake: cannot read stream for the project wake acknowledgement floor", "error", err)
-		return
-	}
-	info := stream.CachedInfo()
-	if p.trust.validate(c.spec.Project, info) != nil {
-		return
-	}
-	name, id := p.progress.name, p.trust.StreamID
-	consumer, err := c.consumerInfo(ctx, name)
-	if err != nil {
-		c.spec.Logger.Warn("intake: cannot read wake acknowledgement floor", "consumer", name, "error", err)
-		return
-	}
-	floor, key := consumer.AckFloor.Stream, name+"/"+id
-	if floor <= seen[key] || floor > info.State.LastSeq || floor >= math.MaxInt64 {
-		return
-	}
-	switch names := c.names.(type) {
-	case *durableNames:
-		err = names.recordLastFloor(ctx, name, consumer.Name, consumer)
-	case *fixedNaming:
-		err = store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `insert into wake_ack_floors (consumer, stream_id, stream_seq) values ($1, $2, $3)
-				on conflict (consumer, stream_id) do update set stream_seq = greatest(wake_ack_floors.stream_seq, excluded.stream_seq)`,
-				name, id, int64(floor))
-			return err
-		})
-	}
-	if err != nil {
-		c.spec.Logger.Warn("intake: cannot save wake acknowledgement floor", "consumer", name, "error", err)
-		return
-	}
-	seen[key] = floor
 }

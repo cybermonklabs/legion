@@ -6,9 +6,9 @@
 // replaces the refusal (package buckets); routes records a clustered hub's pods at its route
 // authorization's env stage and checks its routes once authorization is on (package routes);
 // topology applies and checks the hub's declared JetStream stores and consumers (package
-// topology); roles generation advance and show raise and read a role's holder generation in its
-// Cloud Storage object (package roles); and `envoy-infra --version` prints the release it was
-// built as.
+// topology); wake-retire retires the fixed project wake consumer after a stream rollback; roles
+// generation advance and show raise and read a role's holder generation in its Cloud Storage
+// object (package roles); and `envoy-infra --version` prints the release it was built as.
 package main
 
 import (
@@ -32,9 +32,8 @@ var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release j
 // stores are the secret stores `envoy-infra seed --store` names.
 var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager: seed.GCP}
 
-// main cancels the command's context on an interrupt or SIGTERM rather than dying at once, so a
-// write in flight ends as the command reports any write whose answer never came: with the public
-// key it printed before the write and an error telling the operator to check the secret.
+// main cancels the command's context on an interrupt or SIGTERM so commands can report
+// writes whose answers did not arrive before the interrupt.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl)
@@ -63,6 +62,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	if len(args) > 0 && args[0] == "roles" {
 		return roles.Command(ctx, args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "wake-retire" {
+		return wakeRetireCommand(ctx, args[1:], stderr)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -73,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
 		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles or wake-retire, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -82,6 +84,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr, os.Getenv)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
+	wakeRetireCommand(ctx, []string{"--help"}, stderr)
 	if help {
 		return 0
 	}

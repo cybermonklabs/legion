@@ -234,9 +234,13 @@ func logicalConsumer(metadata *jetstream.MsgMetadata) string {
 // intakeMessage is the message of a delivery whose metadata parsed as the record keeps it, with
 // the fact's source and event id where it decoded, on the stream the consumer opened.
 func (r consumerRun) intakeMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata, source, eventID string) record.IntakeMessage {
+	var generation int64
+	if r.wakeStreamID != "" && r.projectWake != nil {
+		generation = r.projectWake.trust.RecordGeneration
+	}
 	return record.IntakeMessage{Project: r.spec.Project, Consumer: logicalConsumer(metadata), Subject: message.Subject(),
 		StreamSeq: metadata.Sequence.Stream, StreamCreated: r.created, WakeStreamID: r.wakeStreamID,
-		StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
+		WakeRecordGeneration: generation, StoredAt: metadata.Timestamp, Headers: record.IntakeHeaders(message.Headers()), Payload: message.Data(),
 		EventSource: source, EventID: eventID}
 }
 
@@ -340,8 +344,12 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	now := spec.Clock.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
+		intake := r.intakeMessage(message, metadata, decoded.Source, decoded.EventID)
+		failure, err := record.NewStore().NoteRedelivery(ctx, tx, intake, int(delivered), now)
 		if err != nil {
+			return err
+		}
+		if err := checkWakeFailureGeneration(intake, failure); err != nil {
 			return err
 		}
 		switch {
@@ -454,6 +462,9 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		if err != nil {
 			return err
 		}
+		if err := checkWakeFailureGeneration(failing, failure); err != nil {
+			return err
+		}
 		if readFailed {
 			if err := record.SetIntakeHeldReview(ctx, tx, failure.ID, held.rowID, spec.Project); err != nil {
 				return err
@@ -483,6 +494,13 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		return false, errors.Join(err, r.noteFailureAlone(ctx, failing, int(delivered), lastError, now))
 	}
 	return false, err
+}
+
+func checkWakeFailureGeneration(message record.IntakeMessage, failure record.IntakeFailure) error {
+	if message.WakeRecordGeneration != 0 && message.WakeRecordGeneration != failure.WakeRecordGeneration {
+		return errors.New("the recorded intake failure belongs to a different project wake generation")
+	}
+	return nil
 }
 
 // noteFailureAlone records, in a transaction of its own, that delivery delivered of failing, the
@@ -633,7 +651,7 @@ func (c *Consumers) failureSweep() *failureSweep {
 // sweepFailures settles delivery failures and saves the project wake reader's acknowledgement floor.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	sweep := c.failureSweep()
-	seen := make(map[string]uint64)
+	var seen wakeFloorProgress
 	return runFailureSweep(ctx, c.sweepEvery, func(ctx context.Context) {
 		p := c.projectWake.Load()
 		if p != nil && !slices.Contains(sweep.names, p.progress.name) {
@@ -642,7 +660,7 @@ func (c *Consumers) sweepFailures(ctx context.Context) error {
 		sweep.pass(ctx)
 		if p != nil {
 			read, cancel := context.WithTimeout(ctx, consumerLagBound)
-			c.saveWakeFloors(read, seen)
+			c.saveWakeFloors(read, &seen)
 			cancel()
 		}
 	})
