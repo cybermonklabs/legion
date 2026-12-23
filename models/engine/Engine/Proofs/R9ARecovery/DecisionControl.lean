@@ -22,9 +22,9 @@ private theorem authors (merge : OpaqueMerge.State) (report : Nat) :
       (authored (R9.dutyDepartureState merge 10) report) := by
   let s := R9.dutyDepartureState merge 10
   let t := authored s report
-  have auth : (world s).decisionMayCommit (decision report) _ := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  let row : Issue := ((world s).dispatch.issues 0).getD { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
   have core : Move (world s) .agent (.workDecided 4) (world t) :=
-    .decideWork _ 4 _ _ (decision report) rfl rfl rfl auth rfl
+    .decideWork _ 4 _ row (decision report) rfl rfl rfl ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ rfl
   have fstep : Fleet.Step s.fleet.fleet .agent act t.fleet.fleet :=
     .engine _ _ _ _ (.engine _ _ _ _ core rfl) trivial trivial
   have guard : Original.permitsDrainFleet s (.base act) t.fleet := by
@@ -57,30 +57,25 @@ private theorem authors (merge : OpaqueMerge.State) (report : Nat) :
   exact .fleet s (.native (.base _ _ _ _ fstep trivial trivial))
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ guard
 
-private theorem reachesDecision (merge : OpaqueMerge.State) (report : Nat) :
-    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0)
-      (authored (R9.dutyDepartureState merge 10) report) := by
-  have path (n : Nat) (bound : n ≤ 10) :
-      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
-    induction n with
-    | zero => exact .initial
-    | succ n ih =>
-      exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
-  exact .next (path 10 (by decide)) (authors merge report)
+private theorem reachesDebt (merge : OpaqueMerge.State) (n : Nat) (bound : n ≤ 10) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
+  induction n with
+  | zero => exact .initial
+  | succ n ih =>
+    exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
 
 private theorem cannotEnqueue (merge : OpaqueMerge.State) :
     ¬ commitDuty.effect.ready (world (authored (R9.dutyDepartureState merge 10) 1)) := by
-  rintro ⟨id, owed, row, d, updated, _, _, found, stored, _, _, authority, _, wrote⟩
+  rintro ⟨id, _, _, d, _, _, _, _, stored, _, _, _, _, wrote⟩
   have sameId : id = 4 := by
-    by_contra h
+    apply Classical.byContradiction
+    intro h
     change put (fun _ => none) 4 (some (decision 1)) id = some d at stored
     simp [put, h] at stored
   subst id
   have sameDecision : decision 1 = d := Option.some.inj stored
   subst d
-  have sameRow := Option.some.inj found
-  subst row
-  cases wrote
+  simp [V3.writeWork, decision, request] at wrote
 
 private theorem canEnqueue (merge : OpaqueMerge.State) :
     commitDuty.effect.ready (world (authored (R9.dutyDepartureState merge 10) 0)) := by
@@ -102,13 +97,8 @@ theorem authoredDecisionCanBlockItsOwnSubmission (merge : OpaqueMerge.State) :
       (DispatchDuty.commit 0 ⟨0, 0⟩).effect.ready (world good) ∧
       ¬ (DispatchDuty.commit 0 ⟨0, 0⟩).effect.ready (world bad) ∧
       ∀ id, (fleet bad).workRequests id = none := by
-  exact ⟨_, _, _, by
-    have path (n : Nat) (bound : n ≤ 10) :
-        RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (R9.dutyDepartureState merge n) := by
-      induction n with
-      | zero => exact .initial
-      | succ n ih => exact .next (ih (by omega)) (R9.dutyDeparturePrefixEdge merge n (by omega)).1
-    exact path 10 (by decide), authors merge 0, authors merge 1, reachesDecision merge 1,
+  exact ⟨_, _, _, reachesDebt merge 10 (by decide), authors merge 0, authors merge 1,
+    .next (reachesDebt merge 10 (by decide)) (authors merge 1),
     ⟨_, rfl, rfl⟩, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, ⟨decision 1, rfl, by decide⟩,
     canEnqueue merge, cannotEnqueue merge, fun _ => rfl⟩
 
