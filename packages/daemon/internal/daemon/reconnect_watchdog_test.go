@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // fakeConnStatus is reconnectWatchdog's test double for *nats.Conn: a test sets connected and err
@@ -115,7 +117,7 @@ func TestReconnectWatchdogWarnsWhileDisconnectedNotWhileConnected(t *testing.T) 
 			t.Fatalf("the watchdog did not warn %v after the disconnect, warnEvery and two ticks: %q", w.reconnectWarnEvery+2*w.reconnectPollInterval, logBuf.String())
 		}
 		cancel()
-		<-done
+		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
 
 		msg := logBuf.String()
 		if !strings.Contains(msg, "downtime=") {
@@ -186,7 +188,7 @@ func TestReconnectWatchdogResetsAfterReconnecting(t *testing.T) {
 			t.Fatalf("second outage's downtime = %v, want close to warnEvery (%v), not cumulative since the first outage began", downtime, warnEvery)
 		}
 		cancel()
-		<-done
+		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
 	})
 }
 
@@ -222,7 +224,7 @@ func TestReconnectWatchdogWarnsOnlyOnceDowntimeReachesWarnEvery(t *testing.T) {
 			t.Fatalf("the watchdog did not warn once downtime reached warnEvery: %q", logBuf.String())
 		}
 		cancel()
-		<-done
+		testwait.ReceiveWithin(t, time.Minute, "the watchdog to return after its cancel", "the watchdog went on watching after its context was cancelled", done)
 
 		msg := logBuf.String()
 		match := reconnectDowntimeRe.FindStringSubmatch(msg)

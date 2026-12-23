@@ -66,8 +66,8 @@ var (
 // ownersLock and ownerLock).
 var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner_lock\(`)
 
-// startNamed starts a process of the previous build (previous) or of this tree, its connections
-// named application, and returns once it answers /healthz.
+// startNamed starts a process whose connections carry application, and waits for the earlier
+// build's health or the candidate's step-on readiness.
 func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) *dispatchProcess {
 	t.Helper()
 	options := b.options(nil)
@@ -78,8 +78,8 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 		waitTwoBuildHealthy(t, b.a)
 		return b.a
 	}
-	b.b = b.executable.start(t, url, options)
-	waitTwoBuildHealthy(t, b.b)
+	b.b = b.launchCurrent(t, url, nil)
+	waitTwoBuildReady(t, b.b)
 	return b.b
 }
 

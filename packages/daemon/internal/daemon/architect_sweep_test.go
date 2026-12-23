@@ -132,7 +132,7 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	seen := passes.passes.Load()
 	testwait.Eventually(t, "twenty more passes of the entry sweep", func() bool { return passes.passes.Load() >= seen+21 })
 	stop()
-	<-done
+	testwait.Receive(t, "the entry sweep to stop", done)
 	if n := swept(); n != 1 {
 		t.Fatalf("the runtime applied %d sweeps over twenty periods, want the one that sent the start: a sweep is applied only while something is owed", n)
 	}
