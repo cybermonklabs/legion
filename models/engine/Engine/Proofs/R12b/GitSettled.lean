@@ -2,6 +2,8 @@ import Engine.Proofs.R12b.GitShutdown
 import Engine.Proofs.R12b.GitPolicy
 import Engine.Proofs.R12b.Quiet
 
+noncomputable section
+
 namespace Engine.V7.Proofs.R12b.GitTrace
 
 open Engine.V6 Contracts TimedFleet
@@ -303,6 +305,19 @@ private theorem rawDaemonQuiet {n : Nat} {e t}
   case duties =>
     cases ‹NativeDuties.Step _ _ _ .daemon _ _ _ _›
     assumption
+  case retireOlder =>
+    expose_names
+    change (world settled).daemon.attempts id = some attempt at found
+    rw [settledAttempt] at found
+    split at found
+    · have same := Option.some.inj found
+      cases same
+      exact live rfl
+    · cases found
+  case drain =>
+    cases ‹NativeDrain.Event› <;> try simp at selected
+    cases ‹NativeDrain.Step _ _ .daemon (.cancelStart _ _) _ _›
+    exact noPending n _ _ (by assumption)
 
 private theorem rawDispatchQuiet {n : Nat} {e t}
     (move : RuleRunner.Step Original (idle n) .dispatch e t) :
@@ -353,13 +368,22 @@ private theorem rawDispatchQuiet {n : Nat} {e t}
     cases absent
   case drain =>
     cases ‹NativeDrain.Event› <;> try simp at selected
-    have boot : ∃ issue next f, NativeDrain.Step (idle n).native.drain (idle n).fleet
-        .dispatch (.boot issue) next f := ⟨_, _, _, by assumption⟩
-    obtain ⟨issue, _, _, boot⟩ := boot
-    cases boot
-    have crashed : (settled.native.drain.ledger settled.fleet issue).process = .crashed := by assumption
-    rw [settledDrainRunning issue] at crashed
-    cases crashed
+    case boot issue =>
+      cases ‹NativeDrain.Step _ _ .dispatch (.boot issue) _ _›
+      have crashed : (settled.native.drain.ledger settled.fleet issue).process = .crashed := by assumption
+      rw [settledDrainRunning issue] at crashed
+      cases crashed
+    case authorizeStartCancellation =>
+      cases ‹NativeDrain.Step _ _ .dispatch (.authorizeStartCancellation _ _) _ _›
+      exact noPending n _ _ (by assumption)
+  case openChoice =>
+    expose_names
+    obtain ⟨_, id, _, found⟩ := ready
+    exact noRunning n id key .architect found
+  case creditWrongDelivery =>
+    have fault : Original.creditsWrongDelivery (idle n) _ _ := by assumption
+    simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case dropFinalization => contradiction
 
 private theorem offerAlreadyReceived {n : Nat} {req : RequestRef}
     (durable : DurableReply (idle n) req ≠ none) : settledSender.reply req ≠ none := by

@@ -1,4 +1,6 @@
 import Engine.Contracts
+import Engine.NativeDrainControls
+import Engine.Proofs.R12b.GitPolicy
 
 namespace Engine.V7.Proofs.R12b
 
@@ -43,6 +45,14 @@ private theorem nativeIgnoresGit {s t : RuleRunner.State} {p : Part} {e : RuleRu
   | releaseEndInput => exact .releaseEndInput _ _
   | eligibility verdict authorized publish payload applied mode drain =>
     exact .eligibility _ verdict authorized publish payload applied mode drain
+  | openChoice => exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption)
+  | queueRelease => exact .queueRelease _ _ _ _ (by assumption) (by assumption) (by assumption)
+  | creditWrongDelivery =>
+    have fault : Original.creditsWrongDelivery s _ _ := by assumption
+    simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+  | dropFinalization => contradiction
+  | retireOlder => exact .retireOlder _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
 
 /-- Every non-train step, including a sender-only step, is independent of the
 opaque merge observation when the original rule is selected. -/
@@ -64,40 +74,25 @@ the protected revision exposed by the external train. -/
 theorem configuredGitReadFork :
     ∃ before after : RuleRunner.State, ∃ other : OpaqueMerge.State,
       before.native.limits.isSome = true ∧ before.merge.base.revision ≠ other.base.revision ∧
-      RuleRunner.Step Original before .daemon (.fleet (.send 8)) after ∧
-      RuleRunner.Step { readsGitBeforeSend := true } before .daemon (.fleet (.send 8)) after ∧
-      RuleRunner.Step Original { before with merge := other } .daemon (.fleet (.send 8))
+      RuleRunner.Step Original before .daemon (.fleet (.send 3)) after ∧
+      RuleRunner.Step (gitRules true) before .daemon (.fleet (.send 3)) after ∧
+      RuleRunner.Step Original { before with merge := other } .daemon (.fleet (.send 3))
         { after with merge := other } ∧
-      (∀ t, ¬ RuleRunner.Step { readsGitBeforeSend := true } { before with merge := other }
-        .daemon (.fleet (.send 8)) t) := by
-  obtain ⟨f, t, _, _, _, send, _⟩ := TimedFleet.Audit.sentReceiptFixture
+      (∀ t, ¬ RuleRunner.Step (gitRules true) { before with merge := other } .daemon (.fleet (.send 3)) t) := by
   let merge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
   let other : OpaqueMerge.State := { merge with base := ⟨⟨1⟩, ⟨1⟩⟩ }
-  let before : RuleRunner.State := {
-    fleet := f, merge, mode := OpaqueModeDrain.initial .a2, native := { limits := some {} } }
-  let after : RuleRunner.State := {
-    before with fleet := t, native := before.native.captureFleet f (.send 8) t }
-  have drain : ∀ (rules : Rules), rules.permitsDrainFleet before (.send 8) t := by
-    intro rules
-    apply NativeDrain.permitsBlank (.send _)
-    intro i row found
-    have equal := TimedFleet.writesOnlyOwnedFacts send (.core .issue) (by decide)
-    exact ⟨row, (congrFun equal i).trans found, rfl, rfl⟩
-  have good : RuleRunner.Step Original before .daemon (.fleet (.send 8)) after :=
-    .fleet _ (.native send) (by intro i h; cases h) rfl (Or.inl rfl) (Or.inl rfl)
-      ⟨trivial, trivial⟩ (drain _)
-  have bad : RuleRunner.Step { readsGitBeforeSend := true } before .daemon (.fleet (.send 8)) after :=
-    .fleet _ (.native send) (by intro i h; cases h) rfl (Or.inr rfl) (Or.inl rfl)
-      ⟨trivial, trivial⟩ (drain _)
+  let before := RuleRunner.grantLaunchState merge 5
+  let after := RuleRunner.grantLaunchState merge 6
+  have good : RuleRunner.Step Original before .daemon (.fleet (.send 3)) after :=
+    RuleRunner.grantLaunchStep merge 5 (by decide)
+  have bad := gitPolicyAtZero true rfl good
   have different : before.merge.base.revision ≠ other.base.revision := by
     intro same
     exact Nat.noConfusion (congrArg OpaqueMerge.BaseRevision.id same)
   refine ⟨before, after, other, rfl, different, good, bad,
     RuleRunner.daemonFleetDecisionIgnoresGit good other, ?_⟩
   intro t blocked
-  cases blocked with
-  | fleet _ _ _ permits _ _ _ | admission _ _ _ permits _ _ _ | parent _ _ _ permits _ _ =>
-    exact permits.elim (by decide) (fun same => Nat.noConfusion (congrArg OpaqueMerge.BaseRevision.id same))
+  exact Nat.noConfusion (congrArg OpaqueMerge.BaseRevision.id (gitReadingSendRequiresZero blocked))
 
 #print axioms configuredGitReadFork
 #print axioms originalNoGitRead

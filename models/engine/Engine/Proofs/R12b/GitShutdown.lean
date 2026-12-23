@@ -1,6 +1,8 @@
 import Engine.NativeDrainControls
 import Engine.Contracts
 
+noncomputable section
+
 namespace Engine.V7.Proofs.R12b.GitTrace
 
 open Engine.V6 Contracts TimedFleet
@@ -170,7 +172,10 @@ theorem settledIssue (id : IssueId) :
       change put (put (fun _ : IssueId => none) 0 (some _)) 0 (some activeIssue) id = none
       simp [put, same]
     change stoppedWorld.dispatch.issues id = _
-    simp [stoppedWorld, World.stopFamily, put, startKey, same, absent]
+    have noParent : (world submitted).dispatch.parents id = none := by
+      change put (fun _ : IssueId => none) 0 none id = none
+      simp [put]
+    simp [stoppedWorld, World.stopFamily, World.stopDescendant, put, startKey, same, absent, noParent]
 
 theorem settledDrainRunning (issue : IssueId) :
     (settled.native.drain.ledger settled.fleet issue).process = .running := by

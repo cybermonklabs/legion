@@ -2,6 +2,8 @@ import Engine.Proofs.R12b.GitPolicy
 import Engine.Proofs.R12b.GitShutdown
 import Engine.Proofs.R12b.Quiet
 
+noncomputable section
+
 namespace Engine.V7.Proofs.R12b.GitTrace
 
 open Engine.V6 Contracts

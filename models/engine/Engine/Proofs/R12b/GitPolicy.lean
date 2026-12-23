@@ -44,6 +44,14 @@ private theorem swapGitRule {s t : RuleRunner.State} {p : Part} {e : RuleRunner.
   | releaseEndInput => exact .releaseEndInput _ _
   | eligibility verdict authorized publish payload applied mode drain =>
     exact .eligibility _ verdict authorized publish payload applied mode drain
+  | openChoice => exact .openChoice _ _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption)
+  | queueRelease => exact .queueRelease _ _ _ _ (by assumption) (by assumption) (by assumption)
+  | creditWrongDelivery =>
+    have fault : (gitRules a).creditsWrongDelivery s _ _ := by assumption
+    simp [RuleRunner.Rules.creditsWrongDelivery, gitRules] at fault
+  | dropFinalization => contradiction
+  | retireOlder => exact .retireOlder _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
 
 /-- The original admits every edge of the Git-reading runner. -/
 theorem gitPolicySubset {reads : Bool} {s t : RuleRunner.State} {p e}

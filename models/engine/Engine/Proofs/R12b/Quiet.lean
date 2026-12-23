@@ -14,7 +14,7 @@ def daemonSelected (e : RuleRunner.Event) : Prop :=
   match e with
   | .gap (.endObsolete _) | .gap (.reconnect _) | .request (.retry _) | .request (.receive _)
   | .queueExpired _ | .workerClock (.due ..) | .workerClock (.exhaust _)
-  | .replaceSilent .. => True
+  | .replaceSilent .. | .drain (.cancelStart ..) | .retireOlder _ => True
   | _ => False
 
 def dispatchSelected (e : RuleRunner.Event) : Prop :=
@@ -22,7 +22,8 @@ def dispatchSelected (e : RuleRunner.Event) : Prop :=
   (∃ id, timedEvent e = some (.base (.engine (.engine (.commitAsk id))))) ∨
   match e with
   | .duties (.session ..) | .workerDueSource (.commit ..) | .duties (.finalized ..)
-  | .finalization (.publish ..) | .request (.publish _) | .drain (.boot _) => True
+  | .finalization (.publish ..) | .request (.publish _) | .drain (.boot _)
+  | .openChoice .. | .drain (.authorizeStartCancellation ..) => True
   | _ => False
 
 def senderSelected : SenderAction → Prop
@@ -81,7 +82,7 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     (clock : ClockRuns r) (release : ReleaseOperatorService r)
     (unattached : (r.state 0).modeIssue = none) : Temporal r := by
   refine ⟨?_, ?_, ?_, clock, release⟩
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDaemon quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro key
@@ -108,7 +109,11 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
       exact quietDaemon quiet (fun _ ⟨id, hit⟩ => Or.inr (Or.inr (Or.inl ⟨id, duty, hit⟩)))
     · intro key attempt
       exact dutyOfQuiet quiet (.parent key) attempt
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · intro issue attempt
+      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+    · intro attempt
+      exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro selected ok
       exact quietDispatch quiet (fun _ hit => Or.inl ⟨selected, hit, ok⟩)
     · intro id
@@ -126,6 +131,10 @@ theorem temporalFromQuietTail {rules : Rules} {r : Runner rules} {finish : Nat}
     · intro _ attached
       rw [unattached] at attached
       cases attached
+    · intro key
+      exact quietDispatch quiet (fun _ ⟨_, hit⟩ => hit.symm ▸ Or.inr (Or.inr trivial))
+    · intro issue attempt
+      exact quietDispatch quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr trivial))
   · refine ⟨?_, ?_, ?_, ?_⟩
     · intro id
       exact quietDaemon quiet (fun _ hit => hit.symm ▸ Or.inr (Or.inr (Or.inr trivial)))
@@ -188,7 +197,9 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-        metering, drainFrame] <;> rfl
+        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame] <;>
+        cases queued : s.native.pendingRelease <;> cases release : s.fleet.fleet.release <;>
+        simp [before, after, atClock, queued, release] <;> rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet
