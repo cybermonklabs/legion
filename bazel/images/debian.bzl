@@ -48,12 +48,15 @@ debian_image_debs = repository_rule(
 
 _TAR = "@tar.bzl//tar/toolchain:type"
 
+# The top-level directories the bookworm and trixie bases link into /usr.
+_MERGED_USR = "bin sbin lib lib64"
+
 def _merged_usr_tar_impl(ctx):
     tar = ctx.toolchains[_TAR]
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
         command = 'bash "$@"',
-        arguments = [ctx.file._move.path, tar.tarinfo.binary.path, ctx.file.src.path, out.path],
+        arguments = [ctx.file._move.path, tar.tarinfo.binary.path, _MERGED_USR, ctx.file.src.path, out.path],
         inputs = [ctx.file._move, ctx.file.src],
         tools = tar.default.files,
         outputs = [out],
@@ -76,8 +79,11 @@ def _merged_usr_test_impl(ctx):
     run = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         output = run,
-        content = "#!/usr/bin/env bash\nexec bash %s\n" % " ".join(
-            [ctx.file._check.short_path, tar.tarinfo.binary.short_path] + [layer.short_path for layer in ctx.files.layers],
+        content = "#!/usr/bin/env bash\nexec bash %s %s '%s' %s\n" % (
+            ctx.file._check.short_path,
+            tar.tarinfo.binary.short_path,
+            _MERGED_USR,
+            " ".join([layer.short_path for layer in ctx.files.layers]),
         ),
         is_executable = True,
     )

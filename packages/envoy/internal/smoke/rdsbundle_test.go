@@ -85,7 +85,7 @@ func TestRDSBundle(t *testing.T) {
 	}
 	t.Logf("systemroots in the image: %s", printed)
 	if code != 0 {
-		failInContainer(t, ctx, container, "the systemroots probe exited %d: %s", code, printed)
+		t.Fatalf("the systemroots probe exited %d: %s", code, printed)
 	}
 	var report struct {
 		System *int `json:"system"`
