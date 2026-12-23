@@ -42,6 +42,14 @@ The [R12 rule inventory](dispatch://INFRA-6532/spec#b-r-live-stalls) pairs a tra
 
 The control branch prefix is `infra-6532/engine-model-control/`. `bash models/engine/make-controls.sh HEAD --push` publishes and prints the `rule=sha` pairs; omit `--push` to create the commits without publishing. Each commit changes one field of `Engine.V7.RuleRunner.activeRules` and proves its counterexample over that relation. Pass the published pairs to `build-job.sh HEAD --controls rule=sha ...` to check all registered rows in one Job. An open subcase is not covered merely because its row's primary control builds.
 
+To build only a slice, use the commit that contains this launcher as the first argument, then pin the slice baseline separately. `--rows` accepts comma-separated table IDs or two-digit row numbers; use an inclusive numeric range such as `08-13`. The selected IDs must match the suffixes and the `rule=sha` pairs exactly. An omitted filter still requires every legacy table ID. The prefix defaults to `refs/heads/infra-6532/engine-model-control` and may be overridden for another set of siblings. Each selected branch must point to the supplied commit and have the pinned baseline as its sole parent.
+
+```sh
+bash models/engine/build-job.sh HEAD --controls \
+  --control-base "$slice_baseline_sha" --rows 08-13 \
+  "08=$sha08" "09=$sha09" "10=$sha10" "11=$sha11" "12=$sha12" "13=$sha13"
+```
+
 | Design rule / control ref suffix | Transition and property | Designated theorem and control |
 | --- | --- | --- |
 | §1.1 (A) / `1.1-a` | `start`, `send`, `connected`, `timeout`: an admitted issue has an owed start even if the daemon crashes before recording its attempt | `Engine.V7.TimedFleet.r9A_startSendAtReleaseGaps`, `Engine.V7.TimedFleet.r9A_timedAttemptSettles`; `Engine.V7.RuleRunner.ControlProofs.skippedStartCounterexample` skips the granted issue after choosing its start action. |

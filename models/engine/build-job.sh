@@ -7,12 +7,28 @@ root=$(git -C "$here" rev-parse --show-toplevel)
 ref=$(git -C "$root" rev-parse --verify "${1:-HEAD}^{commit}")
 shift "$(( $# > 0 ? 1 : 0 ))"
 controls=
+control_base=$ref
+control_prefix=refs/heads/infra-6532/engine-model-control
+control_rows=
+usage() {
+  printf 'usage: %s [commit [--controls [--control-base commit] [--control-prefix refs/heads/prefix] [--rows rows] rule=sha ...]]\n' "$0" >&2
+  exit 2
+}
 if (( $# )); then
-  [[ $1 == --controls && $# -gt 1 ]] || {
-    printf 'usage: %s [commit [--controls rule=sha ...]]\n' "$0" >&2
-    exit 2
-  }
+  [[ $1 == --controls ]] || usage
   shift
+  while [[ ${1:-} == --* ]]; do
+    [[ $# -ge 2 && -n $2 ]] || usage
+    case $1 in
+      --control-base) control_base=$(git -C "$root" rev-parse --verify --end-of-options "$2^{commit}") ;;
+      --control-prefix) control_prefix=$2 ;;
+      --rows) control_rows=$2 ;;
+      *) usage ;;
+    esac
+    shift 2
+  done
+  (( $# )) || usage
+  [[ $control_prefix == refs/heads/* ]] && git check-ref-format "$control_prefix" || usage
   for control; do
     [[ $control =~ ^[a-zA-Z0-9.-]+=[0-9a-f]{40}$ ]] || exit 2
     controls+="$control"$'\n'
@@ -43,13 +59,14 @@ printf "Engine model revision: %s\n" "$ENGINE_REF"
 lean --version
 cd models/engine
 if [[ -n $ENGINE_CONTROLS ]]; then
-  bash build-controls.sh "$ENGINE_REF"
+  bash build-controls.sh "$ENGINE_CONTROL_BASE"
 else
   lake build
   lake env lean -DwarningAsError=true AxiomAudit.lean
 fi'
 manifest=$(printf '%s' "$source" | jq -Rs --arg ns "$namespace" --arg image "$image" --arg session "$session" \
-  --arg cmd "$command" --arg ref "$ref" --arg controls "$controls" '
+  --arg cmd "$command" --arg ref "$ref" --arg controls "$controls" --arg controlBase "$control_base" \
+  --arg controlPrefix "$control_prefix" --arg controlRows "$control_rows" '
   . as $input | [range(0; length; 48000) as $i | $input[$i:($i+48000)]] as $parts |
   ($parts | to_entries | map({name:("ENGINE_SOURCE_" + (.key | tostring)), value:.value})) as $sourceEnv |
   {apiVersion:"batch/v1", kind:"Job",
@@ -67,7 +84,9 @@ manifest=$(printf '%s' "$source" | jq -Rs --arg ns "$namespace" --arg image "$im
          volumes:[{name:"scratch",emptyDir:{sizeLimit:"8Gi"}}],
          containers:[{name:"build",image:$image,command:["/bin/bash","-c",$cmd],
            env:($sourceEnv + [{name:"ENGINE_SOURCE_PARTS",value:($parts | length | tostring)},
-                {name:"ENGINE_REF",value:$ref},{name:"ENGINE_CONTROLS",value:$controls}]),
+                {name:"ENGINE_REF",value:$ref},{name:"ENGINE_CONTROLS",value:$controls},
+                {name:"ENGINE_CONTROL_BASE",value:$controlBase},{name:"ENGINE_CONTROL_PREFIX",value:$controlPrefix},
+                {name:"ENGINE_CONTROL_ROWS",value:$controlRows}]),
            volumeMounts:[{name:"scratch",mountPath:"/scratch"}],
            securityContext:{allowPrivilegeEscalation:false,capabilities:{drop:["ALL"]},seccompProfile:{type:"RuntimeDefault"}},
            resources:{requests:{cpu:"1",memory:"4Gi","ephemeral-storage":"10Gi"},
