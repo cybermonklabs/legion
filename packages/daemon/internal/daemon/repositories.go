@@ -1230,7 +1230,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 
 // refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// project barrier held exclusive (store.TransactScoped), so a record committed meanwhile is either
+// project barrier held exclusive (store.ReadScoped), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
 // checked on each repository the read added that no preparation checked (uncheckedLive), each
 // check bounded by reads().attempt and repositoryReads of them at once. Each write that can
