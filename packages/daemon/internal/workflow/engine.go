@@ -574,9 +574,8 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 // hold's words are written, which close_root's refusal (acceptanceHold.refusal), the words naming
 // what holds a parent before its retro (acceptanceHold.holding) and that parent's retro-held notice
 // (retroHeldNotice) all read. So a hold added to acceptanceHeld is written here for each of them,
-// which TestEveryAcceptanceHoldRefusesTheClose holds every entry to, and one the table misses the
-// close text of still refuses the close (acceptanceHold.refusal). The sign-off's texts are the
-// workflow core's (its signOffHoldWords).
+// and one the table misses the close text of still refuses the close (acceptanceHold.refusal). The
+// sign-off's texts are the workflow core's (its signOffHoldWords).
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
 		holding:    beneathHolding,

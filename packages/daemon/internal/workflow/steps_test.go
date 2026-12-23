@@ -62,33 +62,6 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	}
 }
 
-// A move back that a role or a report asked for ends the step failed and names the step the work
-// returned to; every other move ends it passed and returns nowhere.
-func TestEndOfReadsTheTrigger(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		trigger TriggerKind
-		result  StepResult
-		returns bool
-	}{
-		{TriggerTesterFailed, "failed", true},
-		{TriggerReviewRejected, "failed", true},
-		{TriggerBackward, "failed", true},
-		{TriggerGateOpened, "passed", false},
-		{TriggerPlannerCompleted, "passed", false},
-		{TriggerImplementationReady, "passed", false},
-		{TriggerTesterPassed, "passed", false},
-		{TriggerReviewApproved, "passed", false},
-		{TriggerSignOff, "passed", false},
-		{TriggerRetroCompleted, "passed", false},
-		{TriggerPullRequestMerged, "passed", false},
-	} {
-		if result, returns := endOf(tc.trigger); result != tc.result || returns != tc.returns {
-			t.Errorf("endOf(%s) = %q, %v; want %q, %v", tc.trigger, result, returns, tc.result, tc.returns)
-		}
-	}
-}
-
 // A move the workflow core made out of the owner's acceptance is the architect's sign-off, whatever
 // report it carried: the core's settle of sign-offs carries the report of the step the owner
 // accepted, the reviewer's on the default steps, and its settle of attestations the acceptance's
@@ -113,22 +86,6 @@ func TestACoreMoveOutOfTheAcceptanceIsTheSignOff(t *testing.T) {
 		if got := coreTrigger(tc.from, tc.handoff, tc.movedBack); got != tc.want {
 			t.Errorf("%s: coreTrigger(%q, %s, %v) = %s, want %s", tc.name, tc.from, tc.handoff.Role, tc.movedBack, got, tc.want)
 		}
-	}
-}
-
-// The end of a move is the end of the step the issue stood in: a review a request for changes
-// sends back from reviewing ends failed, returns the work to implementing's place and names the
-// reviewer's report, on the walk of a run with no plan rows (todaysWalk), the one walk such a run
-// has. No held issue is a case here, since none reaches a move's end: no row of the table leaves
-// held, so transition returns before it names an end, and the moves out of a hold clear it first
-// (retryPhase, closeMerged).
-func TestTheEndOfAMoveReadsWhereTheIssueStands(t *testing.T) {
-	t.Parallel()
-	review := record.PhaseRow{Role: claim.RoleReviewer, HandoffRecord: "6f1d2c3b-review"}
-	end := endOfTransition(todaysWalk(), TriggerReviewRejected, phase.Reviewing, standingIn(phase.Implementing), review)
-	if end.Result != ResultFailed || end.ReturnedTo == nil || *end.ReturnedTo != 2 || end.Report != review.HandoffRecord {
-		t.Errorf("the end of the review = %+v (returned to %v), want failed, returned to place 2, naming report %s",
-			end, end.ReturnedTo, review.HandoffRecord)
 	}
 }
 

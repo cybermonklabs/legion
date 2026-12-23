@@ -145,9 +145,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if reported == stands && !reportPlaced(s, t, place, r) {
 		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
-	current := reported == stands
+	// A report judged at another step than rolePlace (reportPlace) is of a step its task left, so it is
+	// not current whatever its phase: the task's two steps of one role can share one.
+	ofStanding := place == rolePlace(t, r.Role)
+	current := ofStanding && reported == stands
 	if !current && !leftItsPhase(s, t, row, entry, r) {
-		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+		words := notCurrentPhaseWords(r.Role, stands, s.Issue)
+		if !ofStanding {
+			words = leftStepWords(r.Role, place, t.ID, s.Issue, t.At)
+		}
+		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", words)
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
@@ -707,6 +714,41 @@ func rolePlace(t Task, role string) int64 {
 	return 0
 }
 
+// reportPlace is the place r is judged at on t: the step the route resolved for r (r.Place, the step
+// of the run whose start raised the entry r's claim serves, record.Store.RunOfEntry) where r names t
+// and that place is a step of t whose role is r.Role; else the place of r's run at its entry
+// (runAtEntry) where that run is of t at another place whose role is r.Role; else rolePlace(t,
+// r.Role). Entry numbers count per issue and role, so the entry a claim still serves can be its run
+// of another step of the same task, whose task of the step t stands at has not reached it; such a
+// report is that step's. Runs holds each place's run of its highest entry alone, so a later run of
+// that step can hide the run of the entry the claim serves, which the route still finds.
+func reportPlace(s State, t Task, r Report) int64 {
+	if r.Task == t.ID && isStepPlace(t, r.Place) && t.Line[r.Place-1].Role == r.Role {
+		return r.Place
+	}
+	place := rolePlace(t, r.Role)
+	if own, ok := runAtEntry(s.Runs, r); ok && own.Task == t.ID && own.Place != place {
+		if step, ok := stepAt(t, own.Place); ok && step.Role == r.Role {
+			return own.Place
+		}
+	}
+	return place
+}
+
+// runAtEntry is the first run, in runs' order, of r.Claim and r.Role at r.Entry, where r names a
+// claim and an entry above 0 (reportedRun's first reading); false where none is.
+func runAtEntry(runs []Run, r Report) (Run, bool) {
+	if r.Claim == "" || r.Entry <= 0 {
+		return Run{}, false
+	}
+	for _, run := range runs {
+		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry {
+			return run, true
+		}
+	}
+	return Run{}, false
+}
+
 func stepOfRole(t Task, role string) int64 {
 	for p := int64(1); p <= int64(len(t.Line)); p++ {
 		if t.Line[p-1].Role == role && isStepPlace(t, p) {
@@ -808,24 +850,19 @@ func reportedPhase(s State, r Report, stands Phase) Phase {
 	return stands
 }
 
-// reportedRun is r's own run: the run of its claim and role at its entry, else its claim's run of
-// the highest entry; none for a report that names no claim.
+// reportedRun is r's own run: the run of its claim and role at its entry (runAtEntry), else its
+// claim's run of the highest entry; none for a report that names no claim.
 func reportedRun(s State, r Report) (Run, bool) {
 	if r.Claim == "" {
 		return Run{}, false
 	}
+	if run, ok := runAtEntry(s.Runs, r); ok {
+		return run, true
+	}
 	var found *Run
 	for i, run := range s.Runs {
-		if run.Claim == r.Claim && run.Role == r.Role && run.Entry == r.Entry && r.Entry > 0 {
+		if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
 			found = &s.Runs[i]
-			break
-		}
-	}
-	if found == nil {
-		for i, run := range s.Runs {
-			if run.Claim == r.Claim && (found == nil || run.Entry > found.Entry) {
-				found = &s.Runs[i]
-			}
 		}
 	}
 	if found == nil {
@@ -845,10 +882,11 @@ func ActivePlace(t Task, task string, place int64) bool {
 }
 
 // ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the
-// core's report and the owed route each build: Task, the task; Place, the place the task's line
-// gives the report's role; RunsStep, that the task runs its step there (runsStep: a task that waits
-// for its agent has no current run, whatever another task runs); Own, that the report's own run of
-// its role is found; RunTask and RunPlace, that run's task and place.
+// core's report and the owed route each build: Task, the task; Place, the place the report is judged
+// at (the core's reportPlace; the owed route's place of the role where the task stands); RunsStep,
+// that the task runs its step there (runsStep: a task that waits for its agent has no current run,
+// whatever another task runs); Own, that the report's own run of its role is found; RunTask and
+// RunPlace, that run's task and place.
 type ReportPlace struct {
 	Task     Task
 	Place    int64
@@ -884,9 +922,9 @@ func StepStands(p ReportPlace, superseding, entry int64) bool {
 	return !Superseded(superseding, entry) && ReportPlaced(p)
 }
 
-// reportPlaced is ReportPlaced over s, with place rolePlace(t, r.Role) and r's own run reportedRun's
-// (an entry-0 run of r's claim included, which the loader reads only as r's own run or as the later
-// run at its task's place).
+// reportPlaced is ReportPlaced over s, with place the one r is judged at (reportPlace) and r's own run
+// reportedRun's (an entry-0 run of r's claim included, which the loader reads only as r's own run or
+// as the later run at its task's place).
 func reportPlaced(s State, t Task, place int64, r Report) bool {
 	step, ok := stepAt(t, place)
 	run, found := reportedRun(s, r)
@@ -895,8 +933,8 @@ func reportPlaced(s State, t Task, place int64, r Report) bool {
 }
 
 // ReportSite is where a report is read on a state (ReportSiteOf): the index of the task it is read
-// on, its role's place there, the row it completes where the step takes it, and the run of its role
-// that row stands on, with whether the record holds one.
+// on, the place it is judged at there (reportPlace), the row it completes where the step takes it,
+// and the run of its role that row stands on, with whether the record holds one.
 type ReportSite struct {
 	Task  int
 	Place int64
@@ -905,18 +943,19 @@ type ReportSite struct {
 	Ran   bool
 }
 
-// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), its
-// role's place there (rolePlace), and that place's row and run of the role (rowAt, entryRun); for a
-// role its task gives no place, the row and run of that role's run of the highest entry
-// (roleEntryRun). It is false where no task of s is r's. The workflow core's adapter reads a report
-// the step applied on the same site.
+// ReportSiteOf is where r is read on s, as report reads it: the task r is read on (scopeTask), the
+// place r is judged at there (reportPlace: the step the route resolved for r, else the step of r's run
+// at its entry where that run is of the task at another step of r's role, else rolePlace), and that
+// place's row and run of the role (rowAt, entryRun); for a role its task gives no place, the row and
+// run of that role's run of the highest entry (roleEntryRun). It is false where no task of s is r's.
+// The workflow core's adapter reads a report the step applied on the same site.
 func ReportSiteOf(s State, r Report) (ReportSite, bool) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
 		return ReportSite{}, false
 	}
 	t := s.Tasks[ti]
-	place := rolePlace(t, r.Role)
+	place := reportPlace(s, t, r)
 	row := rowAt(s.Rows, t.ID, place, r.Role)
 	entry, ran := entryRun(s.Runs, t.ID, place, r.Role)
 	if place == 0 {

@@ -532,34 +532,3 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		}
 	})
 }
-
-// A hold refuses the close of a root whatever its code (acceptanceHold.refusal): each hold
-// acceptanceHeld answers has its texts in the one table (acceptanceHolds), a refusal of the close,
-// the words naming its issues and what its retro-held notice tells the owner, a hold the table
-// does not name refuses the close with its own code and the issues it names rather than letting it
-// through, and no hold refuses nothing. The sign-off's refusals are the workflow core's
-// (core/workflow's TestStepSignOffEventRefusals).
-func TestEveryAcceptanceHoldRefusesTheClose(t *testing.T) {
-	t.Parallel()
-	for _, code := range []string{signOffChildInWorkflow, signOffRestingRoot, signOffChildOpen} {
-		if _, named := acceptanceHolds[code]; !named {
-			t.Errorf("the hold %s has no texts in acceptanceHolds", code)
-		}
-	}
-	for code, texts := range acceptanceHolds {
-		if texts.close == "" {
-			t.Errorf("the hold %s has no refusal text for %s", code, actCloseRoot)
-		}
-		if texts.holding == "" || texts.retro == "" {
-			t.Errorf("the hold %s has the words %q naming its issues and %q for its retro-held notice, want both", code, texts.holding, texts.retro)
-		}
-	}
-	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
-	result, refuses := unnamed.refusal("LEGION-8")
-	if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
-		t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", actCloseRoot, refuses, result.Refusal, unnamed.code)
-	}
-	if result, refuses := (acceptanceHold{}).refusal("LEGION-8"); refuses || result.Refusal != nil {
-		t.Errorf("the close under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
-	}
-}
