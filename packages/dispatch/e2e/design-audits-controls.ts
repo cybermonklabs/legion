@@ -275,6 +275,32 @@ async function pressSquares(page: Page): Promise<void> {
     audits
   );
   expect(fired(short)).toEqual(["controls"]);
+  // A 36 px icon control's press square stands 4 px past each side of its box (the design's 44 px
+  // press square, measured apart from the box it is centred on, `styles.css`'s `.ds-control::after`):
+  // the overflow audit reads the box's own content, so that square is no overflow, and a label
+  // wider than the box still is.
+  const iconControl = control
+    .replace('style="height: 36px"', 'style="height: 36px; width: 36px; padding: 0"')
+    .replace(">Save</button>", ' aria-label="More">…</button>');
+  const icon = await read(page, narrow(`${PRESS_SQUARE_STYLE}${iconControl}`), audits);
+  expect.soft(fired(icon), "a 36 px icon control with its 44 px press square").toEqual([]);
+  // The same 36 px box with a label that runs past it on one line, unclipped, as real content
+  // would: its one `style` holds `white-space: nowrap`. (A second `style` attribute is dropped by
+  // the parser, and the label then wrapped inside the box and drew nothing past it.)
+  const wideControl = control
+    .replace(
+      'style="height: 36px"',
+      'style="height: 36px; width: 36px; padding: 0; white-space: nowrap; overflow: visible"'
+    )
+    .replace(">Save</button>", ">Save the issue</button>");
+  const wide = await read(page, narrow(`${PRESS_SQUARE_STYLE}${wideControl}`), audits);
+  expect
+    .soft(fired(wide), "the same control with a label wider than its box")
+    .toContain("overflow");
+  const past = Number(
+    /draws (\d+) px past its box 36 px wide/u.exec((wide.overflow ?? []).join("\n"))?.[1]
+  );
+  expect.soft(past, "the wider label draws 4 px or more past its box").toBeGreaterThanOrEqual(4);
   // Every control takes the press square, not a design control alone: a plain 36 px button that
   // draws none fails, and a field whose label carries the square passes, since a press on a label
   // is its field's.

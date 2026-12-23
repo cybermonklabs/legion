@@ -12,7 +12,6 @@ import { expect } from "@playwright/test";
 
 import { createComment, createIssue, createIssueArtifact, createProject, getArtifact } from "./api";
 import { blockId } from "./editor";
-import { openIssueDetails } from "./issue-details";
 import { stubbed } from "./stub/stub-test";
 
 /** One document citing a block of another, both on one issue. */
@@ -109,8 +108,8 @@ twiceTest(
   async ({ page, scene }) => {
     const { first, firstId, second, secondId, source } = scene;
     await page.goto(`/issues/${scene.target}`);
-    // What references the issue is a row of the header's Details, whose control draws the count.
-    await openIssueDetails(page);
+    // What references the issue stands at the page's foot, its control naming the count (the
+    // design's Part 2, 11.3: "'Referenced by (N)' at the foot of the page").
     // The target's own spec is attached to it, and each citing paragraph counts once.
     const toggle = page.getByRole("button", { name: /^Referenced by \(3\)$/ });
     await expect(toggle).toBeVisible();

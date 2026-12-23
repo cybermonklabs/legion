@@ -12,6 +12,7 @@ import { listOf, listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
+import { ISSUE_SIDEBAR_SELECTOR, openIssueDetails } from "./issue-details";
 import {
   detailRead,
   expectReadWhileHeld,
@@ -155,7 +156,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
+    const shownOnPage = await watchShown(page, `Assignee of ${key}`, ISSUE_SIDEBAR_SELECTOR);
     // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
     // picker, while the issue's question waits on her - while she is its assignee. Its card names
     // whose turn it is only where the turn is not the reader's own: a question
@@ -166,8 +167,8 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
     const inboxReads = logReads(page, inboxRead);
-    const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
+    const picker = listTrigger(await openIssueDetails(page), `Assignee of ${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
 
     // Its people are read once the reader reaches for the control.

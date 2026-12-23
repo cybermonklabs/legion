@@ -143,10 +143,12 @@ async function expectPageControl(
     `the priority control of ${key}'s header`
   ).toHaveCount(1);
   await expect(header, `${key}'s priority control`).toContainText(inherited(level, from));
+  // The priority's own link to the issue it comes from, not the parent path's link above it (the
+  // head's tree names the parent with its title, INFRA-6758's header).
   await expect(
-    header.getByRole("link", { exact: true, name: from }),
+    header.locator(`a[href="/issues/${from}"]:not([data-header-tree] a)`),
     `the link to ${from} beside ${key}'s priority`
-  ).toHaveAttribute("href", `/issues/${from}`);
+  ).toHaveCount(1);
 }
 
 /** The keys of the project's issues table, in the order it draws them. */

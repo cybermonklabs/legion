@@ -7,10 +7,16 @@
  *   `./page-structure`. List it in `unasked` if the page draws it on load, or in `answers` if
  *   the page draws it only after an act of the reader. `page-words.ts` exports it again.
  * - Put a new key for a table of this file in this file, from any pull request.
- * - Import nothing from `page-words.ts`, not even a type. Import only the type `PartWords` from
- *   `./page-words-parts`, and values from `./page-structure`. A value import from
- *   `page-words.ts` or `./page-words-parts` makes an import cycle.
+ * - Import only the type `PartWords` from `./page-words-parts`. Read values from
+ *   `./page-structure` or `../issue/shared-page-words`, not from `./page-words.ts`
+ *   or `./page-words-parts`, which would make a cycle.
  */
+import {
+  SHARED_ANSWER_LINES,
+  SHARED_CONTROL_LABELS,
+  SHARED_EMPTY_STATE_LINES,
+  SHARED_STATE_LINES,
+} from "../issue/shared-page-words";
 import type { PartWords } from "./page-words-parts";
 
 export default {
@@ -18,13 +24,13 @@ export default {
     EMPTY_STATE_LINES: {
       /** What the list of who worked the issue, in Details' People section, says where nobody has
        *  (`IssueCollaboratorList.tsx`): the Collaborators tab's words. */
-      no_collaborators: "No one has worked this issue yet.",
+      no_collaborators: SHARED_EMPTY_STATE_LINES.no_collaborators,
     },
     STATE_LINES: {
       /** What the list of who worked the issue says where Legion's record of its agents could not
        *  be read, above the agents it lists without it (`IssueCollaboratorList.tsx`): the
        *  Collaborators tab's words. */
-      legion_record_unreadable: "Legion's record of this issue's agents could not be read.",
+      legion_record_unreadable: SHARED_STATE_LINES.legion_record_unreadable,
       /** What Details' People section says where the issue's subscribed agents could not be read,
        *  which it reads on every load for their count (`details-more.tsx`): today's issue
        *  header's words, with Retry beside them. */
@@ -43,8 +49,8 @@ export default {
       steps_unreadable: "Could not load the steps.",
       /** What the list of who worked the issue says while its read, which the reader opened, is
        *  out, and when it failed (`IssueCollaboratorList.tsx`): the Collaborators tab's words. */
-      loading_collaborators: "Loading collaborators…",
-      collaborators_unreadable: "Couldn't load who worked this issue.",
+      loading_collaborators: SHARED_ANSWER_LINES.loading_collaborators,
+      collaborators_unreadable: SHARED_ANSWER_LINES.collaborators_unreadable,
       /** What Details' People section says when Dispatch refused the reader's Unsubscribe
        *  (`details-more.tsx`): today's issue header's words, with Retry beside them. */
       unsubscribe_failed: "Could not unsubscribe this agent.",
@@ -61,25 +67,13 @@ export default {
        *  person or an agent worked the issue, a reader's words for each of the server's `reasons`
        *  tokens, which that tab drew as they came; each Legion role's list, by the role's token; and
        *  what a Legion agent says of when it started and of the agent that replaced it. */
-      collaborator_reasons: {
-        answered: "answered",
-        assignee: "assigned",
-        claimed: "claimed it",
-        posted: "wrote here",
-      },
-      collaborator_replaced_by: "replaced by",
-      collaborator_roles: {
-        architect: "architect",
-        implementer: "implementer",
-        merger: "merger",
-        planner: "planner",
-        reviewer: "reviewer",
-        tester: "tester",
-      },
-      collaborator_started: "started",
-      collaborators_legion: "Legion agents",
-      collaborators_others: "Other agents",
-      collaborators_people: "People",
+      collaborator_reasons: SHARED_CONTROL_LABELS.collaborator_reasons,
+      collaborator_replaced_by: SHARED_CONTROL_LABELS.collaborator_replaced_by,
+      collaborator_roles: SHARED_CONTROL_LABELS.collaborator_roles,
+      collaborator_started: SHARED_CONTROL_LABELS.collaborator_started,
+      collaborators_legion: SHARED_CONTROL_LABELS.collaborators_legion,
+      collaborators_others: SHARED_CONTROL_LABELS.collaborators_others,
+      collaborators_people: SHARED_CONTROL_LABELS.collaborators_people,
       /** The history's list as a reader hears it named, the Activity tab's name for the same list
        *  (`IssueHistory.tsx`); the line it draws where the reader's read mark stood as it first
        *  drew in this visit; and what one author's uploads within a minute say before the files
@@ -134,9 +128,9 @@ export default {
        *  older page is unread; and the word after the count of the entries read and not drawn
        *  that it says in brackets, "Show more (25 left)" (`IssueHistory.tsx`). Every other list
        *  of Details draws its next 20 entries by the same words, with the count of its entries
-       *  not drawn (`details-leaves.tsx`'s `useListPages`). */
-      show_more: "Show more",
-      show_more_left: "left",
+       *  not drawn (`details-list-pages.tsx`'s `useListPages`). */
+      show_more: SHARED_CONTROL_LABELS.show_more,
+      show_more_left: SHARED_CONTROL_LABELS.show_more_left,
       /** What the list of keys says of `t v` and `t o`, which open Details at the history and at
        *  the collaborators (`details-more.tsx`): each a whole phrase, so
        *  the list reads it as written. */
