@@ -335,8 +335,9 @@ func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.
 	t.Parallel()
 	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
 	for _, want := range []string{
-		"move it out from under " + cwParent + " to an issue outside its tree or to no parent.",
-		"Remove a child's parent link only if the child has not been queued and should not run now. Do not move it under another issue of this tree: an open child holds every phase start of its parent.",
+		"For a child you manage, close or park it as described below if it should not run.",
+		"Keep a child already queued or started under " + cwParent + ", even if held.",
+		"You may move a child you manage to an issue outside this tree or remove its parent link only if it has neither been queued nor started and should not run now.",
 	} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
@@ -732,7 +733,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	architects := "To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. " +
+	architects := "For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. " +
 		"You can also move a child out from under " + cwParent + " to an issue outside its tree or to no parent. " +
 		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."

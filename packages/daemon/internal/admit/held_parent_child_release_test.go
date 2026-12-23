@@ -63,7 +63,7 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	want := []record.Notice{{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: spParent + " passed its last step, and Legion holds it before its retro " +
 		"while these Dispatch children of it are open: " + spChild + " (backlog). " +
 		"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. " +
-		"To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. " +
+		"For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. " +
 		"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " +
 		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +

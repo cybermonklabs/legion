@@ -38,7 +38,7 @@ const (
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	heldBeforeRetro   = "its retro"
 	heldBeforeMerge   = "its merge and its retro"
-	startChildWords   = "To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch."
+	startChildWords   = "For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch."
 	otherProjectChild = "A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person."
 	childrenLeave     = otherProjectChild + " Use the same status write whether or not the child was queued. " + endChildRule
 	waitingOnChildren = "WAITING_ON_CHILDREN"

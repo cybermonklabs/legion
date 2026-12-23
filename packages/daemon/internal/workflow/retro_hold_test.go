@@ -362,7 +362,7 @@ func TestAParentMovedBackOutOfMergingIsToldTheMoveThatHeldIt(t *testing.T) {
 	open := record.Notice{Kind: "retro-held", Role: claim.RoleImplementer, Phase: phase.Retro, Reason: movedBack +
 		"these Dispatch children of it are open: LEGION-211 (backlog). " +
 		"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. " +
-		"To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. " +
+		"For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. " +
 		"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. " +
 		"A child that runs as a tree of its own is moved by its own architect or a person. " + retroHeldStarts + " " +
 		record.StatusNotTakenYet + " " + record.EndChildRule}

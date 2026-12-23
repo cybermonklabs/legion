@@ -66,7 +66,7 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
 		" The wait ends when no child under LEG-7 is open. Let each child finish, close it, move it to icebox, or move it out from under LEG-7 to an issue outside its tree or to no parent." +
-		" To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch." +
+		" For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch." +
 		" Then LEG-7 goes back to the start it held by itself" + back + ", on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of LEG-7 runs on its head merged with the tip of the pull request's base branch." +
 		" It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (WAITING_ON_CHILDREN)." +
 		" A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person." +
@@ -394,7 +394,7 @@ func treeSequences() []sequence {
 				{NewReport(200, reviewerReport()), heldBefore(approvedOpen, signOffChildOpen, 3), []Effect{reviewFinished,
 					retroHeld(heldNoticeWords("these Dispatch children of it are open: LEG-8 (todo)",
 						"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. "+
-							"To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. "+
+							"For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. "+
 							"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. "+
 							"A child that runs as a tree of its own is moved by its own architect or a person.", true)),
 					reviewerEnd(3, ResultPassed, 0)}},

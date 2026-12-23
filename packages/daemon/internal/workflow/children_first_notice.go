@@ -49,10 +49,10 @@ func childCycleSentences(open []record.OpenChild) string {
 // issue wait too (dispatch://INFRA-3320 R11).
 func ChildrenFirstNotice(wait record.ChildWait) record.Notice {
 	reason := fmt.Sprintf("%[1]s starts no phase of its own while Dispatch shows an open child under it: %[2]s. "+
-		"Let each child finish, close it, move it to icebox, or move it out from under %[1]s to an issue outside its tree or to no parent. %[1]s starts its own first phase when none of those children is open under it. "+
+		"Let each child finish. For a child you manage, close or park it as described below if it should not run. %[1]s starts its own first phase when none of those children is open under it. "+
 		startChildWords+" %[3]s "+
 		"Keep a child already queued or started under %[1]s, even if held. "+
-		"Remove a child's parent link only if the child has not been queued and should not run now. Do not move it under another issue of this tree: an open child holds every phase start of its parent.",
+		"You may move a child you manage to an issue outside this tree or remove its parent link only if it has neither been queued nor started and should not run now.",
 		wait.Parent, openChildNames(wait.Open), childrenLeave)
 	return record.Notice{Kind: ChildrenFirstNoticeKind, Role: claim.RoleArchitect, Reason: reason + childCycleSentences(wait.Open)}
 }

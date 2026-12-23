@@ -239,7 +239,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		message := refusedWith(t, signOffNow(t, pool, "signoff-held", basisAncestor), signOffChildOpen, "LEGION-301 (in_progress)")
 		if want := "LEGION-100 is not accepted while these Dispatch children of it are open: LEGION-301 (in_progress). " +
 			"A parent is accepted after its children, including any child that runs as its own tree. Run each child you manage to done. " +
-			"To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch. " +
+			"For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch. " +
 			"A child in another project runs as the root of its own tree once it has the legion label. Leave its status to its own architect or a person. " +
 			restingReturn +
 			"A child that runs as a tree of its own is moved by its own architect or a person. " +

@@ -82,7 +82,7 @@ func (m mergeEnding) words() string {
 	return endChildWords
 }
 
-const startChildWords = "To start a child you manage that has never started or been paused, use register_plan while it is in triage. Then set it to todo in Dispatch."
+const startChildWords = "For a child you manage in triage that has neither started nor been paused, use register_plan. Once Legion returns the saved plan, set the child to todo in Dispatch."
 
 const childrenLeave = otherProjectChild + " Use the same status write whether or not the child was queued. " + record.EndChildRule
 
