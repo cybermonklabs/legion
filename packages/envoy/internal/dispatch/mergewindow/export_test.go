@@ -65,6 +65,17 @@ func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []confl
 	e.served(repo, s.BaseSHA, newWindow(s).subjectSets(), answers, sent, planned)
 }
 
+// Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.
+func Budget(e *Evaluator, repo string) (int, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.asks[repo]
+	if st == nil {
+		return 0, false
+	}
+	return st.budget, st.paced
+}
+
 // QuestionsOf is every conflict question the verdict of pull request number reads in s
 // (window.questions), each once, for those tests.
 func QuestionsOf(s Snapshot, number int) []conflicts.Question {
