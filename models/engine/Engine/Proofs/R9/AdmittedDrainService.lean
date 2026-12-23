@@ -4,6 +4,7 @@ import Engine.Proofs.R9A.ReceiptProgress
 import Engine.Proofs.R9ARecovery.ExecutionGrantOrigin
 import Engine.Proofs.R9ARecovery.FrozenWorkerCoverage
 import Engine.Proofs.R9ARecovery.LegacyCoverage
+import Engine.Proofs.R9BDrain.FirstBreak
 import Engine.Proofs.R9BSilent.AdmittedParentReady
 import Engine.Proofs.R9BSilent.DrainFenceOrigin
 import Engine.Proofs.R9BSilent.OrdinaryCoverage
@@ -315,5 +316,29 @@ private theorem survivingAdmittedDrainCovered (r : Runner Original) (input : Inp
     ⟨ordinaryProof j (by omega), typedProof j (by omega)⟩⟩
 
 
+/-- The shared R9B drain service: the real fence either installs on this
+admitted run or a terminal writer retires it and the daemon releases its reservation. -/
+theorem admittedDrainService (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (service : Temporal r) :
+    ∀ n key, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
+      ∀ old target, IssueDrainPhase (r.state n) key.issue old target → CutoverOwed r n key := by
+  intro n key current admitted old target phase
+  have initial : (r.state 0).native.limits = some input.limits := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+    exact configured
+  have config (j : Nat) : (r.state j).native.limits = some input.limits :=
+    (r.configurationIsImmutable j).trans initial
+  obtain ⟨res, held, rfl, payment⟩ := admitted
+  obtain ⟨fence, before, epoch, fenced, past, pastExit⟩ :=
+    R9BSilent.bootedDrainHasExactFenceOrigin r boot input.limits config n res.key.issue old target phase
+  have stamped := (past n before (Nat.le_refl _)).2
+  apply R9BDrain.coveredAdmittedDrainOwesCutover r input boot causal service input.limits config
+    n (epoch+1) res.key res old target current held rfl payment phase stamped
+  intro stays noExit
+  simpa only [Nat.add_sub_cancel] using
+    survivingAdmittedDrainCovered r input boot causal service input.limits config n fence epoch res old target
+      before fenced past held payment stays pastExit noExit
+
+#print axioms admittedDrainService
 end Engine.V7.Contracts.Proofs.R9
 
