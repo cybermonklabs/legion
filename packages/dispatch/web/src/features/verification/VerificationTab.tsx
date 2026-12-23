@@ -370,7 +370,10 @@ function CheckResults({ check, issueKey }: { check: CheckBlock; issueKey: string
   const earlier = Math.max(0, (check.result_count ?? kept.length) - kept.length);
   const [open, setOpen] = useState(false);
   const history = useQuery({ ...checkHistoryQuery(issueKey, check.block_id), enabled: open });
-  const results = (open ? history.data?.checks?.[0]?.results : undefined) ?? kept;
+  const opened = open
+    ? history.data?.checks?.find((row) => row.block_id === check.block_id)
+    : undefined;
+  const results = opened?.results ?? kept;
   const unproved =
     check.ci === undefined || derivedResult(check.ci, results) !== undefined ? null : (
       <p className={`text-sm ${textMutedOnSurface}`} data-testid="verification-check-ci-unproved">

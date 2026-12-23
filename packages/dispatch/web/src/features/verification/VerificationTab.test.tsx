@@ -138,7 +138,7 @@ afterEach(() => {
   restore = undefined;
 });
 
-test("the check reads its history only when the reader asks", async () => {
+test("the check reads only its own history when an older server returns all checks", async () => {
   const newest = result({ observed: "Newest evidence" });
   const older = result({
     created_at: "2026-10-19T10:00:00Z",
@@ -154,7 +154,12 @@ test("the check reads its history only when the reader asks", async () => {
   const { getIssueResults } = renderTab(
     verification,
     [kept],
-    [check("c1", [newest, older, oldest])]
+    [
+      check("c0", [
+        result({ id: "other-check-result", observed: "Evidence for a different check" }),
+      ]),
+      check("c1", [newest, older, oldest]),
+    ]
   );
   await screen.findByText("Newest evidence");
   expect(screen.queryByText("Second evidence")).toBeNull();
@@ -163,6 +168,7 @@ test("the check reads its history only when the reader asks", async () => {
   const disclosure = screen.getByRole("button", { name: "Show 2 earlier results" });
   await userEvent.setup().click(disclosure);
   await screen.findByText("Third evidence");
+  expect(screen.queryByText("Evidence for a different check")).toBeNull();
   const rows = within(screen.getByRole("list", { name: "Results of c1" })).getAllByRole("listitem");
   expect(
     rows.map((row) => row.textContent?.match(/(?:Newest|Second|Third) evidence/u)?.[0])
