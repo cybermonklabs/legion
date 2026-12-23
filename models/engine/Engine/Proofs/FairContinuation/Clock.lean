@@ -21,7 +21,7 @@ private theorem tickTiming (s : RuleRunner.State) (rules : Rules) (quiet : s.nat
     rules.permitsNativeFleet s .tick (afterTick s.fleet) := by
   unfold RuleRunner.Rules.permitsNativeFleet
   split
-  · trivial
+  · split <;> trivial
   · exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial⟩
 
 private theorem normal (s : RuleRunner.State) (rules : Rules) (quiet : s.native.pendingInput = none) (e) :
