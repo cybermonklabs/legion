@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -89,6 +90,9 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 					if put != nil {
 						return put
 					}
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
 				}
 				_, err := records.OpenTreeLifecycle(ctx, tx, "legion", rootKey, treelifecycle.AuthorityWorkflow)
 				return err

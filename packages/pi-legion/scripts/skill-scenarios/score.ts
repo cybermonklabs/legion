@@ -3596,7 +3596,7 @@ function writeRunRow(dir: string, row: RunRow): RunRow {
 
 /** The refusal of scoredRunRow for a name of no scored scenario's run, which `runs --run` prints
  *  before its exit 2. */
-export class NoScoredRun extends Error {}
+class NoScoredRun extends Error {}
 
 /** <runsDir>/<name>, the scored scenario its name names and that scenario's label and case for it,
  * where it is a run of a scored scenario on disk; else NoScoredRun, naming why. */
@@ -3629,7 +3629,7 @@ function namedScoredRun(runsDir: string, name: string) {
  * prints; NoScoredRun where `name` names no such run. The scenario the run's name names
  * (run-names.ts scoredRunScenario) chooses its scorer of SCORED_SCORERS, and its row of
  * scored-scenarios.ts SCORED whether its calls are timed and its places hold its case's checkout. */
-export function scoredRunRow(runsDir: string, name: string): RunRow {
+function scoredRunRow(runsDir: string, name: string): RunRow {
   const { dir, scenario, named } = namedScoredRun(runsDir, name);
   const { label } = named;
   const common = { run: name, scenario, label, case: named.case };

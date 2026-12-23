@@ -508,7 +508,8 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("index its references: %w", err)
 	}
 	if spec {
-		if err := docs.RecordTaskProgressMarkdown(ctx, w.tx, id, rendered); err != nil {
+		// Count the tree the stored markdown was rendered from without parsing it again.
+		if err := docs.RecordTaskProgress(ctx, w.tx, id, tree); err != nil {
 			return fmt.Errorf("record its task progress: %w", err)
 		}
 	}
