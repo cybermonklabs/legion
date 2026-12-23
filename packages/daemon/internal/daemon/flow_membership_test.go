@@ -99,8 +99,25 @@ func replayFlowMembership(t *testing.T, reference bool) {
 	p.publishPull(fixture, "pr-12-opened", true)
 
 	p.d.stop()
+	bootCount := func() (int, error) {
+		var count int
+		err := p.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source='daemon' and event_id like $1`,
+			"boot:"+p.cfg.Project+":%").Scan(&count)
+		return count, err
+	}
+	before, err := bootCount()
+	if err != nil || before < 1 {
+		t.Fatalf("first boot: found %d committed boot facts (%v), want at least one", before, err)
+	}
 	rebindHeldPorts(t, &p.cfg)
 	p.boot()
+	testwait.Until(t, "the second boot fact to commit", func() (int, bool) {
+		count, err := bootCount()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, count > before
+	})
 	p.wantInFlight("reboot", r11, r12, r13, r14)
 	p.wantDelivered("reboot", initial...)
 
