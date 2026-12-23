@@ -720,10 +720,10 @@ func (pull *StepPullRequest) attributes(sentinel error) ([]attribute, error) {
 	if pull == nil {
 		return nil, nil
 	}
-	if pull.Number < 0 {
+	if pull.Number < 1 {
 		return nil, refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if pull.Repo == "" || pull.Number == 0 {
+	if pull.Repo == "" {
 		return nil, refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
 	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {

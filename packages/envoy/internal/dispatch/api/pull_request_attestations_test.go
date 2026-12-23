@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -188,8 +189,12 @@ func TestAnAttestationRefusesAnInvalidPullRequest(t *testing.T) {
 				t.Errorf("%s %s: got %d %s, want 400 STEP_INPUT", prefix, pair, response.Code, response.Body.String())
 				continue
 			}
-			if code, _ := refusalOf(t, response); code != apicode.StepInput.V1Name() {
+			code, message := refusalOf(t, response)
+			if code != apicode.StepInput.V1Name() {
 				t.Errorf("%s %s: got %d %s, want 400 STEP_INPUT", prefix, pair, response.Code, response.Body.String())
+			}
+			if pair == "acme/widgets/0" && !strings.Contains(message, "counts from 1") {
+				t.Errorf("%s does not explain that number 0 is invalid: %q", prefix, message)
 			}
 		}
 		if rows := listedAttestations(t, handler, prefix, issue); len(rows) != 0 {

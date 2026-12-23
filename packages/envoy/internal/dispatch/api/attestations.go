@@ -13,9 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// attestationInput is the body PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-// takes: the writer, and the attestation's fact, every member of which each write names: step, the
-// attesting run's step record id; entry and attempt, that run's entry and join attempt, 0 or more;
+// Both attestation write routes take this body. Its fact includes step, the attesting run's step
+// record id; entry and attempt, that run's entry and join attempt, 0 or more;
+// and the heads, verdict and optional handoff:
 // source_head, the attested task's head the step read; read_head, the head it read it at; verdict,
 // pass, fail or read; and report, the handoff the attesting completion named, which alone may be
 // left out, null or "" for none. task_block_id and attester_block_id name the block identities of

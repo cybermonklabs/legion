@@ -1,0 +1,5 @@
+kind: Fixed
+body: Exclude daemon fields from judge text on named pull request attestation writes.
+time: 2026-12-23T10:52:24.203704563Z
+custom:
+    Issue: pr12712

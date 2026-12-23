@@ -506,7 +506,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   build N would otherwise ignore it and do the request without it.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
   The attested task's pull request and its `read_head` identify where a pass counts; a client that does not know the pull request uses the unnamed route.
-  The attestation read keeps each source's pull request but can show a later failure or a reviewer's read from another source.
+  The attestation read keeps each source's pull request but can show a failure or a reviewer's read from another source whose attempt, then entry, is equal to or greater than the record's.
   Only a correction of that run withdraws its failure from other sources; a pass on a newer run does not.
   Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.

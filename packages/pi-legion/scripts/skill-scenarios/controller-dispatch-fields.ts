@@ -120,6 +120,14 @@ const SCOPED_BODY = [
     match: routes([
       ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
       ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      [
+        "PUT",
+        "/api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
+      [
+        "PUT",
+        "/api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+      ],
     ]),
     fields: exclusions(
       [

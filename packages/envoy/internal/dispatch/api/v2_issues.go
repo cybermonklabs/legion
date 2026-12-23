@@ -161,8 +161,8 @@ func stepWriteRefusals() []apicode.Refusal {
 	}
 }
 
-// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
-// putIssueAttestation): a value outside its form under a step write's code, and its writer.
+// Both attestation write routes share the writer and the refusal for a value outside its form
+// (requireIssueDaemon and recordIssueAttestation).
 func attestationWriteRefusals() []apicode.Refusal {
 	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
 }

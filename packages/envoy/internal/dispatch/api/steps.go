@@ -562,8 +562,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 // issue's writer that holds the owner and holds off the next one, and two record writes do not
 // wait on each other. The shared lock is enough because no part of a record write writes the
 // issue's row: its event is a row no issue owns (commitRecordWrite), so it draws no sequence of
-// the issue. The store's write (workflowstore's putNode) then locks the record's own row,
-// which only it writes, so the two are always taken in this order. The read has no open check, so
+// the issue. The store then locks the record's nodes (an attestation write locks its run node
+// before its attestation node). The read has no open check, so
 // the merge that closes an issue still records its step. An issue Dispatch does not hold is
 // refused with a code of its own rather than loadIssue's NOT_FOUND: the daemon must tell a
 // Dispatch that holds no such issue from one that does not serve the route, whose router answers

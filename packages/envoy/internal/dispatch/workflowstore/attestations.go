@@ -106,12 +106,19 @@ func (attestation Attestation) Record() model.AttestationRecord {
 
 // AttestationID keeps the escaped block identities before the optional pull request.
 func AttestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID string, pull *StepPullRequest) string {
+	if pull == nil {
+		return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, "", "")
+	}
+	return attestationID(issue, generation, task, attester, place, taskBlockID, attesterBlockID, strings.ToLower(pull.Repo), strconv.Itoa(pull.Number))
+}
+
+func attestationID(issue string, generation int64, task, attester string, place int, taskBlockID, attesterBlockID, repo, number string) string {
 	id := fmt.Sprintf("%s/%d/%s/%s/%d", issue, generation, task, attester, place)
 	if taskBlockID != "" || attesterBlockID != "" {
 		id += "/task:" + url.PathEscape(taskBlockID) + "/attester:" + url.PathEscape(attesterBlockID)
 	}
-	if pull != nil {
-		id += "/" + strings.ToLower(pull.Repo) + "/" + strconv.Itoa(pull.Number)
+	if repo != "" {
+		id += "/" + repo + "/" + number
 	}
 	return id
 }
@@ -221,7 +228,7 @@ func readAttestations(ctx context.Context, q store.Queryer, issue string, only, 
 			limit 1
 		) written
 		where t.to_kind = '`+KindIssue+`' and t.to_id = $1 and t.kind = '`+RelationPartOf+`' and t.asserted
-			and (t.from_kind in ('`+KindAttestation+`', '`+KindPullRequestAttestation+`') or t.from_kind = '`+KindAttestationRun+`')
+			and t.from_kind in ('`+KindAttestation+`', '`+KindPullRequestAttestation+`', '`+KindAttestationRun+`')
 			and ($2::text is null or n.id = $2 or starts_with(n.id, $2 || '/'))
 			and (
 				$2::text is not null
@@ -407,11 +414,10 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	for i := range pulled {
-		if pulled[i].name == AttributeRepo {
-			repo := strings.ToLower(pulled[i].text)
-			pulled[i] = attribute{AttributeRepo, repo, repo}
-		}
+	var repo, numberText string
+	if len(pulled) != 0 {
+		repo, numberText = strings.ToLower(pulled[0].text), pulled[1].text
+		pulled[0] = attribute{AttributeRepo, repo, repo}
 	}
 
 	var stated []attribute
@@ -441,7 +447,7 @@ func (write AttestationWrite) attributes() (string, []attribute, error) {
 	text(AttributeReadHead, write.ReadHead)
 	text(AttributeVerdict, write.Verdict)
 	text(AttributeReport, report)
-	return AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest), stated, nil
+	return attestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, repo, numberText), stated, nil
 }
 
 // attestationAttributes is the node row's attributes as an attestation reads them.
