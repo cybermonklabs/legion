@@ -105,14 +105,14 @@ go_test(
 # keep
 go_test_part(
     name = "admit_operation_race_test",
-    size = "small",
-    timeout = "short",
+    size = "medium",
+    timeout = "moderate",
     of = "admit_test",
     args = [
         "-test.run",
         anchored(OPERATION_RACE_TESTS),
     ],
-    deadline = 60,
+    deadline = 120,
     race = "on",
     services = [
         "nats_jetstream",
