@@ -49,9 +49,11 @@ It parses the command line, holds the table of phases and sets the exit status.
 `scope` builds the listener and `fixturebuckets` of the build's commit with `build-listener.sh` beside the rig, unless `DISPATCH_RECORD_EVENTS_LISTENER` names a directory that holds both, such as a mutant's.
 `scope.ts` provisions the run's NATS with the buckets a listener copies and sets the listener's `ENVOY_EDGE_DISPATCH_URL` to a loopback Dispatch stand-in.
 The stand-in serves `GET /api/v1/whoami`: both personal agent tokens have the same owner but different token IDs, and their project lists give s1 PA and s2 PA and PB.
-The sessions use those tokens over HTTP and WebSocket. Before the writes start, the driver checks that an unknown token is refused and that s2's token cannot send as s1.
+The sessions use those tokens over HTTP and WebSocket.
+Before the writes start, the driver checks that an unknown token is refused and that s2's token cannot send as s1.
 Each session asks for the family's wildcard and each project's topic, keeps what the edge admits, and sends itself one probe through the edge, so a session that received no record frame received nothing for a reason, not because its socket was dead:
-`scope.ts` exits 3 when a probe never came, and the run fails it as unknown. A probe received by the wrong session fails the verdict.
+`scope.ts` exits 3 when a probe never came, and the run fails it as unknown.
+A probe received by the wrong session fails the verdict.
 acc.ts writes a plan and a step on PA-1 and PB-1 once both sessions hold their topics, and judges `scope.jsonl`, the line scope.ts writes for each registration, frame and its end.
 
 ## Two servers on one database
