@@ -3,6 +3,7 @@ import Engine.Proofs.FairContinuation.All
 import Engine.Proofs.R12a.SenderReceipt
 import Engine.Proofs.R12a.StopContinuation
 import Engine.Proofs.R12a.StopClock
+import Engine.Proofs.R12a.FiniteInputs
 
 namespace Engine.V7.Contracts.Proofs.R12a.ReportFork
 
@@ -840,6 +841,166 @@ noncomputable def reportRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (r
   (reportServicePrefix merge bad).join (reportTail merge bad) rfl (by cases bad <;> rfl) rfl
 
 #print axioms reportRun
+
+private theorem launchEventEq (n : Nat) : RuleRunner.grantLaunchEvent n =
+    match n with
+    | 0 => .fleet (.base (.engine (.engine (.create 0))))
+    | 1 => .eligibility RuleRunner.grantLaunchVerdict
+    | 2 => .fleet (.base (.admission (.reserve 3)))
+    | 3 => .fleet (.base (.admission (.reply 3)))
+    | 4 => .fleet (.start ⟨0, 0⟩ 3)
+    | _ => .fleet (.send 3) := by
+  rcases n with _ | _ | _ | _ | _ | n <;> rfl
+
+private theorem launchVerdictLabel :
+    RuleRunner.grantLaunchVerdict.event = .base (.admission (.eligibility 0)) := rfl
+
+private def ReportPoint (n : Nat) : Prop :=
+  FiniteInputs.WirePoint reportServiceScript n (reportServiceOwner n)
+    (reportServiceEvent n) (reportSenderEvent n)
+
+local macro "check_report_wire" : tactic =>
+  `(tactic|
+    simp [ReportPoint, reportServiceOwner, reportServiceEvent, reportSenderEvent, reportPrefixOwner,
+      reportPrefixEvent, reportServiceScript, reportPrefixScript, workerTapeOwner, workerTapeEvent,
+      architectTapeOwner, architectTapeEvent, RuleRunner.grantLaunchOwner, launchEventEq, reportAnswer]
+    constructor <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+      launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand]
+    all_goals first
+    | exact ⟨6, by decide, rfl⟩
+    | exact ⟨15, by decide, rfl⟩
+    | rintro entry typed rfl; exact typed)
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem reportWireLaunch (n : Nat) (early : n < 8) : ReportPoint n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | check_report_wire
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem reportWireWorker (n : Nat) (early : n < 8) : ReportPoint (n + 8) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | check_report_wire
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem reportWireDelivery (n : Nat) (early : n < 8) : ReportPoint (n + 16) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | check_report_wire
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem reportWireSettlement (n : Nat) (early : n < 8) : ReportPoint (n + 24) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | check_report_wire
+
+private theorem reportWirePrefix (n : Nat) (early : n < 32) : ReportPoint n := by
+  if one : n < 8 then exact reportWireLaunch n one
+  else if two : n < 16 then
+    have same : n - 8 + 8 = n := by omega
+    rw [← same]
+    exact reportWireWorker (n - 8) (by omega)
+  else if three : n < 24 then
+    have same : n - 16 + 16 = n := by omega
+    rw [← same]
+    exact reportWireDelivery (n - 16) (by omega)
+  else
+    have same : n - 24 + 24 = n := by omega
+    rw [← same]
+    exact reportWireSettlement (n - 24) (by omega)
+
+private theorem reportWireRun (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 32) :
+    (reportRun merge bad).owner n = reportServiceOwner n ∧
+    (reportRun merge bad).event n = reportServiceEvent n ∧
+    (reportRun merge bad).senderEvent n = reportSenderEvent n :=
+  ((reportServicePrefix merge bad).joinBefore (reportTail merge bad) rfl (by cases bad <;> rfl) rfl).2 n early
+
+private theorem reportWireTail (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (after : 32 ≤ n) :
+    (reportRun merge bad).owner n = .daemon ∧ (reportRun merge bad).event n = .fleet .tick ∧
+    (reportRun merge bad).senderEvent n = none := by
+  have same : n = 32 + (n - 32) := by omega
+  rw [same]
+  simp [reportRun, reportTail]
+
+private theorem reportQuietScript (n : Nat) (after : 32 ≤ n) : reportServiceScript n = none := by
+  have same : n = (n - 32) + 32 := by omega
+  rw [same]
+  rfl
+
+def reportInput : InputTrace := FiniteInputs.input reportServiceScript {}
+
+private theorem reportFits (merge : OpaqueMerge.State) (bad : Bool) : FitsInputs (reportRun merge bad) reportInput := by
+  apply FiniteInputs.wireFits _ _ _ (by cases bad <;> rfl)
+  intro n
+  by_cases early : n < 32
+  · obtain ⟨part, label, sender⟩ := reportWireRun merge bad n early
+    rw [part, label, sender]
+    exact reportWirePrefix n early
+  · obtain ⟨part, label, sender⟩ := reportWireTail merge bad n (by omega)
+    rw [part, label, sender]
+    exact FiniteInputs.tickPoint _ (reportQuietScript n (by omega))
+
+theorem reportBoots (merge : OpaqueMerge.State) (bad : Bool) : Boots (reportRun merge bad) := by
+  refine ⟨⟨1, 1, _, by cases bad <;> rfl⟩, ⟨.a2, by cases bad <;> rfl⟩, ?_, ?_,
+    by cases bad <;> rfl, by cases bad <;> rfl⟩
+  · intro _ impossible; cases bad <;> cases impossible
+  · intro _ impossible; cases bad <;> cases impossible
+
+private theorem reportArchitectSent (merge : OpaqueMerge.State) (bad : Bool) : StartSent (reportRun merge bad) 5 3 key := by
+  cases bad <;> exact ⟨rfl, rfl, rfl⟩
+
+private theorem reportWorkerSent (merge : OpaqueMerge.State) (bad : Bool) : StartSent (reportRun merge bad) 14 4 key := by
+  cases bad <;> exact ⟨rfl, rfl, rfl⟩
+
+private theorem reportNewStop (merge : OpaqueMerge.State) (bad : Bool) :
+    NewStop (reportRun merge bad) 22 reportStopReceipt := by
+  cases bad <;> exact ⟨rfl, row, row.withStop key (.person 0), rfl, rfl, rfl, by intro contra; cases contra, rfl, rfl⟩
+
+private theorem reportReadyCut {n id : Nat} (ready : reportServiceEvent n = .ingress (.ready id)) :
+    (n = 6 ∧ id = 3) ∨ (n = 15 ∧ id = 4) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | (cases ready; first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩) | contradiction
+
+private theorem reportStopCut {n : Nat} {stop : StopReceipt}
+    (arrived : reportServiceEvent n = .ingress (.stopFeed stop)) : n = 23 ∧ stop = reportStopReceipt := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases arrived <;> exact ⟨rfl, rfl⟩
+
+private theorem reportReplyCut {n : Nat} {req : RuleRunner.RequestRef}
+    (arrived : reportServiceScript n = some (.senderAccepted req)) :
+    (n = 27 ∧ req = .grant 3) ∨ (n = 30 ∧ req = .terminal 2) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases arrived <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr ⟨rfl, rfl⟩
+
+theorem reportCausal (merge : OpaqueMerge.State) (bad : Bool) : CausalInputs (reportRun merge bad) reportInput := by
+  refine ⟨reportFits merge bad, ?_, ?_, ?_⟩
+  · intro n id arrived
+    by_cases early : n < 32
+    · rw [(reportWireRun merge bad n early).2.1] at arrived
+      rcases reportReadyCut arrived with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+      · exact ⟨5, by decide, key, reportArchitectSent merge bad⟩
+      · exact ⟨14, by decide, key, reportWorkerSent merge bad⟩
+    · rw [(reportWireTail merge bad n (by omega)).2.1] at arrived
+      cases arrived
+  · intro n stop arrived
+    by_cases early : n < 32
+    · rw [(reportWireRun merge bad n early).2.1] at arrived
+      obtain ⟨rfl, rfl⟩ := reportStopCut arrived
+      exact ⟨22, by decide, reportNewStop merge bad⟩
+    · rw [(reportWireTail merge bad n (by omega)).2.1] at arrived
+      cases arrived
+  · intro n req arrived
+    change (FiniteInputs.input reportServiceScript {}).at n = _ at arrived
+    rw [FiniteInputs.atInput] at arrived
+    rcases reportReplyCut arrived with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨4, by decide, by cases bad <;> intro absent <;> cases absent⟩
+    · exact ⟨23, by decide, by cases bad <;> intro absent <;> cases absent⟩
+
+#print axioms reportCausal
 
 #print axioms reportFaultPrefix
 
