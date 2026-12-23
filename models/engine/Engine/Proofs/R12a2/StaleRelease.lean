@@ -1,4 +1,5 @@
 import Engine.Proofs.R12a2.QuietTail
+import Engine.Proofs.R12a2.StaleGrant
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
