@@ -22,7 +22,6 @@
 #     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
 #     [IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<positive integer, with IDENTIFIER_REFUSALS_GO_TEST_RUN>] \
 #     [IDENTIFIER_REFUSALS_SHARD=<proof shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> \
-#       RECOVERY_IMAGE=<repository>@sha256:<64 hex> RECOVERY_INDEX_DIGEST=sha256:<64 hex> \
 #       EXPECTED_TESTED_MAIN=<40-hex, complete mode>] \
 #     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
 #     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
@@ -30,6 +29,8 @@
 #     bash scripts/e2e/dispatch-identifier-refusals.sh
 #
 #   IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
+#     IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD=<the inputs.json of the recovery exercise's evidence> \
+#     IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD=<the selection-record.json that selected R> \
 #     bash scripts/e2e/dispatch-identifier-refusals.sh
 #
 # Modes:
@@ -43,8 +44,7 @@
 #     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
 #     writes its record to the evidence directory). One process cannot run every case inside a build
 #     Job's limit, so the proof is every shard at one head, tested main and input set, then the
-#     union. A shard needs the evidence directory and the recovery image R (RECOVERY_IMAGE and
-#     RECOVERY_INDEX_DIGEST, which the manifest records), and in complete mode EXPECTED_TESTED_MAIN.
+#     union. A shard needs the evidence directory, and in complete mode EXPECTED_TESTED_MAIN.
 #   - EXPECTED_TESTED_MAIN=<40-hex>: complete mode only; fails before any build unless the tested
 #     main (BASE_COMMIT) is that commit.
 #   - BASE_COMMIT: in a complete-mode proof run (no development selector), the main the pushed head
@@ -53,12 +53,17 @@
 #   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
 #     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
 #     head, tested main and input set, every manifest field equal but what each Job stamps itself,
-#     and every unit inventory/every-entry-ran requires run in exactly one shard. Where the shards
-#     ran with the difference inventory, it also reads each shard's copy beside its record and fails
-#     on a shard without a whole inventory whose summary its record names, on each W-to-B
-#     difference group and W-to-H difference the shards recorded, and on each case they recorded
-#     not compared for a reason that fails it outside collect mode; its verdict line counts what it
-#     read.
+#     and every unit inventory/every-entry-ran requires run in exactly one shard. No shard runs the
+#     recovery image R: the union also reads the recovery exercise's record
+#     (IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD, the inputs.json that
+#     dispatch-identifier-refusals-recovery.sh writes into its evidence) and fails unless it is a
+#     recovery run's, not a rehearsal's, of the natural, forced or forced-retention fill pass, and
+#     names the union's head and the R, by platform and index digest, that the record which
+#     selected R (IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD) selects. Where the shards ran with the
+#     difference inventory, it also reads each shard's copy beside its record and fails on a shard
+#     without a whole inventory whose summary its record names, on each W-to-B difference group and
+#     W-to-H difference the shards recorded, and on each case they recorded not compared for a
+#     reason that fails it outside collect mode; its verdict line counts what it read.
 #
 # IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference, the areas
 # and bindings of each comparison, by its mode, and every case's compared/not-compared status there,
@@ -156,8 +161,8 @@ caller_private_answers=${IDENTIFIER_REFUSALS_PRIVATE_ANSWERS:-}
 unset IDENTIFIER_REFUSALS_PRIVATE_ANSWERS
 shard=${IDENTIFIER_REFUSALS_SHARD:-}
 union_dir=${IDENTIFIER_REFUSALS_UNION:-}
-recovery_image=${RECOVERY_IMAGE:-}
-recovery_index_digest=${RECOVERY_INDEX_DIGEST:-}
+union_recovery_record=${IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD:-}
+union_selection_record=${IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD:-}
 expected_tested_main=${EXPECTED_TESTED_MAIN:-}
 rt_second_root=${RT_SECOND_ROOT:-}
 rt_store=${RT_STORE:-}
@@ -350,7 +355,8 @@ is_shard() {
   return 1
 }
 
-# The union builds nothing and needs no database: it reads the records the shards wrote.
+# The union builds nothing and needs no database: it reads the records the shards and the recovery
+# exercise wrote.
 if [ -n "$union_dir" ]; then
   begin union
   [ -z "$shard" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_SHARD cannot be set together: the union checks the shards that ran"
@@ -374,7 +380,10 @@ if [ -n "$union_dir" ]; then
     note "extracted ${archives[$i]} into $work/archives/$i"
   done
   [ "${#archives[@]}" -eq 0 ] || union_dirs+=":$work/archives"
-  note "head=$union_head records under $union_dir; shards: ${identifier_shards[*]}"
+  # go test runs in packages/envoy, so a relative path must not depend on this directory.
+  case $union_recovery_record in "" | /*) ;; *) union_recovery_record=$PWD/$union_recovery_record ;; esac
+  case $union_selection_record in "" | /*) ;; *) union_selection_record=$PWD/$union_selection_record ;; esac
+  note "head=$union_head records under $union_dir; shards: ${identifier_shards[*]}; recovery exercise record ${union_recovery_record:-none}; selection record of R ${union_selection_record:-none}"
   # The union also holds the shard rules to this head's registry and its own check to records with
   # one fault each; neither needs a stack.
   tests=(TestIdentifierRefusalsShardUnion TestIdentifierRefusalsShardAssignment TestIdentifierRefusalsShardUnionNamesEachFault)
@@ -384,6 +393,8 @@ if [ -n "$union_dir" ]; then
   (
     IDENTIFIER_REFUSALS_E2E_UNION_DIRS="$union_dirs" \
       IDENTIFIER_REFUSALS_E2E_UNION_HEAD="$union_head" \
+      IDENTIFIER_REFUSALS_E2E_UNION_RECOVERY_RECORD="$union_recovery_record" \
+      IDENTIFIER_REFUSALS_E2E_UNION_SELECTION_RECORD="$union_selection_record" \
       TMPDIR="$work/tmp" \
       go -C "$root/packages/envoy" test -tags e2e -count=1 -v -timeout "$go_test_timeout" \
       -run '^(TestIdentifierRefusalsShardUnion|TestIdentifierRefusalsShardAssignment|TestIdentifierRefusalsShardUnionNamesEachFault)$' ./cmd/dispatch
@@ -441,12 +452,6 @@ if [ -z "$go_test_timeout" ]; then
 fi
 check_go_test_timeout "$go_test_timeout"
 
-if [ -n "$recovery_image" ] && ! [[ $recovery_image =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$ ]]; then
-  fail "RECOVERY_IMAGE '$recovery_image' must be <repository>@sha256:<64 hex>"
-fi
-if [ -n "$recovery_index_digest" ] && ! [[ $recovery_index_digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  fail "RECOVERY_INDEX_DIGEST '$recovery_index_digest' must be sha256:<64 hex>"
-fi
 if [ -n "$expected_tested_main" ]; then
   [ "$mode" = "complete" ] || fail "EXPECTED_TESTED_MAIN names a tested main, and only complete mode has one (mode=$mode)"
   is_full_sha "$expected_tested_main" || fail "EXPECTED_TESTED_MAIN '$expected_tested_main' is not a 40-char commit SHA"
@@ -460,9 +465,6 @@ if [ -n "$shard" ]; then
   is_shard "$shard" || fail "IDENTIFIER_REFUSALS_SHARD '$shard' is not a shard; the shards are: ${identifier_shards[*]}"
   [ -n "$evidence_dir" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the union reads the shard's record from there"
-  if [ -z "$recovery_image" ] || [ -z "$recovery_index_digest" ]; then
-    fail "IDENTIFIER_REFUSALS_SHARD needs RECOVERY_IMAGE and RECOVERY_INDEX_DIGEST: every shard of one proof names the same recovery image R"
-  fi
   [ "$mode" != "complete" ] || [ -n "$expected_tested_main" ] ||
     fail "IDENTIFIER_REFUSALS_SHARD needs EXPECTED_TESTED_MAIN in complete mode: every shard of one proof tests the same main, chosen before the first starts"
   note "proof shard $shard of ${#identifier_shards[@]} (${identifier_shards[*]}): the proof is every shard at this head, tested main and these inputs, then IDENTIFIER_REFUSALS_UNION"
@@ -633,7 +635,7 @@ if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEA
 fi
 checkout_tree=$(git -C "$root" rev-parse "HEAD^{tree}") || fail "cannot read the tree of $root's HEAD"
 
-note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} recovery_image=${recovery_image:-none} recovery_index_digest=${recovery_index_digest:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off} private_answers=${private_answers:-off}"
+note "mode=$mode database_host=$db_host checkout_head=$checkout_head head=$head_commit shard=${shard:-none} expected_tested_main=${expected_tested_main:-none} compat_list=$compat_list_version go_test_timeout=$go_test_timeout difference_inventory=${difference_inventory:-off} private_answers=${private_answers:-off}"
 pass
 
 begin build
@@ -1145,7 +1147,7 @@ build_seconds=$((SECONDS - build_start))
 manifest="$work/manifest.json"
 python3 - "$manifest" \
   "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
-  "$shard" "$head_commit" "$checkout_tree" "$work" "$expected_tested_main" "$recovery_image" "$recovery_index_digest" \
+  "$shard" "$head_commit" "$checkout_tree" "$work" "$expected_tested_main" \
   "$warning_commit" "$warning_bin" "$warning_listener_bin" "$warning_cli" "$w_archive_sha" "$w_tree_id" "$warning_apihost_bin" "$w_apihost_src_sha" "$w_apihost_rev" \
   "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$b_tree_id" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$h_tree_id" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
@@ -1168,7 +1170,7 @@ def sha(path):
     return h.hexdigest()
 
 (out, mode, compat, head, inc_main, dev_sel, base_eq_head,
- shard, head_commit, checkout_tree, work_dir, expected_main, recovery_image, recovery_index,
+ shard, head_commit, checkout_tree, work_dir, expected_main,
  w_c, w_d, w_l, w_cli, w_arch, w_tree, w_ah, w_ah_src, w_ah_rev,
  b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev,
  h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev,
@@ -1265,10 +1267,6 @@ doc = {
     "build_seconds": int(build_s),
     "go_test_timeout": go_timeout,
     "difference_inventory": diff_inventory or None,
-    "recovery": {
-        "image": recovery_image or None,
-        "index_digest": recovery_index or None,
-    },
     "issuer_sha256": sha(issuer),
     "roles": {
         "W": role_obj(w_c, w_d, w_l, w_cli, w_arch, w_tree, w_src_dir, w_ah, w_ah_src, w_ah_rev, w_ah_harness),

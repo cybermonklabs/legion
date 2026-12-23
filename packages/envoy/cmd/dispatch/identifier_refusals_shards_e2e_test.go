@@ -29,8 +29,10 @@ import (
 // unless every required unit ran in exactly one shard.
 
 const (
-	idRefUnionDirsEnv = "IDENTIFIER_REFUSALS_E2E_UNION_DIRS"
-	idRefUnionHeadEnv = "IDENTIFIER_REFUSALS_E2E_UNION_HEAD"
+	idRefUnionDirsEnv            = "IDENTIFIER_REFUSALS_E2E_UNION_DIRS"
+	idRefUnionHeadEnv            = "IDENTIFIER_REFUSALS_E2E_UNION_HEAD"
+	idRefUnionRecoveryRecordEnv  = "IDENTIFIER_REFUSALS_E2E_UNION_RECOVERY_RECORD"
+	idRefUnionSelectionRecordEnv = "IDENTIFIER_REFUSALS_E2E_UNION_SELECTION_RECORD"
 
 	identifierShardRecordName   = "identifier-refusals-shard-record.json"
 	identifierShardRecordSchema = "identifier-refusals-shard-record@v1"
@@ -798,9 +800,9 @@ func identifierShardInventories(records []identifierShardRecordFile) (coverage s
 }
 
 // identifierShardUnion is the union check: exactly one passed record per shard and no other; one
-// head, tested main (the one the proof pinned), warning commit, inventory, required-unit list,
-// recovery image R and value of every manifest field but each Job's own stamps; no static finding
-// of inventory/every-entry-ran; and every unit that rule requires run in exactly one shard. Each
+// head, tested main (the one the proof pinned), warning commit, inventory, required-unit list and
+// value of every manifest field but each Job's own stamps; no static finding of
+// inventory/every-entry-ran; and every unit that rule requires run in exactly one shard. Each
 // problem names its unit by route and field, family or case. The report shows every compared field
 // with its one value, and every stamped field with each shard's value.
 func identifierShardUnion(records []identifierShardRecordFile, head string) (report, problems []string) {
@@ -830,11 +832,6 @@ func identifierShardUnion(records []identifierShardRecordFile, head string) (rep
 		}
 		if got := identifierShardUnitsSHA256(r.Required); r.RequiredSHA256 != got {
 			problems = append(problems, fmt.Sprintf("shard %s (%s): required_sha256 %s is not %s, the digest of its required units", r.Shard, f.path, r.RequiredSHA256, got))
-		}
-		for _, p := range []string{"recovery.image", "recovery.index_digest"} {
-			if v := r.Manifest[p]; v == "" || v == "null" {
-				problems = append(problems, fmt.Sprintf("shard %s (%s) names no %s: every shard records the recovery image R of its proof", r.Shard, f.path, p))
-			}
 		}
 		if r.Mode == idRefModeComplete && r.Manifest["expected_tested_main"] != r.TestedMain {
 			problems = append(problems, fmt.Sprintf("shard %s (%s) tested main %q, and its pinned EXPECTED_TESTED_MAIN is %q", r.Shard, f.path, r.TestedMain, r.Manifest["expected_tested_main"]))
@@ -985,22 +982,100 @@ func identifierShardUnitKeys(units []identifierShardUnit) []string {
 	return keys
 }
 
-// identifierShardUnionCheck is the union over the shard records under dirs at head: its report
-// lines and problems (identifierShardUnion, identifierShardEvidenceLeaks and
-// identifierShardInventories), the inventories' coverage, and, where there is no problem, its
-// verdict line, which ends with that coverage in a collect census. The wrapper's PASS line takes the
-// coverage from the verdict line at the head the union runs at.
-func identifierShardUnionCheck(dirs []string, head string) (report, problems []string, coverage, verdict string) {
+// identifierRecoveryRecord is what the union reads of the recovery exercise's record, the
+// inputs.json that dispatch-identifier-refusals-recovery.sh writes into its evidence: the run's
+// role and fill pass, the recovery image R it ran and the head it ran at.
+type identifierRecoveryRecord struct {
+	Role        string `json:"recovery_role"`
+	FillPass    string `json:"fill_pass"`
+	Image       string `json:"recovery_image"`
+	IndexDigest string `json:"recovery_index_digest"`
+	HeadCommit  string `json:"head_commit"`
+}
+
+// identifierRecoverySelection is what the union reads of the record that selected R: the digest of
+// R's linux/amd64 platform manifest and of its index ("" for an image with none), the two fields
+// the recovery exercise's launcher holds its --recovery-image and --recovery-index-digest to.
+type identifierRecoverySelection struct {
+	Selected struct {
+		PlatformDigest string `json:"amd64_platform_digest"`
+		IndexDigest    string `json:"index_digest"`
+	} `json:"selected"`
+}
+
+// identifierRecoveryRecordCheck holds the recovery exercise's record at recordPath to the recovery
+// image R that the selection record at selectionPath selects. No shard runs R, so the proof
+// reaches R only through that exercise: its record must be of a recovery run, since a rehearsal
+// labels its target rehearsal and never R, and of a fill pass a proof takes, since the negative
+// control never passes; and it must name R's platform digest as the digest of its recovery_image,
+// R's index digest as its recovery_index_digest, and head, the head of the shards and of the
+// union, as its head_commit.
+func identifierRecoveryRecordCheck(recordPath, selectionPath, head string) (report, problems []string) {
+	read := func(what, env, path string, into any) bool {
+		if path == "" {
+			problems = append(problems, fmt.Sprintf("no %s: %s names none", what, env))
+			return false
+		}
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			err = json.Unmarshal(raw, into)
+		}
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("cannot read the %s %s: %v", what, path, err))
+			return false
+		}
+		return true
+	}
+	var record identifierRecoveryRecord
+	var selection identifierRecoverySelection
+	haveRecord := read("recovery exercise record", "IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD", recordPath, &record)
+	haveSelection := read("selection record of R", "IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD", selectionPath, &selection)
+	if !haveRecord || !haveSelection {
+		return nil, problems
+	}
+	r := selection.Selected
+	report = append(report, fmt.Sprintf("the recovery exercise record %s names recovery_role %q, fill_pass %q, recovery_image %q, recovery_index_digest %q and head_commit %q; the selection record %s selects R's platform digest %q and index digest %q",
+		recordPath, record.Role, record.FillPass, record.Image, record.IndexDigest, record.HeadCommit, selectionPath, r.PlatformDigest, r.IndexDigest))
+	if record.Role != idRefRecoveryRoleRecovery {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names recovery_role %q, not %q: a rehearsal labels its target rehearsal, never R", recordPath, record.Role, idRefRecoveryRoleRecovery))
+	}
+	if proofPasses := []string{idRefRecoveryFillNatural, idRefRecoveryFillForced, idRefRecoveryFillRetention}; !slices.Contains(proofPasses, record.FillPass) {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names fill_pass %q, not one a proof runs (%s): the negative control never passes", recordPath, record.FillPass, strings.Join(proofPasses, ", ")))
+	}
+	if !identifierRehearsalBareDigestRe.MatchString(r.PlatformDigest) {
+		problems = append(problems, fmt.Sprintf("the selection record %s names no recovery image R: its selected.amd64_platform_digest %q is not sha256:<64 hex>", selectionPath, r.PlatformDigest))
+	}
+	if _, digest, _ := strings.Cut(record.Image, "@"); digest != r.PlatformDigest {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names recovery_image %q, which is not R: the selection record %s selects platform digest %q", recordPath, record.Image, selectionPath, r.PlatformDigest))
+	}
+	if record.IndexDigest != r.IndexDigest {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names recovery_index_digest %q, which is not R's: the selection record %s selects index digest %q", recordPath, record.IndexDigest, selectionPath, r.IndexDigest))
+	}
+	if record.HeadCommit != head {
+		problems = append(problems, fmt.Sprintf("the recovery exercise record %s names head_commit %q, and the shards and the union are at head %q", recordPath, record.HeadCommit, head))
+	}
+	return report, problems
+}
+
+// identifierShardUnionCheck is the union over the shard records under dirs at head and the
+// recovery exercise's record at recoveryRecord, held to the R the selection record at
+// selectionRecord selects: its report lines and problems (identifierShardUnion,
+// identifierRecoveryRecordCheck, identifierShardEvidenceLeaks and identifierShardInventories), the
+// inventories' coverage, and, where there is no problem, its verdict line, which ends with that
+// coverage in a collect census. The wrapper's PASS line takes the coverage from the verdict line at
+// the head the union runs at.
+func identifierShardUnionCheck(dirs []string, head, recoveryRecord, selectionRecord string) (report, problems []string, coverage, verdict string) {
 	records, problems := loadIdentifierShardRecords(dirs)
 	unionReport, unionProblems := identifierShardUnion(records, head)
+	recoveryReport, recoveryProblems := identifierRecoveryRecordCheck(recoveryRecord, selectionRecord, head)
 	evidenceReport, evidenceProblems := identifierShardEvidenceLeaks(records)
 	coverage, inventoryReport, inventoryProblems := identifierShardInventories(records)
-	report = slices.Concat(unionReport, evidenceReport, inventoryReport)
-	problems = slices.Concat(problems, unionProblems, evidenceProblems, inventoryProblems)
+	report = slices.Concat(unionReport, recoveryReport, evidenceReport, inventoryReport)
+	problems = slices.Concat(problems, unionProblems, recoveryProblems, evidenceProblems, inventoryProblems)
 	if len(problems) != 0 {
 		return report, problems, coverage, ""
 	}
-	verdict = fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token", len(records), head)
+	verdict = fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, no shard's public evidence holds a protected token, and the recovery exercise record names the recovery image R the selection record selects and that head", len(records), head)
 	if coverage != "" {
 		verdict += "; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; " + coverage
 	}
@@ -1008,12 +1083,14 @@ func identifierShardUnionCheck(dirs []string, head string) (report, problems []s
 }
 
 // TestIdentifierRefusalsShardUnion runs no stack: the wrapper's IDENTIFIER_REFUSALS_UNION mode
-// gives it the directories that hold every shard's record and the commit it runs at. It also scans
-// every shard's public evidence for every shard's protected tokens (identifierShardEvidenceLeaks),
-// which only the union can do: a shard's go-test.log and record are whole only after its run. In a
-// collect census it fails on every difference the shards recorded in place of failing on it, and
-// on every case recorded not compared for a reason that fails it outside collect mode
-// (identifierShardInventories); its verdict line counts what it read.
+// gives it the directories that hold every shard's record, the commit it runs at, the recovery
+// exercise's record and the record that selected the recovery image R, which it holds the exercise
+// to (identifierRecoveryRecordCheck). It also scans every shard's public evidence for every
+// shard's protected tokens (identifierShardEvidenceLeaks), which only the union can do: a shard's
+// go-test.log and record are whole only after its run. In a collect census it fails on every
+// difference the shards recorded in place of failing on it, and on every case recorded not
+// compared for a reason that fails it outside collect mode (identifierShardInventories); its
+// verdict line counts what it read.
 func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	dirs := filepath.SplitList(os.Getenv(idRefUnionDirsEnv))
 	head := strings.TrimSpace(os.Getenv(idRefUnionHeadEnv))
@@ -1023,7 +1100,7 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	if !idRefFullCommitRe.MatchString(head) {
 		t.Fatalf("%s=%q must be the full commit the union runs at", idRefUnionHeadEnv, head)
 	}
-	report, problems, coverage, verdict := identifierShardUnionCheck(dirs, head)
+	report, problems, coverage, verdict := identifierShardUnionCheck(dirs, head, os.Getenv(idRefUnionRecoveryRecordEnv), os.Getenv(idRefUnionSelectionRecordEnv))
 	for _, line := range report {
 		t.Log(line)
 	}
@@ -1333,15 +1410,18 @@ func identifierShardMixedEntriesHold(t *testing.T) {
 
 // TestIdentifierRefusalsShardUnionNamesEachFault drives identifierShardUnion over records it
 // writes itself: a whole passing set, whose shards differ in what each Job stamps, then the set
-// with one fault each. It drives the union's evidence scan over shard directories it writes: one
-// shard's public log holding a token only another shard protected, and a shard that keeps no
-// token file. It drives the union's inventory gate over a collect census it writes: inventories
-// whose differences list rules explained and whose cases are not compared for reasons that pass
-// outside collect mode, which pass, are counted by entry and pass the union's own test, then one
-// fault each: W-to-B records differing in one key field each, W-to-H counts of two families, a case
-// not compared for each reason that fails outside collect mode, and a shard whose inventory is
-// missing, cut, grown, changed, undecodable, of another run or not recorded at all. It runs no
-// stack.
+// with one fault each. It drives the union's check of the recovery exercise's record over a set it
+// writes: the record of a recovery exercise that ran the selected R at the union's head, which
+// passes, then one that names another image, index digest or head, a rehearsal's and a negative
+// control's record, no record, no selection record and a selection record that names no R. It
+// drives the union's evidence scan over shard directories it writes: one shard's public log holding
+// a token only another shard protected, and a shard that keeps no token file. It drives the
+// union's inventory gate over a collect census it writes: inventories whose differences list rules
+// explained and whose cases are not compared for reasons that pass outside collect mode, which
+// pass, are counted by entry and pass the union's own test, then one fault each: W-to-B records
+// differing in one key field each, W-to-H counts of two families, a case not compared for each
+// reason that fails outside collect mode, and a shard whose inventory is missing, cut, grown,
+// changed, undecodable, of another run or not recorded at all. It runs no stack.
 func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	const (
 		head       = "1111111111111111111111111111111111111111"
@@ -1397,7 +1477,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 				Manifest: map[string]string{
 					"mode": idRefModeComplete, "head_commit": head, "incorporated_main": testedMain, "expected_tested_main": testedMain,
 					"checkout_head": merge, "checkout_tree": strings.Repeat("5", 40), "work_dir": work, "shard": s, "build_seconds": fmt.Sprint(600 + i),
-					"recovery.image": "registry.example.test/dispatch@sha256:" + strings.Repeat("a", 64), "recovery.index_digest": "sha256:" + strings.Repeat("b", 64),
 					"roles.B.source_tree": strings.Repeat("6", 40), "roles.B.cli_sha256": strings.Repeat("7", 64),
 					"roles.H_or_P.commit": merge, "roles.H_or_P.archive_source": "checkout:" + merge,
 					"roles.H_or_P.dispatch_bin": work + "/bin/envoy-dispatch-head", "roles.H_or_P.dispatch_sha256": fmt.Sprintf("e%063d", i),
@@ -1433,7 +1512,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		t.Fatalf("a whole passing set fails the union: %v", problems)
 	}
 	for _, want := range []string{
-		`same in every shard: manifest.recovery.index_digest = "sha256:` + strings.Repeat("b", 64) + `"`,
 		`same in every shard: manifest.roles.H_or_P.dispatch_bin = "<work_dir>/bin/envoy-dispatch-head"`,
 		`same in every shard: inventory_sha256 = "` + strings.Repeat("4", 64) + `"`,
 		"stamped by each Job (an executable the Job built): manifest.roles.H_or_P.dispatch_sha256: r01-post-1=",
@@ -1482,9 +1560,6 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		{name: "another input", mutate: manifestField("r03-on-1", "roles.B.cli_sha256", strings.Repeat("9", 64)), want: "the shards disagree on manifest.roles.B.cli_sha256"},
 		{name: "another source tree", mutate: manifestField("r03-on-1", "roles.B.source_tree", strings.Repeat("9", 40)), want: "the shards disagree on manifest.roles.B.source_tree"},
 		{name: "a build path beyond the work directory", mutate: manifestField("r03-on-1", "roles.H_or_P.dispatch_bin", "/elsewhere/bin/envoy-dispatch-head"), want: "the shards disagree on manifest.roles.H_or_P.dispatch_bin"},
-		{name: "another R image", mutate: manifestField("r02-head", "recovery.image", "registry.example.test/dispatch@sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.image"},
-		{name: "another R index digest", mutate: manifestField("r02-head", "recovery.index_digest", "sha256:"+strings.Repeat("c", 64)), want: "the shards disagree on manifest.recovery.index_digest"},
-		{name: "no R", mutate: manifestField("r02-head", "recovery.index_digest", "null"), want: "shard r02-head (r02-head/" + identifierShardRecordName + ") names no recovery.index_digest"},
 		{name: "another inventory", mutate: func(r map[string]*identifierShardRecord) { r["r4-native-1"].InventorySHA256 = strings.Repeat("9", 64) }, want: "the shards disagree on inventory_sha256"},
 		{name: "union at another head", head: "7777777777777777777777777777777777777777", want: "and the union runs at"},
 		{name: "missing unit", mutate: func(r map[string]*identifierShardRecord) {
@@ -1542,6 +1617,88 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			}
 		})
 	}
+
+	// recoveryRecord writes the record of a recovery exercise that ran R (rPlatform, rIndex) at head,
+	// as dispatch-identifier-refusals-recovery.sh writes the inputs.json of its evidence, with edit's
+	// changes, and answers its path; recoverySelection writes a record that selects the image whose
+	// platform digest is platform, with rIndex.
+	rPlatform, rIndex := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	writeJSON := func(t *testing.T, path string, v any) string {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	recoveryRecord := func(t *testing.T, edit func(inputs map[string]any)) string {
+		inputs := map[string]any{
+			"recovery_role": "recovery", "fill_pass": "natural", "recovery_image": "registry.example.test/envoy@" + rPlatform,
+			"recovery_commit": testedMain, "recovery_index_digest": rIndex, "selection_record_sha256": strings.Repeat("c", 64),
+			"head_commit": head, "warning_commit": "3333333333333333333333333333333333333333", "derived_migrations": []string{},
+		}
+		if edit != nil {
+			edit(inputs)
+		}
+		return writeJSON(t, filepath.Join(t.TempDir(), "inputs.json"), inputs)
+	}
+	recoverySelection := func(t *testing.T, platform string) string {
+		return writeJSON(t, filepath.Join(t.TempDir(), "selection-record.json"), map[string]any{
+			"selected":            map[string]any{"tag": "none (signed main image)", "tag_commit": testedMain, "amd64_platform_digest": platform, "index_digest": rIndex},
+			"startup_expectation": map[string]any{"migrations": []string{}, "recovery_only": []string{}},
+		})
+	}
+
+	t.Run("recovery record", func(t *testing.T) {
+		root := t.TempDir()
+		for _, f := range records(nil) {
+			dir := filepath.Join(root, f.record.Shard)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeJSON(t, filepath.Join(dir, identifierShardRecordName), f.record)
+			writeJSON(t, filepath.Join(dir, identifierProtectedTokensName), []identifierSideTokenPair{})
+		}
+		ofR, selectingR := recoveryRecord(t, nil), recoverySelection(t, rPlatform)
+		report, problems, _, verdict := identifierShardUnionCheck([]string{root}, head, ofR, selectingR)
+		if len(problems) != 0 {
+			t.Fatalf("a whole passing set and the record of a recovery exercise that ran R at its head fail the union: %v", problems)
+		}
+		wantReport := "the recovery exercise record " + ofR + ` names recovery_role "recovery", fill_pass "natural", recovery_image "registry.example.test/envoy@` + rPlatform + `"`
+		if !slices.ContainsFunc(report, func(line string) bool { return strings.HasPrefix(line, wantReport) }) {
+			t.Errorf("no report line starts %q; report: %v", wantReport, report)
+		}
+		if !strings.HasSuffix(verdict, ", and the recovery exercise record names the recovery image R the selection record selects and that head") {
+			t.Errorf("the union's verdict line does not name the recovery exercise's R: %s", verdict)
+		}
+		otherImage := "registry.example.test/envoy@sha256:" + strings.Repeat("c", 64)
+		otherIndex := "sha256:" + strings.Repeat("d", 64)
+		for _, c := range []struct{ name, record, selection, want string }{
+			{name: "another image", record: recoveryRecord(t, func(m map[string]any) { m["recovery_image"] = otherImage }), selection: selectingR,
+				want: fmt.Sprintf("names recovery_image %q, which is not R: the selection record %s selects platform digest %q", otherImage, selectingR, rPlatform)},
+			{name: "another index digest", record: recoveryRecord(t, func(m map[string]any) { m["recovery_index_digest"] = otherIndex }), selection: selectingR,
+				want: fmt.Sprintf("names recovery_index_digest %q, which is not R's: the selection record %s selects index digest %q", otherIndex, selectingR, rIndex)},
+			{name: "a record of another head", record: recoveryRecord(t, func(m map[string]any) { m["head_commit"] = otherMain }), selection: selectingR,
+				want: fmt.Sprintf("names head_commit %q, and the shards and the union are at head %q", otherMain, head)},
+			{name: "no record", selection: selectingR, want: "no recovery exercise record: IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD names none"},
+			{name: "no selection record", record: ofR, want: "no selection record of R: IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD names none"},
+			{name: "a selection record that names no R", record: recoveryRecord(t, func(m map[string]any) { m["recovery_image"] = "registry.example.test/envoy" }), selection: recoverySelection(t, ""),
+				want: `names no recovery image R: its selected.amd64_platform_digest "" is not sha256:<64 hex>`},
+			{name: "a rehearsal record", record: recoveryRecord(t, func(m map[string]any) { m["recovery_role"] = idRefRecoveryRoleRehearsal }), selection: selectingR,
+				want: `names recovery_role "rehearsal", not "recovery": a rehearsal labels its target rehearsal, never R`},
+			{name: "a negative control record", record: recoveryRecord(t, func(m map[string]any) { m["fill_pass"] = idRefRecoveryFillControl }), selection: selectingR,
+				want: `names fill_pass "negative-control", not one a proof runs (natural, forced, forced-retention): the negative control never passes`},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				_, problems, _, _ := identifierShardUnionCheck([]string{root}, head, c.record, c.selection)
+				if !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, c.want) }) {
+					t.Errorf("no problem names %q; problems: %v", c.want, problems)
+				}
+			})
+		}
+	})
 
 	t.Run("evidence scan", func(t *testing.T) {
 		root := t.TempDir()
@@ -1763,11 +1920,11 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 		t.Run("the union over a whole collect census", func(t *testing.T) {
 			root := t.TempDir()
 			census(t, root, nil)
-			_, problems, _, verdict := identifierShardUnionCheck([]string{root}, head)
+			_, problems, _, verdict := identifierShardUnionCheck([]string{root}, head, recoveryRecord(t, nil), recoverySelection(t, rPlatform))
 			if len(problems) != 0 {
 				t.Fatalf("the union over a whole collect census fails: %v", problems)
 			}
-			want := fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; difference inventories of %d shards: %d W-to-B comparisons with 0 unexplained difference records, %d W-to-H comparisons with 0 unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=%d/0 WB-2=0/0 ", n, head, n, n, n, n)
+			want := fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, no shard's public evidence holds a protected token, and the recovery exercise record names the recovery image R the selection record selects and that head; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; difference inventories of %d shards: %d W-to-B comparisons with 0 unexplained difference records, %d W-to-H comparisons with 0 unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=%d/0 WB-2=0/0 ", n, head, n, n, n, n)
 			if !strings.HasPrefix(verdict, want) || !strings.Contains(verdict, fmt.Sprintf(" WB-12a=0/%d ", n)) {
 				t.Errorf("the union's verdict line does not end with the inventories' coverage, want it to start %q and hold WB-12a=0/%d: %s", want, n, verdict)
 			}

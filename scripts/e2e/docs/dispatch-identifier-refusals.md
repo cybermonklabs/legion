@@ -47,7 +47,6 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
   [IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<positive integer, with IDENTIFIER_REFUSALS_GO_TEST_RUN>] \
   [IDENTIFIER_REFUSALS_SHARD=<proof shard>] \
-  [RECOVERY_IMAGE=<repository>@sha256:<64 hex>] [RECOVERY_INDEX_DIGEST=sha256:<64 hex>] \
   [EXPECTED_TESTED_MAIN=<40-hex>] \
   [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
   [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
@@ -57,6 +56,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 
 ```sh
 IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
+  IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD=<the inputs.json of the recovery exercise's evidence> \
+  IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD=<the selection-record.json that selected R> \
   bash scripts/e2e/dispatch-identifier-refusals.sh
 ```
 
@@ -117,7 +118,7 @@ bash "$REMOTE" --ref <P> --namespace builds-linux --project linux --one-shot --d
   --out "$TMPDIR/process/production.log"
 ```
 
-Adding `IDENTIFIER_REFUSALS_SHARD=<shard>`, `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`; production mode has no tested main, so it takes no `EXPECTED_TESTED_MAIN`.
+Adding `IDENTIFIER_REFUSALS_SHARD=<shard>` and `IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence`, with `--artifacts /work/evidence`, runs the production check as shards, and its union runs at `--ref <P>`, with the record of a recovery exercise whose `--head-commit` is `P`; production mode has no tested main, so it takes no `EXPECTED_TESTED_MAIN`.
 
 In production mode `W` is the historical warning seed build (`HISTORICAL_WARNING_SEED_*`, recorded as `roles.W`), and `P` is compared with it as complete mode compares `H` with `W`.
 `warning-build` runs every form on `W` with request-effect capture, and `refusal-build` compares `W`'s stored answer and request effects for an ordinary, LF, CRLF or compatibility form with `P`'s, under the compatibility list's entries for the case and the case's R4 permissions (`identifierRefusalBuildComparesWToHead`, `compareWToH`); a difference neither names fails the case.
@@ -369,20 +370,21 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
   `after-w-b-control` takes `B` as the control of the rows `W` refuses: on a `B` stack of its own, the lone-CR request `H` refuses must be accepted with the warning alone and stored, and `H`'s refusal and no-effect assertions must each fail against `B`'s answer and storage.
   `after-w-outages` is the run evidence for POST `/api/v2/projects/{key}/legion-outages`, which `main` opened after `W` and whose body has neither an actor nor labels member: `W` must refuse a project daemon's first join 404 with no effect in the ordinary form and each lone-CR form of the body's `actor.id` and of a label, and `B` and `H` must accept each form as they accept the ordinary one, with the same answer, rows and actors, no CR stored and no lone-CR warning.
 
-Before the first shard starts, take the tested main from the pushed head: the main the head contains, which its last merge of `main` brought in, and the recovery image `R` that the recovery exercise runs (`--recovery-image` and `--recovery-index-digest` of `dispatch-identifier-refusals-recovery.sh`).
-The proof command for one shard (complete mode with no development selector; `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` both name that main; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard, the tested main and `R`, and stores its evidence directory; run it once for each shard at the same pushed head:
+Before the first shard starts, take the tested main from the pushed head: the main the head contains, which its last merge of `main` brought in.
+The proof command for one shard (complete mode with no development selector; `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` both name that main; default `go test -timeout 9h`, `--one-shot` on-demand with `--deadline 36000` within the 43,200 s ceiling) names the shard and the tested main, and stores its evidence directory; run it once for each shard at the same pushed head:
 
 ```sh
 bash "$REMOTE" --ref <pushed-head> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d \
   --namespace builds-linux --project linux --one-shot --deadline 36000 \
   --artifacts /work/evidence \
-  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence BASE_COMMIT=<tested main> EXPECTED_TESTED_MAIN=<tested main> RECOVERY_IMAGE=<repository>@sha256:<platform digest> RECOVERY_INDEX_DIGEST=sha256:<index digest> bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --sh 'bun install --frozen-lockfile && LEGION_TEST_PG_DSN="$DISPATCH_TEST_DATABASE_URL" IDENTIFIER_REFUSALS_SHARD=<shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=/work/evidence BASE_COMMIT=<tested main> EXPECTED_TESTED_MAIN=<tested main> bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/shard-<shard>.log"
 ```
 
 No run merges anything: `B` is built from `BASE_COMMIT`, the main the pushed head contains, so a later move of `main`'s tip changes no shard's `B`.
 The wrapper fails before any build when `BASE_COMMIT` is missing, when it is not `EXPECTED_TESTED_MAIN`, when the head's history does not hold it, and when the checkout is a merge of the head onto it made at run time, as `--pr-base` makes.
-A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, which the wrapper checks for form and records in the manifest; in complete mode it needs `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` too.
+A shard needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, so its record outlives the run, and in complete mode `BASE_COMMIT` and `EXPECTED_TESTED_MAIN` too.
+No shard needs the recovery image `R`: no case of `TestIdentifierRefusalsLive` runs it, and the union reads it from the record of the recovery exercise, which does ([Recovery exercise](#recovery-exercise)).
 
 Each run, with a shard or without, writes `identifier-refusals-shard-record.json` to its evidence directory:
 
@@ -409,6 +411,8 @@ A shard whose pod is killed before its command ends stores no archive, and keeps
 
 The union builds nothing and needs no database.
 `IDENTIFIER_REFUSALS_UNION=<dir>` reads every record under `<dir>` and inside each `*.tar.gz` there, and in a collect census each shard's `difference-inventory/` beside its record, and runs `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`.
+It also reads two records of the recovery exercise ([Recovery exercise](#recovery-exercise)): `IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD`, the `inputs.json` at the top of the `evidence.tar.gz` that a passing run of `dispatch-identifier-refusals-recovery.sh` at the same pushed head uploads, and `IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD`, the record that selected `R`, which that run took as `--selection-record`.
+REMOTE's `--input` reads only objects under `in/`, so copy each of them there as you copy the shards' archives.
 It runs at the pushed head itself, without `--pr-base`:
 
 ```sh
@@ -458,7 +462,9 @@ bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
   --input main-control-r02-put-v1.tar.gz=<prefix>/main-control-r02-put-v1.tar.gz#<generation>@<sha256> \
   --input main-control-r03-on.tar.gz=<prefix>/main-control-r03-on.tar.gz#<generation>@<sha256> \
   --input after-w.tar.gz=<prefix>/after-w.tar.gz#<generation>@<sha256> \
-  --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" bash scripts/e2e/dispatch-identifier-refusals.sh' \
+  --input recovery-inputs.json=<prefix>/recovery-inputs.json#<generation>@<sha256> \
+  --input selection-record.json=<prefix>/selection-record.json#<generation>@<sha256> \
+  --sh 'IDENTIFIER_REFUSALS_UNION="$RT_INPUTS" IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD="$RT_INPUTS/recovery-inputs.json" IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD="$RT_INPUTS/selection-record.json" bash scripts/e2e/dispatch-identifier-refusals.sh' \
   --out "$TMPDIR/process/union.log"
 ```
 
@@ -468,7 +474,11 @@ The union check fails unless:
 
 - every record names the same mode, head, tested main, `W` commit, `inventory_sha256` and `required_sha256`, and that head is the commit the union runs at;
 
-- every record names a recovery image `R` (`recovery.image` and `recovery.index_digest`), and in complete mode its tested main is its manifest's `expected_tested_main`;
+- in complete mode every record's tested main is its manifest's `expected_tested_main`;
+
+- the recovery exercise's record is a recovery run's, `recovery_role` `recovery`, since a rehearsal labels its target `rehearsal` and never `R`, and of a fill pass a proof runs, `fill_pass` `natural`, `forced` or `forced-retention`, since the negative control never passes;
+  it names the head the union runs at as its `head_commit`, and the recovery image `R` that the selection record selects: the digest after the `@` of its `recovery_image` is the selection record's `selected.amd64_platform_digest`, which is `sha256:<64 hex>`, and its `recovery_index_digest` is `selected.index_digest`;
+  where either record is not named or cannot be read as JSON, the union fails naming it;
 
 - every manifest field has one value in every shard, once each value has `<work_dir>` and `<checkout_head>` in place of its own Job's work directory and merge commit (the stamps a build path, `H`'s commit, archive source and harness label, and a `go version -m` line carry);
   only the stamps themselves may differ: `checkout_head`, `work_dir`, each executable digest (`dispatch_sha256`, `listener_sha256`, `executable_sha256`, `issuer_sha256`), the shard's own `shard`, its `build_seconds`, and the record's `manifest_sha256`;
@@ -493,6 +503,8 @@ The union prints every compared field with its one value (`same in every shard: 
 
 A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each read unit as `read <ID>` and each `mixed-build` unit as `mixed-build <ID>`, each with its method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
+
+`TestIdentifierRefusalsShardUnionNamesEachFault` holds the check of the recovery exercise's record to a whole passing set of shard records and records it writes: the record of an exercise that ran the selected `R` at the union's head passes, and the union fails by name on a record that names another image, another index digest or another head, on a rehearsal's record and a negative control's, on no record, on no selection record, and on a selection record that names no `R`.
 
 In a collect census the union groups every shard's `W`-to-`B` difference records as the inventory's own difference groups are grouped, by comparator, area, kind, `location_group`, `detail` and each side's role, whether observed, whether present, type and class, and fails once for each group: `unexplained W-to-B difference group: <count> records in <n> cases, area=<area> location_group=<group> kind=<kind> detail="<detail>" comparator=<comparator> <role>=<class>/<type>,<observed|unobserved>,<present|absent> <role>=<class>/<type>,<observed|unobserved>,<present|absent>; first case <case> (shard <shard>); no rule of <list version> explains it`, the first case being the first record read in shard order.
 The inventory records no `W`-to-`H` difference by itself, only each case's count (`modes["w-to-h"].differences`), so the union fails once for each case family whose cases count any: `unexplained W-to-H differences of family <family>: <count> in <n> cases (the inventory counts them by case and records none by area or location); first case <case> (shard <shard>); no rule of <list version> explains them`.
@@ -693,14 +705,11 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
   Defaults by mode: `2h` (`warning-only`), `9h` (`complete`), `4h` (`production`); runs with `IDENTIFIER_REFUSALS_GO_TEST_RUN` follow the same per-mode defaults unless explicitly overridden.
 
 - `IDENTIFIER_REFUSALS_SHARD` — one name of the fixed shard list, a proof run of that shard alone ([Shards and the union](#shards-and-the-union)).
-  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, `RECOVERY_IMAGE` and `RECOVERY_INDEX_DIGEST`, and in complete mode `EXPECTED_TESTED_MAIN`; it refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
+  It needs `IDENTIFIER_REFUSALS_EVIDENCE_DIR`, and in complete mode `EXPECTED_TESTED_MAIN`; it refuses `IDENTIFIER_REFUSALS_GO_TEST_RUN`.
 
 - `IDENTIFIER_REFUSALS_REFUSED_ON_B_CONTROL` — a control for development runs alone: comma-separated `mixed-build` entry ids whose refused request goes to `B` in place of `H`, on the database the two serve.
   `B` stores the row `H` must not, so the entry's no-effect checks must fail on it with `mixed-build/<entry>/head: refusal caused unexpected side effects:` and a line naming that row's table.
   The test refuses it without `IDENTIFIER_REFUSALS_GO_TEST_RUN`, so no proof run takes it.
-
-- `RECOVERY_IMAGE`, `RECOVERY_INDEX_DIGEST` — the recovery image `R` of the proof, as `<repository>@sha256:<64 hex>` and `sha256:<64 hex>` (the recovery exercise's `--recovery-image` and `--recovery-index-digest`).
-  Optional outside a shard; the wrapper refuses any other form and records both in `manifest.json` as `recovery.image` and `recovery.index_digest`.
 
 - `EXPECTED_TESTED_MAIN` — complete mode only: the 40-hex tested main the proof chose before its first shard.
   The wrapper fails before any build unless the tested main (`BASE_COMMIT`) is that commit, and records it in `manifest.json` as `expected_tested_main`.
@@ -720,6 +729,9 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
   A missing tree or a malformed tree id fails the test before any case runs.
 
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
+
+- `IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD`, `IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD` — read in union mode alone: the record of the recovery exercise (the `inputs.json` of its evidence) and the record that selected the recovery image `R` (its `--selection-record`), which the union holds the exercise to ([Shards and the union](#shards-and-the-union)).
+  The wrapper makes a relative path absolute and gives the two to `TestIdentifierRefusalsShardUnion` as `IDENTIFIER_REFUSALS_E2E_UNION_RECOVERY_RECORD` and `IDENTIFIER_REFUSALS_E2E_UNION_SELECTION_RECORD`.
 
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference, every comparison records the areas it compared and the bindings it applied, and every case records whether it was compared.
   Each comparison with `W`'s stored answer (refusal-build, reads, reply-controls, `keyed/legacy-refusal-replay` and `keyed/w-created-replays`) records its `W`-to-`B` differences and counts its `W`-to-`H` differences in place of failing the case, a refusal-build form `warning-build` stored no `W` answer for is recorded as not compared in place of failing it, and the union of a collect census fails on each of them ([Shards and the union](#shards-and-the-union)).
@@ -2082,6 +2094,7 @@ LEGION_TEST_PG_DSN=<dsn> bun scripts/e2e/lib/owner-tree-tests.ts \
 
 The harness uploads `<--out>/<run>/evidence.tar.gz`.
 It holds the inputs, image record, selection record and index membership, source archive digests, both builds' `go version -m`, versions output, process logs and `go test -v` output.
+`inputs.json`, in both archives, names the run's `recovery_role`, `fill_pass`, `recovery_image`, `recovery_index_digest`, `recovery_commit`, `head_commit` and `selection_record_sha256`: it is the record of `R` that the union of the census shards reads ([Shards and the union](#shards-and-the-union)).
 `recovery-raw-exchanges.json` retains original `W`/`H` requests and responses, dynamic `H` references, recovery answers and final historical GETs, with exact body bytes, transfer encoding and operation windows.
 `recovery-request-keys.json` includes complete key rows, digests, leases and step rows.
 `recovery-state-index.jsonl` binds each full before/after row snapshot to its file digest; `recovery-exercise-report.json` binds the asserted records to the raw exchanges.

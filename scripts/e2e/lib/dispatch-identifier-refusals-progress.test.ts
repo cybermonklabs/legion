@@ -393,7 +393,7 @@ const otherCoverage =
 // The words of a union's verdict line after its head: all of them where the union read no
 // inventory, and before its coverage where it read some.
 const verdictEnd =
-  ", each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token";
+  ", each unit inventory/every-entry-ran requires ran in exactly one of them, no shard's public evidence holds a protected token, and the recovery exercise record names the recovery image R the selection record selects and that head";
 const verdictWords = `${verdictEnd}; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; `;
 
 interface UnionCensus {
