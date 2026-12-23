@@ -6,8 +6,10 @@
 -- to itself, a limit one process met left the other asking GitHub until it met the limit too. Now
 -- githubapp.Client reads the row of a request's scope before it sends the request, and refuses the
 -- request while a limit is in force. Two requests go out anyway: the rate reading's ReadPastHold
--- read, which is sent past a recorded limit, and a request whose read of the row failed. The
--- client records the limit here when an answer is a rate limit (githubapp/ratelimit).
+-- read, which is sent past a REST call's primary limit of its installation but which a secondary
+-- limit, or a limit of a kind no reader can tell, holds as it holds Read; and a request whose read
+-- of the row failed. The client records the limit here when an answer is a rate limit
+-- (githubapp/ratelimit).
 --
 -- One row per scope:
 --   scope       which of GitHub's budgets the row's limit holds. githubapp.Limits
@@ -21,7 +23,9 @@
 --   until       when a request under the scope may be sent again, judged against the database's
 --               now(), as embeddings_rate_limit (0078) is: the one clock every process reads, so
 --               they agree whatever their hosts' clocks say. A recorded limit never shortens one in
---               force (greatest of the two).
+--               force (greatest of the two). Since 20261222194400 a GraphQL query waits instead
+--               for shared_until, which a REST call's primary limit does not move
+--               (ratelimit.Store.RecordRESTPrimary).
 --   strikes     the limits struck under the scope (ratelimit.Store.Strike) since its count last
 --               started again: the count starts again at one after ratelimit.StrikeReset with no
 --               strike, and a redelivery sweep deletes its own row once a sweep finishes clear.
@@ -32,10 +36,14 @@
 --               query's token when the query meets a secondary limit: the installation's scope,
 --               or the user's scope for a user access token. GitHub shares that limit between
 --               the token's REST calls and its GraphQL queries (recordGraphQLLimit). Every other
---               limit, a secondary limit that a REST call meets among them, is written by
---               ratelimit.Store.Record, which does not double its wait.
---   updated_at  the database's now() at the last write, so a sweep deletes only the row it read and
---               never a limit another process recorded after it.
+--               limit is written by ratelimit.Store.Record, a secondary limit that a REST call
+--               meets among them, or, for the primary limit a REST call meets, by
+--               ratelimit.Store.RecordRESTPrimary (since 20261222194400); neither doubles its
+--               wait.
+--   updated_at  the database's now() at the last write. A sweep deletes only the row it read and
+--               never a limit another process recorded after it (ratelimit.Store.Clear): since
+--               20261222194400 it matches the row's revision, not updated_at, which two writes
+--               can share.
 --
 -- A new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so it rolls beside this one

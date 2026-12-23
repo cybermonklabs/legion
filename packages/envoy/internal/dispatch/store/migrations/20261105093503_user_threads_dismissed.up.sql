@@ -8,8 +8,8 @@
 -- person's rows through user_threads_pkey (login, thread_id) and sorted the ones it kept. Since
 -- 20261221120305 the read uses user_threads_dismissed_covering, which has this index's key and
 -- predicate. The column order is the read's own: the login it narrows to, then the order it
--- answers in and the cursor it resumes from, which is the same pair (api/replies.go,
--- myRepliesDismissed), so one index scan answers a page with no sort.
+-- answers in and the cursor it resumes from, the same pair (api/replies.go, myRepliesDismissedCut
+-- and myRepliesDismissedCursor), so one index scan answers a page with no sort.
 --
 -- Building the index takes SHARE on user_threads, which blocks every writer of that table and no
 -- reader. The triggers of 0095-0097 write it, so every comment, answer and issue message and a

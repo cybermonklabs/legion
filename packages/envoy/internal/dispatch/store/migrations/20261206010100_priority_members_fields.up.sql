@@ -59,8 +59,8 @@
 -- `issues` that this release's predecessor sends (`priorityReadIssuesQuery`,
 -- `prioritySummaryIssuesQuery`); before the membership's fill is done, and at a cut, they send the
 -- walk (`priorityReadWalkQuery`, `prioritySummaryWalkQuery`). The three paths answer the same
--- bytes (`TestThePrioritiesReadAnswersAsTheMergeBaseAnswers`,
--- `TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`).
+-- bytes (`TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns`,
+-- `TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill`).
 -- `graphcensus.CensusPriorityMembers` compares the seven of each row with its issue's too,
 -- printing `census: priority_members fields_differing=N` and a bounded sample of differing rows
 -- (`graphcensus.readPriorityMemberFieldsDiffs`, bounded by `graphcensus.reportedDifferences`).

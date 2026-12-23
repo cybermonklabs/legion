@@ -1,9 +1,11 @@
 -- replaces: 20261124122030_issue_role_holders_any_role.up.sql sha256:2be4f0b666c18d937faae47240152e24e02af8fe5a6ce74b72845a69ebd134af
 --
--- 20261124122030_issue_role_holders_any_role.up.sql — a role holder of a role the deployment defines.
+-- 20261124122030_issue_role_holders_any_role.up.sql — a role holder of a role beyond Legion's six.
 --
--- A Legion deployment defines roles of its own in its settings (`roles`), and a step of an issue's
--- plan names one as it names Legion's six. When this migration shipped, the daemon published
+-- An issue's plan defines roles of its own in `plan_role` blocks, and a repository's role files
+-- (`.legion/roles/<role>.md`) define more; a step of the plan names one as it names Legion's six.
+-- When this migration shipped, a deployment defined such roles in its settings (`roles`), a key
+-- the daemon's settings loader refuses; the daemon published
 -- through PUT /api/v1/issues/{key}/role-holders (api/issue_role_holders.go) the session of each
 -- live claim of an issue, whatever its role, and the check 20261116163813 put on
 -- issue_role_holders.role named the six alone, so the route refused the whole set of an issue
@@ -18,9 +20,10 @@
 -- writes only the six, each a name of the grammar, and reads a stored role as text, ordering a
 -- role it does not list last. It is dropped without `cascade` and added back `not valid`, which
 -- records the check for every row written from now on and reads no stored row: every stored row
--- was written under the narrower check, which no name of it can fail. The one statement holds
--- ACCESS EXCLUSIVE on issue_role_holders for its catalog write alone, under the runner's lock
--- timeout, and refuses and rewrites no row. Rollback is an image rollback alone: the release
+-- was written under the narrower check, which no name of it can fail. The one statement takes
+-- ACCESS EXCLUSIVE on issue_role_holders under the runner's lock timeout and holds it until the
+-- migration's transaction commits with its version record, and refuses and rewrites no row.
+-- Rollback is an image rollback alone: the release
 -- before reads a row of a role outside the six as it reads any stored role. Putting the check of
 -- the six back by hand, as a validated check, first needs each row of a role outside the six
 -- deleted.
