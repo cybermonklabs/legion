@@ -3,6 +3,7 @@ import Engine.Proofs.R9.WakeCurrentFrame
 import Engine.Proofs.R9.WakeAnswerSource
 import Engine.Proofs.R9.WaitRetentionFrame
 import Engine.Proofs.R9.ExecutableOutboxes
+import Engine.Proofs.R9.WakeRegistrationOrigin
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -87,6 +88,23 @@ theorem workingRegisteredWaitClassifies (r : Runner Original) (input : InputTrac
         ⟨ask, waiting, answer, admittedWakeDischarges r input boot causal daemon n key ask waiting answer held⟩)))
     · exact pendingGrantClassifies r (project r input) outbox n key res member belongs route canonical pending
 
+/-- An accepted wait cannot evade wake service through missing slot
+provenance: the slot originates at its actual registration and stays on
+that still-current run. -/
+theorem registeredWakeDischarges (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (daemon : DaemonService r) (n : Nat) (key : EscalationKey) (ask : Nat)
+    (accepted : RegisteredWait (r.state n) key ask)
+    (answered : (world (r.state n)).dispatch.personAnswers ask = some ()) :
+    WakeResponsibilityEnds r n key ask ∨
+      (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask) := by
+  have initial : (r.state 0).native.limits = some input.limits := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, config⟩ := causal.1
+    exact config
+  exact admittedWakeDischarges r input boot causal daemon n key ask accepted answered
+    (registeredWaitHasAdmittedSlot r boot input.limits (fun j => (r.configurationIsImmutable j).trans initial)
+      n key ask accepted)
+
+#print axioms registeredWakeDischarges
 #print axioms workingRegisteredWaitClassifies
 #print axioms admittedWakeDischarges
 

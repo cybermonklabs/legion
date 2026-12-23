@@ -128,7 +128,7 @@ private theorem stopFamilyRolls {s : World} {key : EscalationKey} {row : Issue} 
     rw [equal] at current
     refine Or.inr ⟨row.withStop key actor, ?_, ?_⟩
     · simp [World.stopFamily, put, root]
-    · rw [current, equal]
+    · rw [current]
       simp [Issue.key, Issue.withStop, V3.IssueRow.edit]
   · by_cases affected : s.stopDescendant key.issue k.issue
     · by_cases done : x.row.status = .done

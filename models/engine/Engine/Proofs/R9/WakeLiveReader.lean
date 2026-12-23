@@ -49,7 +49,10 @@ theorem exactWakeLiveReader (r : Runner Original) (n m : Nat) (key : EscalationK
     · intro id req sent belongs missing
       exact pending ⟨id, req, sent, belongs, missing⟩
     · intro duty debt
-      exact openDuty ⟨duty, debt⟩
+      cases duty with
+      | work id => exact openDuty ⟨.work id, debt⟩
+      | refusal id => exact openDuty ⟨.refusal id, debt⟩
+      | parent id => exact openDuty ⟨.parent id, debt⟩
   obtain ⟨since, candidate⟩ := selectedWakeCapturesIdleChoice r m key ask seen limits configured registered
     ⟨idle, reader, live⟩
   exact ⟨owed, since, atPre.1, decided, candidate⟩
@@ -79,5 +82,26 @@ theorem exactWakeOwesArchitect (r : Runner Original) (n m : Nat) (key : Escalati
   exact ⟨⟨row, res, reserved, exactKey, found, belongs.symm, active, noWait, admitted⟩, noArchitect, owns⟩
 
 #print axioms exactWakeOwesArchitect
+
+/-- An exact terminal envelope pending at the wake successor calls the
+existing terminal service for that request ID, not a later terminal request
+for the same issue. Refusal retains its typed next duty if the run remains. -/
+theorem terminalEnvelopeAtWakeSettles (r : Runner Original) (terminal : r9C r) (m id : Nat)
+    (req : TerminalRequest) (pending : (fleet (r.state (m + 1))).finalRequests id = some req)
+    (unanswered : (fleet (r.state (m + 1))).finalReplies id = none) :
+    ∃ k > m, Seen r k (.base (.terminal (.answer id))) ∧
+      (fleet (r.state k)).finalRequests id = some req ∧ (fleet (r.state k)).finalReplies id = none ∧
+      ((fleet (r.state (k + 1))).finalReplies id = some .committed ∧ TerminalEffect req (world (r.state (k + 1))) ∨
+       (fleet (r.state (k + 1))).finalReplies id = some .refused ∧
+        (fleet (r.state (k + 1))).refusalActs id = some req.key.issue ∧
+        ((timed (r.state (k + 1))).current req.key →
+          ∃ duty, (timed (r.state (k + 1))).refusalDuties (.terminal id) = some duty ∧ duty.key = req.key)) := by
+  obtain ⟨k, later, taken, reqAt, openAt, onCommit, onRefuse⟩ := terminal.2 (m + 1) id req pending unanswered
+  refine ⟨k, later, taken, reqAt, openAt, ?_⟩
+  by_cases ready : req.ready (world (r.state k))
+  · exact Or.inl (onCommit ready)
+  · exact Or.inr (onRefuse ready)
+
+#print axioms terminalEnvelopeAtWakeSettles
 
 end Engine.V7.Contracts.Proofs.R9
