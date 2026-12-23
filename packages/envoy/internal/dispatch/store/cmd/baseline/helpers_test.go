@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,18 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir, err := os.MkdirTemp("", "baseline-sources-*")
+	if history := os.Getenv("BASELINE_HISTORY"); history != "" {
+		root := os.Getenv("TEST_SRCDIR")
+		if !filepath.IsAbs(root) || !filepath.IsLocal(history) {
+			fmt.Fprintln(os.Stderr, "BASELINE_HISTORY must name a runfile under TEST_SRCDIR")
+			os.Exit(1)
+		}
+		history = filepath.Join(root, history)
+		embeddedHistoryRepo = filepath.Join(history, "repo")
+		proxy := url.URL{Scheme: "file", Path: filepath.Join(history, "goproxy")}
+		_ = os.Setenv("GOPROXY", proxy.String())
+	}
+	dir, err := os.MkdirTemp(os.Getenv("TEST_TMPDIR"), "baseline-sources-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "make the shared source builds' directory: %v\n", err)
 		os.Exit(1)

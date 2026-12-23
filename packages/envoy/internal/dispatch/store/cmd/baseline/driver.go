@@ -117,9 +117,8 @@ var driverBuildMu sync.Mutex
 // buildDriver builds the driver of commit, a commit of the checkout repo, in dir, and answers the
 // binary's path. It builds from git archive of the commit's packages/envoy, as
 // packages/envoy/scripts/build-dispatch-build.sh builds an earlier commit, so it makes no worktree
-// and changes no ref, with GOTOOLCHAIN=auto, so a commit that needs another Go toolchain gets it,
-// and with no workspace, since the module needs nothing outside packages/envoy. The archive is
-// removed once the binary is built.
+// and changes no ref. Go uses the caller's toolchain policy and the historical module's own
+// dependencies, with no workspace. The archive is removed once the binary is built.
 func buildDriver(ctx context.Context, repo, commit, dir string) (string, error) {
 	return buildDriverMain(ctx, repo, commit, dir, driverMain)
 }
@@ -146,7 +145,7 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 	binary := filepath.Join(dir, "baselinedriver")
 	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./"+strings.TrimPrefix(driverPath, "packages/envoy/"))
 	build.Dir = filepath.Join(src, "packages", "envoy")
-	build.Env = append(build.Environ(), "GOTOOLCHAIN=auto", "GOWORK=off")
+	build.Env = append(build.Environ(), "GOWORK=off")
 	if out, err := build.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("go build of the driver of %s: %w\n%s", commit, err, out)
 	}
