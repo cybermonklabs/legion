@@ -407,7 +407,9 @@ If that changes the verdict, the pull request is not judged and names the unread
 If both outcomes agree, the verdict stands and a free head can still keep its published check under the queue cap.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
-If the upper layer's readiness was not read and its rank would make a holder's conflicting change hold, the window names the unread readiness rather than passing that conflict.
+If an unread fact decides whether the upper layer lends its rank, the window checks whether that rank changes a hold, a landing run's verdict, or the verdict chosen at a shared head.
+The queue cap also checks whether the rank changes who gets a scarce place.
+When the outcome depends on the loan, the window reports Not judged and names the unread fact.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.

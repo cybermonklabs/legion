@@ -17,8 +17,10 @@ body: |-
   Under strict head checks, the window also judges an otherwise ready pull request with
   and without its own rank when a required check has no successful run and its queue place
   was not read. It names the unread queue place only if those outcomes disagree.
-  A rank that an unread upper layer could lend to a holder also prevents a pass if
-  that rank would let the holder block a conflicting change.
+  An unread rank loan from an upper layer leaves an outcome Not judged if it changes a
+  hold, a landing run's verdict, the choice at a shared head, or who gets a scarce queue place.
+  A known base conflict applies even to a request whose own run did not ask that question;
+  it no longer takes a place under the queue cap.
 time: 2026-12-22T18:45:56Z
 custom:
     Issue: stack-unread-layer
