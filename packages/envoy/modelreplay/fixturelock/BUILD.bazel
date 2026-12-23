@@ -17,6 +17,7 @@ go_test(
     size = "medium",
     srcs = ["lock_test.go"],
     data = [
+        "//:bazel_pins",  # keep
         "//tests/models:fixture/fixture.qnt",  # keep
     ],
     tags = ["block-network"],  # keep
