@@ -19,36 +19,25 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// roleMentionRegistry is the listener state a role-mention retry test moves between requests:
-// who holds the role, whether the session an attempt is pinned to is still live, and what the
-// listener has answered (roleMentionSeen). mu guards each of them, since the test moves and reads
-// them (update, seen) while a request the stand-in serves may still be running.
 type roleMentionRegistry struct {
 	mu     sync.Mutex
 	holder string
 	s1Live bool
 	roleMentionSeen
-	// calls counts the requests the listener is serving, so a test whose server runs on a fake
-	// clock (listenerCalls.on) moves that clock through a retry's backoffs only while no call is
-	// on its way (stepListenerWaits).
 	calls listenerCalls
 }
 
-// roleMentionSeen is what the role-mention listener has answered: how many role lookups and how
-// many per-session reads, and every send it accepted.
 type roleMentionSeen struct {
 	lookups, sessionReads int
 	sent                  []map[string]any
 }
 
-// update moves the registry under its lock, for the requests the test makes next.
 func (r *roleMentionRegistry) update(move func(*roleMentionRegistry)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	move(r)
 }
 
-// seen reads what the listener has answered under the registry's lock.
 func (r *roleMentionRegistry) seen() roleMentionSeen {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -57,10 +46,6 @@ func (r *roleMentionRegistry) seen() roleMentionSeen {
 	return seen
 }
 
-// roleMentionListener is the Envoy listener the role-mention retry tests run against: it
-// resolves reviewer to the registry's holder, answers for s1 - the per-session read a pin
-// recheck makes, and the live list every other reader takes - only while the registry says it
-// is live, and records each send.
 func roleMentionListener(t *testing.T, registry *roleMentionRegistry) *httptest.Server {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,9 +150,6 @@ func TestPendingRoleMentionRetryKeepsTheCreateTimeHolder(t *testing.T) {
 	registry.update(func(state *roleMentionRegistry) { state.s1Live, state.sent, state.sessionReads = false, nil, 0 })
 	restorePending()
 	retry()
-	// "no live session" is what a listener take-over answers too, so the relay rechecks the pin
-	// on every try of the take-over window before it settles; each read is of s1 itself, and the
-	// wait moves the fake through each window the stand-in holds a call for.
 	settled = settledCommentDeliveriesOn(t, database, comment.ID, fake, &registry.calls)
 	if attempt := settled[0]; attempt.Attempt != 1 || attempt.SessionID == nil || *attempt.SessionID != "s1" ||
 		attempt.State != "failed" || attempt.Error == nil || *attempt.Error != contracts.NoLiveSession+" s1" {
@@ -229,9 +211,6 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// A sender recorded attempt 2's resolution - pinning it to s1, the session its frame
-	// reached - and died before it could send or settle. The claim is old enough to be
-	// plainly abandoned.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
 		values ($1, 'session:s1', 2, 'steer', 's1', 'pending', now() - interval '5 minutes')
@@ -239,8 +218,6 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 		t.Fatalf("strand attempt 2 pinned to s1: %v", err)
 	}
 
-	// The retry resumes attempt 2. Its recheck of the pin fails because the listener cannot
-	// answer at all, not because s1 is gone.
 	registryUnavailable.Store(true)
 	retry := answerWhileHeld(t, clock, &calls, func() *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
@@ -250,10 +227,6 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry during a listener outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	// The Retry's answer carries the attempt as the relay left it inside the request's wait for
-	// the relay's outcome: the recheck of the pin is the relay's, made after the commit, and it
-	// is tried again through the take-over window before the attempt settles, so the settled row
-	// is what this reads (dispatch://INFRA-7343).
 	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(settled) != 2 || settled[1].Attempt != 2 || settled[1].State != "failed" ||
@@ -261,16 +234,11 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 		t.Fatalf("attempt settled during the outage = %#v, want the pin kept on a failed attempt", settled)
 	}
 
-	// The receipt that settle appended says what its row says, the session holding the frame
-	// included: a recheck the listener could not answer must not un-name the recipient in the
-	// event either.
 	if receipts, row := commentDeliveryReceipts(t, database, comment.ID, "session:s1", 2),
 		commentAttemptRow(t, database, comment.ID, "session:s1", 2); receipts != row {
 		t.Fatalf("attempt 2 receipts = %q, want the one receipt %q its row owes", receipts, row)
 	}
 
-	// The listener recovers; the session the frame reached can still answer it, because the
-	// outage failed the recheck rather than the recipient's own claim on the attempt.
 	registryUnavailable.Store(false)
 	reply := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 2,
@@ -317,23 +285,14 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	}))
 	settledCommentDeliveries(t, database, comment.ID)
 
-	// Attempt 1 sent to s1, the role's holder at creation. A sender strands it back to
-	// pending, claimed long enough ago to be plainly abandoned; the row still names s1, the
-	// session the frame reached.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = now() - interval '5 minutes'
 		where comment_id = $1 and target = 'role:reviewer' and attempt = 1
 	`, comment.ID); err != nil {
 		t.Fatalf("strand attempt 1 pinned to s1: %v", err)
 	}
-	// An attempt a test moves back to pending moves its intent with it: an attempt whose intent
-	// reads settled is a state no writer of this build leaves, and nothing would send it. The
-	// intent goes an hour out and nothing is woken until the Retry has run, so no pass of the
-	// relay takes it meanwhile (strandIntentsForARetry, dispatch://INFRA-7343).
 	strandIntentsForARetry(t, database, comment.ID)
 
-	// The role moves to s2 and s1 goes briefly unreachable, so the retry's recheck of the
-	// pinned session fails without ever consulting the role.
 	registry.update(func(state *roleMentionRegistry) {
 		state.holder, state.s1Live, state.lookups, state.sent, state.sessionReads = "s2", false, 0, nil, 0
 	})
@@ -346,11 +305,6 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 		t.Fatalf("retry during the outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	wakeTheRelay(t, database)
-	// The Retry's answer carries the attempt as the relay left it inside the request's wait for
-	// the relay's outcome; the relay rechecks the pin on every try before it settles the attempt,
-	// so the settled row is what this reads. A role's attempt is tried again while it is within
-	// the role holder wait of its own creation (intentShouldRetry, roleHolderWait), and a
-	// transport failure's tries run to the day the intent was created, so the test runs both out.
 	ageAttemptPastTheRoleHolderWait(t, database, "comment_deliveries", "comment_id", comment.ID)
 	relayOutOfItsRetriesOn(t, database, clock, &registry.calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &registry.calls)
@@ -358,23 +312,16 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 		settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
 		t.Fatalf("attempt settled during the outage = %#v, want the pin on s1 kept", settled)
 	}
-	// "no live session" is what a listener take-over answers too, so the retry rechecks the pin
-	// on every try of the take-over window before it settles; each read is of s1 itself.
 	if seen := registry.seen(); seen.lookups != 0 || seen.sessionReads < 1 || len(seen.sent) != 0 {
 		t.Fatalf("retry during the outage = lookups:%d session reads:%d sends:%#v, want the pin rechecked directly on each try and no send attempted",
 			seen.lookups, seen.sessionReads, seen.sent)
 	}
 
-	// Attempt 1 already carried the receipt its creation send recorded; the outage settle pays
-	// the second, and that one names s1 exactly as the row it was built from does.
 	row := commentAttemptRow(t, database, comment.ID, "role:reviewer", 1)
 	if receipts := commentDeliveryReceipts(t, database, comment.ID, "role:reviewer", 1); receipts != "sent///s1 | "+row {
 		t.Fatalf("attempt 1 receipts = %q, want the creation receipt and the one %q the outage settle owes", receipts, row)
 	}
 
-	// s1 still holds the attempt, even though the role has since moved to s2, and its reply is
-	// the attempt's. The role's new holder, s2, live, may answer an attempt sent for the role, and
-	// is answered with that first reply, as a second reply to any attempt is.
 	original := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1,
 		"target": "role:reviewer", "body": "It reached me before the outage.",
@@ -436,8 +383,6 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// taken is the modes the stand-in has been sent, read under the lock its handler writes them
-	// under: the sends are the relay's, on a goroutine of its own.
 	taken := func() []string {
 		modes.Lock()
 		defer modes.Unlock()
@@ -455,8 +400,6 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	`, comment.ID); err != nil {
 		t.Fatalf("restore pending BTW attempt: %v", err)
 	}
-	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
-	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
 	strandIntentsForARetry(t, database, comment.ID)
 	modes.Lock()
 	sentModes = nil
@@ -468,8 +411,6 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 		t.Fatalf("complete pending BTW attempt: status=%d body=%s", completePending.Code, completePending.Body.String())
 	}
 	wakeTheRelay(t, database)
-	// Each Retry's own answer carries the attempt as the relay left it inside the request's wait,
-	// so each outcome is read off the settled row.
 	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 1 ||
 		attempts[0].Attempt != 1 || attempts[0].Delivery != "btw" || attempts[0].State != "sent" {
 		t.Fatalf("completed pending attempt = %#v, want the stored BTW attempt", attempts)
@@ -547,9 +488,6 @@ func TestPendingMentionRetryRechecksCapabilityAgainstCurrentRegistration(t *test
 		t.Fatalf("retry pending delivery: status=%d body=%s", retry.Code, retry.Body.String())
 	}
 	wakeTheRelay(t, database)
-	// The Retry resumes the attempt and the relay sends it, so the refusal is read off the
-	// settled row rather than the answer, which carries the attempt pending where the relay had
-	// not settled it within the request's second (dispatch://INFRA-7343, spec R5).
 	settled := settledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 {
 		t.Fatalf("the retried comment's attempts = %#v, want its one", settled)
@@ -590,8 +528,6 @@ func TestInitialCommentDeliveryRechecksCapabilityAgainstCurrentRegistration(t *t
 		}
 	}))
 	defer listener.Close()
-	// The server has no relay: the session drops the mode between the write and the send, which
-	// is the moment this row is about, so the test relays the intent itself.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, clock: clocktest.Held(),
 	})
@@ -662,9 +598,6 @@ func TestPendingUnresolvedMentionRetryKeepsTheOriginalError(t *testing.T) {
 	`, comment.ID); err != nil {
 		t.Fatalf("restore pending unresolved delivery: %v", err)
 	}
-	// An attempt a test moves back to pending moves its intent with it: an attempt and its intent
-	// are written together, and the Retry resumes the attempt under the intent it already holds
-	// (Decision 1, insertDeliveryIntentTx).
 	strandIntentsForARetry(t, database, comment.ID)
 	roleAvailable = true
 	sends = 0
@@ -777,9 +710,6 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 		}
 	}))
 	defer listener.Close()
-	// A clock whose timers never fire, for the listener client and the server alike: the
-	// listener's answers decide each route, and no listener call's window (envoy.CallWindow) ends
-	// a lookup the listener answers late.
 	held := clocktest.Held()
 	served := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, lifetime: context.Background()}
 

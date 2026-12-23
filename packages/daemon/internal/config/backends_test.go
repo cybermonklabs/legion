@@ -35,8 +35,6 @@ func TestWorkerBackendsChooseClaudePerRole(t *testing.T) {
 	}
 }
 
-// Backends is each backend the daemon launches on once, Oh My Pi first whenever any role runs on
-// it, and only Oh My Pi when worker_backends is absent.
 func TestBackendsAreTheBackendsInUse(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string

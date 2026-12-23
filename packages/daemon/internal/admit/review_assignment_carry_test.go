@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A child carried in reviewing out of its finished tree (readmit's orphan carry) becomes the root
-// of a tree of its own at a new generation, and the carry clears no generation. The assignment the
-// old tree's architect recorded for its reviewer is of the generation it was written at, so the new
-// tree's reviewer, whose architect never assigned it, reads none. The control carries a child with
-// no assignment, which reads none either, so the case's answer comes from the assignment.
 func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 	t.Parallel()
 	for _, withAssignment := range []bool{false, true} {
@@ -31,8 +26,6 @@ func TestACarriedChildReadsNoReviewAssignmentOfItsOldTree(t *testing.T) {
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			// The hand-over row stands only once the root's linger has ended: the linger's expiry
-			// writes it (workflow's lingerExpired).
 			until := fixedNow.Add(-time.Minute)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {

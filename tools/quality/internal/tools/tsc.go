@@ -59,21 +59,12 @@ type tscDiscovery struct {
 	configs        map[string]tscConfig
 }
 
-// NewTsc returns the adapter of tsc.
 func NewTsc() run.Tool { return &tsc{} }
 
 func (*tsc) Name() string       { return census.Tsc }
 func (*tsc) Triggers() []string { return tscTriggers }
 func (*tsc) Configs() []string  { return nil }
 
-// Plan reads the pin, the version the head's root bun.lock resolves for typescript, then picks
-// the programs: with whole, every program of either side (Run reads which are solutions, and
-// checks none of those); else, on each side, the programs whose file list (tsc --listFilesOnly)
-// holds a changed file of that side, and each program that references one of them, directly or
-// not (tscReferrers). Each program's configuration (tsc --showConfig) is read before any list, so
-// that a solution, which holds no file, is not listed, and is kept for Run (tscDiscovery). The
-// plan is the union. A changed file that no program's list holds is one tsc never reads: the plan
-// names it in Unread, for a PARTIAL row.
 func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole bool) (run.Plan, error) {
 	t.discovery = [2]tscDiscovery{}
 	var discovery [2]tscDiscovery
@@ -138,23 +129,6 @@ func (t *tsc) Plan(ctx context.Context, env run.Env, base, head []string, whole 
 	return run.Plan{Pin: pin, Units: units, Whole: whole, Unread: slices.Compact(unread)}, nil
 }
 
-// Run type-checks each program of the plan that exists on this side, in the side's root, with the
-// head's tsc, as tscSteps orders it from the programs' configurations (tsc.configs): a clean of
-// the programs' outputs, one build of what the composite programs reference, each program's
-// check, then the clean of what the build and the checks wrote. The first clean deletes the
-// outputs an earlier build left in the root, as a developer's own checkout may hold them, so the
-// build reads no output an earlier run left: `tsc -b` reads a program as up to date from its root
-// files, its configuration and its references alone, so after a change to a file the program
-// reads through a linked package it would keep the program's stale declarations, and the checks
-// would read those. The build runs only where the first clean returned no error, and the checks
-// only where both returned none. The last clean runs whatever the steps before it returned, under
-// a context the side's deadline does not end (tscCleanTimeout), so a side tsc could not read, or
-// one its deadline ended, leaves none of their output behind either. The first error of the first
-// clean, the build and the checks is Run's; the last clean's is Run's only where they returned
-// none. The same steps run sequentially in a filesystem twin, under the same side deadline and
-// process limit, before same-input diagnostics are paired (tscRelocation.pair). Both final cleans
-// share tscCleanTimeout. A side that holds none of the plan's programs, such as an empty base,
-// reads nothing and installs nothing.
 func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (result run.Result, err error) {
 	var programs []string
 	for _, p := range plan.Units {

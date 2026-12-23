@@ -12,8 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The 24 module notes of the module order, and the existing notes that the modules took under them,
-// each with the module note that is its parent.
 var (
 	moduleNoteIDs = []string{
 		"dispatch-agents", "dispatch-api", "dispatch-app", "dispatch-architecture", "dispatch-asks", "dispatch-checks",
@@ -95,8 +93,6 @@ func TestEveryNoteHoldsOnlyItsFrontMatter(t *testing.T) {
 	}
 }
 
-// frontMatterKeys returns the keys that a note's front matter sets, as written, so a key set to
-// its zero value (external: false) is named too.
 func frontMatterKeys(t *testing.T, id string, data []byte) []string {
 	t.Helper()
 	opener, rest, _ := strings.Cut(string(data), "\n")
@@ -253,9 +249,6 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
-// claimRulesOfTheOrder holds the rows of TestTheMostSpecificClaimWins of the module order: the
-// claim rule of a package against a file claim, globs and literal claims, and the claims that
-// OrderProblems refuses.
 func claimRulesOfTheOrder(t *testing.T) {
 	api := dispatchDir + "/api"
 	noteFiles := func(apiClaims []string, gammaClaims ...string) map[string]string {
@@ -364,7 +357,6 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 }
 
-// noteText is a note's file with its parent, depends_on and claims.
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
@@ -377,7 +369,6 @@ func noteText(parent string, dependsOn []string, claims ...string) string {
 	return text + "---\nA note.\n"
 }
 
-// writeTree writes a fixture repository under a directory of the test's and returns its root.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -393,7 +384,6 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// loadFixture reads the notes of a fixture repository and fails on a load error.
 func loadFixture(t *testing.T, files map[string]string) *Set {
 	t.Helper()
 	set, err := ReadModules(os.DirFS(writeTree(t, files)))
@@ -403,7 +393,6 @@ func loadFixture(t *testing.T, files map[string]string) *Set {
 	return set
 }
 
-// hasProblem says whether a problem names path (any path, where path is "") and holds phrase.
 func hasProblem(problems []Problem, path, phrase string) bool {
 	return slices.ContainsFunc(problems, func(p Problem) bool {
 		return (path == "" || p.Path == path) && strings.Contains(p.Message, phrase)

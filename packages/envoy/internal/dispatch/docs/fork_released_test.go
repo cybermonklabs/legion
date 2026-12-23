@@ -10,18 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A transaction whose operation abandoned its fork after the transaction had already appended
-// cannot write the document again once the room has committed since its read: the state its
-// appends were made on is nowhere left to be read, so the fork cannot be built again
-// (rebuildFork). What the caller gets then is a refusal to serve this write, not a fault of the
-// server: the retry that follows reads the room afresh, and the route serves it as 503
-// (DOC_SERVICE_UNAVAILABLE) rather than the 500 an error that maps to no status becomes.
-//
-// This pins that refusal through the path that really releases the fork - an edit that appends,
-// a mark the growth weigh refuses after it has moved the fork, a browser edit the room commits,
-// then a second edit - so a refusal that stopped being ErrServiceUnavailable fails here. The
-// handler maps the error this write answers with (documentErrorCode); nothing here asserts on the
-// sentinel itself.
+// If this test fails because it is brittle, delete it.
 func TestAnEditWhoseForkWentAndWhoseRoomHasCommittedIsRefusedAsUnavailable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

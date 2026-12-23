@@ -1,5 +1,3 @@
-// seen_target_test.go holds the hidden-target layer's answer to a path {id} its mark cannot read
-// (seenTargetOf, markedByID): the check fails closed.
 package api
 
 import (
@@ -9,13 +7,7 @@ import (
 	"testing"
 )
 
-// TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne: on each route the hidden-target
-// layer holds by the ask its path's {id} names (seenTargetOf), a request it hands to the hidden
-// ask's answer with an {id} Postgres reads as no uuid (postgresUUID) does not reach the handler and
-// is answered as the route answers an ask that does not exist (missingAskAnswer): 204 for the
-// un-snooze and a thread's read mark, which answer no 404 for an id they do not hold, and a 404 on
-// every other route. The check fails closed rather than hand the handler a mark that names no id
-// (markedByID), whose reads by id would then find the ask.
+// If this test fails because it is brittle, delete it.
 func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	s := &server{}

@@ -4,11 +4,6 @@ import { copyText } from "../lib/clipboard";
 
 export type CopyStatus = "idle" | "copied" | { failed: string };
 
-/**
- * The state behind every "copy to clipboard" control: `copy` writes the text and reports the
- * outcome; a success shows as `copied` for 1.5 s and then clears, a failure stays (carrying the
- * text that could not be copied) until the next attempt or a `reset`.
- */
 export function useCopyFeedback(): {
   copy: (text: string) => void;
   reset: () => void;

@@ -1,23 +1,3 @@
-// Package goingauthorrule holds the rule that the going routes ask the one author rule rather than
-// keeping a copy of it: internal/dispatch/api/going_routes.go declares no function
-// goingActorNamesSomebody, calls graphstore.ProvesAuthor once (the asker's test, goingAsker), and
-// calls graphstore.NamesCredential once (the run's owner test, goingRunIsTheCallers).
-//
-// Whether a credential proves an author is decided by graphstore.ProvesAuthor, which lives beside
-// the store that records an author, and whether a run's record names a credential by
-// graphstore.NamesCredential. A copy of either in the going routes drifts from it unnoticed: the
-// routes would then answer a run to a credential the store's rule says names nobody, or refuse one
-// it says names its author. The author rule's runtime half (the shared agent bearer proves no
-// author, and a write that asks to reserve a node for its author on that bearer is refused) is
-// held by TestNoReadAnswersANodeTheActingPersonMayNotSee
-// (internal/dispatch/api/node_visibility_test.go).
-//
-// A call is read as it is written: a call of a selector whose left side is the name graphstore,
-// anywhere in the file. A call named in a comment is no call. The rule is judged in api's own pass.
-// The copy's declaration is reported where it is, each call beyond the one at the call, and a
-// missing call at the declaration of the function that held it, or at the file's package clause
-// where that function is gone; a file that is gone is reported at the package clause of api's
-// first file.
 package goingauthorrule
 
 import (
@@ -31,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports a copy of the author rule in api's going routes, and a test of graphstore's
-// that they call other than once.
 var Analyzer = &analysis.Analyzer{
 	Name: "goingauthorrule",
 	Doc:  "reports a func goingActorNamesSomebody in internal/dispatch/api/going_routes.go, and a count other than one of its calls of graphstore.ProvesAuthor (goingAsker) and of graphstore.NamesCredential (goingRunIsTheCallers)",

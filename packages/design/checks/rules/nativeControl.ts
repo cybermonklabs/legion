@@ -2,7 +2,6 @@ import ts from "typescript";
 import type { DesignRule } from "../rule";
 import { attributeOf, bare, literalText } from "../typescript";
 
-/** Each native control, with the package's control that draws it. */
 const CONTROL: Readonly<Record<string, string>> = {
   button: "Button or IconButton",
   input: "Input, Checkbox, Radio or Switch",
@@ -10,17 +9,14 @@ const CONTROL: Readonly<Record<string, string>> = {
   textarea: "Textarea",
 };
 
-/** The input types no control of the package draws. */
 const KEPT_INPUT: Readonly<Record<string, true>> = { hidden: true, file: true };
 
-/** The operators whose right side an element may stand on and still be what a function returns. */
 const LOGICAL: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.AmpersandAmpersandToken,
   ts.SyntaxKind.BarBarToken,
   ts.SyntaxKind.QuestionQuestionToken,
 ]);
 
-/** The function a `return` returns from, when it is an arrow function or a function expression. */
 function returnedFrom(
   statement: ts.ReturnStatement
 ): ts.ArrowFunction | ts.FunctionExpression | undefined {
@@ -32,11 +28,6 @@ function returnedFrom(
   return undefined;
 }
 
-/** Whether `element` is what a `render` prop draws: the prop's value, or what a function there
- *  returns. On the way up to the prop the element may pass only through parentheses, a
- *  conditional's branch, the right side of `&&`, `||` or `??`, an arrow function's body, and a
- *  `return` of that function. An element held in a variable, passed to a call, or drawn inside
- *  another element is not what the prop draws. */
 function drawnByRender(element: ts.JsxElement | ts.JsxSelfClosingElement): boolean {
   let child: ts.Node = element;
   for (let at: ts.Node = element.parent; !ts.isSourceFile(at); child = at, at = at.parent) {
@@ -55,7 +46,6 @@ function drawnByRender(element: ts.JsxElement | ts.JsxSelfClosingElement): boole
   return false;
 }
 
-/** The native control `node` makes: a JSX element, or `createElement` of one. */
 function nativeControl(node: ts.Node): string | undefined {
   if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
     const tag = node.tagName.getText();

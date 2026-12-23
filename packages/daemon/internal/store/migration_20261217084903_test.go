@@ -6,23 +6,8 @@ import (
 	"testing"
 )
 
-// coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
-// release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
-// database back to the release before it.
 const coreRunnerVersion = 20261217084903
 
-// The release before the composed workflow core decodes each outbox row strictly, and it knows no
-// core_outage kind, no core_point kind, no core-obligation-owner notice, no
-// core-obligation-controller or core-obligation-alert controller notice, and no owedEffect,
-// obligation or obligationGeneration key of a queued start. The ways back above
-// coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
-// migration, delete each core_outage and core_point row and each of the three notices, take the
-// three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them, and leave the schema of the release before, with what
-// 20261221094715_project_release, 20261222161500_dismissed_reviews and
-// 20261222212959_terminal_capability_hash add standing: none carries a way back, so a rollback
-// leaves their tables, columns, checks and version rows (applyVersion). The control is each way
-// back without its delete or its strip, under which that row or that key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

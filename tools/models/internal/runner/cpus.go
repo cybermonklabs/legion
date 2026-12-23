@@ -10,13 +10,6 @@ import (
 	"strings"
 )
 
-// CPUs is how many CPUs this process may use: the least of Go's own count (GOMAXPROCS, at most
-// the CPUs the affinity mask allows) and the CPU quota of every cgroup from the process's own up to
-// the root of the cgroup mount, in whole CPUs rounded up. Go reads the quota of the process's own
-// cgroup alone, not one above it: on a box whose cgroup root grants 8 of 288 CPUs to the cgroups
-// below it, Go 1.27.3 counts 288, and `go test -fuzz` started a fuzz worker for each. It is the
-// fuzz stage's worker count and its GOMAXPROCS, and goes down to 1 where a quota grants one CPU or
-// less, where Go would set GOMAXPROCS no lower than 2: one worker gets one CPU's worth of threads.
 var CPUs = usableCPUs("/sys/fs/cgroup", "/proc/self/cgroup")
 
 func usableCPUs(root, self string) int {

@@ -95,15 +95,12 @@ func tsRequireCarried(t *testing.T, r *gitx.Repo, rev string, want map[string]st
 	}
 }
 
-// A branch that adds an importer of a moved file and a file under the moved directory carries
-// clean over the move, in a git checkout and in a jj workspace, colocated and not, with both
-// files' specifiers at the new paths; a map whose reads is empty still rewrites the branch's new
-// file under the moved directory, which moves.
 func TestCarryTypeScript(t *testing.T) {
 	testrepo.RequireBun(t)
-	testrepo.Isolate(t)
+	t.Parallel()
 
 	t.Run("git", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
@@ -126,6 +123,7 @@ func TestCarryTypeScript(t *testing.T) {
 	})
 
 	t.Run("git_empty_reads", func(t *testing.T) {
+		t.Parallel()
 		h := newTSHistory(t, tsShellMap(nil))
 		o := runCarry(t, carry.Options{Dir: h.dir, Target: "main"})
 		if o.err != nil || o.code != 0 {
@@ -146,6 +144,7 @@ func TestCarryTypeScript(t *testing.T) {
 		{"jj_not_colocated", "--no-colocate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			testrepo.RequireJJ(t)
 			h := newTSHistory(t, tsShellMap([]string{"web/src/**"}))
 			gitClone := t.TempDir()

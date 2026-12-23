@@ -87,7 +87,7 @@ go_test(
 # keep
 filegroup(
     name = "files_migrations_any",
-    srcs = glob(["migrations/*"]),
+    srcs = glob(["migrations/**"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/envoy:__pkg__",

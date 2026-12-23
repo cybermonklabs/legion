@@ -1,11 +1,3 @@
-/**
- * The Inbox reading column's place-keeping (INFRA-2512), as `inbox-pane-scroll.e2e.ts` reads it:
- * the long documents its rows open, the drives that used to take the reader's place away, and
- * the readings of the column that say where the reader stands in it.
- *
- * Every document, project, person and host here is made up: this repository is public, so
- * nothing names a real one.
- */
 import { expect, type Page } from "@playwright/test";
 
 import type { InboxRow } from "../web/src/api/types";
@@ -28,29 +20,17 @@ import {
 import { replyRowId } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
 
-/** The session that writes as somebody else: the author of every reply these rows read and of
- *  every edit a drive makes. */
 export const session = {
   actor: { id: "e2e-pane-scroll", kind: "session" as const },
   as: "agent" as const,
 };
 
-/** The one project every row of this file seeds into. */
 const PROJECT = { key: "SCROLL", name: "Scroll rollout" };
 
-/** The address the Inbox writes for a selected row: the item, then the assignee filter cleared,
- *  so a project document's question - which nobody holds - is listed beside the rest. A thread
- *  row's item carries a colon, which the Inbox's own address escapes. */
 export function inboxAt(item: string): string {
   return `/?item=${encodeURIComponent(item)}&assignee=everyone`;
 }
 
-// ---------------------------------------------------------------------------
-// The documents these rows open.
-// ---------------------------------------------------------------------------
-
-/** A diagram the editor draws after its text, through the renderer's own worker: a placement
- *  that waits on the diagrams is in what these rows decide. */
 const DIAGRAM = [
   "```mermaid",
   "flowchart TD",
@@ -59,7 +39,6 @@ const DIAGRAM = [
   "```",
 ].join("\n");
 
-/** `count` paragraphs of filler, so a document is longer than the column that shows it. */
 function notes(prefix: string, count: number): string[] {
   return Array.from(
     { length: count },
@@ -68,12 +47,10 @@ function notes(prefix: string, count: number): string[] {
   );
 }
 
-/** One markdown body from the blocks it holds. */
 function body(blocks: readonly string[]): string {
   return `${blocks.join("\n\n")}\n`;
 }
 
-/** A question written as a decision block, with the two options every one of them offers. */
 function askBlock(id: string, question: string): string {
   return [
     `:::ask{#${id} urgency="med" multiple="false" state="open"}`,
@@ -85,35 +62,19 @@ function askBlock(id: string, question: string): string {
   ].join("\n");
 }
 
-/** The last paragraph of every long document here: a row reads it to say the document is drawn. */
 export const DOCUMENT_FOOT = "Window note 24: the replay budget is three attempts per lease.";
-/** The heading the opened block's section starts at. */
 export const SECTION_HEADING = "Replay window";
-/** The heading another session inserts between that heading and the opened block. */
 export const INSERTED_HEADING = "Cold start order";
-/** The plain block another session inserts above a question that has no heading above it. */
 const INSERTED_NOTE = "Inserted note: the lease moves with the ledger, never the mirror.";
-/** What another session writes while the document's own read is refused, which is what asks
- *  for that read again. */
 export const FAILING_NOTE = "Failing note: the ledger asked for its clock under a refusal.";
-/** The write that brings the refused read back once the route serves it again. */
 export const RECOVERY_NOTE = "Recovery note: the ledger wrote its clock again.";
-/** One more write, which the place the reader took after the recovery must survive. */
 export const SECOND_NOTE = "Second note: the mirror read the clock after the ledger wrote it.";
 
 const INTRO = "The mirror replays what the ledger wrote while it was away.";
 const RUNBOOK_HEADING = "Mirror runbook";
 
-// ---------------------------------------------------------------------------
-// Reading the Inbox the server has indexed.
-// ---------------------------------------------------------------------------
-
-/** The block index lands about 150 ms after the write that asks for it, which falls inside
- *  Playwright's own 100/250/500 ladder: that ladder would not look again until a quarter-second
- *  after the row was already there, and every row of this file pays the seed. */
 const INDEX_PROBE = { intervals: [50, 50, 100, 200, 500] };
 
-/** The Inbox row `match` names, once the server has indexed the block that carries it. */
 async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> {
   let found: InboxRow | undefined;
   await expect
@@ -128,31 +89,22 @@ async function indexedRow(match: (row: InboxRow) => boolean): Promise<InboxRow> 
   return found;
 }
 
-/** The issue every row commits its own events on, which no row of this file opens. */
 async function otherIssue(): Promise<string> {
   const issue = await createIssue({ force: true, project: PROJECT.key, title: "Lease handover" });
   await patchIssue(issue.key, { priority: 3 });
   return issue.key;
 }
 
-// ---------------------------------------------------------------------------
-// The approval request the reader reads down.
-// ---------------------------------------------------------------------------
-
 const APPROVAL_NAME = "Ledger rollout";
-/** A line of the version the column draws, which says the document is still drawn. */
 export const APPROVAL_FOOT = "Rollout note 80: the mirror hands the lease back when asked.";
 
 const approvalSpec = body([`# ${APPROVAL_NAME}`, ...notes("Rollout", 79), APPROVAL_FOOT]);
 
 export interface ApprovalPlaceSeed {
   approvalAskId: string;
-  /** The issue a drive commits an event on, which is never the open row's own. */
   otherIssueKey: string;
 }
 
-/** One approval request, on a document far longer than the column that shows it, with nothing
- *  approved before it: the column marks nothing and reads no baseline. */
 export async function seedApprovalPlace(): Promise<ApprovalPlaceSeed> {
   await createProject(PROJECT);
   const issue = await createIssue({
@@ -174,12 +126,6 @@ export async function seedApprovalPlace(): Promise<ApprovalPlaceSeed> {
   return { approvalAskId: requested.ask.id, otherIssueKey: other };
 }
 
-// ---------------------------------------------------------------------------
-// The question and thread columns the reader moves.
-// ---------------------------------------------------------------------------
-
-/** Which of the three the row opens: a question under a heading, a question with no heading
- *  above it, or a comment thread anchored under a heading of its own. */
 export type QuestionRun = "heading" | "plain" | "thread";
 
 export const QUESTION_BLOCK = "replay-window";
@@ -190,13 +136,10 @@ export const ANCHORED_LINE = "The mirror replays the ledger on a cold start, win
 const ANCHOR_QUOTE = "replays the ledger";
 const THREAD_ROOT = "How far back does a cold start replay?";
 export const THREAD_REPLY = "One hour, then it gives up.";
-/** The reply another session writes while the reader is far below the thread, which leaves the
- *  thread unread. It is long enough to stand at the top of the column on its own. */
 export const LATE_REPLY = Array.from(
   { length: 14 },
   (_, index) => `Cold start line ${index + 1}: the replay reads one window and then the next.`
 ).join("\n\n");
-/** The first line of that reply, which a row reads it by. */
 export const LATE_REPLY_FIRST_LINE =
   "Cold start line 1: the replay reads one window and then the next.";
 
@@ -234,23 +177,15 @@ const threadDocument = body([
 
 export interface QuestionColumnSeed {
   artifactId: string;
-  /** The block the row is opened at: the question's own, or the thread's anchored one. */
   blockId: string;
-  /** What another session inserts above that block in the first drive. */
   insertedMarkdown: string;
-  /** The words that insert puts on the page, which the row waits for. */
   insertedText: string;
-  /** The text the insert goes above, as the edit route anchors one. */
   insertedBefore: string;
-  /** The `?item=` the reader opens. */
   item: string;
   otherIssueKey: string;
-  /** The thread's root, for the run that opens a thread. */
   threadId?: string;
 }
 
-/** The document one run of the question rows opens, with the question or the thread it is
- *  opened at. */
 export async function seedQuestionColumn(run: QuestionRun): Promise<QuestionColumnSeed> {
   await createProject(PROJECT);
   const other = await otherIssue();
@@ -303,16 +238,10 @@ export async function seedQuestionColumn(run: QuestionRun): Promise<QuestionColu
   };
 }
 
-// ---------------------------------------------------------------------------
-// The three questions of one document the opening rows step through.
-// ---------------------------------------------------------------------------
-
 export const SECOND_HEADING = "Retry budget";
 export const SECOND_BLOCK = "retry-budget";
 export const SECOND_QUESTION = "How many attempts does one lease get?";
 
-/** One document with three questions: one before any heading at all, and two far down, each
- *  under a heading of its own. */
 const questionsDocument = body([
   INTRO,
   askBlock(PLAIN_BLOCK, PLAIN_QUESTION),
@@ -330,13 +259,9 @@ const questionsDocument = body([
 ]);
 
 export interface QuestionsSeed {
-  /** The document the three questions stand in. */
   artifactId: string;
-  /** The question under `SECTION_HEADING`, far down the document. */
   firstAskId: string;
-  /** The question before any heading, which has no section at all. */
   plainAskId: string;
-  /** The question under `SECOND_HEADING`, further down still. */
   secondAskId: string;
 }
 
@@ -359,10 +284,6 @@ export async function seedQuestions(): Promise<QuestionsSeed> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Two threads anchored to one block.
-// ---------------------------------------------------------------------------
-
 const SHARED_LINE =
   "The mirror replays the ledger on a cold start, and hands the lease back when it is done.";
 const SECOND_QUOTE = "hands the lease back";
@@ -380,13 +301,11 @@ const twoThreadsDocument = body([
 ]);
 
 export interface TwoThreadsSeed {
-  /** The block both threads are anchored to. */
   blockId: string;
   firstItem: string;
   secondItem: string;
 }
 
-/** Two comment threads anchored to two quotes of one paragraph, so both carry one block id. */
 export async function seedTwoThreads(): Promise<TwoThreadsSeed> {
   await createProject(PROJECT);
   const created = await createProjectDocument(PROJECT.key, {
@@ -416,13 +335,6 @@ export async function seedTwoThreads(): Promise<TwoThreadsSeed> {
   return { blockId, firstItem: replyRowId(first.id), secondItem: replyRowId(second.id) };
 }
 
-// ---------------------------------------------------------------------------
-// An approval request whose version marks what changed.
-// ---------------------------------------------------------------------------
-
-/** What the first paragraph the newer version changed opens with. The drawn block interleaves
- *  the words that version removed with the words it added, so a row names the lead both
- *  versions share rather than either wording. */
 export const CHANGED_STEP = "Step 1:";
 const CHANGED_STEPS = 6;
 const steps = Array.from({ length: CHANGED_STEPS }, (_, index) => ({
@@ -430,8 +342,6 @@ const steps = Array.from({ length: CHANGED_STEPS }, (_, index) => ({
   before: `Step ${index + 1}: the ledger writes the clock before the mirror reads it.`,
 }));
 
-// The steps stand in the middle: a column cannot put the first of them at its top unless the
-// document goes on below them.
 const baselineSpec = body([
   "# Ledger rollout",
   ...notes("Rollout", 40),
@@ -441,11 +351,9 @@ const baselineSpec = body([
 
 export interface ApprovalMarksSeed {
   approvalAskId: string;
-  /** How many blocks the version the column draws marks as changed. */
   changedBlocks: number;
 }
 
-/** A document approved at version 1, whose version 2 changed six paragraphs far down it. */
 export async function seedApprovalWithMarks(): Promise<ApprovalMarksSeed> {
   await createProject(PROJECT);
   const issue = await createIssue({
@@ -480,14 +388,8 @@ export async function seedApprovalWithMarks(): Promise<ApprovalMarksSeed> {
   return { approvalAskId: atTwo.ask.id, changedBlocks: CHANGED_STEPS };
 }
 
-// ---------------------------------------------------------------------------
-// The drives.
-// ---------------------------------------------------------------------------
-
 const ADDED_QUESTION = "Which service hands the lease over first?";
 
-/** A question on a new issue at the top priority, which the Inbox bands above every row these
- *  rows open. Answers the row's own id. */
 export async function addRowAbove(): Promise<string> {
   const issue = await createIssue({ force: true, project: PROJECT.key, title: "Refused lease" });
   await patchIssue(issue.key, { priority: 0 });
@@ -499,21 +401,13 @@ export async function addRowAbove(): Promise<string> {
   return ask.id;
 }
 
-/** One event on an issue no row of this file opens: a comment nobody is waiting on, which still
- *  moves the workspace's event head. */
 export async function commitEventElsewhere(issueKey: string, note: string): Promise<void> {
   await createComment(issueKey, { body: note }, session);
 }
 
-/** Words of a line of the three questions' document, far below every question in it. */
 const BUDGET_WORDS = "Budget note 3: the ledger and the mirror";
-/** The same words in another order, which `rewordBelow` writes over them: the line keeps every
- *  letter it had, so it is drawn as long as it was. */
 export const REWORDED_BUDGET = "Budget note 3: the mirror and the ledger";
 
-/** Another session rewords a line far below every question of the three questions' document and
- *  leaves it as long as it was: a drawing pass of the column that moves no block and leaves the
- *  drawn document's height where it was. */
 export async function rewordBelow(artifactId: string): Promise<void> {
   await editArtifact(
     artifactId,
@@ -525,7 +419,6 @@ export async function rewordBelow(artifactId: string): Promise<void> {
   );
 }
 
-/** How many events the page's live socket has carried it. */
 export function watchLiveEvents(page: Page): () => number {
   let seen = 0;
   page.on("websocket", (socket) => {
@@ -538,7 +431,6 @@ export function watchLiveEvents(page: Page): () => number {
   return () => seen;
 }
 
-/** How many times the page has read the signed-in person. */
 export function watchWhoAmI(page: Page): () => number {
   let reads = 0;
   page.on("response", (response) => {
@@ -548,15 +440,10 @@ export function watchWhoAmI(page: Page): () => number {
 }
 
 export interface LiveGap {
-  /** Closes every live socket and lets the page resume above the log's head, so its event feed
-   *  cannot replay what it missed and refreshes the whole cache instead. */
   readonly open: () => Promise<void>;
-  /** Whether each feed start the page was sent said the replay covered the gap. */
   readonly starts: () => readonly boolean[];
 }
 
-/** Watches the page's live socket, and holds the one switch that makes its next resume a gap.
- *  Installed before the page is opened, as every route is. */
 export async function watchLiveGap(page: Page): Promise<LiveGap> {
   let force = false;
   let opens = 0;
@@ -602,19 +489,8 @@ export async function watchLiveGap(page: Page): Promise<LiveGap> {
   };
 }
 
-/** How far past the reads' staleness the window is left before it is given the focus again
- *  (`staleTime` is 30 s in `web/src/main.tsx`). */
 const PAST_STALENESS_MS = 31_000;
 
-/**
- * Takes the window out of focus and gives it back past the staleness, which reads the
- * signed-in person again. The page's own clock is moved ahead rather than waited out.
- *
- * It is moved, not stopped: the refresh scheduler holds a query's next fetch until a second has
- * passed since its last one (`MIN_REFETCH_INTERVAL_MS`), and a clock that answers one time for
- * ever would hold every later refresh of this page at that second, so no drive after this one
- * would reach the page at all.
- */
 export async function focusAfterStaleness(page: Page): Promise<void> {
   await page.evaluate((ahead) => {
     const reading = Date.now.bind(Date);
@@ -630,13 +506,10 @@ export async function focusAfterStaleness(page: Page): Promise<void> {
 }
 
 export interface DocumentTextRead {
-  /** Answers the document's text read `409 DOCUMENT_UNLOADABLE`, which the page does not retry. */
   readonly refuse: () => Promise<void>;
-  /** Serves it from the server again. */
   readonly serve: () => Promise<void>;
 }
 
-/** The page's read of one document's text, which a row can make fail and then succeed again. */
 export function documentTextRead(page: Page, artifactId: string): DocumentTextRead {
   const read = `**/api/v1/artifacts/${artifactId}/text`;
   return {
@@ -656,7 +529,6 @@ export function documentTextRead(page: Page, artifactId: string): DocumentTextRe
   };
 }
 
-/** Holds the Inbox's read of one comment thread until the row lets the server answer it. */
 export async function holdThreadReplies(page: Page, threadId: string) {
   const read = `**/api/v1/comments/${threadId}`;
   const held = Promise.withResolvers<void>();
@@ -679,41 +551,15 @@ export async function holdThreadReplies(page: Page, threadId: string) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Reading the column.
-// ---------------------------------------------------------------------------
-
-/**
- * Runs the placement's own limit out on the page's clock, with a little over. The row installed
- * that clock before its first load (`page.clock.install()`), so the limit is one of its timers
- * (`holdSection`, `web/src/features/inbox/pane-placement.ts`), and every page timer due before it
- * fires on the way, in its order, as it would have in real time. Nothing on the page says the
- * bound has passed, and the page gets no attribute of its own for a test to read, so a row that
- * must read the column after the bound runs it out rather than polls.
- */
 export async function runOutPlacement(page: Page): Promise<void> {
-  // `COLUMN_LIMIT_MS` is the span after the first drawing pass at which the placement stops
-  // writing the column, and the 500 ms over it are the frames the last write of a placement
-  // still running at the bound would land in, so a column read after this is one no placement
-  // may write again.
   await page.clock.runFor(COLUMN_LIMIT_MS + 500);
 }
 
 export interface ColumnPlace {
-  /** The id of the block standing at the top of the column; null where none is drawn. */
   readonly block: string | null;
-  /** The column's own scroll position. */
   readonly top: number;
 }
 
-/**
- * Where the column stands once it has stood still: the block at its top and its position, read
- * every frame until ten frames running say the same.
- *
- * A column an editor rebuilt under the reader empties in the frame it is rebuilt in, and a
- * placement writes it a frame or two after the drawing pass that woke it, so a reading taken the
- * moment a drive lands could be read before that drive had done anything.
- */
 export function restingColumn(page: Page): Promise<ColumnPlace> {
   return page.evaluate(() => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -747,8 +593,6 @@ export function restingColumn(page: Page): Promise<ColumnPlace> {
   });
 }
 
-/** Moves the column by writing its position, which is how a test drives a scroll the pane's four
- *  reader actions do not carry. */
 export async function moveColumnTo(page: Page, top: number): Promise<void> {
   await page.evaluate((to) => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -759,8 +603,6 @@ export async function moveColumnTo(page: Page, top: number): Promise<void> {
   }, top);
 }
 
-/** The same, measured from a block: the content `below` pixels under the foot of that block
- *  stands at the top, so the reader ends past the block however tall the block is drawn. */
 export async function moveColumnBelow(page: Page, blockId: string, below: number): Promise<void> {
   await page.evaluate(
     ({ by, id }) => {
@@ -779,7 +621,6 @@ export async function moveColumnBelow(page: Page, blockId: string, below: number
   );
 }
 
-/** Where a block of the drawn document stands, in pixels below the top of the column. */
 export function blockOffset(page: Page, blockId: string): Promise<number> {
   return page.evaluate((id) => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -791,7 +632,6 @@ export function blockOffset(page: Page, blockId: string): Promise<number> {
   }, blockId);
 }
 
-/** Where the drawn heading reading `text` stands, in pixels below the top of the column. */
 export function headingOffset(page: Page, text: string): Promise<number> {
   return page.evaluate((wanted) => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -807,7 +647,6 @@ export function headingOffset(page: Page, text: string): Promise<number> {
   }, text);
 }
 
-/** Where the first element matching `selector` stands, in pixels below the top of the column. */
 export function offsetInColumn(page: Page, selector: string): Promise<number> {
   return page.evaluate((css) => {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
@@ -819,8 +658,6 @@ export function offsetInColumn(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
-/** Where the section bar starts in the column's own scrolled content, which is the offset the
- *  pane measured rather than the one the reader's scroll leaves. */
 export function sectionBarTop(page: Page): Promise<number> {
   return page.evaluate(() => {
     const bar = document.querySelector<HTMLElement>('[data-testid="pane-section-bar"]');

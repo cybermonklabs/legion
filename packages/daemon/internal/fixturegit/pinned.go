@@ -18,19 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 )
 
-// pinnedJJRows are the rows of .github/ci-tools.yaml that pin jj, by GOARCH: each row's digest is
-// the sha256 of the jj binary itself, the `./jj` member of the release tarball.
 var pinnedJJRows = map[string]string{"amd64": "jj", "arm64": "jj-aarch64"}
 
-// PinnedJJ is the jj that .github/ci-tools.yaml pins for this machine's architecture, for a test of
-// what the pinned jj does: the first jj on the test process's PATH whose bytes have the pin's
-// sha256, wherever it stands on PATH, so another jj in front of it (a dev box's own build, a
-// fork) changes nothing about which binary the test runs. On CI the install-jj action puts the
-// pinned binary at ~/.local/bin/jj. A relative PATH entry is taken against the test's working
-// directory at the lookup, so the path PinnedJJ answers is absolute and runs from any directory.
-// The test logs the binary's path and its --version, and fails, naming the pin and each jj on PATH
-// with its digest, when PATH holds none: a machine without the pinned jj fails the test by name
-// rather than testing another binary.
 func PinnedJJ(tb testing.TB) string {
 	tb.Helper()
 	row, ok := pinnedJJRows[runtime.GOARCH]
@@ -44,8 +33,6 @@ func PinnedJJ(tb testing.TB) string {
 	found, _ := lookpath.Others(os.Getenv("PATH"), "jj", "")
 	passed := make([]string, 0, len(found))
 	for _, each := range found {
-		// lookpath.Others keeps a relative entry as a shell does; exec.Cmd would take such a path
-		// against its Dir, and the caller runs jj from directories of its own.
 		path, err := filepath.Abs(each.Path)
 		if err != nil {
 			passed = append(passed, fmt.Sprintf("%s (%v)", each.Path, err))
@@ -76,23 +63,11 @@ func PinnedJJ(tb testing.TB) string {
 	return ""
 }
 
-// jjPinFiles are the files readJJPin takes the jj rows from, each relative to the directory it is
-// found in, in the order it looks for them there: under Bazel a test's runfiles hold this package's
-// :jj_rows, the jj rows of .github/ci-tools.yaml alone, so a change to any other row re-keys none of
-// the tests that link this package; a plain go test reads the checkout's whole manifest.
 var jjPinFiles = []string{
 	filepath.Join("packages", "daemon", "internal", "fixturegit", "jj_rows.yaml"),
 	filepath.Join(".github", "ci-tools.yaml"),
 }
 
-// findJJPins is the first of jjPinFiles found walking up from the test's working directory: the
-// directory it is in, and its path relative to that directory. Under Bazel, whose go_test starts in
-// its runfiles (TEST_SRCDIR), the walk stops at their root: above it, a test run outside the
-// sandbox reaches the execroot's links into the live checkout, whose manifest no target declares,
-// so a target whose data lost :jj_rows fails by name rather than read it. A test whose working
-// directory is outside the runfiles walks up to the file system's root: a plain go test, and one
-// a program starts in a tree of its own while TEST_SRCDIR is still set, as the models command
-// starts a model's Go test in its scratch tree.
 func findJJPins() (dir, relative string, err error) {
 	dir, err = os.Getwd()
 	if err != nil {
@@ -117,8 +92,6 @@ func findJJPins() (dir, relative string, err error) {
 	}
 }
 
-// runfilesRoot is TEST_SRCDIR, the root of a Bazel test's runfiles, where dir is inside it, and
-// empty where it is not, or where TEST_SRCDIR is unset or not absolute.
 func runfilesRoot(dir string) string {
 	root := os.Getenv("TEST_SRCDIR")
 	if !filepath.IsAbs(root) {
@@ -131,8 +104,6 @@ func runfilesRoot(dir string) string {
 	return root
 }
 
-// readJJPin reads the version and digest of row from the jj rows of the repository the test runs
-// in (findJJPins).
 func readJJPin(row string) (version, digest string, err error) {
 	dir, relative, err := findJJPins()
 	if err != nil {
@@ -164,7 +135,6 @@ func readJJPin(row string) (version, digest string, err error) {
 	return "", "", fmt.Errorf("%s has no row %s", path, row)
 }
 
-// fileSHA256 is the hex sha256 of the file at path.
 func fileSHA256(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {

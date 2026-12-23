@@ -39,8 +39,6 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	require.Equal(t, []string{"AliasLeak", "CallbackLeak", "EmbeddedLeak.Conn", "FieldLeak.Raw", "ParameterLeak", "ResultLeak"}, leaks)
 }
 
-// readRoomAPI reads the non-test Go files of dir. It globs *.go, the only files it reads: a Go
-// test's data holds no BUILD file or document of its package (bazel/go/defs.bzl, test_files).
 func readRoomAPI(t *testing.T, dir string) (names, leaks []string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))

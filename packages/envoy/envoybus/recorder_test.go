@@ -45,8 +45,6 @@ func recordRoomWire(t *testing.T, upstream string) *roomWire {
 				dial := net.Dialer{Timeout: 2 * time.Second}
 				server, err := dial.DialContext(t.Context(), "tcp", target.Host)
 				if err != nil {
-					// The close only ends the client's connection, and it releases the socket
-					// whatever error it returns.
 					_ = client.Close()
 					return
 				}
@@ -87,8 +85,6 @@ type roomFrame struct {
 	command, subject, marker string
 }
 
-// roomFrames skips payload bytes, which can themselves look like a command.
-// An incomplete last frame is ignored until the rest reaches the recorder.
 func roomFrames(wire []byte) []roomFrame {
 	var frames []roomFrame
 	for len(wire) > 0 {

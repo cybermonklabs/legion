@@ -29,9 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootGitHub is a stub GitHub whose GET /app answers the App id appID, whose one installation is on
-// acme, and which mints that installation a token holding metadata at read. It counts each call it
-// receives by "<method> <path>".
 type bootGitHub struct {
 	appID string
 
@@ -67,19 +64,6 @@ func (g *bootGitHub) count(call string) int {
 	return g.calls[call]
 }
 
-// TestBootRefusesAKMSSourceOfAnotherApp boots the broker's policy as main wires it (policyLoader,
-// loadFirstPolicy, newGitHubApp, newRequestMachine) over a github-app-kms secret whose value binds
-// App 123456 to a Cloud KMS key version, which BROKER_KMS_APP_SECRETS binds to the secret, and a
-// second secret, MALLORY, holding the very same value, which the setting binds to nothing: anyone
-// who may write a secret may write that value. The first load refuses MALLORY value-malformed with
-// no signature, and has Cloud KMS sign once for the bound secret and asks GitHub's GET /app. Where
-// GitHub answers another App, the pod serves the bound secret not at all, refusing it as
-// value-malformed with the App GitHub answered. Where it answers App 123456, the control, the
-// secret is served, and the first release carries the token the boot signed: Cloud KMS signs nothing
-// more and GET /app is not asked again; a release from MALLORY is refused as the deployment's
-// binding, with no signature. Named revert: leave the loader's check out (policyLoader's
-// CheckValue), and the other App's binding is served; sign on the value alone, and MALLORY is
-// served and mints.
 func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

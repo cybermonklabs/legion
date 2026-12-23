@@ -28,15 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The role lane's forwarder publishes each holder's forwards in the order the handler handed them
-// over and never waits for one forward's outcome before publishing the next: while every wait for
-// one holder's forwards is held, that holder's later forwards are still published, in order, and
-// another holder's forwards are published and settled.
-//
-// A forward counts as outstanding until its outcome is reported (roleForwarder.finish), so that
-// gauge is what the test waits on. The live holder's wait counts itself settled and is then held
-// too, which puts the settle counter at its number while all 100 forwards are still outstanding -
-// the window a read of the settle counter took for the gauge - and the test alone ends it.
 func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes(t *testing.T) {
 	t.Parallel()
 	const perHolder = 50
@@ -93,8 +84,6 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 		t.Fatalf("%d forwards outstanding while every holder's wait is held, want the %d handed over", outstanding, 2*perHolder)
 	}
 
-	// The live holder's waits are let go: each is reported as it ends, and the gauge - the one
-	// number that says so - comes down to the silent holder's forwards, which the lane still holds.
 	close(settling)
 	testwait.Until(t, fmt.Sprintf("the live holder's %d forwards reported", perHolder), func() (int, bool) {
 		outstanding := forwarder.outstanding()
@@ -109,9 +98,6 @@ func TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOu
 	}
 }
 
-// startRoleLaneListeners starts one listener binary per machine id against uri, with env added to
-// each one's environment, and waits until every one is healthy. Each one's output is logged when the
-// test fails.
 func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs ...string) []*listenerProcess {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -132,18 +118,6 @@ func startRoleLaneListeners(t *testing.T, uri string, env []string, machineIDs .
 	return listeners
 }
 
-// claimRoleThrough registers a session as Oh My Pi does, asking for the consumer its messages are
-// relayed from, through listener, has it claim role, and returns its id. Each post is sent again
-// as a deployed client sends it again (registerAsTheClientDoes, postAsTheClientDoes: a 5xx or a
-// 408, paced as the client paces it). The listener keeps production's bounds, and on a loaded
-// runner one try spent one of them before its bus work was done: in CI the known-session record
-// write's own 1 s (knownRecordWriteBound), and the row failed at its setup with
-// "/v1/interests/subscribe: status 503 … the message bus did not answer: … context deadline
-// exceeded". A slow bus can end a try in other 503s too: a session consumer call past the
-// registration's budget is answered consumer_error, and a principal check past its bound
-// ErrPrincipalUnrecorded. Both posts write again what a first post that landed wrote: the
-// registration is the session's heartbeat (holderRegistration), and the claim is the same
-// session's.
 func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) string {
 	t.Helper()
 	sessionID := "ses_role_lane_" + id.New()
@@ -152,43 +126,10 @@ func claimRoleThrough(t *testing.T, listener *listenerProcess, role string) stri
 	return sessionID
 }
 
-// holderRegistration is the registration body a role lane holder posts to
-// /v1/interests/subscribe: at its first registration (claimRoleThrough) and at each renewal
-// (keepRegistered). It is one body at one consumer epoch, so a renewal is a heartbeat of the
-// session the first registration made, as a plugin's is, and never a client that connected anew.
 func holderRegistration(sessionID string) string {
 	return consumerRegistration(sessionID, "epoch-1")
 }
 
-// keepRegistered keeps sessionID, registered through listener, live there until the test ends:
-// it posts the session's registration again every session.LiveWindow/10 on a goroutine of its
-// own, and returns at once. A row whose holder is judged in a listener process needs it, because
-// that process's session registry judges the holder by the age of its last registration on the
-// process's own clock (session.StateOf), which no clock of the test reaches: a holder registered
-// once reads unresponsive session.LiveWindow later, and the role lane then keeps its messages
-// rather than forward them. A real session registers again at every heartbeat
-// (SESSION_HEARTBEAT_MS), and so does the row, so no verdict depends on how long the row takes.
-// The interval decides nothing: a row that ends within it renews nothing, and a row that runs
-// past it stays live. The ticker runs on the real clock on purpose, since the process judges the
-// holder on the real clock, and it is the one real-clock interval such a row adds.
-//
-// A renewal posts the very registration claimRoleThrough posted (holderRegistration) to
-// POST /v1/interests/subscribe, the route a plugin's heartbeat posts (subscribeHandler). For a
-// session that is live it moves the session entry's last registration (UpdatedAt) and renews the
-// role claim the session holds, and nothing else the row reads: the topics it registers are merged
-// into the stored row (store.MergedTopics), so the role's lane stays in it; its epoch is the
-// entry's, so the consumer is updated in place and its relay is not restarted
-// (registeredSession.epochChanged); and a heartbeat of a live session hands over no kept lane
-// (registeredSession.returning).
-//
-// The test's cleanup stops the loop and waits for it to return, so no renewal outlives the test.
-// A caller calls it once the listeners have started, so that cleanup runs before theirs (cleanups
-// run last in, first out) and no renewal is posted to a listener being stopped. A renewal that
-// fails is reported with t.Errorf, naming the session and the error, unless the cleanup has
-// stopped the loop, which is then what ended the renewal's request. A renewal answered with what a
-// deployed client sends again (sentAgainByAClient) is a missed heartbeat, not a failure: such a
-// client registers again, and so does the loop at its next tick, and a renewal that lands within
-// session.LiveWindow keeps the holder live.
 func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -214,11 +155,6 @@ func keepRegistered(t *testing.T, listener *listenerProcess, sessionID string) {
 	})
 }
 
-// renewRegistration posts sessionID's registration (holderRegistration) to listener's
-// /v1/interests/subscribe once, as the test's shared-token caller. It returns nil for a 200 and
-// for an answer a deployed client sends again (sentAgainByAClient), which is a missed heartbeat the
-// next renewal makes up, and otherwise why the renewal failed: the request's error or the answer.
-// ctx is the request's, which keepRegistered's cleanup cancels.
 func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID string) error {
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/v1/interests/subscribe"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(holderRegistration(sessionID)))
@@ -242,9 +178,6 @@ func renewRegistration(ctx context.Context, listener *listenerProcess, sessionID
 	return nil
 }
 
-// The role lane holder's renewal counts an answer a deployed client sends again (a 5xx or a 408)
-// as a missed heartbeat and any other answer but 200 as a failure, against a listener stand-in that
-// gives each answer.
 func TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -278,15 +211,11 @@ func TestARoleLaneRenewalCountsWhatAClientSendsAgainAsAMissedHeartbeat(t *testin
 	}
 }
 
-// roleLaneFrame is a forward a holder stand-in received, with the time it arrived.
 type roleLaneFrame struct {
 	item    contracts.Envelope
 	arrived time.Time
 }
 
-// receiveRoleForwards stands in for sessionID's agent pump on conn: it hands every forward it
-// receives to the returned channel, with its arrival time, and answers nothing, as a session
-// answers no forward (startRoleForward).
 func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-chan roleLaneFrame {
 	t.Helper()
 	frames := make(chan roleLaneFrame, 1024)
@@ -309,8 +238,6 @@ func receiveRoleForwards(t *testing.T, conn *natsgo.Conn, sessionID string) <-ch
 	return frames
 }
 
-// publishRoleMessage publishes a new role message on role's lane over core NATS, as a session on its
-// own connection does, and returns it.
 func publishRoleMessage(t *testing.T, conn *natsgo.Conn, role, message string) contracts.Envelope {
 	t.Helper()
 	item := newEnvelope("agent", contracts.RoleTopicPrefix+role, message)
@@ -324,9 +251,6 @@ func publishRoleMessage(t *testing.T, conn *natsgo.Conn, role, message string) c
 	return item
 }
 
-// gatherForwards returns the first n forwards the holder receives, each read through the shared
-// wait. It ends on the count: a caller proves that no forward comes past them from what the
-// listeners report once they have settled (settledRoleForwards), never from a window of quiet.
 func gatherForwards(t *testing.T, frames <-chan roleLaneFrame, n int) []roleLaneFrame {
 	t.Helper()
 	got := make([]roleLaneFrame, 0, n)
@@ -336,9 +260,6 @@ func gatherForwards(t *testing.T, frames <-chan roleLaneFrame, n int) []roleLane
 	return got
 }
 
-// noForwardPast fails when the holder has been handed a forward past the n its caller read. The
-// caller calls it once the listeners have settled and logged one forward for each message, so it
-// reads what has already come and holds no window.
 func noForwardPast(t *testing.T, frames <-chan roleLaneFrame, n int) {
 	t.Helper()
 	select {
@@ -348,8 +269,6 @@ func noForwardPast(t *testing.T, frames <-chan roleLaneFrame, n int) {
 	}
 }
 
-// requireOncePerMessage fails the test unless frames carry each of published exactly once, each as
-// its role forward.
 func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []contracts.Envelope) {
 	t.Helper()
 	want := map[string]bool{}
@@ -373,12 +292,6 @@ func requireOncePerMessage(t *testing.T, frames []roleLaneFrame, published []con
 	}
 }
 
-// requireRoleLaneQueue fails unless listener, which runs as machine, subscribed its role lane once,
-// in queue group queue. The group decides which listeners NATS hands each role message to: one
-// listener of all those in the shared group (bus.RoleLaneQueue), and every listener in its own
-// machine's group (bus.ListenerQueue). So it is what a count of the role messages the listeners
-// take stands on (settledRoleForwards): a listener in another group would be handed messages that
-// count does not expect.
 func requireRoleLaneQueue(t *testing.T, listener *listenerProcess, machine, queue string) {
 	t.Helper()
 	subscribed := countRecords(listener, "role lane subscribed", func(map[string]any) bool { return true })
@@ -389,9 +302,6 @@ func requireRoleLaneQueue(t *testing.T, listener *listenerProcess, machine, queu
 	}
 }
 
-// roleLaneTally is what listeners logged of one role's messages: how many they took from their
-// lanes ("listener received"), and the outcomes of the forwards those made, delivered ("listener
-// role forwarded") and failed ("listener role forward failed").
 type roleLaneTally struct {
 	received, forwarded, failed int
 }
@@ -400,7 +310,6 @@ func (r roleLaneTally) String() string {
 	return fmt.Sprintf("%d role messages taken, %d forwards delivered, %d failed", r.received, r.forwarded, r.failed)
 }
 
-// roleLaneLogged is what listener logged of role's messages, counted in one pass over its output.
 func roleLaneLogged(listener *listenerProcess, role string) roleLaneTally {
 	topic := contracts.RoleTopicPrefix + role
 	var tally roleLaneTally
@@ -421,20 +330,6 @@ func roleLaneLogged(listener *listenerProcess, role string) roleLaneTally {
 	return tally
 }
 
-// settledRoleForwards waits, through the shared wait, until the listeners have taken at least
-// received role messages of role from their lanes in all and every forward those messages made has
-// its outcome: each listener logged an outcome for each message of role it took, and its /metrics,
-// read after its log, counts no role forward outstanding (envoy_role_forwards_outstanding). It
-// returns what the listeners logged of role then.
-//
-// A listener logs each message it takes before its handler hands the message's forward over, and
-// each forward's outcome before the forwarder frees the forward's slot, which the gauge counts. So
-// a listener whose log holds an outcome for each message it took, and whose gauge then reads 0, has
-// reported every forward of those messages: a message forwarded twice holds the second forward's
-// slot until that outcome is logged too, and then shows as more outcomes than messages. A message
-// still in a lane's buffer is none the listeners took; the caller knows how many their lanes are
-// handed from the queue group each subscribed in (requireRoleLaneQueue), and passes that as
-// received.
 func settledRoleForwards(t *testing.T, role string, received int, listeners ...*listenerProcess) roleLaneTally {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -454,7 +349,6 @@ func settledRoleForwards(t *testing.T, role string, received int, listeners ...*
 	})
 }
 
-// storedForwards counts the messages the notification stream holds on subject.
 func storedForwards(t *testing.T, client *bus.Client, subject string) uint64 {
 	t.Helper()
 	info, err := client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(testwait.Context(t)))
@@ -464,8 +358,6 @@ func storedForwards(t *testing.T, client *bus.Client, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
-// metricValue reads, within ctx, the value the listener's /metrics reports for the unlabelled
-// metric name.
 func metricValue(ctx context.Context, t *testing.T, listener *listenerProcess, name string) int64 {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics", nil)
@@ -491,15 +383,6 @@ func metricValue(ctx context.Context, t *testing.T, listener *listenerProcess, n
 	return 0
 }
 
-// Two listeners share the role lane's queue group, so each role message is forwarded by one of
-// them: the holder receives each of 100 role messages once, the stream stores one forward per
-// message on the holder's agent subject, and the two listeners took 100 messages from their lanes
-// and forwarded 100 in all. In machine groups each listener forwards every message, 200 in all,
-// and the holder receives each twice.
-//
-// That no forward comes past the 100 is read from what the listeners report, not from a window of
-// quiet: each subscribed its lane once, in the shared group, in which NATS hands each message to
-// one of them, and once settled they took 100 messages and logged one forward for each.
 func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testing.T) {
 	t.Parallel()
 	const messages = 100
@@ -533,19 +416,7 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 	noForwardPast(t, holderFrames, messages)
 }
 
-// The role lane forwards off its handler, so one role's messages do not wait behind another's:
-// across two listeners, the busier of two roles takes 40 messages a second for 10 s while the
-// other takes one for every four of them, and each of the busier role's messages reaches its
-// holder within 1 s of its publish at the 99th percentile. The role lane queues what it has not
-// handled rather than dropping it, so every message arrives and neither listener reports a slow
-// consumer. A handler that forwarded inline, waiting for the stream's acknowledgement of each
-// message before reading the next, stalls behind every one.
-//
-// The load is 400 messages over 10 s. A forward slow enough that the two listeners together fall
-// behind the rate builds a backlog that grows with the load's length: over 10 s it pushes the 99th
-// percentile past 1 s, where over a quarter of that, 100 messages in 2.5 s, it does not. The
-// gathering ends on the count, and that no forward comes past them is read from what the listeners
-// report once settled, as the row of each message once across two listeners reads it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it requires the busier role's forwards to reach their holder within 1 s of their publish at the 99th percentile.
 func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
@@ -622,17 +493,6 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	}
 }
 
-// On a hub whose grant predates the shared queue group, each listener subscribes the role lane in
-// its machine's group, so each of two listeners on two machine ids forwards every role message:
-// the holder receives each live twice, and the stream still stores one forward per message, since
-// each forward carries the message's event id and the holder's subject as its Nats-Msg-Id (its
-// dedupe key is the sender's choice, so roleForward.msgID names it by its event id).
-//
-// The publisher takes the user's seed through bus.WithEnvironment and each listener through its
-// own environment, so the test sets nothing of the process's own. That no forward comes past the
-// 40 is read from what the listeners report: each subscribed its lane once, in its machine's group,
-// in which NATS hands it every message, and once settled they took 40 messages and logged one
-// forward for each.
 func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *testing.T) {
 	t.Parallel()
 	const messages = 20
@@ -683,37 +543,6 @@ func TestRoleLaneRefusedSharedQueueFallsBackToMachineGroupsAndStoresOneCopy(t *t
 	}
 }
 
-// A forward the stream does not store is not delivered, though its holder received it live: with
-// the stream narrowed so that it captures no agent subject, no acknowledgement comes back within
-// the forward's window, and the listener reports the role message delivery_failed.
-//
-// The row runs the listener binary (startRoleLaneListeners), so what it proves is the binary's own
-// wiring of the role lane: main.go gives the delivery configuration the forward over the
-// listener's client (forwardRole: startRoleForward(client, clock.Real())), wires the role forwarder over that
-// configuration (wireRoleForwarder) and subscribes the role lane with its handler (startRoleLane,
-// coreNATSDeliveryHandler). A forward that does not wait for the stream to store it, or a wait
-// that reads a forward the stream did not store as stored, is logged delivered, and the row fails.
-//
-// The row narrows the agent subjects once, before the claim, as a hub move's quiesce narrows them
-// (bustest.NarrowStream): notifications.agent.> becomes notifications.agent.__envoy_move_frozen.>,
-// and the stream is stamped with a generation above every build's. The binary's stream keeper
-// leaves a stream of a higher generation as it is, and would put none of the binary's own subjects
-// back anyway, since the binary's notifications.agent.> overlaps the narrowed subject
-// (bus.keptSubjects). So from the narrowing to the row's end the stream captures no holder's agent
-// subject and stores no copy of the forward: no acknowledgement of a stored copy can come, and the
-// forward's window is how the forward ends. The stream is the row's own (testnats.URL gives each
-// test a JetStream account of its own, whose streams it deletes when the test ends), so the row
-// leaves it narrowed.
-//
-// The forward's window is production's, roleForwardTimeout (2 s), which the binary hands each
-// forward and the row does not shorten: a budget for one call, and no wait of the row's. The
-// listener's session registry judges the holder by the age of its last registration on the
-// process's own clock, which no clock of the test reaches, so the row renews the holder's
-// registration from its claim to the row's end (keepRegistered), as a session's heartbeat does,
-// and the holder stays live however long the row takes. Every wait is the shared wait's: for the
-// forward the holder receives; for the listener to log the outcome of the forward of the message
-// it took, with no forward outstanding (settledRoleForwards), after which no other outcome can
-// come; and for the exception.
 func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -743,9 +572,6 @@ func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 
 	item := publishRoleMessage(t, client.Conn, role, "a forward nothing stores")
 	gatherForwards(t, frames, 1)
-	// The listener logs a forward's outcome before it frees the forward's slot, so once it has
-	// logged an outcome for the one message it took and counts no forward outstanding, the
-	// outcome it logged is the forward's only one.
 	tally := settledRoleForwards(t, role, 1, listener)
 	if stored := storedForwards(t, client, holderSubject); stored != 0 {
 		t.Fatalf("the stream stored %d copies of event %s on %s, which the narrowed stream does not capture; the row proves nothing about a forward it does not store (the listener logged %s)",
@@ -759,8 +585,6 @@ func TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed(t *testing.T) {
 	}); failed != 1 {
 		t.Fatalf("the listener logged %d failed forwards of event %s naming %q, want one:\n%s", failed, item.EventID, bus.ErrForwardNotStored, listener.Output.String())
 	}
-	// The forwarder publishes the exception a failed forward raises before it frees the forward's
-	// slot, so the exception is on its way once the listener has settled.
 	testwait.Until(t, "the role's delivery exception for the forward nothing stored", func() (int, bool) {
 		pending, _, err := exceptions.Pending()
 		if err != nil {

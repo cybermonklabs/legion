@@ -8,22 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// keptDecision is what a start row names of a decision a person made while nobody in the root's
-// tree could hear it, as the row recorded it (record.KeptDecisions, encoded JSON). The machine
-// carries it as the bytes the row wrote (Delivery.Kept).
 const keptDecision = `{"decisions":[{"ref":"dispatch://LEGION-208/ask/ask-1","at":"2026-11-01T09:00:00Z",` +
 	`"issue":"LEGION-208","decision":"ask-answered","actor":"user:alice"}]}`
 
-// A person's recorded decision is claimed by the start row that names it and told by the
-// confirmation of the delivery that carries it (the claim store's putDelivery, the outbox's
-// settleKept), so the claim must be given that row's task exactly once: a second queueing would
-// tell the decision a second time, and nothing after the telling re-places the row.
-//
-// What holds it to once is the record of the rows this claim has already queued a task from
-// (Claim.DeliveredRows, written in the transaction that writes the delivery), which is the
-// duplicate guard of a delivery that carries no entry — a catch-up and a root architect's start,
-// which hand no phase entry. A row runs again whenever a failure follows its delivery
-// (record.Store.RetryOutbox leaves it unleased), and the claim declines it by that record alone.
 func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -43,8 +30,6 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	queued := h.store.deliveryLog()
 	prompts := len(h.prompts())
 
-	// The row runs again, as it does after any failure that follows its delivery. The claim was
-	// given it, so nothing is queued and nothing is written: the decision is named once.
 	h.must(start)
 
 	if log := h.store.deliveryLog(); !slices.Equal(log, queued) {
@@ -53,8 +38,6 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	}
 	h.wantPrompts(prompts)
 
-	// The turn takes the task. The write that records the confirmation carries what the row
-	// named, which is the write that tells it.
 	h.must(StreamTurnStart{Claim: testToken})
 
 	stored, ok := h.store.delivery(testToken)
@@ -72,8 +55,6 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 		t.Fatalf("the delivery writes = %v, want the retirement of outbox:40 last", log)
 	}
 
-	// The row runs once more after the telling. The claim still records it, so the decision the
-	// architect has been told is not told again.
 	h.must(start)
 
 	if p := h.claim().Pending; p != nil {

@@ -25,14 +25,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startService runs the auth service against the server at url with keys' seeds, deps and decide,
-// stopped when the test ends, and returns once its subscription has reached the server.
 func startService(t *testing.T, url string, keys testnats.CalloutKeys, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	return startServiceWith(t, serviceSettings(t, url, keys), deps, decide)
 }
 
-// startServiceWith is startService with settings of the test's own.
 func startServiceWith(t *testing.T, settings Settings, deps Deps, decide DecideFunc) *Service {
 	t.Helper()
 	service, err := start(t.Context(), settings, deps, decide)
@@ -42,8 +39,6 @@ func startServiceWith(t *testing.T, settings Settings, deps Deps, decide DecideF
 	return service
 }
 
-// replicaOption sets one of a test replica's own settings (replicaSettings). Each replica reads
-// only its own, so the tests that tune one run beside each other.
 type replicaOption func(*replicaSettings)
 
 func (s Settings) withReplica(options ...replicaOption) Settings {
@@ -92,8 +87,6 @@ func replicaHoldDelivery(h *deliveryHold) replicaOption {
 	return func(rs *replicaSettings) { rs.holdDelivery = h.hold }
 }
 
-// serviceSettings are the settings of an auth service that connects to the server at url with
-// keys' seeds, each written to a file of the test's own, and admits exampleServices.
 func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settings {
 	t.Helper()
 	dir := t.TempDir()
@@ -111,15 +104,11 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 	}
 }
 
-// connectSession connects to url as s, presenting its token and its proof over the nonce the
-// server sends this connection, and hands every asynchronous error the server sends it to errs.
 func connectSession(t *testing.T, url string, s *session, errs chan<- error) (*nats.Conn, error) {
 	t.Helper()
 	return connectSessionWithin(t, url, s, errs, 10*time.Second)
 }
 
-// connectSessionWithin is connectSession with the client's connect deadline at timeout: nats.go sets
-// that one deadline over the whole handshake, the callout's answer included.
 func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- error, timeout time.Duration) (*nats.Conn, error) {
 	t.Helper()
 	sign := func(nonce []byte) ([]byte, error) {
@@ -147,15 +136,12 @@ func connectSessionWithin(t *testing.T, url string, s *session, errs chan<- erro
 	return nc, err
 }
 
-// publisher is a static user that may publish every notification topic, as a listener does.
 func publisher(t *testing.T) (testnats.StaticUser, string) {
 	t.Helper()
 	seed, key := testnats.User(t)
 	return testnats.StaticUser{NKey: key, Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}, seed
 }
 
-// awaitViolation waits for the server's permissions violation naming subject among errs, failing
-// the test when it does not come.
 func awaitViolation(t *testing.T, errs <-chan error, subject string) {
 	t.Helper()
 	want := `Permissions Violation for Subscription to "` + subject + `"`
@@ -172,8 +158,6 @@ func awaitViolation(t *testing.T, errs <-chan error, subject string) {
 	}
 }
 
-// Through the service, a session's connection receives on its own delivery channel, and its
-// subscribe to another session's is refused by the server, by name.
 func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -207,10 +191,6 @@ func TestTheHubAdmitsASessionThroughTheService(t *testing.T) {
 	}
 }
 
-// Through the service, the hub refuses the connection of a session whose person Dispatch holds,
-// whose token the broker's introspection answers live and held, and admits a session whose person
-// it does not hold, on the same hub at the same time: a held person's broker token opens no NATS
-// connection, as it opens no broker route.
 func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -225,11 +205,6 @@ func TestTheHubRefusesASessionWhosePersonDispatchHolds(t *testing.T) {
 	require.NoError(t, err, "the hub refused a session whose person Dispatch does not hold")
 }
 
-// Through the service, a session answers a request asked on a reply subject naming it
-// (bus.SessionReplySubject), as every relay frame, connection probe and agent stream replay asks,
-// and the server refuses the same answer on another session's reply
-// subject and on a requester's own plain inbox, by name. The watcher, a static user subscribed to
-// every reply inbox, hears the one admitted answer and none of the refused ones.
 func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -279,11 +254,6 @@ func TestASessionThroughTheServiceAnswersOnlyUnderItsOwnReplyPrefix(t *testing.T
 	}
 }
 
-// Each authorization request the hub sends is sealed to the service's curve key: a second client
-// holding the service's NATS user, but not that key, reads bytes that are no JWT. The control is a
-// hub configured with no curve key, whose requests that client reads in the clear, and which the
-// service refuses under its own label: a request in the clear means every token and proof crossed
-// the wire unsealed.
 func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -331,10 +301,6 @@ func TestRequestsAreEncryptedToTheServiceKey(t *testing.T) {
 	}
 }
 
-// A request in the clear is refused and logged at error even when the hub has given up on it.
-// A drop would hide from the operator that the hub lost its curve key. Wait for the reporter's
-// first ERROR line so the two refusals cannot be counted on the same line. Only seven seconds
-// pass on the replica's clock, so the reporter leaves the second ERROR line for Close to write.
 func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -373,10 +339,6 @@ func TestAnUnsealedRequestIsRefusedEvenWhenTheHubHasGivenUpOnIt(t *testing.T) {
 	require.Equal(t, 2, strings.Count(lines, "unsealed=1"), "the late request in the clear was not in the closing line:\n%s", lines)
 }
 
-// Two replicas answer in one queue group, so the server sends each request to one of them: with
-// both up, every connection is decided once. After one closes, every client is still admitted:
-// the closed replica left the group, so the server sends it nothing. The control's subscriber
-// never answers; its callback distinguishes a missing answer from a request never routed to it.
 func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -430,8 +392,6 @@ func TestOneStoppedReplicaDelaysNoConnection(t *testing.T) {
 	})
 }
 
-// Ready answers under a context with no deadline, which is what the broker's own serving context
-// is: a Ready that needed one never returned there, so the broker never logged the service up.
 func TestReadyNeedsNoDeadline(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -440,11 +400,6 @@ func TestReadyNeedsNoDeadline(t *testing.T) {
 	require.NoError(t, service.Ready(context.Background()))
 }
 
-// The service's connect error names the hub's URLs by their count, and quotes none of them: the
-// broker prints it as it is, and its loader refuses a URL with user info, a query or a fragment,
-// but start takes its settings from any caller. Here a URL with a made-up user name and password
-// that does not parse, which the bus refuses by its position (bus.checkedNATSURLs) before any
-// dial, so the error it wraps holds none of the URL either.
 // If this test fails because it is brittle, delete it.
 func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 	t.Parallel()

@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// GitHub's server-side "Rebase stack", which it also runs by itself when the pull request below
-// in a stack merges, replaces the head of each pull request above with new commits and, where
-// the bottom one merged, retargets its base; it keeps the approvals when the diff does not change
-// (docs.github.com/en/pull-requests/reference/stacked-pull-requests, "Rebasing a stack"). Once
-// the issue is past its review, that move sends nothing back: the head is recorded, the phase
-// stays, no review round or pass is counted, no role is started or told and the architect is
-// told nothing. The move reaches the daemon as a synchronize whose push may arrive before it,
-// after it, or never. The daemon then reads GitHub's merge state of the new head, as it does
-// for any moved head, and a clean answer moves nothing either; in merging, the merge GitHub then
-// reports at the rebased head closes the issue.
 func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	t.Parallel()
 	rebase := intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
@@ -43,8 +33,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 				pool := migratedPool(t)
 				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at.phase, Generation: 1, Status: at.status, Rank: "U"}, at.phase)
-				// The pull request stands on the one below it in the stack, whose merge retargets it
-				// to main.
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 42, Branch: "legion/LEGION-208", Base: "legion/LEGION-207", HeadSHA: "head",
 					CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
@@ -79,8 +67,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 					t.Fatalf("after the rebase the task counts %d passes and moves %v, want none",
 						got.Pass, got.BackwardMoves)
 				}
-				// In merging, the rebase queues its read-only observation, never a message,
-				// worker start or write to Dispatch. The other phases queue nothing.
 				var wantKinds []string
 				if at.phase == phase.Merging {
 					wantKinds = []string{"forward_merge_read"}
@@ -100,7 +86,6 @@ func TestAStackRebasePastTheReviewSendsNothingBack(t *testing.T) {
 	}
 }
 
-// outboxKinds is the kind of every row the outbox holds, in the order queued.
 func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select kind from outbox order by id")

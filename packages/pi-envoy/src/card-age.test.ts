@@ -163,6 +163,7 @@ describe("a card in a model request", () => {
     expect(textOf(annotated, "evt-at")).toContain('waited: "15 min between at and delivered;');
   });
 
+  // If this test fails because it is brittle, delete it.
   test("reads the same in every request, however much later the request is made", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock });
@@ -366,6 +367,7 @@ describe("a card in a model request", () => {
     ).toBe(early);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("that is a replay failure notice says when the notice was delivered, ordinary or inert", () => {
     let clock = SENT;
     const ages = new CardAges({ now: () => clock });
@@ -608,6 +610,7 @@ describe("a card's delivery the session records", () => {
     ]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("fixes and records the time the card's place in the session gives, or the time of the request it was handed for", () => {
     const files = sessionFiles();
     const file = files.entries(SESSION);
@@ -860,6 +863,7 @@ describe("the card age on the request's model", () => {
     expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
     const session = setup();
     const placed = card("evt-branch", SENT, LATE - 60_000);

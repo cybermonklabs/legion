@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261205150814 keeps the roles an owner's plan defines, each with the version of the plan that
-// wrote it. A role's name is a name as a plan writes it, lower case and at most 32 characters, so a
-// role spelled another way or longer is refused by the table's own check (SQLSTATE 23514, named)
-// rather than stored as a role no step can name; a role of a version the issue's plans do not hold
-// is refused by the foreign key (SQLSTATE 23503); and the delete of a version deletes the roles it
-// wrote. The insert of the same role with what a plan takes is stored: that is the control, which
-// shows each refusal is the constraint's and not a row the write could not reach.
 func TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -72,8 +65,6 @@ func TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion(t *testing.T) {
 	}
 }
 
-// Matching a migrated run's entry does not prove who reviewed a retained head. Explicit history
-// survives a restart, but rollback discards it and roll-forward cannot recreate its attribution.
 func TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

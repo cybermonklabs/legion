@@ -8,22 +8,13 @@ import (
 	"strings"
 )
 
-// stepResultsReads counts, by repository, the issue-results reads one step made to judge its
-// windows (Bot.issueResults), across every judgement the step drained, so the step writes one line
-// for each repository (log), which an operator sets beside GitHub's count of the hour. It is nil
-// outside a step, and then counts nothing.
 type stepResultsReads map[string]*resultsReads
 
-// resultsReads is one repository's count: the reads of each issue, and of all of them the reads
-// that failed, the reads that selected heads of a check CI proves, whether or not they failed, and
-// those heads.
 type resultsReads struct {
 	failed, ciReads, ciHeads int
 	issues                   map[string]int
 }
 
-// add counts read, the results of issue read in repo, which err failed; a failed read's heads count
-// too, as IssueResults.CIHeads says.
 func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) {
 	if s == nil {
 		return
@@ -43,8 +34,6 @@ func (s stepResultsReads) add(repo, issue string, read IssueResults, err error) 
 	}
 }
 
-// log writes one line for each repository the step read, in order. Its reads are the sum of its
-// issues' reads.
 func (s stepResultsReads) log(log *slog.Logger) {
 	for _, repo := range slices.Sorted(maps.Keys(s)) {
 		r := s[repo]

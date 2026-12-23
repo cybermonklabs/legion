@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// The architect accepts before the merge and the merge closes the issue, so production_check is no
-// phase. An issue the old daemon left there, or held from there, has its pull request merged, so
-// 0049 moves it to the phase that waited for that merge and 20261029120700 moves it on to `merging`, where
-// the daemon's boot closes it; the phase constraints then admit accepting and refuse
-// production_check.
 func TestTheOldPostMergePhaseMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -63,9 +58,6 @@ func TestTheOldPostMergePhaseMigratesToMergingAndTheConstraintsSwap(t *testing.T
 	}
 }
 
-// 0049 also gives the pull request its merge commit, empty for one merged before the column
-// existed, and the production check its table: a row per closed issue the constraint admits with
-// a known outcome and refuses with any other, and the outbox admits the check's three kinds.
 func TestTheMergeCommitAndTheProductionCheckArriveWith0049(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

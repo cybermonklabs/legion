@@ -1766,6 +1766,7 @@ type pendingRequestRow struct {
 	RecordCreatedAt *time.Time
 	// SessionID is the effective session. Reason is the reason in its signed request.
 	SessionID, Reason string
+	SessionTitle      string // populated only for kept rows of the asking session
 }
 
 var pendingRequestSession = requestSessionExpr("$3::text", "req.session_id")
@@ -1851,11 +1852,16 @@ func sameLifetime(a, b *int) bool {
 // such a request and applies the one-pending-request rule to it: the broker's move is the one
 // reason it ends one.
 func (m *Machine) signedForAnotherBroker(p pendingRequestRow) bool {
-	if p.RecordBody == nil || p.RecordCreatedAt == nil {
-		return false
-	}
-	_, _, _, err := m.requestedIdentifiers(*p.RecordBody, *p.RecordCreatedAt)
+	_, err := m.pendingSignedRequest(p)
 	return errors.Is(err, record.ErrAudienceMismatch)
+}
+
+func (m *Machine) pendingSignedRequest(p pendingRequestRow) (record.RequestObject, error) {
+	if p.RecordBody == nil || p.RecordCreatedAt == nil {
+		return record.RequestObject{}, nil
+	}
+	_, obj, err := m.verifiedRequest(*p.RecordBody, *p.RecordCreatedAt)
+	return obj, err
 }
 
 // querier is what a read takes to run inside a transaction or straight on the pool.

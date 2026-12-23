@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
 
-// stopOf is the stop pauseLegion asked of token among stops, which fails the test where it asked
-// none.
 func stopOf(t *testing.T, stops []PauseStopClaim, token claim.Token) PauseStopClaim {
 	t.Helper()
 	for _, stop := range stops {
@@ -25,8 +23,6 @@ func stopOf(t *testing.T, stops []PauseStopClaim, token claim.Token) PauseStopCl
 	return PauseStopClaim{}
 }
 
-// recordStopIn records pause's stop of stop at at in pod, as the stop transaction records it
-// (LockIssueForPause, RecordPauseStopTx), and answers whether it was the stop's first record.
 func recordStopIn(t *testing.T, st *Store, pause Pause, stop PauseStopClaim, pod string, at time.Time) bool {
 	t.Helper()
 	var first bool
@@ -41,7 +37,6 @@ func recordStopIn(t *testing.T, st *Store, pause Pause, stop PauseStopClaim, pod
 	return first
 }
 
-// stopRowOf is how pause's newest stop row of token ended and the pod it names, "<null>" for none.
 func stopRowOf(t *testing.T, st *Store, pause int64, token claim.Token) (string, string) {
 	t.Helper()
 	var end, pod string
@@ -52,17 +47,10 @@ func stopRowOf(t *testing.T, st *Store, pause int64, token claim.Token) (string,
 	return end, pod
 }
 
-// samePauseStopPods is whether got says what want says: the same pods, in order, and the same
-// Unbound.
 func samePauseStopPods(got, want pods.PauseStopPods) bool {
 	return slices.Equal(got.Pods, want.Pods) && got.Unbound == want.Unbound
 }
 
-// A pause's stop names the pod in which it stopped the role (PauseStopRecord.PodUID): an open
-// stop ended `stopped` names it, so does a stop the resume cancelled and the role's stop then
-// ended, and so does a stop written ended, a stop that knows no pod writing NULL. A stop recorded
-// again keeps the pod its row names, and takes the new one only where its row names none: NULL,
-// or "", a row bound while the issue had no pod.
 func TestAPauseStopRecordWritesThePodItStoppedTheRoleIn(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -96,7 +84,6 @@ func TestAPauseStopRecordWritesThePodItStoppedTheRoleIn(t *testing.T) {
 		t.Fatalf("the tester's cancelled row after its stop = %s in %s, want stopped in pod-t", end, pod)
 	}
 
-	// The architect, released before the pause, has no row of it: its stop is written ended.
 	architect := PauseStopClaim{Claim: "legion-legion-legion-208-architect", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect}
 	if !recordStopIn(t, st, pause, architect, "", at) {
 		t.Fatal("the architect's stop answered that it was on record already")
@@ -130,12 +117,6 @@ func TestAPauseStopRecordWritesThePodItStoppedTheRoleIn(t *testing.T) {
 	}
 }
 
-// PauseStopPodsOf answers, for each issue asked, the pods the stops of the project's pauses that
-// stopped a role of it name, of every pause, ended or open, and whether one names none; and
-// BindPauseStopPods names a pod on the stopped rows of one issue that name none. Neither reads a
-// row that did not end `stopped`, a row of another project's pause, or a row of another issue. A
-// row bound while its issue had no pod ("") names none and leaves the issue bound, and a bound
-// row keeps its pod at a later binding.
 func TestThePodsOfAnIssuesPauseStopsAreItsStoppedRowsPods(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -223,10 +204,6 @@ func TestThePodsOfAnIssuesPauseStopsAreItsStoppedRowsPods(t *testing.T) {
 	}
 }
 
-// The idle view carries what the stops of the project's pauses that stopped a role of the issue
-// say of its pods (pods.IdleView.PauseStops), from the rows PauseStopPodsOf reads, by the view's
-// project token: a stop of another project's pause is none of it. A row bound is no longer
-// Unbound, and the view then covers the pods its stops name and no other.
 func TestTheIdleViewCarriesThePodsOfItsIssuesPauseStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The summary reads serve what a rendered dispatch:// reference shows, an issue's title and status
-// and a document's name, kind and latest version, at a cost a page linking a hundred items can pay
-// on every event that touches them: the full reads (GET /api/v1/issues/{key}, GET
-// /api/v1/projects/{key}/artifacts/{slug}) read every version, approval, child and open ask, and
-// an issue's route roster. They are open to every signed-in caller, as those reads are.
-
-// issueSummary is GET /api/v1/issues/{key}/summary: the issue's key, project, title and status,
-// and its documents and files in the order the full read lists its artifacts, a deleted or
-// retired document left out as the full read leaves it out, so an issue link and its documents'
-// links share one read.
 type issueSummary struct {
 	Key       string                 `json:"key"`
 	Project   string                 `json:"project"`
@@ -29,9 +19,6 @@ type issueSummary struct {
 	Documents []issueSummaryDocument `json:"documents"`
 }
 
-// issueSummaryDocument is one artifact of an issue summary. LatestVersion is its greatest version
-// number, null only for an artifact with no version, which no committed write leaves. Primary
-// marks the issue's spec, which a reference to a block of the spec (`<issue>/spec#b-…`) names.
 type issueSummaryDocument struct {
 	ID            string `json:"id"`
 	Slug          string `json:"slug"`
@@ -41,8 +28,6 @@ type issueSummaryDocument struct {
 	Primary       bool   `json:"primary"`
 }
 
-// documentSummary is GET /api/v1/projects/{key}/artifacts/{slug}/summary: the project document
-// the full read resolves that reference to, with its greatest version number.
 type documentSummary struct {
 	ID            string `json:"id"`
 	Project       string `json:"project"`
@@ -52,9 +37,6 @@ type documentSummary struct {
 	LatestVersion *int   `json:"latest_version"`
 }
 
-// summaryLatestVersion is the select-list term an artifact summary reads its latest version
-// through, over artifacts aliased a: one index probe of artifact_versions' (artifact_id, number)
-// key per artifact, inside the summary's one query.
 const summaryLatestVersion = `(select max(v.number) from artifact_versions v where v.artifact_id = a.id)`
 
 func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
@@ -87,10 +69,6 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, summary)
 }
 
-// getProjectDocumentSummary answers GET /api/v1/projects/{key}/artifacts/{slug}/summary: the
-// project document the full read resolves the reference to, read as the full read refuses it - a
-// document its delete marked is 410 ARTIFACT_DELETED (artifactDeletedError), by its slug or its
-// filename alike.
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

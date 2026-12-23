@@ -14,7 +14,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).listLenses,
 	Successor:   successorIs(http.MethodGet, "/lenses"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// The lens read (lens_read.go): the lenses on one node and the chains
-	// of triggered lenses they stand in, each lens whole with its findings and its risks.
-	Shape: routeShape{Status: http.StatusOK, Response: nodeLenses{}, Params: lensesQuery{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: nodeLenses{}, Params: lensesQuery{}},
 })

@@ -1,8 +1,3 @@
-// named_issuers_audiences_test.go drives the REAL compiled broker trusting two named Kubernetes
-// issuers with BROKER_K8S_OIDC_AUDIENCE listing two audiences, on a real Postgres and over HTTP
-// alone, as named_issuers_test.go drives it: the one audience list serves every issuer
-// BROKER_K8S_OIDC_ISSUER names, so the second issuer's token of either listed audience is taken
-// and its token of an audience the setting does not list is refused.
 package main
 
 import (
@@ -13,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod: with two named issuers, A and B, and
-// BROKER_K8S_OIDC_AUDIENCE listing enrolmentAudience and podAudienceOld, B's daemon logs in with
-// B's token of the first listed audience, and a pod whose token B issued for the second listed
-// audience enrolls, 201 with an enrollment, while a pod whose token B issued for an audience the
-// setting does not list is refused 403 POD_IDENTITY_MISMATCH, as on a broker of one issuer and
-// one audience. The second row fails if B's verifier stops checking the audience, since the
-// refused token then enrolls.
 func TestTheSecondNamedIssuersTokenOfAListedAudienceEnrolsAPod(t *testing.T) {
 	t.Parallel()
 	a, b := oidctest.New(t), oidctest.New(t)

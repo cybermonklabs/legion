@@ -26,7 +26,6 @@ go_test(
         "sealer_test.go",
     ],
     embed = [":kmssign"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "@com_github_googleapis_gax_go_v2//:gax-go",

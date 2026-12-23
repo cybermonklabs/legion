@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
-// twice and waits on its backoff, and a root queued behind it, on the smallest tmux file.
 func seedStage3(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "minimalSettingsFile"))
 	reviewing := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "LEGION-208", Phase: phase.Reviewing,
@@ -43,8 +41,6 @@ func seedStage3(s *seeding) composition {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2126, 9, 22, 14, 0, 0, 0, time.UTC)})
 	})
 	s.openTrees("LEGION", "LEGION-208")
-	// The move to review wrote LEGION-208's Dispatch status (workflow's status write,
-	// record.OrdinaryStatusWrite), and two attempts of it failed (the outbox's RetryOutbox).
 	write := s.enqueue("LEGION-208", record.OrdinaryStatusWrite("needs_review", "in_progress", ""), time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC))
 	for attempt, leasedAt := range []time.Time{time.Date(2126, 9, 22, 17, 24, 0, 0, time.UTC), time.Date(2126, 9, 22, 17, 28, 0, 0, time.UTC)} {
 		row := s.lease(write, leasedAt, time.Minute)
@@ -67,10 +63,6 @@ func seedStage3(s *seeding) composition {
 	return composition{cfg: cfg, now: time.Date(2126, 9, 22, 17, 30, 30, 0, time.UTC), startedAt: stage3At}
 }
 
-// seedOperatorClaim is an operator's spawn of an architect on an issue the workflow keeps no record
-// of (internal/api's spawn route: store.Store.OpenOperatorTreeLifecycle, then the claim's admission),
-// idle in its tmux pane, on the smallest tmux file of its own project. No record moves, so its
-// moments are the wall clock's month.
 func seedOperatorClaim(s *seeding) composition {
 	const project = "AC91849371"
 	minimal := apiSettings(s.t, "minimalSettingsFile")
@@ -85,20 +77,12 @@ func seedOperatorClaim(s *seeding) composition {
 	_, err = s.st.OpenOperatorTreeLifecycle(s.ctx, "ac91849371", "AC91849371-900", func(context.Context, pgx.Tx) error { return nil })
 	s.must("the operator's tree", err)
 	token := s.token(project, "AC91849371-900", claim.RoleArchitect)
-	// Its launch ran the legacy roles, which its claim_launches row names (supervise.Claim.LaunchProfile).
 	s.claimAs(supervise.Claim{Token: token, Project: "ac91849371", Tree: "AC91849371-900", Issue: "AC91849371-900", Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateIdle, Session: "01a0d71d-aace-7448-a0d4-e401d736438f", LaunchProfile: "legacy",
 		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "1618075:268131172", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}})
 	return composition{cfg: cfg, now: spawnedAt.Add(5 * time.Minute), startedAt: spawnedAt}
 }
 
-// seedLastPause is a project that runs after a pause has ended: the operator paused it for a
-// provider's outage, and the controller resumed it from its session (internal/pause's Service.Pause
-// and Service.Resume), with the moments, the reason and the actors of the pause the pause routes'
-// goldens answer (apifixture.Pause), on the deployment those routes serve; the store numbers it.
-// Its daemon booted and its image passed the probe, and no session has reported to it, so
-// every image row of its capability report is present and every live row unchecked: the state a
-// boot reads. No record moves, so its moments are the wall clock's month.
 func seedLastPause(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
 	paused, ended := apifixture.Pause(false), apifixture.Pause(true)
@@ -111,8 +95,6 @@ func seedLastPause(s *seeding) composition {
 	s.must("the pause", err)
 	_, _, err = pauseService(s, cfg, ended.EndedAt).Resume(s.ctx, ended.EndedBy)
 	s.must("the resume", err)
-	// A daemon that holds a pause runs a workflow, whose three durable consumers are caught up and
-	// whose store holds state events (seeding.published).
 	caughtUp := ended.EndedAt.Add(19 * time.Minute)
 	s.published(cfg.Project, caughtUp)
 	return composition{cfg: cfg, now: ended.EndedAt.Add(20 * time.Minute), startedAt: startedAt,
@@ -124,19 +106,6 @@ func seedLastPause(s *seeding) composition {
 		}}
 }
 
-// seedDaemonController is a daemon that launches its own controller (`controller: daemon`, on the
-// kubernetes file), whose claim is on no issue and no tree: the keeper admits it with no tree
-// (controllerKeeper.keep, through the supervisor's Create and store.Store.AdmitClaim), and its
-// session registered with the capability the daemon minted (store.Store.MintController,
-// RegisterController). The state shows it as controllerLocator and on no issue's view. Beside it,
-// one tree runs: LEGION-208, a root just started, its architect ready in the issue's pod, whose
-// session reported its live rows. LEGION-209 is a child of that tree held at admitted behind
-// LEGION-300, an issue still in progress. LEGION-210 is a root that waits behind LEGION-301, an
-// issue the daemon has never observed and so cannot call finished. LEGION-211 is a root
-// LEGION-200's tree handed over, which waits on LEGION-302 too, but carries a run, so no Dispatch
-// link holds it (blockers.Exempt). The two waiting roots are live trees of their own, so `trees`
-// names three roots while one issue holds a slot. The records move, so the moments are of 2126,
-// after the database's own clock (the populated seed's reason, `at`).
 func seedDaemonController(s *seeding) composition {
 	cfg := apifixture.LoadSettings(s.t, apiSettings(s.t, "settingsFixtureFile"))
 	admitted := time.Date(2126, 10, 6, 18, 2, 11, 0, time.UTC)
@@ -160,7 +129,6 @@ func seedDaemonController(s *seeding) composition {
 	child.Parent = new("LEGION-208")
 	blocked := issue("LEGION-210", "LEGION-210", phase.Admitted, "todo", 1, 6)
 	blocked.Rank = "00010"
-	// LEGION-211 runs the phase it ran in LEGION-200's tree (admit's hand-over, HandedOverFrom).
 	handed := issue("LEGION-211", "LEGION-211", phase.Implementing, "todo", 2, 7)
 	handed.Rank, handed.HandedOverFrom = "00011", "LEGION-200"
 	s.putRecorded(
@@ -169,14 +137,11 @@ func seedDaemonController(s *seeding) composition {
 		recorded{blocked, reading("LEGION-210", "todo", 6, "", "00010", "LEGION-301"), admitted.Add(-40 * time.Minute)},
 		recorded{handed, reading("LEGION-211", "todo", 7, "", "00011", "LEGION-302"), admitted.Add(-50 * time.Minute)},
 	)
-	// What Dispatch says of the two blockers the daemon keeps no record of (blockers.Mirror writes
-	// every issue fact it applies). LEGION-301 has no row: the daemon has never observed it.
 	s.mirrorOnly(reading("LEGION-300", "in_progress", 8, "", ""))
 	s.mirrorOnly(reading("LEGION-302", "todo", 9, "", ""))
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
 	})
-	// The promotion of LEGION-208 took its slot and opened its tree (admit's promotion).
 	s.in("the slot of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {
 		return s.records.PutSlot(ctx, tx, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: admitted})
 	})
@@ -185,9 +150,6 @@ func seedDaemonController(s *seeding) composition {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
 		s.must("a boot", err)
 	}
-	// The architect is ready in its issue's pod, in a `dispatch` call whose start the daemon
-	// received and whose end it has not. Its launch ran the rebuilt roles, which its
-	// claim_launches row names (supervise.Claim.LaunchProfile).
 	architect := s.token("LEGION", "LEGION-208", claim.RoleArchitect)
 	architectLocator := controllerClaimPodLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", runtime.IssuePodContainer)
 	s.claimAs(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
@@ -195,9 +157,6 @@ func seedDaemonController(s *seeding) composition {
 		LaunchProfile: "rebuilt",
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
-	// The architect's session sent its live rows on a `claims/ready` of its own (LEGION-663,
-	// INFRA-927), from the process the locator names. The controller measures nothing and sends
-	// none.
 	s.must("the capability report of "+string(architect), s.st.PutCapabilityReport(s.ctx, capabilities.Report{
 		Claim: architect, Generation: 1, Locator: *architectLocator,
 		MeasuredAt: admitted.Add(45 * time.Second), ReportedAt: admitted.Add(46 * time.Second), ElapsedMs: 1200,
@@ -210,8 +169,6 @@ func seedDaemonController(s *seeding) composition {
 			{Name: capabilities.GitHub, Detail: "gh api user: HTTP 401: Bad credentials"},
 		},
 	}))
-	// The daemon's controller is ready in its own pod, in a `bash` call, on the rebuilt roles. Its
-	// claim is on no issue, so no claim view carries its call (`legion claims list` does).
 	controller := claim.ControllerToken("legion")
 	s.claimAs(supervise.Claim{Token: controller, Project: "legion", Role: claim.RoleController, Generation: 1,
 		State: supervise.StateReady, Session: "ses_controller", LaunchProfile: "rebuilt",
@@ -225,11 +182,8 @@ func seedDaemonController(s *seeding) composition {
 	if !registered {
 		s.t.Fatal("seed the controller's registration: the store did not register it")
 	}
-	// The daemon booted and its image passed the probe, and a daemon with a workflow opens three
-	// durable consumers, which are caught up, and its store holds state events (seeding.published).
 	caughtUp := admitted.Add(50 * time.Second)
 	s.published(cfg.Project, caughtUp)
-	// LEGION-210 waits on an issue, so LEGION-211 alone waits for a slot.
 	s.ranked(cfg.Project, caughtUp, "LEGION-211", []string{"LEGION-211"}, []record.RankHolder{{Issue: "LEGION-208"}},
 		record.RankBand{Band: "none", Starting: []string{"LEGION-210", "LEGION-211"}})
 	return composition{cfg: cfg, now: admitted.Add(time.Minute), startedAt: admitted.Add(-time.Minute),
@@ -241,8 +195,6 @@ func seedDaemonController(s *seeding) composition {
 		}}
 }
 
-// seedTaskState puts a five-task issue and a one-task issue in the daemon's store.
-// The reviewer waits on its own pull request, and one of k's steps waits for k to finish another.
 func seedTaskState(s *seeding) composition {
 	const key, single, repo = "LEGION-208", "LEGION-209", "acme/widgets"
 	const generation = 1
@@ -336,8 +288,6 @@ func seedTaskState(s *seeding) composition {
 				}
 			}
 		}
-		// Task a's pull request is recorded while its run is open, so the run names it and keeps it
-		// once the stop ends it, as the pull request a's agent opened is.
 		if err := s.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: repo, Number: 1250,
 			Branch: issueBranch, Base: "main", HeadSHA: "head-a", State: record.PullRequestOpen}); err != nil {
 			return err
@@ -382,16 +332,12 @@ func seedTaskState(s *seeding) composition {
 	})
 	_, err := s.st.RecordBoot(s.ctx, cfg.Project, now.Add(-2*time.Minute))
 	s.must("the boot", err)
-	// Dispatch's delivery rank decision, which every seed with a waiting line records since main's
-	// delivery rank: single waits first, and key holds its slot.
 	s.ranked(cfg.Project, now, single, []string{single}, []record.RankHolder{{Issue: key}},
 		record.RankBand{Band: "none", Starting: []string{single}})
 	s.published(cfg.Project, now)
 	return composition{cfg: cfg, now: now, startedAt: now.Add(-2 * time.Minute)}
 }
 
-// controllerClaimPodLocator is one role process at generation 1 in the Sandbox sandbox, whose pod
-// is podUID, in its container: `roles` in an issue pod, `controller` in the controller's.
 func controllerClaimPodLocator(token claim.Token, sandbox, podUID, container string) *runtime.Locator {
 	return &runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(podUID, 1),

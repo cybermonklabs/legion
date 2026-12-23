@@ -74,15 +74,11 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
-// TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
-// of its own for each check would seed a database to read one data set each time. The two seeds
-// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
-// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
-// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
-// anchor shape of that census; what else its subtests need of the data set, pairScale says.
+// TestSeedAtASmallScale owns both databases until the checks finish, so the
+// seeds and the document service's cleanup do not share time with other tests
+// in this shard. The pair is seeded concurrently and compared before either
+// database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
-	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
@@ -93,6 +89,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
+	})
+	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
 	})
 	t.Run("the plan counts every kind the seed writes", func(t *testing.T) {
 		assertPlanCountsEveryKindTheSeedWrites(t, first, pairScale)
@@ -181,9 +180,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	}) {
+	if !decisionsOK {
 		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
 	}
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {

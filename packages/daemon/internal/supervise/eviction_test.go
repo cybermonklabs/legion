@@ -100,7 +100,6 @@ func TestRetiredEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 			retry <- struct{}{}
 		}
 	})
-	// Claim and other read-only operations hold this lock without calling unlock.
 	h.m.mu.Lock()
 	evicted := h.m.Evict()
 	h.m.mu.Unlock()

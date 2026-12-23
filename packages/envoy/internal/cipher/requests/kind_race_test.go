@@ -47,9 +47,6 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 			if route == "approved" {
 				tier = policy.TierHuman
 			}
-			// The stored value is one the google-login decoder reads, so the retag below is
-			// served as that type at once: the policy refuses a type secret whose value it cannot
-			// decode (policy.ReasonValueMalformed), and the race needs it served.
 			ordinary := policytest.TypeValue(policy.TypeGoogleLogin)
 			retag(t, machine, policytest.Secret("RACED_LOGIN", fixtureOperator, tier, ordinary))
 			var login map[string]string

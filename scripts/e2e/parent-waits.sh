@@ -22,8 +22,6 @@ finish() {
 trap finish EXIT
 
 begin prerequisites
-# A Bazel target hands the driver (LEGION_E2E_DRIVER, lib/live-daemon-proof.sh's header), and with
-# it the nats-server and loopbackhost, so the run builds no Go program and needs no go.
 if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
   require_test_pg_dsn awk python3
 else

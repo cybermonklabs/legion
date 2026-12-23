@@ -17,22 +17,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// launchTotalsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const launchTotalsVersion = 20261125171320
 
-// launchTotalsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const launchTotalsRelease = "the release that counts each step's models"
 
-// stepRecordKeysBefore is every key of a step_record payload the release before decodes. That
-// release decodes a stored row strictly (record's DecodeOutboxPayload, DisallowUnknownFields), so
-// a row holding any other key fails its decode at every attempt and its write never lands. The
-// list is a copy because that release's code is not in the tree.
 var stepRecordKeysBefore = []string{"id", "task", "step", "kind", "role", "type", "agent", "generation", "session", "model",
 	"started_at", "ended_at", "result", "returned_to", "report", "rating", "rating_reason"}
 
-// stepRecordKeys is each key of the payload of the one step_record row of store, sorted.
 func stepRecordKeys(t *testing.T, store *Store) []string {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -42,7 +33,6 @@ func stepRecordKeys(t *testing.T, store *Store) []string {
 	return slices.Sorted(maps.Keys(fields))
 }
 
-// stepRecordPayload is the payload of the one step_record row of store, as text.
 func stepRecordPayload(t *testing.T, store *Store) string {
 	t.Helper()
 	payloads := rowsAsText(t, store, `select payload::text from outbox where kind = 'step_record'`)
@@ -52,7 +42,6 @@ func stepRecordPayload(t *testing.T, store *Store) string {
 	return payloads[0]
 }
 
-// storedStepRecord is the one step_record row of store as the record decodes it.
 func storedStepRecord(t *testing.T, store *Store) record.StepRecord {
 	t.Helper()
 	decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: 1, Kind: record.OutboxKindStepRecord, Issue: "LEGION-208",
@@ -67,8 +56,6 @@ func storedStepRecord(t *testing.T, store *Store) record.StepRecord {
 	return got
 }
 
-// storedStart is the latest run of the issue's place as the record reads it (record.Store.LatestRun),
-// in startWords.
 func storedStart(t *testing.T, store *Store, place record.StepPlace) string {
 	t.Helper()
 	var run record.Run
@@ -82,16 +69,10 @@ func storedStart(t *testing.T, store *Store, place record.StepPlace) string {
 	return startWords(run.Ref.Starts(), string(run.Claim), run.StartedAt, run.Mark, run.StartTotals != nil)
 }
 
-// startWords is a run as these tests compare it: its count, its claim, its moment, its mark, and
-// whether it keeps start totals.
 func startWords(starts int64, token string, started time.Time, mark record.StepRun, totals bool) string {
 	return fmt.Sprintf("starts %d, claim %s, started %s, %s, start totals %t", starts, token, started.UTC().Format(time.RFC3339), mark, totals)
 }
 
-// 20261125171320 adds the table claim_launches and the column step_starts.start_totals. Every row
-// the release before wrote still reads after it: a step's start as the record reads it, with no
-// start totals, and a step_record row as the outbox decodes it, with no set model and no answers.
-// The rows are written with SQL that names the columns and keys of the release before.
 func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -101,8 +82,6 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	ended := started.Add(time.Hour)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	const tester = "legion-legion-legion-208-tester"
-	// The kept record names the run's generation, 1, as the release before's start writes it; with
-	// no issue row and no generation, 20261207052831 would fill 0 and 20261215102522 end the run.
 	if _, err := store.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
 		values ('LEGION-208', 'default', 'step', 3, 2, $1, $2, 'open', '{"id": "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b", "generation": 1}')`, tester, started); err != nil {
 		t.Fatalf("record the start as the release before writes it: %v", err)
@@ -138,12 +117,6 @@ func TestTheLaunchTotalsMigrationLeavesEveryRowReadable(t *testing.T) {
 	}
 }
 
-// This test starts with every migration applied, then runs only the launch-totals way back.
-// The roll forward adds its table and column again, empty. The way back takes the
-// two new keys off each queued step_record row, which the release before refuses to decode. It
-// drops the start totals, which a start of the release before would leave in place for the next
-// run, and the table of launches, and it deletes the migration's version row. The control: before
-// the way back, the queued end holds keys the release before refuses.
 func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

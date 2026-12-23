@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// unauthenticatedToken writes the token file ci-purge reads; the unauthenticated test server
-// admits the operator's user and password without reading them. ci_purge_operator_test.go runs the
-// command against a hub whose auth service decides the token.
 func unauthenticatedToken(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "operator-token")
@@ -28,7 +25,6 @@ func unauthenticatedToken(t *testing.T) string {
 	return path
 }
 
-// The database rejection catches a purge performed before the gap transaction commits.
 func TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
@@ -180,9 +176,6 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 	}
 }
 
-// One row covers the span from the first pending CI message to the purge's last sequence, other
-// subjects within it included, so the work and the row count do not grow with the backlog.
-// Mutant: a row per contiguous run of CI messages (two rows; fails).
 func TestCIPurgeRecordsOneGapFromTheFirstPendingCopy(t *testing.T) {
 	db := storetest.Open(t)
 	_, url := testnats.Start(t)

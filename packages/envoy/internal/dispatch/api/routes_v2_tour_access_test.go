@@ -11,15 +11,8 @@ import (
 
 func init() { addTourSteps("access", accessTourSteps) }
 
-// tourAccessAccount is the subject of the service-account token the tour's server lists in
-// DISPATCH_ACCESS_ACCOUNTS (newRouteTour), the secrets broker's account that reads the access
-// answers.
 const tourAccessAccount = "system:serviceaccount:agent-secrets:broker"
 
-// accessTourSteps are the route tour's steps of who may see a project and who changes that: a
-// project's access record, read and written by alice, the tour's administrator (newRouteTour); the
-// members, which alice lists and marks; and the secrets broker's access answers, which the tour's
-// access account reads.
 func accessTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -39,8 +32,6 @@ func accessTourSteps() []tourStep {
 			Setup: onProject(nil, nil), Missing: projectMissing,
 		},
 		{
-			// Public: the route refuses a switch to private in this release, 409
-			// PRIVATE_SWITCH_UNAVAILABLE (TestTheSwitchToPrivateIsNotYetAvailable holds that).
 			Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK,
 			Setup: onProject(nil, map[string]any{"visibility": model.ProjectPublic}), Missing: projectMissing,
 		},
@@ -49,7 +40,6 @@ func accessTourSteps() []tourStep {
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
 		},
 		{
-			// A person the list does not name leaves it as it was.
 			Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Status: http.StatusOK,
 			Setup: onProject(map[string]string{"email": listed}, nil), Missing: projectMissing,
 		},
@@ -60,9 +50,6 @@ func accessTourSteps() []tourStep {
 			},
 		},
 		{
-			// A full member marked full is answered as they are. The route refuses the kind restricted
-			// in this release, 409 RESTRICTED_MEMBER_UNAVAILABLE (TestMakingARestrictedMemberIsNotYetAvailable
-			// holds that).
 			Method: http.MethodPut, Pattern: "/members/{email}", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				seedMember(t, tour.database, tour.served.deps, "member@example.com", "full", "")

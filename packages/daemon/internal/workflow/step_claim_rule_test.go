@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A new start and every reader of that stored run agree, with one task or several. Reports from
-// another task do not change the worker. A planned step of its agent's own role starts on its
-// stored name's claim however the name is spelled: a keyed name such as impl-x, and another role's
-// numbered name that an agent of this role holds. A keyed agent's step of another role than that
-// of the first step it works in the plan (record.PlanStep.OfAnotherRole) starts on the step role's
-// own claim, and every reader then reads that claim from the run. A legacy plan row that holds no
-// name starts on its role's own claim too, and its stored run keeps the claim it names: the
-// record's TestStepWorkerOfRunningMatchesTheClaimOfItsPlace covers it.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -92,8 +84,6 @@ func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	}
 }
 
-// A release-before run can name a different claim than a future start. Neither a matching report
-// nor another task's newer report can change that run's worker or mint a replacement identity.
 func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// newCertificate is the PEM of a new self-signed certificate, a CA where ca, as the git cache's
-// deploy writes into ca.crt.
 func newCertificate(t *testing.T, ca bool) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -47,24 +45,15 @@ func newCertificate(t *testing.T, ca bool) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-// newGitCacheCA is the PEM of a new CA, as the git cache's deploy writes into ca.crt.
 func newGitCacheCA(t *testing.T) []byte {
 	t.Helper()
 	return newCertificate(t, true)
 }
 
-// gitCacheClient is the git-cache-client ConfigMap of the rig's namespace holding data.
 func gitCacheClient(data map[string]string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: gitCacheClientConfigMap, Namespace: testNamespace}, Data: data}
 }
 
-// A pod that mounts a virtual workspace is provisioned from the git cache alone: its provisioning
-// Secret holds the lease and ca.crt of the git-cache-client ConfigMap, under gitCacheCASecretKey,
-// and no bearer, and no repository cache is made for it. Where that ConfigMap is missing, holds no
-// ca.crt, or holds anything but one PEM CA certificate there (no certificate, two, or one that is
-// no CA), the provision fails before it writes the pod's provisioning Secret, which fails the
-// launch, with an error that names the ConfigMap: the pod is never made, so it never runs trusting
-// no CA or the system's.
 func TestAVirtualPodIsProvisionedWithTheGitCachesCA(t *testing.T) {
 	t.Parallel()
 	ca := newGitCacheCA(t)
@@ -120,10 +109,6 @@ func TestAVirtualPodIsProvisionedWithTheGitCachesCA(t *testing.T) {
 	}
 }
 
-// spawnOnGitCache launches issue pods of keys and moves each onto the git cache, as a virtual pod's
-// launch writes it: its workspace-init reads its repository's address on the git cache
-// (workspace.GitCacheURLVariable) in place of a repository cache's, and its Secret holds the CA ca.
-// It answers the pods and their repository once the runtime's store holds them so.
 func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string, ghrepo.Repository) {
 	t.Helper()
 	var pods []string
@@ -155,11 +140,6 @@ func spawnOnGitCache(t *testing.T, g *rig, ca []byte, keys ...string) ([]string,
 	return pods, repo
 }
 
-// The refresh brings a git cache pod's CA to the git-cache-client ConfigMap's ca.crt on each tick,
-// whatever its Secret held, and so follows each change of that ConfigMap. A ConfigMap gone, or one
-// whose ca.crt is no CA, leaves the CA the Secret holds: a refresh never empties it. The ConfigMap
-// is read once a tick, and again for each later pod whose CA the tick writes, after that pod's
-// Secret read.
 func TestTheRefreshKeepsAGitCachePodsCAAtTheConfigMaps(t *testing.T) {
 	t.Parallel()
 	logs := &logBuffer{}
@@ -216,13 +196,6 @@ func TestTheRefreshKeepsAGitCachePodsCAAtTheConfigMaps(t *testing.T) {
 	}
 }
 
-// A launch can read a newer CA from the ConfigMap and write it into a pod's Secret after the tick
-// has read the ConfigMap for an earlier pod and before it reads that pod's Secret. The tick's read
-// of the Secret then carries the launch's CA, so its update is no conflict, and a CA it took from
-// its earlier read would put the older CA back until the next tick: a workspace-init run again in
-// that minute would trust a CA the cache no longer serves under. The launch here is made at the
-// read of the second pod's Secret; the pod keeps the launch's CA, and the next tick leaves both
-// pods on it.
 func TestTheRefreshNeverWritesAnOlderGitCacheCAOverALaunchsNewerOne(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -239,8 +212,6 @@ func TestTheRefreshNeverWritesAnOlderGitCacheCAOverALaunchsNewerOne(t *testing.T
 		if !slices.Contains(boots, name) || bootReads.Add(1) != int32(len(boots)) {
 			return false, nil, nil
 		}
-		// The launch: the ConfigMap's CA rotated, and the pod provisioned with it
-		// (issuePod.provision), before the get it answers reads the boot Secret.
 		if err := g.kube.Tracker().Update(corev1.SchemeGroupVersion.WithResource("configmaps"), gitCacheClient(map[string]string{gitCacheCAKey: string(newer)}), testNamespace); err != nil {
 			t.Error(err)
 		}

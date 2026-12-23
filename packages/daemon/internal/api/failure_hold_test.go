@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldByFailure uses recordtest.SeedAt to hold the issue from the given phase and hold its task.
-// Failed claims do not create this hold, so tests seed it to exercise how the record answers for
-// a stored failure hold.
 func heldByFailure(t *testing.T, h *harness, key string, from phase.Phase) {
 	t.Helper()
 	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {

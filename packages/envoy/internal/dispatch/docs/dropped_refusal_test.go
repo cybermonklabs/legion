@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -47,17 +48,6 @@ func requireNothingOfAliceStored(t *testing.T, parked parkedRefusal) {
 	connectWithScope(t, parked.serverURL, artifactID, "bob", "read-write", stored)
 }
 
-// A room whose browser update the gate refused, for the delete or for the closed issue, holds an
-// edit its stored history does not: the update leaves the room's queue unstored (StoreUpdateStored
-// drops it), and the room is closed for it. Until that close has run, the room goes on taking its
-// browsers' keystrokes, and each of them can build on the refused one - here alice types over the
-// very text her refused keystroke typed. Once the refusal is lifted (the restore, the reopen) the
-// gate admits such a keystroke again, so the room's persistence stored it, and the stored history
-// held an update whose predecessor it never took: a document every load of which parks the
-// keystroke, while the browsers of the room that took both saw them. Here the refused keystroke's
-// close is parked (beforeRefusedAppendClose), the refusal is lifted, alice types again and the
-// room's persistence is waited out: nothing she typed may be stored, and once the close runs, a
-// fresh load reads what the store holds.
 func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -77,25 +67,14 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 	}
 }
 
-// Every writer that renders the room's state stores the room's queued updates ahead of its own
-// (Ledger.flushThrough), an earlier build's restore among them: it wrote the restored document's
-// ask blocks in a live write of its own transaction, which forks the resident room. No route of
-// this build restores a document; the test stands in for that restore with the mark's clear and a
-// live write in one transaction. So the room's persistence is not the one path to the store a
-// keystroke queued behind the refused one has: a restore on a process that read the room stored
-// that keystroke in its own transaction, which reads the document live. Here the room's appends
-// are held (HoldRoomPersistence) while alice types once more, so her keystroke is queued and its
-// append waits; the restore then commits with a live write in its transaction, as that build's
-// restore wrote the ask states, under the owner-verified lifecycle context it gave that write; and
-// once the hold has passed, nothing alice typed may be stored.
 func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T) {
 	t.Parallel()
 	parked := parkRefusal(t, deletedDocumentRefusal)
 	service, artifactID := parked.service, parked.artifactID
-	const hold = 3 * time.Second
-	if err := service.HoldRoomPersistence(artifactID, hold); err != nil {
+	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
+	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
 	typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
 	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -116,6 +95,7 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	if !service.hasDurableAppend(artifactID) {
 		t.Fatalf("alice's held append finished before the restore committed, so the restore's write met no queued keystroke and nothing here is tested")
 	}
+	service.hooks.releaseFlushHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	if stored := storedMarkdown(t, parked.database, artifactID); !strings.Contains(stored, "Written by the restore.") {
 		t.Fatalf("the store renders %q, without the restore's own write", stored)

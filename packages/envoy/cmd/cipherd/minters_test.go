@@ -29,22 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// appScope is the scope of a github-app profile of the one account that reads its repositories'
-// contents, with the metadata at read every GitHub profile names, as requests' release builds it
-// from a profile: secrets.GitHubApp.Mint refuses a mint with no scope before GitHub is asked
-// anything, so every github-app mint below carries one.
 func appScope(account string) *secrets.GitHubScope {
 	return &secrets.GitHubScope{Accounts: []string{account}, Permissions: map[string]string{"contents": "read", "metadata": "read"}, Value: githubname.ValueInstallations}
 }
 
-// TestEachTypeReachesItsOwnMinter: the broker's minters send a github-app secret's value to the
-// GitHub App minter, a google-login secret's to the Google login minter, a
-// google-service-account secret's to the service account minter and a userdata secret's to the
-// userdata minter, each against an endpoint of its own, so wiring a type to another type's
-// minter, which would refuse the value, fails here. The
-// GitHub endpoint lists what its installation holds and names what its token holds, as GitHub
-// does, since the minter cuts the profile's permissions to the one and checks the token against
-// the other.
 func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	t.Parallel()
 	_, pemText := githubtest.Key(t)
@@ -140,11 +128,6 @@ func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// TestRequestMachineUserDataUsesTheConfiguredBinding: the broker's own request machine gives the
-// userdata minter BROKER_SERVICE_ACCOUNT_SECRETS, so a secret bound there reaches the person check,
-// and a stored value naming another account is refused as unbound. Both refusals come before any
-// credential or call, so the test needs no endpoint. A minter built without the setting would
-// refuse both as unbound.
 func TestRequestMachineUserDataUsesTheConfiguredBinding(t *testing.T) {
 	t.Parallel()
 	const account = "prefix-minter@example-project.iam.gserviceaccount.com"
@@ -189,15 +172,6 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	}
 }
 
-// TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster: the azure-login minter
-// newRequestMachine builds mints a secret other than the one BROKER_AZURE_LOGIN_SECRET names at
-// the stand-in cluster the local stack's three settings name, with no KUBERNETES_SERVICE_HOST of
-// its own: at BROKER_AIRLOCK_TEST_KUBERNETES_ADDRESS, trusting the CA in
-// BROKER_AIRLOCK_TEST_KUBERNETES_CA_FILE, with the pod token in
-// BROKER_AIRLOCK_TEST_KUBERNETES_TOKEN_FILE. It asks the TokenRequest of the secret's own
-// ServiceAccount and releases the token the stand-in issued, of the issuer BROKER_AZURE_ISSUER
-// names. A minter that kept the process's address or the pod's mounted files would reach no
-// cluster from a broker of the local stack, which runs outside one.
 func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testing.T) {
 	t.Parallel()
 	const (
@@ -232,11 +206,6 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 	}
 }
 
-// TestTypeMintersShareOneRetryBudget: the GitHub and Google minters newRequestMachine builds, as
-// main builds them, hold the one Retry it is given, so their retries draw from one process-wide
-// budget: thirty GitHub mints, each failing at a 503 three times, spend its 60 retries, and a
-// Google login's 503 is then tried once. Two seconds on, the budget holds two retries again, and
-// the same Google minter asks three times.
 // If this test fails because it is brittle, delete it.
 func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	t.Parallel()
@@ -276,10 +245,6 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	}
 }
 
-// TestRequestMachineCountsEachMintAttemptOnItsRegistry: the minters newRequestMachine builds
-// retry under the Retry main builds on its registry (secrets.NewRetry). A github-app mint against
-// the GitHub stand answering its token request 503 once and then as ordinary mints at the second
-// attempt, and the registry's own handler serves both attempts in broker_mint_attempts_total.
 // If this test fails because it is brittle, delete it.
 func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	t.Parallel()
@@ -313,12 +278,6 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	}
 }
 
-// TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub: newRequestMachine gives a release
-// that fails after a github-app or github-app-kms mint the GiveBack of the same GitHub its minter
-// mints at, so the token that release minted is revoked there: a read made with it afterwards is
-// refused. Each type's give-back counts its revoke under its own type in broker_mint_attempts_total.
-// Named revert: register github-app's GiveBack for github-app-kms too, and the github-app-kms
-// sample is missing.
 // If this test fails because it is brittle, delete it.
 func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) {
 	t.Parallel()

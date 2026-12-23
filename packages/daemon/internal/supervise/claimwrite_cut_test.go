@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// begunCut is a write the bound cut after the database answered BEGIN.
 type begunCut struct{ err error }
 
 var _ pg.BegunWriteError = begunCut{}
@@ -19,21 +18,11 @@ func (c begunCut) Error() string  { return c.err.Error() }
 func (c begunCut) Unwrap() error  { return c.err }
 func (begunCut) WriteBegun() bool { return true }
 
-// A cut after BEGIN carries pg.BegunWriteError; a cut before BEGIN carries no mark.
 var (
 	cutAfterTheBegin  error = begunCut{fmt.Errorf("put claim: %w", context.DeadlineExceeded)}
 	cutBeforeTheBegin       = fmt.Errorf("put claim: %w", context.DeadlineExceeded)
 )
 
-// One claim write the claim-write bound cut after the database was handed it (a database that
-// answered that write past defaultClaimWrite) is made again in the same decision, so the decision
-// lands: one slow write costs a launch no probe interval and a boot's release no orphan sweep
-// (dispatch://INFRA-3904). A second such cut leaves the write owed, the decision failing with it,
-// as every write the database did not take is (claimWriteFailed, repair). A cut before the
-// database was handed the write — a dial, a wait in the pool's queue, a BEGIN, none of which the
-// store marks — is not made again, nor is a cut the daemon's stop made, nor a broken connection
-// (TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision). The release that is the exception to
-// the retry is TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached's.
 func TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision(t *testing.T) {
 	t.Parallel()
 	t.Run("one cut after the write began: the write is made again and the decision lands", func(t *testing.T) {
@@ -116,10 +105,6 @@ func TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision(t *testing.
 	})
 }
 
-// A store call the daemon's own stop cut short is the stop's (cutByStop) only where it ended in the
-// stop's cancellation once the machine's context has ended: a call that ran out its own bound while
-// the daemon stops waited on the database, and a cancellation while the daemon runs is no stop's.
-// The level and the line each caller logs the stop's cut under are its own test's.
 func TestOnlyTheStopsCancellationIsAStoreCallTheStopCutShort(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

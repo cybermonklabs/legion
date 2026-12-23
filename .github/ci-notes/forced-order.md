@@ -2,7 +2,7 @@
 
 ## The forced-order execution and time budget
 
-Five targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` and `forced_order_intake_test` the daemon module's.
+Four targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_intake_test` the daemon module's.
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
@@ -33,12 +33,11 @@ Both files require `odatrace`, so `intake_test` does not compile them.
 The target declares the intake package's `all_files`, and `forced_order_intake_go_srcs` depends on `intake_test`, whose visibility admits the scripts package.
 Each test opens a database cloned from the package's migrated template (`testpg.ClonePool`), which skips where `LEGION_TEST_PG_DSN` is unset.
 The target starts its own Postgres server, which gives it `LEGION_TEST_PG_DSN`.
-It is a run of its own, so `internal/testnats` keeps the daemon run's 10-minute package deadline to itself.
 
 Both targets run in the sandbox on a copy of their declared sources.
 They use the declared Go SDK, jq and module proxy, with Go caches of their own.
 
-Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
+Each of the four targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
@@ -59,7 +58,7 @@ The three builds that run at once each compile the race standard library and the
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Bazel keeps a 900-second timeout for each complete target, including Go compilation, test listing and package execution inside that target.
 A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
-The five forced-order targets, these three and the daemon's `forced_order_daemon_test` and `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
+The four forced-order targets, these three and the daemon's `forced_order_intake_test`, can overlap with each other and with the leg's other tests; none is exclusive.
 The linked and intake targets' deadlines include their Postgres service startup and cleanup.
 CI's job service initialization, tool and cache setup, service checks and Bazel analysis are outside the test actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.
 

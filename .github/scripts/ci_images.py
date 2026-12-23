@@ -159,6 +159,12 @@ BUILT_IMAGES = {
         BUILT_WORKFLOW,
         None,
     ),
+    ".github/runner-image/runner.Dockerfile": BuiltImage(
+        "legion.runner-image.source-sha256",
+        ("linux/amd64", "linux/arm64"),
+        BUILT_WORKFLOW,
+        None,
+    ),
     ".github/tar-build/tar-build.Dockerfile": BuiltImage(
         "legion.tar-build-image.source-sha256",
         ("linux/amd64",),

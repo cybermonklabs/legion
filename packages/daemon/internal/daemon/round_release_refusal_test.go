@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A round's replacement that the runtime refuses with runtime.ErrProjectReleased was refused before
-// any suspension: the record written before the call is forgotten, the round stays open, and no
-// late round is told even past its bound. Both replacement paths — through a process (ReplacePod)
-// and by issue (ReplaceIssuePod) — share replaceForRound and behave the same.
 func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound(t *testing.T) {
 	t.Parallel()
 	refused := fmt.Errorf("sandbox runtime: replace pod: %w", runtime.ErrProjectReleased)
@@ -68,10 +64,6 @@ func TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateR
 	})
 }
 
-// A launch into a live pod an update round covers can see the project release set its mark while
-// roundPodEndsAtLaunch reads the workspace through the pod's launcher. The hook then forgets the
-// replacement record it wrote before marking anything for the sweep and refuses with
-// runtime.ErrProjectReleased, so no record stands and the launch does not replace the pod.
 func TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)

@@ -43,13 +43,6 @@ import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 
-// The inventory of every control of the page that writes an issue's status. Only a close can be
-// refused (a closed issue has no open issue below it), so each control that closes an issue with an
-// open child sends the rule's dry run before any write. Each control that writes another status
-// sends its write with no dry run. A writer
-// added to the page joins one of these lists. Every request is held, so what each case reads is
-// the first request its move sent.
-
 const openChild: IssueChild = {
   active_at: "2026-09-09T00:00:00Z",
   blockers: [],
@@ -108,7 +101,6 @@ const issue: IssueDetails = {
   updated_at: "2026-09-09T00:00:00Z",
 };
 
-/** The same issue closed, under a parent, as a reopen finds it: Dispatch refuses no reopen. */
 const closedChild: IssueDetails = {
   ...issue,
   children: [],
@@ -128,7 +120,6 @@ function signedIn(): QueryClient {
   return client;
 }
 
-/** The writes a case may send: the route's requests, and the issue's PATCH. */
 interface Writes {
   readonly patches: Mock<
     (key: string, input: UpdateIssueInput, bounds: WriteBounds) => Promise<Issue>
@@ -136,7 +127,6 @@ interface Writes {
   readonly statusChanges: Mock<StatusChangeAnswerer>;
 }
 
-/** Every request of the route and every PATCH, each held. */
 function answerWrites(): Writes {
   const statusChanges = answerStatusChanges().mockImplementation(
     () => new Promise<StatusChangeAnswer>(() => {})
@@ -145,14 +135,12 @@ function answerWrites(): Writes {
   return { patches, statusChanges };
 }
 
-/** The move's dry run of `status` went out, with no option, and nothing was written before it. */
 async function expectDryRunFirst(writes: Writes, key: string, status: string): Promise<void> {
   await waitFor(() => expect(writes.statusChanges).toHaveBeenCalledTimes(1));
   expect(writes.statusChanges.mock.calls[0]?.slice(0, 2)).toEqual([key, { dry_run: true, status }]);
   expect(writes.patches).not.toHaveBeenCalled();
 }
 
-/** The move's PATCH of `status` went out, and no request of the route went before it. */
 async function expectWriteWithNoDryRun(writes: Writes, key: string, status: string): Promise<void> {
   await waitFor(() => expect(writes.patches).toHaveBeenCalledTimes(1));
   expect(writes.patches.mock.calls[0]?.slice(0, 2)).toEqual([
@@ -163,7 +151,6 @@ async function expectWriteWithNoDryRun(writes: Writes, key: string, status: stri
 }
 
 function Header({ shown }: { shown: IssueDetails }): ReactNode {
-  // The issue page pushes the scope its palette rows are offered under.
   useKeymapScope("issue");
   const priorityWrite = useIssuePriority(shown.key, issuePriority(shown));
   return (
@@ -177,7 +164,6 @@ function Header({ shown }: { shown: IssueDetails }): ReactNode {
   );
 }
 
-/** The issue page's header over `shown`, with the reads it makes answered empty. */
 function renderHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
@@ -199,16 +185,11 @@ function renderHeader(shown: IssueDetails) {
   };
 }
 
-/** Pushes the `issue` scope, which the new issue page's view row pushes and its header's slot does
- *  not: the header's palette rows register into it. */
 function IssueScope(): null {
   useKeymapScope("issue");
   return null;
 }
 
-/** The new issue page's header over `shown`, as that page's root mounts it (`HeaderSlot`), with
- *  the reads it makes answered: the issue and the reader's state of it, and the comments,
- *  decisions, coverage and projects that its count of what waits and its approval read. */
 function renderOutlineHeader(shown: IssueDetails) {
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(shown),
@@ -248,7 +229,6 @@ function renderOutlineHeader(shown: IssueDetails) {
   };
 }
 
-/** The palette's row labelled `label`, as `$mod+k` offers it now. */
 function paletteRow(label: string) {
   const row = appKeymap.actions().find((action) => action.label === label);
   if (row === undefined) throw new Error(`the palette offers no row "${label}"`);
@@ -270,7 +250,6 @@ function card(overrides: Partial<IssueSummary>): IssueSummary {
   return { ...fields, open_asks: 0, ...overrides };
 }
 
-/** The project board over `list`, with the reads it makes answered. */
 function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges?: boolean } = {}) {
   const reads = [
     spyOn(api, "listIssues").mockResolvedValue(list),
@@ -291,11 +270,6 @@ function renderBoard(list: IssueSummary[], options: { lanes?: boolean; showEdges
   };
 }
 
-/**
- * Lays the board out as a browser would for dnd-kit, which reads where each droppable is: each
- * column 288 px wide, one after another in the order of the statuses, and each card 90 px tall
- * down its column. Nothing else on the page has a size.
- */
 function layOutBoard() {
   return spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -311,7 +285,6 @@ function layOutBoard() {
   });
 }
 
-/** Drags `article` with the mouse and drops it in the empty part of the `status` column. */
 async function dropInColumn(article: HTMLElement, status: string): Promise<void> {
   const box = article.getBoundingClientRect();
   const from = { clientX: box.x + 10, clientY: box.y + 10 };
@@ -320,7 +293,6 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
     clientY: 1500,
   };
   await act(async () => {
-    // dnd-kit's pointer sensor is driven by this mouse press; user-event's pointer API sends a
     // fixed sequence that never lifts the card.
     fireEvent.mouseDown(article, { button: 0, ...from });
   });
@@ -329,7 +301,6 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
     fireEvent.mouseMove(document, { clientX: from.clientX, clientY: from.clientY + 40 });
   });
   await act(async () => {
-    // The move over the `status` column, which dnd-kit reads as the drop target: user-event sends
     // no mousemove of its own.
     fireEvent.mouseMove(document, to);
   });
@@ -339,11 +310,6 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
   });
 }
 
-/** The project's issues table over `list`, at the address's `search`, with the reads it makes
- *  answered and each create held. Answers the listing's spy and the table's query client, so a
- *  case can change what the next read of the listing finds. Its cleanup clears the page's
- *  `localStorage`, as `IssuesTable.test.tsx` does after each row: New epic records its action
- *  there at its held create, and an action left over refuses the next row's (`canBegin`). */
 function renderTable(list: IssueSummary[], search = "") {
   const listIssues = spyOn(api, "listIssues").mockResolvedValue(list);
   const reads = [
@@ -353,8 +319,6 @@ function renderTable(list: IssueSummary[], search = "") {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
   ];
   const create = spyOn(api, "createIssue").mockImplementation(() => new Promise<Issue>(() => {}));
-  // The unit DOM has no layout: the table's scroll box gets the height a browser would give it,
-  // so its rows are drawn.
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
@@ -399,8 +363,6 @@ describe("every close of the page sends the rule's dry run first", () => {
     }
   });
 
-  // Close is held (`heldPress`), never disabled, while the rule's question checks the move: the
-  // pressed button keeps the keyboard focus, and a second press, by key or pointer, sends nothing.
   test("the header's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -454,11 +416,6 @@ describe("every close of the page sends the rule's dry run first", () => {
     }
   });
 
-  // dnd-kit keeps every click from the page for 50 ms after a drop, with a listener on `document`,
-  // which the next row shares: on the real clock a row that ends inside those 50 ms hands the
-  // listener to the next row, whose first click never reaches its target (the header's Reopen
-  // timed out so in a whole lane). So the drop runs on the fake clock, and the row moves it past
-  // the 50 ms before it ends, as the drags of `IssueBoard.test.tsx` do.
   test("the board's pointer drop", async () => {
     jest.useFakeTimers();
     const writes = answerWrites();
@@ -468,7 +425,6 @@ describe("every close of the page sends the rule's dry run first", () => {
       const board = await screen.findByRole("region", { name: "Project board" });
       await dropInColumn(within(board).getByRole("article", { name: /^CORE-1 / }), "done");
       await expectDryRunFirst(writes, "CORE-1", "done");
-      // The card stays where it is until the person confirms.
       expect(
         within(within(board).getByRole("region", { name: "Retro" })).getByRole("article")
       ).toBeInTheDocument();
@@ -510,10 +466,6 @@ describe("every close of the page sends the rule's dry run first", () => {
     }
   });
 
-  // The issues table's one status write is the reopen of a done epic before it moves an open issue
-  // under it: Dispatch refuses an open issue under a closed one. The epic closes once it is
-  // picked, since the table's Move to epic offers no closed epic; the table then sends the
-  // reopen's dry run before any write.
   test("the issues table's Move to epic, to an epic closed since it was picked", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -525,8 +477,6 @@ describe("every close of the page sends the rule's dry run first", () => {
     try {
       await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
       const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
-      // The selection bar's Move to epic is the shared single pick, which names each epic by its
-      // title, and Move commits the pick.
       await pick(user, "Move to epic", "Platform");
       listIssues.mockResolvedValue([
         moving,
@@ -556,8 +506,6 @@ describe("every other status write of the page sends its write with no dry run",
     const user = userEvent.setup();
     const cleanup = renderHeader(issue);
     try {
-      // An open issue's Status offers no Done, so the move is to Backlog: a parent with an open
-      // child takes it. The Status is the shared single pick.
       await screen.findByRole("button", { name: pickNamed("Status") });
       await pick(user, "Status", "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
@@ -635,7 +583,6 @@ describe("every other status write of the page sends its write with no dry run",
       const board = await screen.findByRole("region", { name: "Project board" });
       const article = within(board).getByRole("article", { name: /^CORE-1 / });
       act(() => article.focus());
-      // Back to Backlog, which a parent with an open child takes.
       await user.keyboard("{Shift>}H{/Shift}");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
     } finally {
@@ -643,9 +590,6 @@ describe("every other status write of the page sends its write with no dry run",
     }
   });
 
-  // The issues table's parent writers move open issues under an open epic, whatever their
-  // statuses: nothing needs the epic in a status of its own, so none of them writes or checks a
-  // status first.
   test("the issues table's New epic, over an issue in progress", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -698,10 +642,8 @@ describe("every other status write of the page sends its write with no dry run",
       const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
       if (heading === null) throw new Error("The source epic has no heading row");
       await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
-      // The shared single pick, which names each epic by its title (INFRA-3135's R3).
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
-      // A merge closes its source, so it asks its own question, and only that one.
       await screen.findByRole("dialog", { name: "Merge this epic?" });
       expect(writes.statusChanges).not.toHaveBeenCalled();
       expect(writes.patches).not.toHaveBeenCalled();

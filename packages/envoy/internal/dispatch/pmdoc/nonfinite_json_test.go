@@ -35,7 +35,6 @@ func TestNonfiniteAttributesEncodeAsNullWithoutChangingTheTree(t *testing.T) {
 				name   string
 				encode func() ([]byte, error)
 			}{
-				// DisplayJSON uses this encoder for ReadForDisplay's markdown tree.
 				{"display", func() ([]byte, error) { return json.Marshal(tree.toDisplayJSON()) }},
 				{"full", tree.JSON},
 				{"token", func() ([]byte, error) { return EncodeTokenJSON(tree, nil) }},

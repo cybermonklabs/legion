@@ -46,10 +46,6 @@ func signedMove(t *testing.T, r rig, expectedGen uint64, phase natsgrant.Operato
 	return resp.StatusCode, refusal.Error, refusal.Message
 }
 
-// clockRows are TestTheHoldJournal's rows of the clock-skew allowance (signedrecord.SignedAtSkew):
-// a row signed further than it from the broker's clock, or further than it before the latest row
-// the broker took, is refused 409 clock_skew before it is written, so the table is unchanged and
-// no client is refused; a row within it is stored.
 func TestHoldJournalClockSkew(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

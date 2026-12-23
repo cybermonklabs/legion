@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// expiryLogin logs b in against f, whose poll answers issued at once, and waits for the
-// credential to be installed. Where b runs on a fake clock (installExpiryTimers), it moves that
-// clock to the login's first poll (fireFirstPoll), which waits on it.
 func expiryLogin(t *testing.T, b *Broker) *machineCredential {
 	t.Helper()
 	before := b.cred.Load()
@@ -33,7 +30,6 @@ func expiryLogin(t *testing.T, b *Broker) *machineCredential {
 	})
 }
 
-// logRecords parses a JSON slog buffer, keeping each record's time.
 func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
 	t.Helper()
 	var records []map[string]any
@@ -52,9 +48,6 @@ func logRecords(t *testing.T, out *syncBuffer) []map[string]any {
 
 const expiredMsg = dropExpired + "; cleared: no session can enroll under this machine's credential; run: agent-secrets machine login, and have a human approve it"
 
-// expiryWatch drives the timers watchExpiry arms on the helper's own clock: each one is armed
-// for a moment the test reads back (AwaitArmed) and fires only when the test moves the fake to
-// it, so a row reads what the watch asked for instead of waiting for it.
 type expiryWatch struct{ fake *clocktest.Fake }
 
 func installExpiryTimers(b *Broker) *expiryWatch {
@@ -63,8 +56,6 @@ func installExpiryTimers(b *Broker) *expiryWatch {
 	return &expiryWatch{fake: fake}
 }
 
-// fire waits for the watch's next wait to be armed, answers the moment it was armed for, and
-// moves the fake to it, which fires it.
 func (et *expiryWatch) fire(t *testing.T, what string) time.Time {
 	t.Helper()
 	armed := et.fake.AwaitArmed(t, what, 1)[0]
@@ -72,12 +63,6 @@ func (et *expiryWatch) fire(t *testing.T, what string) time.Time {
 	return armed
 }
 
-// TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen: with no refresh moving its
-// expiry (here the helper's refresh loop has not run), the helper says ahead of time (a day,
-// shortened here) that the credential lapses soon, and at the stored expiry drops it as a refusal
-// would and says so at ERROR: login-status then reads expired rather than reporting a credential
-// the broker will refuse. The watch's timers are the test's, so it checks how long each waits
-// instead of waiting for them.
 func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -118,11 +103,6 @@ func TestTheHelperWarnsBeforeItsLauncherCredentialExpiresAndDropsItThen(t *testi
 	}
 }
 
-// TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces: a re-login installs a fresh
-// credential before the old one lapses; the old one's warning and expiry must then say nothing,
-// and above all must not drop the credential that replaced it. The old one's warning fires while
-// the install holds the fresh credential and has not yet closed the old one's gone channel, the
-// moment a timer can fire in on a busy host.
 func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer
@@ -182,9 +162,6 @@ func TestANewerLoginSilencesTheExpiryOfTheCredentialItReplaces(t *testing.T) {
 	}
 }
 
-// TestATokenAnswerWithoutTheCredentialIsNotKept: a token answer that does not name the launcher
-// credential's expiry is not a login the helper can keep or watch. It installs nothing, writes no
-// machine file, says so at ERROR, and the login reads expired, so `machine login` exits 1.
 func TestATokenAnswerWithoutTheCredentialIsNotKept(t *testing.T) {
 	t.Parallel()
 	var out syncBuffer

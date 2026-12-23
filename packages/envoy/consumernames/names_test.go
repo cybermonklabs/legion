@@ -121,7 +121,6 @@ func TestKeysAreRefusedAsTodaysNamesWereBeforeAnythingIsWritten(t *testing.T) {
 		if _, ok := h.store.records[long]; ok || len(h.store.records) != 1 {
 			t.Fatalf("records %v; want only the 253-byte id's", h.store.records)
 		}
-		// Two 253-byte ids that share their first 250 bytes keep records and consumers of their own.
 		other := strings.Repeat("a", 250) + "bbb"
 		sel, _, err := names.Ensure(context.Background(), other, CreateRequest{Create: h.server.create(other), First: first(1)})
 		if err != nil {
@@ -186,7 +185,6 @@ func TestAKeyWithNoRecordStartsNoLaterThanTheBoundary(t *testing.T) {
 		if start := h.server.startOf(sel.Record.Current); start.Seq != 12 {
 			t.Fatalf("created at %d, want the boundary 12 below the first-create 500", start.Seq)
 		}
-		// Below the boundary the first-create rule stands.
 		h2 := newHarness()
 		h2.store.setState(t, func(s *StoreState) { s.Boundary = 12 })
 		sel, _, err = h2.names("p1").Ensure(context.Background(), "ses-1", CreateRequest{Create: h2.server.create("ses-1"), First: first(5)})
@@ -221,7 +219,6 @@ func TestANativeFirstCreateLostBeforeItsPublishIsCreatedAgainAtItsBoundary(t *te
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
 		h.server.lastSeq = 50
-		// The create is applied and its answer lost, and the consumer is then lost before any publish.
 		h.server.createFault = func(string) (bool, error) { return true, errAnswerLost }
 		names := h.names("p1")
 		names.cfg.Server = lostInfoServer{h.server}
@@ -259,7 +256,6 @@ func TestANativeFirstCreateLostBeforeItsPublishIsCreatedAgainAtItsBoundary(t *te
 	})
 }
 
-// lostInfoServer answers no info, as a server whose answers are lost does.
 type lostInfoServer struct{ *fakeServer }
 
 func (lostInfoServer) Info(_ context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -378,7 +374,6 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 		if _, err := h.server.create("ses-1")(context.Background(), "session~N", Start{Seq: 9}); err != nil {
 			t.Fatal(err)
 		}
-		// By the settle age p2 has adopted the candidate or retired it, whatever its poll.
 		synctest.Sleep(testSettleAge)
 		got := <-answer
 		if got.err != nil {
@@ -392,9 +387,6 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 }
 
 func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T) {
-	// Each point is where the replacing process stops; another process then calls Select, and
-	// the session ends with one current consumer that starts at the saved start, every other
-	// name retired, the predecessor deleted, and no name created twice.
 	const savedStart = 21
 	for _, point := range []string{"after the reservation", "after the create", "after the publish"} {
 		t.Run(point, func(t *testing.T) {
@@ -460,7 +452,6 @@ func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T)
 	}
 }
 
-// deleteFails fails every delete with err, as a process killed before its delete leaves it.
 type deleteFails struct {
 	*fakeServer
 	err error
@@ -555,7 +546,6 @@ func TestASavedLowerStartWinsOverAPredecessorThatStillExists(t *testing.T) {
 		if _, err := names.Replace(context.Background(), sel, 51, func(context.Context, string, Start) (*jetstream.ConsumerInfo, error) { return nil, killed }); !errors.Is(err, killed) {
 			t.Fatalf("Replace = %v, want the kill", err)
 		}
-		// The predecessor goes on to floor 100 while the candidate never landed.
 		h.server.setFloor(old, 100)
 		synctest.Sleep(3 * time.Second)
 		recovered, err := h.names("p2").Select(context.Background(), "ses-1", h.server.create("ses-1"))
@@ -647,8 +637,6 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 // floor on this stream, as the session family keeps it.
 func TestAMissingCurrentIsCreatedByANativeFirstCreateRuleWithTheOption(t *testing.T) {
 	const key = "ses-1"
-	// The record proves 41; the stream's last sequence is 100, so the rule answers deliver policy
-	// new, with 101 to save.
 	record := Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: "stream-1"}}
 	native := func(context.Context) (Start, error) { return Start{Seq: 101, Native: NativeNew}, nil }
 	setup := func(option bool) (*harness, *Names, *[]string) {
@@ -741,7 +729,6 @@ func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 		if rec.Current != "" || rec.Op != nil || rec.Start != 34 || h.server.holds(sel.Record.Current) || len(recorded) != 1 {
 			t.Fatalf("record %+v, held %t, recorded %v; want no current, start 34, the consumer gone and one floor recorded", rec, h.server.holds(sel.Record.Current), recorded)
 		}
-		// The next registration creates a fresh name at that start.
 		next, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(90)})
 		if err != nil {
 			t.Fatal(err)
@@ -818,7 +805,6 @@ func TestAFullCapDeletesRetiredNamesThenThePredecessorWithNoCapUpdate(t *testing
 		}
 		old := sel.Record.Current
 		h.server.setFloor(old, 7)
-		// The cap is full: the predecessor holds the one slot.
 		h.server.capacity = 1
 		sel, err = names.Select(context.Background(), "ses-1", nil)
 		if err != nil {
@@ -918,7 +904,6 @@ func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
 		if err := CheckDurableKey(key); err != nil {
 			t.Errorf("CheckDurableKey(%q) = %v, want it accepted", key, err)
 		}
-		// No session key is a durable's: a session id holds no '.'.
 		if err := CheckKey(key); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("CheckKey(%q) = %v, want ErrInvalidKey", key, err)
 		}
@@ -946,7 +931,6 @@ func TestAFamilysOwnKeyCheckReplacesTheSessionCheck(t *testing.T) {
 		if !strings.HasPrefix(sel.Record.Current, "session~") {
 			t.Fatalf("current %q", sel.Record.Current)
 		}
-		// Control: the session check refuses the same key.
 		if _, _, err := h.names("p1").Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: first(1)}); !errors.Is(err, ErrInvalidKey) {
 			t.Fatalf("Ensure of a durable key with the session check = %v, want ErrInvalidKey", err)
 		}
@@ -992,7 +976,6 @@ func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 		if retired := h.store.record(t, "ses-1").Retired; len(retired) != 0 {
 			t.Fatalf("after five replacements whose predecessors were deleted the record retires %v, want none", retired)
 		}
-		// Control: a predecessor whose delete failed stays retired.
 		old := sel.Record.Current
 		names.cfg.Server = deleteFails{h.server, errors.New("the delete timed out")}
 		if _, err := names.Replace(context.Background(), sel, 1, h.server.create("ses-1")); err != nil {
@@ -1004,7 +987,6 @@ func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 	})
 }
 
-// nativeNew is a first-create rule that keeps deliver policy new and reads no stream: the daemon's.
 func nativeNew(context.Context) (Start, error) { return Start{Native: NativeNew}, nil }
 
 // With Config.NativeFirstCreate, a logical name that never existed is created at deliver policy
@@ -1141,7 +1123,6 @@ func TestANativeFirstCreateThatNeverLandedIsCreatedNativelyAgain(t *testing.T) {
 	})
 }
 
-// countingServer counts, by name, the Info and Delete calls its fakeServer receives.
 type countingServer struct {
 	*fakeServer
 	mu    sync.Mutex

@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// gen0SettleState gives task a one testing step and two open runs of that place, both of the
-// state's own generation, so a settle before a start finds both of them over.
 func gen0SettleState(generation int64) workflow.State {
 	return workflow.State{
 		Issue: "LEG-7", Generation: generation,
@@ -32,7 +30,6 @@ func endStepClaims(effects []workflow.Effect) []string {
 	return claims
 }
 
-// A settle before a start ends every open run of the place starting again, whatever its generation.
 func TestSettleStartEndsEveryRunOfTheStartingPlace(t *testing.T) {
 	next, effects := workflow.Step(gen0SettleState(0), workflow.NewSettleStartAgain(300, "a", 1, 0, ""))
 	claims := endStepClaims(effects)
@@ -42,7 +39,6 @@ func TestSettleStartEndsEveryRunOfTheStartingPlace(t *testing.T) {
 	}
 }
 
-// The same runs at generation 1, where no end_step of the pass can be read as a move's.
 func TestSettleStartEndsEveryRunOfTheStartingPlaceAtGenerationOne(t *testing.T) {
 	next, effects := workflow.Step(gen0SettleState(1), workflow.NewSettleStartAgain(300, "a", 1, 0, ""))
 	claims := endStepClaims(effects)

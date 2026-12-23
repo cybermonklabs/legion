@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Program is the merged program of a closure: every function its summaries keep, each call
-// resolved the same way for every rule. A call names what the type checker
-// says it names: a function or method; an interface method, which reaches the method of every
-// type of the closure that implements its interface; or the literal it calls in place. A call
-// through a variable or a field reaches every function the closure stores in it, and a function
-// passed as an argument is passed on to the rule, which decides whether the callee runs it.
 type Program struct {
 	Packages  []*Package
 	Functions []*Func
@@ -30,7 +24,6 @@ type Program struct {
 	implementations map[string][]*Func
 }
 
-// Func is one function of the program.
 type Func struct {
 	Package   *Package
 	Function  *Function
@@ -39,7 +32,6 @@ type Func struct {
 	Calls     []*CallSite
 }
 
-// CallSite is one call of a function, resolved.
 type CallSite struct {
 	Func      *Func
 	Call      *Call
@@ -53,7 +45,6 @@ type CallSite struct {
 	Field     string
 }
 
-// Argument is one argument of a call, by its index, and the functions it passes.
 type Argument struct {
 	Index int
 	Funcs []*Func
@@ -67,11 +58,8 @@ func (c *CallSite) argument(index int, funcs []*Func) {
 	c.Arguments[at].Funcs = appendNew(c.Arguments[at].Funcs, funcs...)
 }
 
-// Site is where c is.
 func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
 
-// Runs is each function the call itself runs, in turn: what it names (Named), then what the
-// variable or field it runs through holds (Stored).
 func (c *CallSite) Runs() iter.Seq[*Func] {
 	return func(yield func(*Func) bool) {
 		for _, lists := range [2][]*Func{c.Named, c.Stored} {
@@ -84,8 +72,6 @@ func (c *CallSite) Runs() iter.Seq[*Func] {
 	}
 }
 
-// Targets is each function the call can run, in turn: what it runs (Runs), then each function it
-// is passed (Passed).
 func (c *CallSite) Targets() iter.Seq[*Func] {
 	return func(yield func(*Func) bool) {
 		for _, lists := range [3][]*Func{c.Named, c.Stored, c.Passed} {
@@ -98,7 +84,6 @@ func (c *CallSite) Targets() iter.Seq[*Func] {
 	}
 }
 
-// Before is each call of the function that can come before c on some path.
 func (c *CallSite) Before() []*CallSite {
 	var before []*CallSite
 	after := c.Call.After
@@ -108,7 +93,6 @@ func (c *CallSite) Before() []*CallSite {
 	return before
 }
 
-// Site names p, a place in one of the package's files.
 func (p *Package) Site(at Pos) report.Site {
 	if at.File < 0 || at.File >= len(p.Files) {
 		return report.Site{}
@@ -214,16 +198,10 @@ func (p *Program) name(fn *Func, nodes []*Func) string {
 	return fmt.Sprintf("the function literal at %s:%d in %s", site.Path, site.Line, where)
 }
 
-// Func is the declared function of the package at path named name ("F", "Recv.M"), or nil where
-// the closure holds none it keeps.
 func (p *Program) Func(path, name string) *Func {
 	return p.byRef[Ref{Path: path, Name: name}]
 }
 
-// Handler is the function that serves declaration, a route of api's table, by the full name the
-// route reader gives its handler, a method of the package (types.Func.FullName:
-// "(*<path>.server).<name>"); nil where the reader could not read the handler or the closure keeps
-// no such function.
 func (p *Program) Handler(declaration *routes.Declaration) *Func {
 	full := declaration.Handler
 	recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ").")
@@ -235,9 +213,6 @@ func (p *Program) Handler(declaration *routes.Declaration) *Func {
 	return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
 }
 
-// Declaration is what a census entry that names a function by its file and its name ("F",
-// "Recv.M") finds in the closure: the package of file's directory, nil where the closure holds
-// none, and the function, nil where that package keeps none of the name.
 func (p *Program) Declaration(file, name string) (fn *Func, pkg *Package) {
 	pkg = p.Package(PackageOf(file))
 	if pkg == nil {
@@ -246,7 +221,6 @@ func (p *Program) Declaration(file, name string) (fn *Func, pkg *Package) {
 	return p.Func(pkg.Path, name), pkg
 }
 
-// PackageOf is the import path of the package of file, a path relative to the module directory.
 func PackageOf(file string) string {
 	if dir := path.Dir(file); dir != "." {
 		return report.ModulePath + "/" + dir
@@ -254,8 +228,6 @@ func PackageOf(file string) string {
 	return report.ModulePath
 }
 
-// Stale is where a rule reports a census entry stale that names fn of pkg (Declaration): fn's
-// declaration, or pkg's clause where fn is nil.
 func Stale(fn *Func, pkg *Package) report.Site {
 	if fn != nil {
 		return fn.Package.Site(fn.Function.At)
@@ -263,8 +235,6 @@ func Stale(fn *Func, pkg *Package) report.Site {
 	return pkg.Site(pkg.Clause)
 }
 
-// Declared is the declared function fn is, or whose body holds it: a literal's declaring
-// function; nil for a literal of a package-level declaration.
 func (fn *Func) Declared() *Func {
 	if fn.Function.Name != "" {
 		return fn
@@ -272,13 +242,10 @@ func (fn *Func) Declared() *Func {
 	return fn.Declaring
 }
 
-// Named is each function whose Func.Name is name ("docs.Service.SettleCopiesOf"): more than one
-// where two packages of one name declare it.
 func (p *Program) Named(name string) []*Func {
 	return p.byName[name]
 }
 
-// Package is the package of the closure at path, or nil.
 func (p *Program) Package(path string) *Package {
 	index, found := slices.BinarySearchFunc(p.Packages, path, func(pkg *Package, path string) int { return strings.Compare(pkg.Path, path) })
 	if !found {
@@ -380,20 +347,6 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 	return list
 }
 
-// String renders the program, one package after another, " | " between two: "<path in the
-// module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
-// <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
-// {<the names of the methods a call runs something through>}" and each store as "store <variable
-// or field> {<what it holds>}". A function is "<name> {<effects, parameters and calls>}", a
-// literal named "<declaring name>.func@<line>"; a statement sent through an interface is "iface
-// <interface>.<method>", "recv <parameter>" where it is sent on one, and its SQL; "assigns
-// <parameters>" and "uses <parameter>" with "calls <calls>", "hands <call>:<argument>" and
-// "unfollowed" are its parameters (Function.Assigned, Function.Uses). A call is "<index> <what it
-// names>"; then, for a call of an interface method or through a variable or field, "-> <what it
-// runs>"; then "after <the calls that can come before it>", "passes <what it is passed>", "hands
-// <what the variables or fields it is handed hold>", "field <the receiver's field>", "go" or
-// "defer", "arg <index> <text>" for each argument Args reads, "inside <argument>" and "holds
-// <argument> as <parameter>", where they apply.
 func (p *Program) String() string {
 	parts := make([]string, 0, len(p.Packages))
 	for _, pkg := range p.Packages {

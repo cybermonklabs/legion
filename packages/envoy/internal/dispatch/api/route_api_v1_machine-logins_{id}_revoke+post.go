@@ -20,8 +20,6 @@ var _ = declareRoute(routeDecl{
 	OAuthScopes: routeScopeSet{model.ScopePerson, model.ScopeApprove},
 	ApproveOnly: true,
 	Shape: routeShape{
-		// POST /v1/launcher-credentials/{id}/revoke-by-approver
-		// (cipher.Client.RevokeMachineLogin).
 		Status: http.StatusOK, Response: wire.StateResponse{},
 	},
 })

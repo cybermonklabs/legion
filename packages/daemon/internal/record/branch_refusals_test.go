@@ -11,11 +11,8 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A branch row's refusal for good is recorded once for its issue's generation: the first refusal
-// stands, and a second of the same generation records nothing. The state's read names the refusal
-// of the generation each issue of its project stands in now, and no refusal of an earlier
-// generation or of another project. A clear deletes the issue's refusals.
 func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -64,11 +61,8 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 	}
 }
 
-// A refusal whose kind is blanks is refused by the guard, with its own message, before any insert.
-// The column's check trims the kind and refuses it empty, so a kind of blanks that reached the
-// insert would fail the check (SQLSTATE 23514) and abort the transaction, whose next statement
-// answers 25P02; the guard refuses what the table refuses.
 func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

@@ -6,17 +6,11 @@ import awaitingPersonBody from "./fixtures/legion-issue/awaiting_person.json";
 import planningBody from "./fixtures/legion-issue/planning.json";
 import { agentsAtWork, roleStateWord } from "./role-words";
 
-// The bodies the server at this branch's head answered (`fixtures/README.md`): at planning, one
-// role per claim state the daemon names and `role-unlisted` in a state it does not; awaiting a
-// person, the architect working and the planner idle.
 const PLANNING: LegionIssueResponse = planningBody;
 const AWAITING_PERSON: LegionIssueResponse = awaitingPersonBody;
 
-/** A claim state no list holds, which the planning body's `role-unlisted` is in. */
 const UNKNOWN = "unknown_state";
 
-/** The plan's role table: claim states, and one unknown, with the role words Dashboard draws for
- *  each, or none for a claim that is not listed. */
 const ROLE_TABLE: readonly { readonly state: string; readonly words: string | undefined }[] = [
   { state: "working", words: ROLE_STATE_WORDS.in_turn },
   { state: "ready", words: ROLE_STATE_WORDS.idle },
@@ -37,7 +31,6 @@ const ROLES = PLANNING.state?.roles ?? [];
 describe("the role table", () => {
   for (const { state, words } of ROLE_TABLE) {
     test(`${state}: ${words ?? "not listed"}`, () => {
-      // The captured body holds a role in this state.
       const role = ROLES.find((claim) => claim.state === state)?.role;
       if (role === undefined) throw new Error(`the captured body holds no role in ${state}`);
       expect(roleStateWord(state)).toBe(words);

@@ -37,8 +37,6 @@ var _ = declareRoute(routeDecl{
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfCaller},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: whoamiUser{},
-		// A caller the server takes for an agent is answered the other shape at the same
-		// status (issue_assignee.go).
 		Also: []routeAnswer{{Status: http.StatusOK, Body: whoamiAgent{}}},
 	},
 })

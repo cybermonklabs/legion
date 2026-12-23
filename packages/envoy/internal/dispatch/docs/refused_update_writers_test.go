@@ -117,11 +117,6 @@ func sendTreeEdit(t *testing.T, peer *docstest.Peer, edit func(*pmdoc.Node) *pmd
 	}
 }
 
-// Every live write of a document - an edit, a mark, an upload, an ask's state kept in step
-// with its block - opens the same way (applyLive, openLiveOperation) and reads the room through
-// the same fork (readFork). Here an edit is made once the refusal is lifted, for the delete and
-// for the closed issue, while the worker is held after its append gave back the lock: the edit
-// stores its own text and nothing of what alice typed.
 func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -146,12 +141,6 @@ func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.
 	}
 }
 
-// A version of the document is captured from the room (captureLiveTextAndAuthors) or from a
-// write the transaction joined (captureWrite, through the fork readFork reads), and either stores
-// the room's queued updates ahead of the version (Ledger.flushThrough), so that the stored
-// updates fold to the text the version records. Here a version is captured once the refusal is
-// lifted, while the worker is held after its append gave back the lock: the capture reads the
-// stored document and records nothing of what alice typed, in a stored update or in a version.
 func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -186,13 +175,6 @@ func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *te
 	}
 }
 
-// A settlement stores the room's queued updates through the point it reads the room at, under the
-// document's lock, before it writes a version (Ledger.flushThrough, storeRepair), and it reads the
-// mark once it holds that lock (readLocked, roomRefusedUpdate): a room whose instance dropped a
-// refused update ends the settlement, and the document settles from the store once the room has
-// closed. Here a settlement runs once the refusal is lifted, while the worker is held after its
-// append gave back the lock, and stores nothing of what alice typed, in a stored update or in a
-// version.
 func TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -209,13 +191,6 @@ func TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing
 	}
 }
 
-// The block-id backfill stamps the blocks of a room that lack an id and stores the stamp the way
-// a settlement does: under the document's lock, every update of the room instance not stored yet
-// first (storeRepair, Ledger.flushThrough), then the stamp. Here alice's refused keystroke is a
-// block that repeats the first block's id, which is what gives the backfill a stamp to make, and
-// the backfill runs once the refusal is lifted, while the worker is held after its append gave
-// back the lock: the stamp is in the room, and nothing of the room that took the refused block may
-// reach the store.
 func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []stateRefusal{deletedDocumentRefusal, closedIssueRefusal} {
@@ -241,17 +216,6 @@ func TestTheBlockIDBackfillWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *
 	}
 }
 
-// What a peer's update could not integrate is stored on its own, as the bytes a commit parked
-// (storeParked, AppendParkedUpdate): they wait for an edit the room has not received, and they can
-// as well build on an update the gate refused. storeParked reads the instance's mark before it
-// appends them, and the gate reads it again once the append holds the document's lock
-// (gateAppend, appendRoomTx), which is the read that decides: the refusal that marks the
-// instance takes the mark under that lock. Here bob's update parks bytes of another client and
-// its store is held
-// after the first read, with the mark clear (beforeParkedAppend); then the delete commits, alice's
-// keystroke is refused and its worker is held after its append gave back the lock, the restore
-// commits, and the parked bytes are let go: nothing of that other client is stored. A mark read
-// before the append took the lock, or taken after the refusal gave it back, leaves them stored.
 func TestParkedBytesWhileTheRefusedAppendIsHeldStoreNothingOfTheRoom(t *testing.T) {
 	t.Parallel()
 	const waiting = crdt.ClientID(8)

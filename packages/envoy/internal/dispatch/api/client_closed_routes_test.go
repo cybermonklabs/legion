@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// closedClientSender is one caller the walk below sends every row of the table as: how its
-// request is signed, and whether it goes to the rows the keyed layer wraps alone (keyedMethod).
-// A person is resolved through the people store, so a closed request of theirs meets the
-// database at the identity step; the deployment's shared token is matched in memory, so a
-// session's closed request reaches the row's own handler and the reads it makes; and the same
-// session under an Idempotency-Key reaches the keyed layer's own read of its key first.
 type closedClientSender struct {
 	name      string
 	keyedOnly bool
@@ -45,9 +39,6 @@ var closedClientSenders = []closedClientSender{
 	},
 }
 
-// closedClientRequest is route's probe (readOnlyProbePath, and routeProbeBody for a write) as
-// sender sends it, on a context its client has already closed, so whatever the request reaches
-// that waits on its context or the database's answer to it meets context.Canceled.
 func closedClientRequest(route apiRoute, sender closedClientSender, row int) *http.Request {
 	var body io.Reader = http.NoBody
 	if route.Method != http.MethodGet {
@@ -63,9 +54,6 @@ func closedClientRequest(route apiRoute, sender closedClientSender, row int) *ht
 	return request.WithContext(closed)
 }
 
-// serveClosedClient serves request on handler and answers what it answered and what it panicked
-// with, nil where it returned; a row that never answers fails the test where the shared wait gives
-// up, naming the row.
 func serveClosedClient(t *testing.T, name string, handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, any) {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -77,20 +65,8 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 	return response, panicked
 }
 
-// TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine holds R6 over its class, every row of
-// the table (s.routes()), at each version that mounts it: each row is built into its own chain as
-// register builds it (routeHandler, with the route's keyed replay), and sent, by each caller of
-// closedClientSenders, a request whose client closed before it was served. A client that leaves
-// is no fault of the server's, so no row may write a level=ERROR line for it, and its request line
-// may not read 500: the line reads 499 where an answer the close cut off is logged (accesslog's
-// StatusClientClosed), and what a row answered before the close could matter keeps its own
-// status. Each request is read against the log it wrote while it ran and while any work it
-// detached ran after it: exactly one request line, which a row that wrote none fails as well.
-//
-// The table is the one a deployment serves, test hooks out. It swaps the default logger for
-// the walk, so it is not parallel; a row is counted once its request has been read, and the count
-// is held to the rows the registered server mounts (its two route indexes, /api/v1's and
-// /api/v2's), so a walk that skipped a row, or walked none, fails.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {

@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/requests/created_target_test.go
-// The request.created audit row and its grant-log line name the request's scope: its target and
-// its GitHub narrowing, both always present, an empty target as "" and no narrowing as null, so
-// the weekly approval count (approvalload) tells an unrestricted request from a legacy line that
-// recorded neither, and a pending request's deadline, so the count can tell when an undecided
-// request expired.
 package requests
 
 import (

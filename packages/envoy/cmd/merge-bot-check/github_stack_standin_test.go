@@ -511,9 +511,6 @@ func (s *stackStandIn) merged() []int {
 	return out
 }
 
-// The live run makes the group's plain pull request #1 and stack #42 (#2 to #4), then one stack per
-// negative case: no-merge-method #5 and #6, lower-layer-unchecked #7 and #8, and moved-head #9 and
-// #10.
 // If this test fails because it is brittle, delete it.
 func TestGithubStackStandIn(t *testing.T) {
 	t.Run("the group lands, and GitHub refuses each negative case", func(t *testing.T) {
@@ -752,11 +749,6 @@ func TestGithubStackStandIn(t *testing.T) {
 	})
 }
 
-// Each fault flag plants its fault in the group of a live run, alone, and opens no negative case:
-// the plain pull request #1 and stack #42 (#2 to #4). The check must then fail the run, live and on
-// replay, for the fault it names, and leave no merge-bot success on a head that did not merge.
-// moved-layer fails both where GitHub takes the call and fails its request, and where it refuses
-// the call at the stale sha with HTTP 409, as moved-head allows.
 func TestGithubStackStandInFaults(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -820,11 +812,6 @@ func (s *stackStandIn) readsOf(prefix string) ([]string, bool) {
 	return reads, early
 }
 
-// main's rules require a code owner's review, as the route's ruleset 12331919 does and pass.json's
-// rules, the stand-in's default, do, so the run reads CODEOWNERS at main's head where GitHub looks
-// for it, in GitHub's order, before its first write, and refuses when the first file found gives any
-// of the run's files a code owner or cannot be read. Rules without that review are not the route's,
-// and refuse the run before any write, with no read of CODEOWNERS.
 // If this test fails because it is brittle, delete it.
 func TestGithubStackStandInCodeOwners(t *testing.T) {
 	t.Run("with no CODEOWNERS the group lands, and the read names every file the run writes", func(t *testing.T) {
@@ -923,10 +910,6 @@ func TestGithubStackStandInCodeOwners(t *testing.T) {
 	}
 }
 
-// The bot's token must read current_user_can_bypass "never" on each ruleset that applies the route's
-// rules to main, before the run's first write: with a token that may bypass one, the plain pull
-// request's PUT .../merge would pass its rules, and the merge would not show they gated it. The
-// record keeps each read, an unreadable one with no value.
 func TestGithubStackStandInBypass(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -14,7 +14,5 @@ var _ = declareRoute(routeDecl{
 	Successor:   successorIs(http.MethodDelete, "/priorities/{id}"),
 	WriteClass:  scopeDeployment,
 	ID:          &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-	// A delete answers no body: the state it wrote is `gone` and the row is still there, which
-	// the listing and the priority's own read already say (priorities.go).
-	Shape: routeShape{Status: http.StatusNoContent, Request: actorInput{}, OptionalRequest: true},
+	Shape:       routeShape{Status: http.StatusNoContent, Request: actorInput{}, OptionalRequest: true},
 })

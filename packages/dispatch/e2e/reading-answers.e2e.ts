@@ -33,18 +33,13 @@ import {
 import { answeredQuestionPreview, answeredReplyPreview, RENDERED_BODY } from "./reference-surfaces";
 import { expect, test } from "./test";
 
-/** The reading session as an author: it asks every question here and answers alice's thread,
- *  as an agent session writes. */
 const asReadingSession = {
   actor: { id: READING_SESSION_ID, kind: "session" as const },
   as: "agent" as const,
 };
 
-/** The options every ask here offers, so that alice's answer picks one. */
 const OPTIONS = [{ label: "Yes" }, { label: "No" }];
 
-/** The question of a row whose surface is its answer or its reply: it names nothing, so the one
- *  text in the row that names anything is the one the row reads. */
 const PLAIN_QUESTION = "Which one goes first?";
 
 // SLOW(>=2s): the reading world, an ask asked and answered, and Done drawn.
@@ -52,8 +47,6 @@ test("answers-subject: an answered ask's row in Done draws every form of a store
   page,
 }) => {
   const world = await seedReadingWorld();
-  // The session asks and alice answers: that is what puts the ask in her Done, under the
-  // question the session wrote.
   const ask = await createAsk(
     world.host.key,
     { options: OPTIONS, question: readingText(world) },
@@ -62,13 +55,10 @@ test("answers-subject: an answered ask's row in Done draws every form of a store
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["Yes"] });
 
   await page.goto(DONE);
-  // The row's question is the question's preview, drawn in the row itself rather than in its
-  // owner link, so its references are links.
   await expectReadsReferences(answeredQuestionPreview(page, ask.id), world, "link");
 });
 
 // SLOW(>=2s): the reading world, an ask asked and answered with one of its options, and the
-// ask opened in Done.
 test("answers-chosen-options: an answer's chosen option in Done draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
@@ -82,10 +72,6 @@ test("answers-chosen-options: an answer's chosen option in Done draws every form
   await answerAsk(ask.id, { expected_edited_at: null, selected: [label] });
 
   await openAnswered(page, ask.id);
-  // The answer chose that option and wrote no text, so its entry in the record the opened ask's
-  // pane holds draws one rendered body, the option's pill: its label is drawn from the tree the
-  // entry carries beside it, in the entry itself rather than in a link, so its references are
-  // links.
   await expectReadsReferences(
     answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
     world,
@@ -103,8 +89,6 @@ test("answers-answer: an answer's text in Done draws every form of a stored refe
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
-  // The answer chooses no option, so no option's pill is a second rendered body in its entry
-  // (`answers-chosen-options` reads that one).
   await answerAsk(ask.id, {
     expected_edited_at: null,
     selected: [],
@@ -112,7 +96,6 @@ test("answers-answer: an answer's text in Done draws every form of a stored refe
   });
 
   await openAnswered(page, ask.id);
-  // An answer's entry in the record draws one rendered body, the text written with the answer.
   await expectReadsReferences(
     answerEntries(page, ask.id, "answer").locator(RENDERED_BODY),
     world,
@@ -130,8 +113,6 @@ test("answers-reply: a reply in Done draws every form of a stored reference thro
     { options: OPTIONS, question: PLAIN_QUESTION },
     asReadingSession
   );
-  // A comment alice writes in the ask's thread is a reply of hers on it, which puts the ask in
-  // her Done and an entry of its own in its record although she gave no answer.
   await createComment(world.host.key, { ask_id: ask.id, body: readingText(world) });
 
   await openAnswered(page, ask.id);
@@ -140,14 +121,10 @@ test("answers-reply: a reply in Done draws every form of a stored reference thro
 });
 
 // SLOW(>=2s): the reading world, a comment thread and its reply for each group of forms a first
-// line holds, and the Inbox drawn with each thread open in its reading column.
 test("my-reply-subject: a Reply thread's subject line draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  // Alice's root and the session's reply under it make the thread a Reply row of hers, and its
-  // subject line is the root's first line as the server cuts it: one thread for each group of
-  // forms a first line holds whole (`firstLineForms`).
   const groups = firstLineForms(world);
   const roots: string[] = [];
   for (const forms of groups) {
@@ -156,13 +133,9 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
     roots.push(root.id);
   }
 
-  // `/replies` lands on the Inbox's Comment and Message rows. The address is read parameter by
-  // parameter, since the reading column writes the row it selects into it the moment it opens
-  // (`?item=`). At this project's width the Inbox draws that column, which opens the selected
-  // thread under its subject line: a heading, not a control, so its references are links.
   await page.goto("/replies");
   await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
   );
   for (const [index, forms] of groups.entries()) {
     await selectRow(page, replyRowId(roots[index] ?? ""));

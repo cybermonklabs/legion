@@ -172,9 +172,6 @@ func (c *fakeChild) Stop() *time.Duration {
 	return new(time.Second)
 }
 
-// TestApalacheOwnedEndpointUsesOnlyChildListeningSockets pairs the procfs parser with captured
-// Linux fixtures and error cases so only the child's own LISTEN socket inodes determine readiness,
-// and an unreadable descriptor or table never becomes an empty-success result.
 func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -312,12 +309,6 @@ func (r *oneLinkFails) links(pid int) ([]string, error) {
 	})
 }
 
-// TestProcfsLinksSkipsADescriptorClosedDuringScan reads a procfs root whose process holds the
-// descriptors and TCP tables of the jvm-port0 capture and one descriptor more, which closes after
-// the read of its fd directory, so the read of its link fails with ENOENT. No procfs closes a
-// descriptor between those two reads on demand, so the test answers the read of that one link. The
-// listener on another descriptor is still the process's one port, and a read of that link that
-// fails otherwise is still an error.
 func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
 	jvm := loadEndpointFixture(t, "jvm-port0")
 	root := t.TempDir()
@@ -361,14 +352,6 @@ func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
 	}
 }
 
-// TestApalacheReadinessRejectsUnownedAndUncertainEndpoints drives a start through each readiness
-// transition: a foreign LISTEN socket beside a live child that owns none, an owned socket not in
-// LISTEN, one owned LISTEN port that a dial reaches, IPv4 and IPv6 sockets on one port, several
-// owned ports, reads that fail and then succeed, reads that fail to the deadline, no listener, a
-// refused dial, the child's exit before a look, during its reads and during its dial, and
-// cancellation. Each start reads its child's pid alone. A start whose deadline passed before it
-// began is TestStartApalacheStartsNothingAfterItsDeadline. The last subtest looks at a started
-// server, whose port its start saw.
 func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 	jvm := loadEndpointFixture(t, "jvm-port0")
 	foreignBeside := loadEndpointFixture(t, "foreign-beside-owned")
@@ -591,8 +574,6 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 
 const ownedListenerHelperEnv = "LEGION_TEST_OWNED_LISTENER_HELPER"
 
-// TestApalacheOwnedListenerHelper is a child process helper invoked exclusively by
-// TestStartApalacheNeverAcceptsAForeignListener with -test.run=^TestApalacheOwnedListenerHelper$.
 func TestApalacheOwnedListenerHelper(t *testing.T) {
 	if os.Getenv(ownedListenerHelperEnv) != "1" {
 		return
@@ -628,10 +609,6 @@ func (c *countedLooks) table(pid int, name string) ([]byte, error) {
 	return data, err
 }
 
-// TestStartApalacheNeverAcceptsAForeignListener runs real processes and reads the real /proc while
-// another process's listener accepts connections in their network namespace: a live child that
-// binds nothing is never ready, its start dials nothing, and the start stops and reaps the child
-// when its context ends; a child that binds a port of its own is ready on that port.
 func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("procfs owned-endpoint discovery is Linux-only")

@@ -13,9 +13,6 @@ go_library(
     ],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
-# image constant), for that check's package mode and its tests (//.github/scripts,
-# families/images.bzl).
 # keep
 exports_files(
     ["testpg.go"],
@@ -24,6 +21,7 @@ exports_files(
 
 go_test(
     name = "testpg_test",
+    size = "small",  # keep
     srcs = ["image_test.go"],
     embed = [":testpg"],
 )

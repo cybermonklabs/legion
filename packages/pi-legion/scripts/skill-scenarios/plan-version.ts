@@ -1,23 +1,12 @@
-/**
- * One version of a plan document as the label's Dispatch client reads it from a run's Dispatch
- * (`dispatch.Client.PlanDocument`), cut into the blocks of C2's plan request (PlanRequest): what
- * the daemon stand-in gives the label's `register_plan` route (daemon-standin.ts planCheck), and
- * the version of the plan a run's sub-owner is launched with (owner-cases-run.ts).
- */
 import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { blockAttributeText, PlanRequest, positive } from "./scored-runs-contracts";
 
-/** What Dispatch's document read answers (`GET /api/v1/artifacts/{id}`), as far as it is read here:
- * the issue the document is on, null for a document on no issue, and its latest version. */
 export const DispatchDocument = z.object({
   issue_key: z.string().nullable(),
   approval: z.object({ latest_version: positive }),
 });
 
-/** What Dispatch's version read answers (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`):
- * the version's markdown, its number, and each typed block's byte range in that markdown and its
- * attributes. A Dispatch that predates the blocks answers no `blocks`. */
 export const DispatchVersion = z.object({
   markdown: z.string(),
   number: z.number().int(),
@@ -36,9 +25,6 @@ export const DispatchVersion = z.object({
     .nullish(),
 });
 
-/** The blocks of one version as the label's Dispatch client cuts them (`PlanDocument`): each
- * block's text is its body, the bytes of its range without its opening line and its closing
- * fence. */
 export function cutBlocks(
   version: z.infer<typeof DispatchVersion>,
   asked: number
@@ -70,8 +56,6 @@ export function cutBlocks(
   return { blocks };
 }
 
-/** `route` of the run's replay Dispatch, `url`, read as `schema`: an answer that is not 2xx, or
- * that the schema refuses, is a rig error naming the read. */
 async function dispatchRead<T>(url: string, route: string, schema: z.ZodType<T>): Promise<T> {
   const answered = await fetch(`${url}${route}`, { headers: { Accept: "application/json" } });
   const text = await answered.text();
@@ -81,11 +65,8 @@ async function dispatchRead<T>(url: string, route: string, schema: z.ZodType<T>)
   return parsed.data;
 }
 
-/** The route of the document `artifactId`, whose versions are under it. */
 const documentRoute = (artifactId: string) => `/api/v1/artifacts/${encodeURIComponent(artifactId)}`;
 
-/** Version `asked` of `artifactId` on the run's replay Dispatch `url`, whose document names
- * `latest` as its latest version, as the plan request the label's route reads. */
 async function versionAsked(
   url: string,
   artifactId: string,
@@ -103,9 +84,6 @@ async function versionAsked(
   });
 }
 
-/** Version VERSION of ARTIFACT on the run's replay Dispatch, with the document's latest version as
- * that Dispatch holds it now, as the plan request the label's route reads.
- * An unreadable document, version or block is a rig error, named by its read. */
 export async function planVersion(
   url: string,
   artifact: string,
@@ -116,13 +94,6 @@ export async function planVersion(
   return versionAsked(url, artifactId, version, document.approval.latest_version);
 }
 
-/** The version of ARTIFACT that a scored write of the run stored, LATER versions below the
- * document's latest on the run's replay Dispatch, as the plan request the label's route reads: the
- * replay writes one version for each write that stored the document's text, so LATER such writes
- * after the scored one leave it that far below the latest. It names that version as the document's
- * latest too, since every version after it was stored after the case's last scored write, so the
- * label reads the document as the case left it. An unreadable document, version or block is a rig
- * error, named by its read. */
 export async function storedPlanVersion(
   url: string,
   artifact: string,

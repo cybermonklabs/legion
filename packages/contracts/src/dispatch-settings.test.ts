@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { openAPISource } from "../scripts/openapi-files";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
-// Routes intentionally outside the settings command, and why.
 const OMITTED: Record<string, string> = {
   "GET /api/v1/projects/{key}/architecture-source":
     "Compatibility read of the first source; the plural route reads every source.",
@@ -63,7 +62,6 @@ const OMITTED_V2: Record<string, string> = {
     "Removes one person's sight of the project; access control, not a setting.",
 };
 
-// Project v2 combines these v1 writes; listing with the default-assignee option is its read twin.
 const V2_TWINS: Record<string, string> = {
   "GET /api/v1/settings/project-default-assignees": "GET /api/v2/projects",
   "PUT /api/v1/projects/{key}/default-repository": "PATCH /api/v2/projects/{key}",
@@ -82,23 +80,41 @@ const V1_ONLY: Record<string, string> = {
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
+const documents = new Map<string, unknown>();
+
+function readOpenAPI(file: string): unknown {
+  if (!documents.has(file)) {
+    documents.set(
+      file,
+      JSON.parse(readFileSync(resolve(import.meta.dir, "../schemas", file), "utf8"))
+    );
+  }
+  return documents.get(file);
+}
+
+function readPaths(file: string): OpenApiPaths {
+  const document = readOpenAPI(file);
+  if (
+    typeof document !== "object" ||
+    document === null ||
+    !("paths" in document) ||
+    typeof document.paths !== "object" ||
+    document.paths === null ||
+    Array.isArray(document.paths)
+  ) {
+    throw new Error(`${file}: paths must be an object`);
+  }
+  return document.paths as OpenApiPaths;
+}
+
 test("setting declarations hold their validation constraints", () => {
   const issue = DISPATCH_SETTINGS["new-issue"] as Record<string, unknown>;
   expect(issue.requiredStringFields).toEqual(["label", "session"]);
-  // The delivery order is one board order across projects: no project setting ranks it.
   expect(Object.keys(DISPATCH_SETTINGS)).not.toContain("delivery-rank-order");
 });
 
 function settingOperations(paths?: OpenApiPaths): string[] {
-  const catalogue =
-    paths ??
-    (
-      JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))) as {
-        paths: OpenApiPaths;
-      }
-    ).paths;
-  // Every project PUT/DELETE is a candidate, including a new nested family. GET-only project
-  // routes are selected for the known settings families; the catalogue also has non-setting reads.
+  const catalogue = paths ?? readPaths("dispatch-openapi.json");
   const projectResource = /^\/api\/v1\/projects\/\{key\}\//;
   const nestedSetting =
     /^\/api\/v1\/projects\/\{key\}\/(?:legion\/daemon|architecture-source|spec-source)/;
@@ -185,11 +201,7 @@ function undeclaredV2Operations(v2: OpenApiPaths): string[] {
 }
 
 test("v2 setting and project write routes have a declared v1 twin or an explicit omission", () => {
-  const v2 = (
-    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))) as {
-      paths: OpenApiPaths;
-    }
-  ).paths;
+  const v2 = readPaths("dispatch-openapi-v2.json");
   const candidates = v2Candidates(v2);
   expect(candidates.length).toBeGreaterThan(10);
   expect(candidates).toContain("GET /api/v2/settings/text-model");
@@ -210,11 +222,7 @@ test("v2 setting and project write routes have a declared v1 twin or an explicit
 });
 
 test("every declared v1 operation is present in the server catalogue", () => {
-  const v1 = (
-    JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi.json"))) as {
-      paths: OpenApiPaths;
-    }
-  ).paths;
+  const v1 = readPaths("dispatch-openapi.json");
   const missing = (operations: Iterable<string>) =>
     [...operations].filter((operation) => {
       const [method = "", path = ""] = operation.split(" ");
@@ -229,7 +237,7 @@ test("every declared v1 operation is present in the server catalogue", () => {
 
 test("new-issue write schema requires non-null label and session strings", () => {
   for (const file of ["dispatch-openapi.json", "dispatch-openapi-v2.json"]) {
-    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+    const doc = readOpenAPI(file) as {
       components: {
         schemas: Record<
           string,
@@ -261,7 +269,6 @@ type SettingsOpenApi = {
   components: { schemas: Record<string, SchemaRef> };
 };
 
-/** The member names of a JSON schema reference, or of the first referenced `anyOf` member. */
 function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, label: string) {
   const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
   expect(ref, `${label}: schema reference`).toBeDefined();
@@ -270,16 +277,12 @@ function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, labe
   return Object.keys(resolved?.properties ?? {});
 }
 
-// `dispatch config set` accepts an object setting's read answer, drops its server-owned members,
-// and sends only the members its write route declares beside the writer.
 test("object settings declare their write and read-only members in v1 and v2", () => {
   for (const [file, prefix] of [
     ["dispatch-openapi.json", "/api/v1"],
     ["dispatch-openapi-v2.json", "/api/v2"],
   ] as const) {
-    const doc = JSON.parse(
-      openAPISource(resolve(import.meta.dir, "../schemas", file))
-    ) as SettingsOpenApi;
+    const doc = readOpenAPI(file) as SettingsOpenApi;
     for (const [name, entry] of Object.entries(DISPATCH_SETTINGS)) {
       if (entry.shape !== "object") continue;
       const read =
@@ -303,11 +306,7 @@ test("object settings declare their write and read-only members in v1 and v2", (
 });
 
 test("each declared setting has its v2 route or an explicit v1-only reason", () => {
-  const doc = JSON.parse(
-    openAPISource(resolve(import.meta.dir, "../schemas/dispatch-openapi-v2.json"))
-  ) as {
-    paths: OpenApiPaths;
-  };
+  const paths = readPaths("dispatch-openapi-v2.json");
   const declared = declaredOperations(Object.values(DISPATCH_SETTINGS));
   const missing = (paths: OpenApiPaths) =>
     [...declared].filter((operation) => {
@@ -316,7 +315,7 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
       const [method = "", path = ""] = twin.split(" ");
       return !Object.hasOwn(paths[path] ?? {}, method.toLowerCase());
     });
-  expect(missing(doc.paths)).toEqual([]);
+  expect(missing(paths)).toEqual([]);
   expect(
     Object.entries(V1_ONLY).every(
       ([operation, reason]) => declared.has(operation) && reason.length > 0
@@ -325,14 +324,14 @@ test("each declared setting has its v2 route or an explicit v1-only reason", () 
   expect(Object.keys(V2_TWINS).every((operation) => declared.has(operation))).toBe(true);
   for (const operation of Object.keys(V1_ONLY)) {
     const [method = "", path = ""] = operation.replace("/api/v1/", "/api/v2/").split(" ");
-    expect(Object.hasOwn(doc.paths[path] ?? {}, method.toLowerCase())).toBe(false);
+    expect(Object.hasOwn(paths[path] ?? {}, method.toLowerCase())).toBe(false);
   }
   const path = "/api/v2/settings/new-issue";
-  const broken = { ...doc.paths, [path]: { ...doc.paths[path] } };
+  const broken = { ...paths, [path]: { ...paths[path] } };
   delete broken[path]?.["put"];
   expect(missing(broken)).toContain("PUT /api/v1/settings/new-issue");
   const patchPath = "/api/v2/projects/{key}";
-  const withoutPatch = { ...doc.paths, [patchPath]: { ...doc.paths[patchPath] } };
+  const withoutPatch = { ...paths, [patchPath]: { ...paths[patchPath] } };
   delete withoutPatch[patchPath]?.["patch"];
   expect(missing(withoutPatch)).toContain("PUT /api/v1/projects/{key}/default-repository");
 });
@@ -347,7 +346,6 @@ interface ScopedOperation {
   }[];
 }
 
-// The members of PATCH /api/v2/projects/{key} that write the declared settings it carries.
 const PATCH_SETTING_MEMBERS: Record<string, string> = {
   "PUT /api/v1/projects/{key}/default-assignee": "default_assignee",
   "PUT /api/v1/projects/{key}/default-repository": "default_repository",
@@ -364,7 +362,6 @@ function routeNeedsSettings(operation: ScopedOperation | undefined): boolean {
   return operation?.["x-oauth-scopes"]?.includes("settings") ?? false;
 }
 
-// A rule on the member's presence, with no value, holds every value the member can carry.
 function memberNeedsSettings(operation: ScopedOperation | undefined, member: string): boolean {
   return (
     operation?.["x-authorities"]?.some(
@@ -377,8 +374,6 @@ function memberNeedsSettings(operation: ScopedOperation | undefined, member: str
   );
 }
 
-// Every write of a declared setting, on both versions, and the place each must name the
-// `settings` scope: the route's own scopes, or the PATCH member's authority.
 function settingsWritesWithoutScope(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
   const missing: string[] = [];
   for (const operation of declaredOperations(Object.values(DISPATCH_SETTINGS))) {
@@ -398,8 +393,6 @@ function settingsWritesWithoutScope(v1: OpenApiPaths, v2: OpenApiPaths): string[
   return missing;
 }
 
-// The daemon publishes the gated steps at every boot with a credential that holds no scope, so
-// neither route that takes them may need `settings`.
 function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): string[] {
   const needing: string[] = [];
   const put = "PUT /api/v1/projects/{key}/gated-steps";
@@ -417,19 +410,11 @@ function gatedStepsWritesNeedingSettings(v1: OpenApiPaths, v2: OpenApiPaths): st
 }
 
 test("every write of a declared setting needs the settings scope, in v1 and v2, and gated steps do not", () => {
-  const read = (file: string) =>
-    (
-      JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
-        paths: OpenApiPaths;
-      }
-    ).paths;
-  const v1 = read("dispatch-openapi.json");
-  const v2 = read("dispatch-openapi-v2.json");
+  const v1 = readPaths("dispatch-openapi.json");
+  const v2 = readPaths("dispatch-openapi-v2.json");
   expect(settingsWritesWithoutScope(v1, v2)).toEqual([]);
   expect(gatedStepsWritesNeedingSettings(v1, v2)).toEqual([]);
 
-  // Controls: the checks see a route that lost the scope, a PATCH member that lost its authority,
-  // and a gated-steps write that gained the scope.
   const daemonPath = "/api/v2/projects/{key}/legion/daemon";
   const withoutDaemonScope = {
     ...v2,
@@ -479,7 +464,7 @@ test("the new-issue write route declares INVALID_BODY in v1 and v2", () => {
     ["v1", "dispatch-openapi.json"],
     ["v2", "dispatch-openapi-v2.json"],
   ] as const) {
-    const doc = JSON.parse(openAPISource(resolve(import.meta.dir, "../schemas", file))) as {
+    const doc = readOpenAPI(file) as {
       paths: Record<
         string,
         {

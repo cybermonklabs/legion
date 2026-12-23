@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The event store's `events.issue_intervals_public`, `events.issue_state_spans_public`,
+  `events.stage_visits_public` and `events.issue_pull_requests_public` read each issue's stored
+  timeline row (`events.issue_timeline_rows`, with its new `spans` and `pull_requests`), as
+  `events.issue_timeline_public` does, rather than the live rules: one issue reads in tens of
+  milliseconds rather than about a second. Their columns and privacy rules do not change; their
+  rows are one refresh behind the issue's newest change, and an open visit's working, idle and
+  starting minutes stop at the refresh. REFERENCE.md gives the one-time statement that refills
+  every stored issue.
+time: 2026-12-23T05:00:00Z
+custom:
+    Issue: INFRA-979

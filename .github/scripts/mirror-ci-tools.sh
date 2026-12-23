@@ -98,13 +98,9 @@
 #                         helper's own ci_tools_github_url, which is what applies it to a row's
 #                         `primary`.
 #
-# .github/scripts/mirror-ci-tools.test.sh serves the package and the release host from a local
-# HTTP origin through those seams, so no case of it reaches the network.
-#
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
 # CI runs it in the ci-images job of .github/workflows/image-publish.yaml, after that job's image
-# copy, under the login that job already holds for the package. Its tests are the Bazel test
-# //.github/scripts:mirror_ci_tools_test.
+# copy, under the login that job already holds for the package.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -161,8 +157,7 @@ registry_url=$(ci_tools_registry_url)
 # it already carries whatever path that host serves the registry API under.
 # So the address's own path comes off here rather than staying in front of the location.
 # ghcr.io serves the API at its root, where the two readings are the same string; they differ
-# wherever CI_TOOLS_GHCR_BASE puts the package behind a path, which is the case
-# `.github/scripts/mirror-ci-tools.test.sh#an upload location written as a path, with the package behind a path of its own`.
+# wherever CI_TOOLS_GHCR_BASE puts the package behind a path.
 origin_scheme=${registry_url%%://*}
 origin_host=${registry_url#*://}
 origin_host=${origin_host%%/*}

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: "spec.md", Version: 2, RequestedVersion: 2}}
@@ -24,8 +25,6 @@ func TestApprovalAskSummaryRoundTripsTheSharedQuestion(t *testing.T) {
 	}
 }
 
-// A request naming a spec and its issue's Verification document asks for both, each at its own
-// version, and the summary parses back out of that question too.
 func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	t.Parallel()
 	documents := []model.AskApprovalDocument{
@@ -46,12 +45,6 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	}
 }
 
-// A rewording in a transaction no ledger joined is refused and changes nothing. With no ledger
-// the update would run at once while the ask.edited event the rewording appends reached no ledger
-// to publish it, so the request would read differently and nobody watching it would be told; the
-// refusal keeps the row and its event together. A settlement's ledger and the block-id backfill's
-// are in the context of the writes they own, so the only context refused here is one with no
-// ledger at all.
 func TestRewritingAnApprovalAskWithNoLedgerIsRefusedAndRewordsNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

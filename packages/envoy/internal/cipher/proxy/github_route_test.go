@@ -1,10 +1,3 @@
-// packages/envoy/internal/cipher/proxy/github_route_test.go
-//
-// The rows about the route a GitHub call's line names: a REST path with every part that names one
-// object made a placeholder, and a GraphQL document named by its operation and the first field it
-// selects. A count by route is what a reader of the call lines asks first (which polls an hour of
-// calls is made of), so two calls of one shape name one route: the owner, the repository, each
-// number, each commit, and a file's path, a ref or a release tag are placeholders.
 package proxy
 
 import (
@@ -53,7 +46,6 @@ func TestRESTRouteNamesItsTemplate(t *testing.T) {
 }
 
 func TestRESTRouteReusesSegments(t *testing.T) {
-	// One allocation splits the input, one joins the result, and one prefixes it.
 	var route string
 	allocs := testing.AllocsPerRun(100, func() {
 		route = restRoute("/repos/acme/a/actions/runs/9/jobs")

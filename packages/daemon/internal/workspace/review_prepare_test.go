@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// reviewStoredObjectCount counts copies, so a redundant pack cannot look like no transfer.
 func reviewStoredObjectCount(t *testing.T, h reviewHistoryFixture) int {
 	t.Helper()
 	total := 0
@@ -83,8 +82,6 @@ func TestReviewFetchDoesNotResendSharedHistoryForDivergentTips(t *testing.T) {
 	}
 }
 
-// After the held endpoint's check times out, the missing base is fetched at depth one. Its
-// parents the clone lacks must not cost a fetch each.
 func TestReviewPreparationRepairsMissingAncestryInABatchAfterTipTimeout(t *testing.T) {
 	t.Parallel()
 	const commits, dirs = 400, 4
@@ -251,9 +248,6 @@ func TestReviewPreparationStopsAtASideMergeAbovePackedHistory(t *testing.T) {
 	t.Parallel()
 	const commits = 400
 	h := newReviewHistoryFixture(t, commits, 1)
-	// D→O on the packed chain; C→D; S→O (a sibling of D). base merges C and S;
-	// head is a child of C. When C is found as the merge base, D is dominated but
-	// uncached; pruning must still mark O dominated through D so S's path stops.
 	o := h.fixture.Run(h.origin, h.git, "--git-dir="+h.origin, "rev-parse", h.tip+"~50")
 	d := addReviewOriginCommit(t, h, "refs/heads/side-d", o, "d", commits+10)
 	c := addReviewOriginCommit(t, h, "refs/heads/side-c", d, "c", commits+11)
@@ -287,7 +281,6 @@ func TestReviewPreparationStopsAtASideMergeAbovePackedHistory(t *testing.T) {
 	}
 }
 
-// addReviewOriginMerge imports a merge commit into origin with two parents.
 func addReviewOriginMerge(t *testing.T, h reviewHistoryFixture, ref, from, merge, name string, when int) string {
 	t.Helper()
 	var s strings.Builder
@@ -303,7 +296,7 @@ func TestReviewPreparationRepairsHolesLeftByAnEarlierDepthLimitedFetch(t *testin
 	for _, tc := range []struct {
 		name  string
 		moved int
-		fork  int // review 1's head is a child of new main commit fork (1-based); 0 is control
+		fork  int
 	}{
 		{"control_41_no_hole", 41, 0},
 		{"hole_41_forked_35", 41, 35},

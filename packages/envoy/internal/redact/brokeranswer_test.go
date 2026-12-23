@@ -1,10 +1,3 @@
-// packages/envoy/internal/redact/brokeranswer_test.go
-//
-// Which OAuth error answer a printer of the broker's refusals takes as the broker's own words:
-// never one that Class or Masked holds, which is another server's answer this package has already
-// printed as its class. Tested through cipheraddr.Address's Error and Cause, which is how every
-// broker client reaches redact.Error and redact.Cause. Every secret here is made up.
-
 package redact_test
 
 import (
@@ -19,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// answerSecret stands for a credential that a server other than the broker repeats in its answer,
-// or that a caller's text carries. No printed text holds it.
 const answerSecret = "hunter2pwANSWER"
 
-// foreignAnswer is an OAuth refusal from a server other than the broker, whose description
-// repeats answerSecret, as a server can write anything there.
 func foreignAnswer() *oauth2.RetrieveError {
 	return &oauth2.RetrieveError{
 		Response:  &http.Response{StatusCode: http.StatusBadRequest},
@@ -32,13 +21,6 @@ func foreignAnswer() *oauth2.RetrieveError {
 	}
 }
 
-// TestAnAnswerUnderClassIsNotTheBrokersOwn: an OAuth answer that Class or Masked holds came from
-// another server, so BrokerAnswer does not find it. Beside a clean broker address, Error and Cause
-// print the broker's own answer whole, as trusted words that the allow-list does not check. An
-// answer under Class must not buy that trust for the text around it: that text names the other
-// server, by a URL that can carry a credential, so Error and Cause print the failure's class
-// alone. The broker's own answer beside the same address still prints its code and description
-// whole: the control.
 func TestAnAnswerUnderClassIsNotTheBrokersOwn(t *testing.T) {
 	addr := cipheraddr.New("https://broker.example")
 	issuer := "https://" + "tokuser9f3" + ":" + answerSecret + "@issuer.example"
@@ -56,7 +38,6 @@ func TestAnAnswerUnderClassIsNotTheBrokersOwn(t *testing.T) {
 				if strings.Contains(text, answerSecret) || strings.Contains(text, "tokuser9f3") {
 					t.Errorf("%s = %q, which holds the credential", what, text)
 				}
-				// The answer is another server's, so the class names the server and not the broker.
 				if strings.Contains(text, "the broker answered") || !strings.Contains(text, "the server answered HTTP 400") {
 					t.Errorf("%s = %q, want the class %s already gave it, naming the server", what, text, name)
 				}

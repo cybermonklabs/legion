@@ -15,14 +15,6 @@ function box(...children: Element[]): HTMLDivElement {
   return made;
 }
 
-/**
- * A palette on the page, drawn inside a More panel, with its field and its Filter trigger; the
- * Filter panel that trigger opens and the Status list opened from inside that panel, each
- * portalled to the body as `AnchoredPanel` portals a panel; the More panel's own Snooze, and the
- * Labels list opened from inside it; and a control of the page's own. Each panel is counted among
- * the open panels (`closeUnderDialogs`), with the panels opened from inside it, until `remove`,
- * which also takes every element off the page.
- */
 function stage() {
   const field = document.createElement("input");
   const filterTrigger = button("Filter");
@@ -90,9 +82,6 @@ test("a focus inside the dialog's element is the dialog's", () => {
   }
 });
 
-// A panel opened from inside a dialog is portalled to the body, outside the dialog's element, and
-// so is a panel opened from inside that one, whose anchor is in the first panel rather than in the
-// dialog; each is the dialog's own.
 test("a focus in a panel anchored inside the dialog, or in a panel opened from inside that one, is the dialog's", () => {
   const staged = stage();
   try {
@@ -105,8 +94,6 @@ test("a focus in a panel anchored inside the dialog, or in a panel opened from i
   }
 });
 
-// The panel a dialog is drawn inside, and a panel opened from inside that one, stay open under the
-// dialog (`staysOpenUnder`), but neither is the dialog's: their anchors are outside it.
 test("a focus in the panel a dialog is drawn inside, or in another panel opened from that one, is not the dialog's", () => {
   const staged = stage();
   try {

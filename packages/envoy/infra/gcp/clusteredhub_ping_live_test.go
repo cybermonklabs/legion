@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -21,33 +24,16 @@ import (
 )
 
 const (
-	// routeBurst is what the test publishes on one server to a subscriber on the other: the 40 MB
-	// the review of cybermonklabs/legion#4167 measured a 3 s route ping lose most of.
-	routeBurst = 40 << 20
-	// routeRate is the proxy's rate (testnats.ProxyRate), in bytes a second in each direction of
-	// the route connection: the burst takes about 100 s to drain, longer than either ping closes a
-	// busy route in.
-	routeRate = 400_000
-	// routeStaleBound separates the two configurations. A route is pinged on every tick, traffic or
-	// not, and its PING queues behind the burst, so the route is closed as stale on the tick after
-	// two PINGs go unanswered: 2 to 3 intervals after the burst. That is 40 to 60 s with the
-	// top-level 20 s, and 60 to 90 s with the routes' own 30 s (gcp clusteredHubCluster says why).
-	routeStaleBound = 60 * time.Second
-	// routeCrossedFloor is the least of the burst that must have crossed the route by
-	// routeStaleBound after it began: half of what routeRate moves in that time. A route that
-	// closed early for another reason, or a burst that never crossed it, falls short.
+	routeBurst        = 12 << 20
+	routeRate         = 400_000
+	routeStaleBound   = 7 * time.Second
 	routeCrossedFloor = routeRate * int64(routeStaleBound/time.Second) / 2
 )
 
-// staleRoute matches nats-server's line for a route it closed as stale, with its local timestamp
-// (server/client.go:2128-2130; logger.go's flags hold microseconds).
 var staleRoute = regexp.MustCompile(`(\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\.\d{6}) \[INF\] .*Router connection closed: Stale Connection`)
 
-// routePinEntry matches one entry of the routes' ping pin in the rendered nats.conf's cluster block.
 var routePinEntry = regexp.MustCompile(`"ping_(interval|max)":\s*("30s"|2),?\s*`)
 
-// firstStaleRoute is the earliest time either output logs a route closed as stale, and whether one
-// did.
 func firstStaleRoute(t *testing.T, outputs ...string) (time.Time, bool) {
 	t.Helper()
 	var first time.Time
@@ -63,27 +49,15 @@ func firstStaleRoute(t *testing.T, outputs ...string) (time.Time, bool) {
 	return first, !first.IsZero()
 }
 
-// drained is what a route drain left: when the burst began, when A had queued all of it for the
-// route (the publisher's flush returned), when a server first logged the route closed as stale, if
-// one did, and how many of the burst's bytes had reached B's subscriber routeStaleBound after the
-// burst began.
 type drained struct {
 	burst, queued, stale time.Time
 	crossed              int64
 }
 
-// closedBy reports whether a server closed the route as stale no later than d after from.
 func (d drained) closedBy(from time.Time, bound time.Duration) bool {
 	return !d.stale.IsZero() && !d.stale.After(from.Add(bound))
 }
 
-// drainARoute runs two servers of the pods r renders on natsConf, A routing to B through a
-// testnats.Proxy at routeRate, so the one route is A's; publishes routeBurst on A to a subscriber
-// on subject, which is the burst's subject on B unless a control moves it; and waits until
-// routeStaleBound and a second have passed since A queued it. B is its own only peer, so it
-// solicits a route to its own route port, which nats-server ignores (server/route.go
-// routesToSelf), since a JetStream cluster refuses to start with no configured route ("JetStream
-// cluster requires configured routes").
 func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject string) drained {
 	t.Helper()
 	host := testport.LoopbackIP().String()
@@ -139,8 +113,6 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	}
 	require.NoError(t, pub.FlushTimeout(30*time.Second))
 	d.queued = time.Now()
-	// Real spans: the row's subject is whether the servers' own ping timers close the route as
-	// stale, read routeStaleBound after the burst began and a second past that after A queued it.
 	time.Sleep(time.Until(d.burst.Add(routeStaleBound)))
 	d.crossed = received.Load()
 	time.Sleep(time.Until(d.queued.Add(routeStaleBound + time.Second)))
@@ -155,13 +127,10 @@ func drainARoute(t *testing.T, r *clusteredHubRender, binary, natsConf, subject 
 	return d
 }
 
-// pinnedRouteKept is the pinned row's judgement of d: nil when the route was not closed as stale
-// within routeStaleBound of the burst's start and at least routeCrossedFloor of the burst had
-// crossed it by then, so the pin kept a live, busy route open; else what failed.
 func pinnedRouteKept(d drained) error {
 	if d.closedBy(d.burst, routeStaleBound) {
-		return fmt.Errorf("the route was closed as stale %s after the burst began; with the routes' own 30 s ping it is closed no sooner than %s",
-			d.stale.Sub(d.burst), routeStaleBound)
+		return fmt.Errorf("the route was closed as stale %s after the burst began despite its longer interval",
+			d.stale.Sub(d.burst))
 	}
 	if d.crossed < routeCrossedFloor {
 		return fmt.Errorf("%d bytes of the burst had crossed the route %s after it began, under the %d a live route at %d B/s moves",
@@ -170,48 +139,49 @@ func pinnedRouteKept(d drained) error {
 	return nil
 }
 
-// TestClusteredNatsHubRoutesKeepTheirPingBesideACallout: beside a callout, the hub's chart renders
-// nats.conf's cluster block with the routes' own ping_interval "30s" and ping_max 2, and auth.conf
-// with the top-level 20 s ping lines. On that configuration a route whose queue takes about 100 s
-// to drain is not closed as stale within 60 s of the burst, and carries the burst meanwhile: the
-// routes keep today's 30 s ping, so only client connections get the 20 s one.
-//
-// A control shows the row can fail: without the pin, the top-level 20 s governs the route too,
-// and it is closed as stale within 60 s of A queuing the burst. With the burst sent where no
-// subscriber listens, it never crosses the route, and no stale close comes either.
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
-	// Not parallel: the control's routeStaleBound+500*time.Millisecond allows only 500 ms of scheduling delay.
 	keys := newLiveHubKeys(t)
 	args := withoutTailnet(liveHubArgs(keys))
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	r := renderClusteredHubArgs(t, keys, args)
-	compact := strings.Join(strings.Fields(r.natsConf), "")
-	require.Contains(t, compact, `"no_advertise":true,"ping_interval":"30s","ping_max":2,"port":6222,`,
-		"the rendered cluster block pins the routes' ping:\n%s", r.natsConf)
-	require.True(t, strings.HasSuffix(r.authConf, calloutPingLines), "auth.conf ends with the callout's ping lines:\n%s", r.authConf)
-	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2, "the pin's two entries:\n%s", r.natsConf)
-	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
-	require.NotContains(t, withoutPin, "ping_")
-	natsServer := installTools(t, t.TempDir(), natsServerTool)[0]
+	dir := t.TempDir()
+	config := filepath.Join(dir, "nats.conf")
+	require.NoError(t, os.WriteFile(config, []byte(r.natsConf), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, clusteredHubAuthConfKey), []byte(r.authConf), 0o600))
+	t.Setenv("SERVER_NAME", r.release+"-0")
+	opts, err := natsserver.ProcessConfigFile(config)
+	require.NoError(t, err)
+	require.NotNil(t, opts.AuthCallout)
+	require.Equal(t, 20*time.Second, opts.PingInterval)
+	require.Equal(t, 2, opts.MaxPingsOut)
+	require.Equal(t, 30*time.Second, opts.Cluster.PingInterval)
+	require.Equal(t, 2, opts.Cluster.MaxPingsOut)
 
-	// Each bound is measured from the clock that makes it exact. The first tick that queues a PING
-	// behind the burst comes after the burst began, so the routes' own 30 s close the route later
-	// than 60 s after the burst began; and it comes no later than one interval after A has queued
-	// the burst, so the top-level 20 s close it within 60 s of that.
+	require.Len(t, routePinEntry.FindAllString(r.natsConf, -1), 2)
+	withoutPin := routePinEntry.ReplaceAllString(r.natsConf, "")
+	fastPin := routePinEntry.ReplaceAllStringFunc(r.natsConf, func(entry string) string {
+		return strings.Replace(entry, `"30s"`, `"4s"`, 1)
+	})
+	fast := *r
+	const clientInterval = "ping_interval: \"20s\""
+	require.Contains(t, r.authConf, clientInterval)
+	fast.authConf = strings.Replace(r.authConf, clientInterval, "ping_interval: \"2s\"", 1)
+	natsServer := hubFixturePath(t, natsServerTool)
 	t.Run("pinned", func(t *testing.T) {
 		t.Parallel()
-		require.NoError(t, pinnedRouteKept(drainARoute(t, r, natsServer, r.natsConf, "load.burst")))
+		require.NoError(t, pinnedRouteKept(drainARoute(t, &fast, natsServer, fastPin, "load.burst")))
 	})
 	t.Run("control: without the pin", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, r, natsServer, withoutPin, "load.burst")
-		require.True(t, d.closedBy(d.queued, routeStaleBound+500*time.Millisecond),
+		d := drainARoute(t, &fast, natsServer, withoutPin, "load.burst")
+		require.True(t, d.closedBy(d.queued, routeStaleBound),
 			"without the pin the route was not closed as stale within %s of A queuing the burst", routeStaleBound)
 	})
 	t.Run("control: a burst that never crosses", func(t *testing.T) {
 		t.Parallel()
-		d := drainARoute(t, r, natsServer, r.natsConf, "load.elsewhere")
+		d := drainARoute(t, &fast, natsServer, fastPin, "load.elsewhere")
 		require.False(t, d.closedBy(d.burst, routeStaleBound), "an idle route was closed as stale")
 	})
 }

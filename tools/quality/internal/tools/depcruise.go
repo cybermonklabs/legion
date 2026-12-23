@@ -17,20 +17,16 @@ const depcruiseConfig = ".dependency-cruiser.json"
 
 type depcruise struct{}
 
-// NewDepcruise returns the adapter of dependency-cruiser.
 func NewDepcruise() run.Tool { return depcruise{} }
 
 func (depcruise) Name() string       { return census.Depcruise }
 func (depcruise) Triggers() []string { return tscTriggers }
 func (depcruise) Configs() []string  { return []string{depcruiseConfig} }
 
-// Plan reads the whole graph on both sides, since a change anywhere can close a cycle.
 func (depcruise) Plan(context.Context, run.Env, []string, []string, bool) (run.Plan, error) {
 	return run.Plan{Pin: depcruisePin, Whole: true}, nil
 }
 
-// Run cruises packages and scripts in the side's root with the base's configuration. A side with
-// no package.json, such as an empty base, has nothing to cruise and installs nothing.
 func (depcruise) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	args, version, ok, err := npmWholeTree(ctx, env, side, "dependency-cruiser/bin/dependency-cruiser.mjs", depcruiseConfig)
 	if err != nil {

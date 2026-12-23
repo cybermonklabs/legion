@@ -114,8 +114,6 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 							if _, err := r.knownRows.Put(key, value); err != nil {
 								panic(err)
 							}
-							// The other registration owns cleanup of the chunks its head replaced.
-							// Leave this pass to count only the losing touch's writes.
 							for _, chunk := range replacedChunks {
 								if err := r.knownRows.Delete(chunk); err != nil {
 									panic(err)
@@ -203,9 +201,9 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				var want int64
 				switch {
 				case row.chunked && row.path == "InterestReaperDeleted":
-					want = 3 // the head and its two chunks
+					want = 3
 				case row.chunked:
-					want = 5 // two chunks, the head, and two replaced or refused-generation deletes
+					want = 5
 				default:
 					want = 1
 				}
@@ -233,8 +231,6 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			if key == "ses:bad" {
-				// nats.go refuses this key, but NATS accepts its subject, so a direct publish
-				// can leave a row that the reaper's wrapped Delete must refuse locally.
 				if _, err := r.client.JS().Publish("$KV."+bus.InterestBucket+"."+key, value); err != nil {
 					t.Fatalf("publish the interest outside nats.go's key alphabet: %v", err)
 				}
@@ -282,8 +278,6 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 		}
 		r.requireCounts(t, before, "", 0)
 	})
-	// Each counter heartbeatCounterNames lists is covered only by the row group named for it here,
-	// whose rows drive that counter's path and assert its count.
 	for _, group := range []struct {
 		name   string
 		run    func(*testing.T)
@@ -302,7 +296,10 @@ func TestEachProductionCheckCounterCountsItsPath(t *testing.T) {
 			}
 			covered[field] = true
 		}
-		t.Run(group.name, group.run)
+		t.Run(group.name, func(t *testing.T) {
+			t.Parallel()
+			group.run(t)
+		})
 	}
 	t.Run("separate write terms", runCounterZeroRow)
 	for _, names := range []map[string]string{productionCounterNames, heartbeatCounterNames} {
@@ -376,7 +373,6 @@ func TestAWriteAbandonedAfterItsCommitIsCounted(t *testing.T) {
 				if err := testwait.Receive(t, path+" to abandon the committed write before its answer", returned); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 					t.Errorf("abandoned call = %v; want request lost with its connection", err)
 				}
-				// The registry's connection is closed, so a connection of its own reads the committed write.
 				reader := testnats.Connect(t, testnats.URL(t))
 				js, err := reader.JetStream(testnats.MaxWait(t))
 				if err != nil {

@@ -102,6 +102,7 @@ async function runEntry(
 }
 
 describe("the dispatch entry", () => {
+  // If this test fails because it is brittle, delete it.
   test("writes all of its output to a pipe, however long", async () => {
     const { code, stdout, stderr } = await runEntry(["projects"], OMP);
     expect(stderr).toBe("");

@@ -1,8 +1,14 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "startup",
-    srcs = ["started.go"],
+    srcs = [
+        "cutover_notesthooks.go",  # keep
+        "cutover_testhooks.go",
+        "started.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/startup",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

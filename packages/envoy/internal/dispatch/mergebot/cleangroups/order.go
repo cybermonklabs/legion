@@ -5,8 +5,6 @@ import (
 	"slices"
 )
 
-// Order prerequisites and migrations before considering reservations. If prerequisites force
-// newer migrations first, renumbers reports the older stamps.
 func (p *planner) landingOrder(set, required bitset) []int {
 	left := set.members()
 	if !required.empty() {
@@ -49,8 +47,6 @@ func (p *planner) landingOrder(set, required bitset) []int {
 	return order
 }
 
-// oldestMigrations reports whether, in each directory i adds migrations to, no other member of
-// left adds an older one.
 func (p *planner) oldestMigrations(i int, left []int) bool {
 	for dir, stamps := range p.migrations[i] {
 		for _, j := range left {
@@ -62,9 +58,6 @@ func (p *planner) oldestMigrations(i int, left []int) bool {
 	return true
 }
 
-// renumbers lists the members of order, in order, whose migrations are not above the newest stamp
-// of their directory before them, given newest, each directory's newest stamp before order lands,
-// and from, the member that added it (none for the base). It moves both past order.
 func (p *planner) renumbers(order []int, newest map[string]string, from map[string]int) []Renumber {
 	out := []Renumber{}
 	for _, i := range order {

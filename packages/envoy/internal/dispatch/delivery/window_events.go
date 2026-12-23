@@ -1,11 +1,5 @@
 package delivery
 
-// The merge window's journal of GitHub's events (merge_window_events, source github): a row for
-// each event of a window repository that can change a pull request's verdict, with GitHub's own
-// time and identity where the payload carries them, written as the intake takes the envelope
-// (Intake.route). The migration's triggers write the rows of Dispatch's own changes, and the
-// window's passes fill each row's decision.
-
 import (
 	"context"
 	"encoding/json"
@@ -24,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowPullRequestKinds is the journal's kind of each pull_request action it records. A change of
-// base branch is read from the base the envelope carries, whatever its action (windowFormerBase).
 var windowPullRequestKinds = map[string]string{
 	"opened":             "push",
 	"synchronize":        "push",
@@ -39,19 +31,13 @@ var windowPullRequestKinds = map[string]string{
 	"unlabeled":          "unlabeled",
 }
 
-// windowQueueEvents is, by the journal's kind of a queue move, the GitHub timeline item type whose
-// event is that move and the GraphQL type GitHub names it by.
 var windowQueueEvents = map[string][2]string{
 	"added_to_merge_queue":     {"ADDED_TO_MERGE_QUEUE_EVENT", "AddedToMergeQueueEvent"},
 	"removed_from_merge_queue": {"REMOVED_FROM_MERGE_QUEUE_EVENT", "RemovedFromMergeQueueEvent"},
 }
 
-// windowQueueEventQuery reads a pull request's newest timeline event of one type, the merge bot's
-// queue timeline read (mergebotgithub.Reads.EntryRemoval) cut to its last event of that type.
 const windowQueueEventQuery = `query($owner:String!,$repo:String!,$number:Int!,$type:PullRequestTimelineItemsItemType!){repository(owner:$owner,name:$repo){pullRequest(number:$number){timelineItems(last:1,itemTypes:[$type]){nodes{__typename ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt}}}}}}`
 
-// windowEvent is one row of the journal: its pull request (0 for a push to the default branch),
-// head, kind and source_id, and GitHub's time of the event, nil where the payload carries none.
 type windowEvent struct {
 	number         int
 	head, kind, id string
@@ -105,8 +91,6 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 	return err
 }
 
-// windowRepoOf is repo as repos names it, compared without case as GitHub compares names, and
-// whether repos names it.
 func windowRepoOf(repos []string, repo string) (string, bool) {
 	i := slices.IndexFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) })
 	if i < 0 {
@@ -115,12 +99,6 @@ func windowRepoOf(repos []string, repo string) (string, bool) {
 	return repos[i], true
 }
 
-// windowFormerBase is the base branch the window's facts hold for the pull request a pr envelope of
-// a repository in repos names, read before recordWindowFields writes the envelope's base over it.
-// It is "" for any other envelope, where no facts row is, and where the envelope is older than the
-// newest event or read the row applied, by the rule recordWindowPullRequestEvent applies an
-// envelope by: such an envelope's base is no change, and the facts keep the newer one. A payload
-// with no number answers "" too, and RecordWindowEvents reports it.
 func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p map[string]string) (string, error) {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok || p["kind"] != "pr" {
@@ -141,10 +119,6 @@ func windowFormerBase(ctx context.Context, pool *store.Pool, repos []string, p m
 	return base, err
 }
 
-// windowPullRequestEvents is the journal's rows of a pr envelope. A queue move's payload carries
-// no time of the move, so its row takes the createdAt of the pull request's newest timeline event of
-// that move, read from github as the envelope arrives. Where that read fails no row is written,
-// and the error is answered: no other clock passes as GitHub's.
 func windowPullRequestEvents(ctx context.Context, github *githubapp.Client, e windowEnvelope, formerBase string) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -171,9 +145,6 @@ func windowPullRequestEvents(ctx context.Context, github *githubapp.Client, e wi
 	return journal, err
 }
 
-// windowQueueEventAt is the createdAt of pull request number's newest timeline event of itemType,
-// which GitHub names typename, read through github's installation token for repo. An answer that
-// names no such event is an error.
 func windowQueueEventAt(ctx context.Context, github *githubapp.Client, repo string, number int, itemType, typename string) (time.Time, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -221,18 +192,11 @@ func windowQueueEventAt(ctx context.Context, github *githubapp.Client, repo stri
 	return nodes[0].CreatedAt.UTC(), nil
 }
 
-// windowReviewKinds is the journal's kind of each state of a submitted review it records. A
-// request for changes takes the reviewer's standing approval away (recordWindowReview), so it can
-// change a verdict as an approval can; a review that only comments changes none.
 var windowReviewKinds = map[string]string{
 	"approved":          "approved",
 	"changes_requested": "changes_requested",
 }
 
-// windowReviewEvents is the journal's row of a review envelope: a review submitted in a state
-// windowReviewKinds names, at its submitted_at, or a review dismissed. A dismissal's payload
-// carries the dismissed review's submitted_at, not when it was dismissed, which can be days
-// before, so its row takes the time it is written.
 func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 	action := e.p["action"]
 	kind := ""
@@ -261,10 +225,6 @@ func windowReviewEvents(e windowEnvelope) ([]windowEvent, error) {
 	return []windowEvent{event}, nil
 }
 
-// windowMainPush is the journal's row of a push to the repository's default branch, as the
-// reconcile's last complete read recorded it (merge_window_repositories); before that read the
-// default branch is unknown, and no push is one. It takes GitHub's time of the push, the payload's
-// pushed_at; a payload of a listener that forwards none takes the time the row is written.
 func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]windowEvent, error) {
 	var onDefault bool
 	if err := pool.QueryRow(ctx, `
@@ -276,11 +236,6 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-// windowCheckRunEvents journals concluded runs in the settlement's per-App view (windowAppRuns).
-// It takes required checks that are not merge outputs (mergewindow.IsMergeOutputCheck), at the
-// current head of an open pull request. Each row uses the run's completed_at from the CI record
-// (windowRunsCompleted). If the record is absent or unreadable, the row uses its write time, and a
-// read failure is returned beside the rows.
 func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
 	number, err := e.number()
 	if err != nil {
@@ -325,11 +280,6 @@ func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e
 	return journal, err
 }
 
-// windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of
-// repo's pull request number at head holds, by run id. The record's ObservedAt of a run holds its
-// completed_at once it has completed, from the webhook (contracts.GithubCIObservation) and from the
-// CI reconcile's read of GitHub alike. repo and number are the settlement's, which name the
-// record's key. An absent record answers none.
 func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head string) (map[uint64]time.Time, error) {
 	owner, name, err := refs.SplitGitHubRepo(repo)
 	if err != nil {
@@ -359,14 +309,6 @@ func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head s
 	return completed, nil
 }
 
-// writeWindowEvent writes one row of the journal for repo, which notifies the window's evaluator
-// (merge_window_events_notify). A row merge_window_events_once holds is not written again. A row
-// whose event carries no GitHub time takes the time it is written as its event_at, the instant of
-// its recorded_at, and the same event delivered again would take another time, so it is written
-// only where no row of its identity (kind, pull request, head and source_id) is held. So is a
-// check run whatever its time: each settlement of a head names its latest runs again, and a run
-// journalled at the time written, while its record could not be read, is no second event once a
-// later settlement reads its completed_at.
 func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event windowEvent) error {
 	_, err := pool.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)

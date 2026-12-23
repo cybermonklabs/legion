@@ -1,18 +1,3 @@
-// A role claim's renewal: the heartbeat that says its holder's process is still answering for
-// the claim, written by the registration every client repeats while it runs (RenewRoleClaims,
-// renewRoleClaim), the one test of it every decision that turns on a renewal reads
-// (Registry.ClaimRenewedWithin), and this listener's record of the renewals that failed
-// (RecordRenewalFailures, RenewalFailedWithin). It is a concern of its own, split from roles.go
-// the way interest_writes.go and reaper.go are: nothing here takes a role or gives one away, and
-// nothing here reads a session record - a claim's renewal is the holder's own word, and a role
-// moves on the claim alone.
-//
-// The roles a registration renews are the role topics of the interest record its own write
-// returned and the roles the role claim copy names for its session, and each is renewed only as
-// its own claim record, read for that renewal, says. Neither the record nor the copy decides a
-// renewal: a claim the copy lost is renewed from the record, and a claim the copy names that the
-// store gives another session, or nobody, is left as the store holds it.
-
 package store
 
 import (
@@ -33,26 +18,10 @@ import (
 // (RenewRoleClaims), which the registration route logs at DEBUG and the tests read to tell where
 // a renewal took a role from.
 type RoleRenewal struct {
-	// Set is every role whose claim record the renewal read to renew it, sorted and without
-	// repeats: the role topics of the interest record it was given (rolesOfTopics) and the roles
-	// the role claim copy names for the session (RolesHeldBy) while that copy can be served
-	// (weighedRoles), less the roles its hold refused (RenewRoleClaims' holds).
-	Set []string
-	// Renewed is the roles of Set whose claim the renewal wrote, sorted. A role of Set it did
-	// not renew is one whose claim record names another session, a process this registration is
-	// not or a hand-back, one with no claim record at all, one whose write lost its
-	// compare-and-swap, one refused as superseded, and one whose read or write failed, which the
-	// error RenewRoleClaims returns beside it names.
-	Renewed []string
-	// Superseded is the roles of Set the renewal refused as superseded, sorted: the registration
-	// stated a holder epoch for each (RenewRoleClaims' epochs) and its claim carries a later one,
-	// so the renewal wrote nothing for it. A registration that states no epoch refuses none. The
-	// caller logs each refusal at the level of the registration path it chose, as it logs Dropped.
+	Set        []string
+	Renewed    []string
 	Superseded []string
-	// Dropped is each renewal of Set a claim landed under between the renewal's read and its
-	// write, which renewRoleClaim drops rather than retries, in Set's order. The caller logs
-	// each event at the level of the registration path it chose.
-	Dropped []DroppedRenewal
+	Dropped    []DroppedRenewal
 }
 
 // DroppedRenewal is one renewal of a role's claim that a claim landed under between the renewal's
@@ -161,7 +130,6 @@ type DroppedRenewal struct {
 // (HolderShown): a claim whose holder it does not show gets the renewal's own checks alone. Nil
 // shows every holder.
 func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, epochs HolderEpochs, shown HolderShown) (RoleRenewal, error) {
-	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
 	var renewal RoleRenewal
 	var failures []error
@@ -246,8 +214,6 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 			released = append(released, role)
 		}
 	}
-	// weighedRoles returns only RolesHeldBy's refusal, so any refusal is the copy that could not
-	// say which roles the session holds, and the scan is its answer.
 	if viewErr != nil {
 		scanned, err := r.releaseRefusedRoleClaimsByScan(ctx, sessionID, holds, weighed)
 		released = append(released, scanned...)
@@ -266,17 +232,6 @@ type RefusedRoleRelease struct {
 	ScanCause error
 }
 
-// releaseRefusedRoleClaimsByScan is ReleaseRefusedRoleClaims' fallback while the role claim copy
-// cannot be served: every claim of sessionID the role bucket holds of a role
-// holds refuses, read from one scan of the bucket (roleClaimsUntil, bounded by ctx), is freed from
-// the record the scan delivered (releaseReadRoleClaim, forced as releaseHeldRoleClaim forces it),
-// and the roles freed are answered. A role of weighed, which the caller's release of the row's
-// roles read already, is left alone: reading it again here would take a grant made since that
-// read for the claim this release read, and free it. A key the bus refuses and a record no build
-// can decode name no holder, and are left as they stand: the copy decodes each record it holds,
-// so neither is a claim a servable copy would have named either. A listing that did not answer
-// and a release that failed are the error, each naming what failed, and the caller refuses the
-// registration.
 func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID string, holds func(role string) bool, weighed []string) ([]string, error) {
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
@@ -300,13 +255,6 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 	return released, errors.Join(failures...)
 }
 
-// releaseHeldRoleClaim frees role's claim when it names sessionID, whatever process it names, and
-// reports whether it freed it: the release of a refused role (ReleaseRefusedRoleClaims), which
-// the registration of that very session asks for, so the process a claim names does not decide
-// it as it decides a hand-back (RoleReleaseAuthority.Force). A claim of another session, a role no
-// record claims and a claim granted since the read, to another or to this session again
-// (RoleClaim.sameGrant), are none of its business, and none is an error. A claim it could not
-// read is: nothing can say it is not the session's.
 func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role string) (bool, error) {
 	claim, err := r.RoleClaim(ctx, role)
 	if err != nil {
@@ -322,17 +270,6 @@ func (r *Registry) releaseHeldRoleClaim(ctx context.Context, sessionID, role str
 	return !stands, nil
 }
 
-// weighedRoles is the roles an act on sessionID's claims weighs: the role topics of topics, an
-// interest record's (rolesOfTopics), and the roles the role claim view names for sessionID
-// (RolesHeldBy), sorted and without repeats. It reads nothing from either bucket. Each source only
-// names a claim to read, and the claim records decide every role of the set.
-//
-// A view that cannot be served (ErrRoleViewNotReady) names no roles, so the set is the record's
-// roles alone, and the view's refusal is returned beside it. A renewal weighs that set and reads
-// the refusal as no error (RenewRoleClaims, RecordRenewalFailures). A deregistration releases
-// that set and then falls back to the scan of the bucket the refusal calls for
-// (releaseAllRoleClaims), since a set without the view's roles is not every claim the session
-// holds.
 func (r *Registry) weighedRoles(sessionID string, topics []string) ([]string, error) {
 	roles := rolesOfTopics(topics)
 	held, err := r.RolesHeldBy(sessionID)
@@ -344,11 +281,6 @@ func (r *Registry) weighedRoles(sessionID string, topics []string) ([]string, er
 	return slices.Compact(roles), nil
 }
 
-// rolesOfTopics is the roles whose lane topics topics names (roleOfTopic), sorted and without
-// repeats: the roles an interest record says its session was given, since a grant writes the
-// role's lane topic into its holder's record beside the claim (SetRoleWithPrevious). It is the
-// one reading of a record's roles, so every act that takes roles from an interest record reads
-// them the same way.
 func rolesOfTopics(topics []string) []string {
 	var roles []string
 	for _, topic := range topics {
@@ -360,15 +292,6 @@ func rolesOfTopics(topics []string) []string {
 	return slices.Compact(roles)
 }
 
-// roleOfTopic is the claim key of the role whose lane topic (contracts.RoleTopicPrefix) topic is,
-// and false for a topic that is not a role lane's. The lane is read in either form: the new form
-// names a project before the role (contracts.RoleSubject) and is keyed as a claim of that name is
-// (RoleClaimKeyOf), so a free-form role under a project key reads as that project's own claim;
-// its old form (contracts.LegacyTwin) is the role's lane as a record of the old form holds it,
-// which is also how a lane under every project (`*`) reads. A lane topic whose role is empty, or
-// holds a subscription wildcard (* or >), names no one role and answers false too. It is the one
-// reading of a topic's role, so a release of named topics (releaseRoleClaims) and a record's roles
-// (rolesOfTopics) read a topic the same way.
 func roleOfTopic(topic string) (string, bool) {
 	if lane, found := strings.CutPrefix(topic, contracts.RoleTopicPrefix); found && !strings.ContainsAny(lane, "*>") {
 		if _, _, legacy := contracts.CanonicalRole(lane); !legacy {
@@ -530,34 +453,20 @@ func (r *Registry) ClaimRenewedWithin(claim RoleClaim, liveWindow time.Duration)
 // RenewalFailure is one renewal of a role's claim for one holder session that failed, as this
 // registry recorded it (RenewalFailedWithin).
 type RenewalFailure struct {
-	// At is when the failure was recorded, on the registry's clock (WithClock).
-	At time.Time
-	// Err is the failure, naming the role and the session: the renewal's own read or write
-	// (renewRoleClaim), or the registration's store work that failed before its renewal could
-	// run (RecordRenewalFailures).
+	At  time.Time
 	Err error
 }
 
-// renewalFailureKey names the renewal a failure is recorded against: one role's claim, for one
-// holder session.
 type renewalFailureKey struct {
 	role      string
 	sessionID string
 }
 
-// renewalFailures is this registry's record of the renewals that failed, keyed by role and
-// holder session: the one place that says a claim this listener should have renewed may have
-// gone unrenewed, since the claim record itself cannot say a heartbeat was missed. It is in
-// memory and this listener's own: another listener's failures are not in it, and a restart
-// forgets them, as it forgets the registrations behind them. Its mutex is its own and not
-// holdersMu, since nothing in it is the claim copy's, and every caller reads the copy before it
-// takes this lock and never under it.
 type renewalFailures struct {
 	mu      sync.Mutex
 	entries map[renewalFailureKey]RenewalFailure
 }
 
-// record records err against key at now, in place of any earlier failure of that key.
 func (f *renewalFailures) record(now time.Time, key renewalFailureKey, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -567,14 +476,12 @@ func (f *renewalFailures) record(now time.Time, key renewalFailureKey, err error
 	f.entries[key] = RenewalFailure{At: now, Err: err}
 }
 
-// clear removes key's failure.
 func (f *renewalFailures) clear(key renewalFailureKey) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.entries, key)
 }
 
-// get answers key's failure, if one is recorded.
 func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -582,11 +489,6 @@ func (f *renewalFailures) get(key renewalFailureKey) (RenewalFailure, bool) {
 	return failure, ok
 }
 
-// prune removes every entry window old or older as of now: such an entry is outside the window
-// RenewalFailedWithin reads it in, so no reader at that window can be answered with it. The role
-// claim reaper's pass calls it (ReapRoleClaims), the one caller handed the deployment's live
-// window. An entry that passes the window between two passes only takes memory until the next,
-// since RenewalFailedWithin answers none older than the window it is asked about.
 func (f *renewalFailures) prune(now time.Time, window time.Duration) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

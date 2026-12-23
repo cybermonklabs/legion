@@ -20,11 +20,12 @@ go_library(
 
 go_test(
     name = "rendering_test",
+    size = "small",  # keep
     srcs = [
         "listener_test.go",
         "metricfilters_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",

@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// exampleEventStoreKey is the public key of the event store reader's user in the example below.
 const exampleEventStoreKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 
-// A NatsService user with clickHouse starts its server with core's one grant for the event
-// store's reader: the start script is the one core renders for that user given the grant by hand.
 func TestNatsServiceStartsAClickHouseUserWithItsGrant(t *testing.T) {
 	args := exampleArgs()
 	args.Authorization.Users = append(args.Authorization.Users,

@@ -45,6 +45,7 @@ afterAll(async () => {
   }
 }, 120_000)
 
+// If this test fails because it is brittle, delete it.
 test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
   expect((await lstat(join(out, "skills", "dispatch-first", "SKILL.md"))).isFile()).toBe(true)
   expect((await lstat(join(out, "skills", "dispatch-first"))).isDirectory()).toBe(true)
@@ -109,6 +110,7 @@ test("--out refuses an existing directory that is not empty and leaves it as it 
   }
 }, 30_000)
 
+// If this test fails because it is brittle, delete it.
 test("with no mode, more than one, --out without a directory, or a mode that writes the package's own files the script exits 2", async () => {
   expect((await build()).exitCode).toBe(2)
   expect((await build("--check", "--out", join(scratch, "two-modes"))).exitCode).toBe(2)

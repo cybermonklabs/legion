@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// madeUpGadgetRows are made-up rows served in both versions: a PUT and a DELETE of a gadget, and a
-// POST of one, each a write any caller may make.
 func madeUpGadgetRows() []routeRow {
 	put, remove, create := madeUpRow(), madeUpRow(), madeUpRow()
 	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", kindItem, "gadgets"
@@ -22,12 +20,6 @@ func madeUpGadgetRows() []routeRow {
 	return rows
 }
 
-// Every write method of a route the rules of /api/v2 bind is keyed (R8, keyedMethod):
-// a PUT and a DELETE sent twice under one key run once, the repeat answered the first answer's
-// body, marked a replay. The same rows' PUT and DELETE under /api/v1 stay unkeyed, so each send
-// runs and none is a replay. One key sent to a /api/v1 route and then to its /api/v2 route is two
-// requests under one key: the fingerprint holds the route's pattern, so the second is 422
-// KEY_REUSED.
 func TestAV2PutAndDeleteAreKeyedAndAV1OneIsNot(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})

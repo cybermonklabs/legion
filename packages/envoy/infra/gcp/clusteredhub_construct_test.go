@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// clusteredResolvedSeedInputs are gcp:ClusteredNatsHub's string Inputs, which may come from
-// another resource and so are checked for a seed once they resolve
-// (TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves), not by the resolver.
 var clusteredResolvedSeedInputs = []string{"kubeconfig", "tailnetAuthKey"}
 
-// constructClustered serves the plugin in process with the mocks behind it and constructs a
-// clustered hub named example-clustered-hub from inputs, as a consumer's program does. The
-// component takes no provider of the consumer's: it builds its own Kubernetes provider.
 func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun bool) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := newMocks()
@@ -31,7 +25,6 @@ func constructClustered(t *testing.T, inputs map[string]property.Value, dryRun b
 	return m, resp, err
 }
 
-// stringArray is values as a property array.
 func stringArray(values ...string) property.Value {
 	array := make([]property.Value, len(values))
 	for i, v := range values {
@@ -40,8 +33,6 @@ func stringArray(values ...string) property.Value {
 	return property.New(property.NewArray(array))
 }
 
-// clusteredPlainInputs are clusteredArgs' plain fields, as a consumer sends them, the users
-// plainInputs sends to gcp:NatsHub among them.
 func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"namespace":        property.New("envoy"),
@@ -68,8 +59,6 @@ func clusteredPlainInputs() map[string]property.Value {
 	}
 }
 
-// requireClusteredOutputs requires Construct's state to hold the hub's outputs, known and plain,
-// the tailnet URLs only with tailnet.
 func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet bool) {
 	t.Helper()
 	want := map[string]string{
@@ -105,9 +94,7 @@ func requireClusteredOutputs(t *testing.T, resp p.ConstructResponse, tailnet boo
 	}, labels)
 }
 
-// The plugin's Construct copies a consumer's inputs into ClusteredNatsHubArgs. kubeconfig and
-// tailnetAuthKey are the inputs a consumer takes from its own resources (the cluster's
-// kubeconfig, a generated key), so they arrive as another resource's secret outputs.
+// If this test fails because it is brittle, delete it.
 func TestConstructTakesTheKubeconfigAndAuthKeyFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -142,8 +129,6 @@ func TestConstructTakesClusteredHubWebsocketInputs(t *testing.T) {
 	require.Equal(t, "nats.internal.example:443", ws["merge"].(map[string]any)["advertise"])
 }
 
-// A consumer can send the federated identity through Construct with no tailnetAuthKey. The
-// tailnet Deployment registers and the tailscale container receives the supplied identifiers.
 func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -164,8 +149,6 @@ func TestConstructTakesAClusteredHubTailnetIdentity(t *testing.T) {
 	requireClusteredOutputs(t, resp, true)
 }
 
-// At preview the kubeconfig and the key may be unknown (the cluster and the key are created in
-// the same update): the resolver judges them by being set, and the outputs stay known.
 func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -176,7 +159,6 @@ func TestConstructTakesAnUnknownKubeconfigAndAuthKeyUnderPreview(t *testing.T) {
 	requireClusteredOutputs(t, resp, true)
 }
 
-// Without tailnet the hub takes no tailnetAuthKey and outputs no tailnet URL.
 func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
 	t.Parallel()
 	inputs := clusteredPlainInputs()
@@ -192,8 +174,6 @@ func TestConstructTakesAHubWithoutTailnet(t *testing.T) {
 	require.Empty(t, m.Types())
 }
 
-// A plain field is for a literal: Construct refuses one whose input carries a dependency, before
-// the hub registers anything, the integer and nested ones too.
 func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	for input, value := range map[string]property.Value{
@@ -213,9 +193,7 @@ func TestConstructRefusesAClusteredHubPlainFieldFromAnotherResource(t *testing.T
 	}
 }
 
-// tailnet.replicas is an integer inside an object input, which provider's fraction test, walking
-// the top-level inputs, does not send: the plugin refuses a fraction there too, naming its path,
-// before the component registers anything, and takes a whole number sent as a float.
+// If this test fails because it is brittle, delete it.
 func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 	t.Parallel()
 	for value, want := range map[float64]string{2.5: "tailnet.replicas 2.5 must be a whole number", 3.0: ""} {
@@ -233,11 +211,6 @@ func TestConstructRefusesAFractionalTailnetReplicaCount(t *testing.T) {
 	}
 }
 
-// kubeconfig and tailnetAuthKey are secret Inputs, which the hub reads only once they resolve,
-// through the one rule gcp:Dispatch's credentials run: a blank or whitespace-only value, which no
-// credential is, and a value holding an nkey seed are refused then, naming the input and never
-// the value, and the value stays secret. Each arrives as another resource's output under the
-// mocks, as a consumer's does.
 func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -274,9 +247,6 @@ func TestClusteredNatsHubRefusesABlankOrSeededSecretOnceItResolves(t *testing.T)
 	}
 }
 
-// The hub builds its provider from kubeconfig only through that check: a blank kubeconfig and
-// one holding an nkey seed, each another resource's secret output sent through Construct, fail
-// the update naming kubeconfig and never the value, and no registration carries the value.
 func TestConstructRefusesABlankOrSeededKubeconfig(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

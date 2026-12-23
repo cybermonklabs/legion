@@ -9,7 +9,6 @@ import {
 
 export const SESSION = "ses_implementer_208";
 
-/** The contract this build states on every request (`Legion-Plugin-Contract`). */
 const CONTRACT = 60;
 
 const implementer: ClaimCapability = {
@@ -28,22 +27,18 @@ interface Rig {
   readonly runStarted: TurnOutcomeReporter["runStarted"];
   readonly stopPassed: TurnOutcomeReporter["stopPassed"];
   readonly requestSent: TurnOutcomeReporter["requestSent"];
-  /** Every body posted to `claims/turn-outcome`, in the order the daemon received it. */
   readonly posted: Record<string, unknown>[];
   readonly debugged: string[];
   readonly warned: string[];
-  /** Every message the host's cyber-policy classifier was asked about, in order. */
   readonly classified: unknown[];
 }
 
-/** The reporter over a daemon that answers `answer` to every report, or refuses it. The host's
- * cyber-policy classifier is `cyberPolicyRefusal`, one that marks nothing unless the case gives
- * its own, and every message it is asked about is kept in `classified`. */
 export function rig(
   options: {
     readonly claim?: (sessionID: string) => ClaimCapability | undefined;
     readonly answer?: (attempt: number) => Response;
     readonly cyberPolicyRefusal?: (message: unknown) => Promise<boolean>;
+    readonly carried?: () => string | undefined;
   } = {}
 ): Rig {
   const classified: unknown[] = [];
@@ -74,6 +69,7 @@ export function rig(
       classified.push(message);
       return options.cyberPolicyRefusal === undefined ? false : options.cyberPolicyRefusal(message);
     },
+    ...(options.carried === undefined ? {} : { carried: options.carried }),
   });
   return {
     report: reporter.report,
@@ -88,7 +84,6 @@ export function rig(
   };
 }
 
-/** A run whose last assistant message settled normally. */
 export const clean: AgentEndEvent = {
   messages: [{ role: "user" }, { role: "assistant", stopReason: "stop" }, { role: "toolResult" }],
 };

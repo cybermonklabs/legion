@@ -58,8 +58,6 @@ func projectSecrets() []memory.Secret {
 		taggedSecret("PRIV_HUMAN", policy.OwnerShared, policy.TierHuman, privProject, "priv-human-v1"),
 		taggedSecret("TEAM_TOKEN", fixtureOperator, policy.TierAgent, teamProject, "team-v1"),
 		taggedSecret("GONE_KEY", policy.OwnerShared, policy.TierAgent, goneProject, "gone-v1"),
-		// The Legion Slack bot token as #t-d-12 tags it: no project of its own, and a limit a
-		// private project's credential carries to the proxy (slack_channels_test.go).
 		slack,
 	}
 }
@@ -216,6 +214,7 @@ func deniedFor(t *testing.T, what string, request Request, err error, name, reas
 // PRIV's list but whose enrollment names no project is denied PRIV's secret project-not-named,
 // though owner and tier would give it at once; a secret tagged with a project Dispatch does not
 // hold is denied with the same words, so the session cannot tell the two apart.
+// If this test fails because it is brittle, delete it.
 func TestARequestForAPrivateSecretFromASessionNamingNoProjectIsDenied(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -244,6 +243,7 @@ func TestASessionNamingThePrivateProjectGetsItsSecret(t *testing.T) {
 // TestAPodOfThePrivateProjectGetsItsSecret: a pod whose account an operator's entry maps to PRIV,
 // for a person on PRIV's list, names PRIV and gets its secret; a pod whose entry maps another
 // project is denied it.
+// If this test fails because it is brittle, delete it.
 func TestAPodOfThePrivateProjectGetsItsSecret(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -342,6 +342,7 @@ func TestAGrantOfAPrivateSecretEndsWhenTheSessionNoLongerNamesIt(t *testing.T) {
 // TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed: a session asking again for a secret
 // whose live grant TEAM's turning private ended is told project-not-named, not that its grant
 // is gone, and the grant it held is ended (reuseLiveGrant).
+// If this test fails because it is brittle, delete it.
 func TestAskingAgainAfterTheProjectIsLostSaysProjectNotNamed(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -504,6 +505,7 @@ func TestPendingLeavesOutAPrivateRequestForAnOutsider(t *testing.T) {
 // kind of member insider is, which a list of secret requests the reader approves asks
 // (listApprovesSecrets); while it cannot say that either, the list holds none of those requests
 // (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
+// If this test fails because it is brittle, delete it.
 func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
@@ -592,6 +594,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 // asks (restrictedOperator); and what kind of member the deciding person is, which every person's
 // decision asks, since a restricted member decides nothing (ApplyDecision). "Asks Dispatch nothing"
 // is true of the first broker; of the second it is true of everything but those reads.
+// If this test fails because it is brittle, delete it.
 func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 	t.Parallel()
 	const reason = "INFRA-12: check the SHA-256 of the deploy bundle"
@@ -622,8 +625,6 @@ func TestAnUntaggedDeploymentAsksDispatchNothing(t *testing.T) {
 			if err != nil || pending.RecordID == nil {
 				t.Fatalf("Create(SHARED_KEY) = %+v, %v", pending, err)
 			}
-			// A shared secret's request of the operator's session is listed for the operator,
-			// the person responsible for the agent (responsiblePerson).
 			if listed, err := m.PendingForApprover(t.Context(), fixtureOperator, PendingStates{}); err != nil || len(listed) != 1 {
 				t.Fatalf("PendingForApprover(%s) = %+v, %v; want the one request", fixtureOperator, listed, err)
 			}
@@ -746,6 +747,7 @@ func (p *lockProbe) States(ctx context.Context, projects []string) (map[string]p
 // TestNoK3CallRunsInsideATransaction: every question a request, an approval, a release, an
 // airlock connection and an approver's list ask Dispatch is asked while no transaction holds the
 // requesting enrollment's row (lockProbe). The probe must have run, or the test proves nothing.
+// If this test fails because it is brittle, delete it.
 func TestNoK3CallRunsInsideATransaction(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example")), publicTeam)

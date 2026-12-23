@@ -38,8 +38,6 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
   const alice = await asUser(browser, "alice", { viewport: { width: 1280, height: 800 } });
   const page = await alice.newPage();
   try {
-    // A page Playwright launches is never hidden, so this models a background tab as Chromium runs
-    // one: hidden visibility, and no intersection report until the page is shown.
     await page.addInitScript(() => {
       type HiddenWindow = Window & {
         __show: () => void;
@@ -169,8 +167,6 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       )
       .toBe(2);
     await expect.poll(() => starts).toEqual([true, false]);
-    // The gap's whole-cache refresh is batched; it is queued while the page is still hidden, so
-    // the show alone decides which card threads it reads.
     await page.clock.runFor(BATCH_WINDOW_MS + 1);
 
     collecting = true;
@@ -179,8 +175,6 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       const record = window as unknown as { __show: () => void };
       record.__show();
     });
-    // The reads the show starts must not exceed the cards near the screen: the refresh it owes
-    // starts at once and the browser reports each card a frame later, so 5 s holds every read of it.
     await sleep(Math.max(0, shownAt + 5_000 - Date.now()));
     collecting = false;
     const geometry = await cards.evaluateAll((elements) =>

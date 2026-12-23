@@ -1,10 +1,5 @@
-// packages/envoy/cmd/cipher/secret_prompt_clock_linux_test.go
 //go:build linux && (amd64 || arm64)
 
-// The value prompt's deadline on a fake clock (promptClock): the timer that wakes the reader at the
-// deadline writes one byte, 0, which no signal uses, to the signal watcher's pipe, and each reader
-// of that pipe takes it as the deadline's wake and never as a signal. Linux-only, as
-// secret_tty_linux_test.go, whose pseudo-terminal these tests open.
 package main
 
 import (
@@ -22,10 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// usePromptClock makes a fake clock, standing at the machine's now until the test moves it, the
-// clock of the create's value window and the prompt's value deadline (promptClock) until t ends,
-// and answers it. Call it before stopReaderFirst: cleanups run last-registered first, so the reader
-// is joined before the clock goes back.
 func usePromptClock(t *testing.T) *clocktest.Fake {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -35,14 +26,11 @@ func usePromptClock(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-// The entry a deadline test types: its head before the deadline passes, and its rest, typed with
-// the carriage return that ends the line, once the prompt has said the entry is refused.
 const (
 	deadlineEntryHead = "fakehead-"
 	deadlineEntryRest = "FAKETAIL"
 )
 
-// The steps of a prompt that reads an entry across its value deadline (deadlineStep.kind).
 const (
 	stepHeadRead  = "the read of the entry's head"
 	stepNotice    = "the notice that the deadline passed with the entry under way"
@@ -52,18 +40,13 @@ const (
 	stepDrainHeld = "the drain's read after the one that answered the deadline's byte"
 )
 
-// deadlineStep is one step of a prompt under a value deadline, as a test's readTerminal wrapper,
-// its onDiscard and the reader's return report it. All three run on the reader's goroutine, so
-// the steps come in the reader's order.
 type deadlineStep struct {
 	kind   string
-	reason error      // the notice's reason (stepNotice)
-	at     time.Time  // the prompt's clock (promptClock) as the notice came (stepNotice)
-	answer promptRead // what the reader returned (stepAnswer)
+	reason error
+	at     time.Time
+	answer promptRead
 }
 
-// String is the step as a failure names it: its kind, with the notice's reason and time or the
-// answer.
 func (s deadlineStep) String() string {
 	switch s.kind {
 	case stepNotice:
@@ -74,11 +57,6 @@ func (s deadlineStep) String() string {
 	return s.kind
 }
 
-// startDeadlineEntry starts readHidden at a fresh terminal with deadline as its value deadline, and
-// answers the pseudo-terminal and the reader's steps (deadlineStep) once the reader has turned echo
-// off. The notice's step carries the prompt's clock as onDiscard runs. atHead, unless nil, runs on
-// the reader's goroutine as the wrapper returns the read that completes deadlineEntryHead, before
-// that step is reported. Call it after usePromptClock.
 func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (controller *os.File, terminal int, steps <-chan deadlineStep) {
 	t.Helper()
 	controller, tty := openPTY(t)
@@ -88,8 +66,6 @@ func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (contro
 	}
 	read, ended := stopReaderFirst(t)
 	out := make(chan deadlineStep, 16)
-	// A send never holds the reader: a step past the buffer comes from a prompt the steps
-	// before it have already failed.
 	report := func(step deadlineStep) {
 		select {
 		case out <- step:
@@ -135,7 +111,6 @@ func startDeadlineEntry(t *testing.T, deadline time.Time, atHead func()) (contro
 	return controller, terminal, out
 }
 
-// nextStep waits for the reader's next step, and fails t unless it is kind.
 func nextStep(t *testing.T, steps <-chan deadlineStep, kind string) deadlineStep {
 	t.Helper()
 	step := testwait.Receive(t, "the prompt's "+kind, steps)
@@ -145,15 +120,6 @@ func nextStep(t *testing.T, steps <-chan deadlineStep, kind string) deadlineStep
 	return step
 }
 
-// requireTheEntryReadToItsEnd follows a prompt whose value deadline has passed with the entry's
-// head read: its next step is the notice, at once, given with the prompt's clock (promptClock) at
-// or past deadline. The fake reaches the deadline only where the test moves it there, so a notice
-// given before that move fails here, however long after it the test looks. The notice names no
-// interrupt key, since the pseudo-terminal is not this process's controlling one, and no open
-// paste; then the reader reads on, and only then is the entry's rest typed, since the prompt's
-// restore discards what the terminal holds unread (ioctlSetTermiosFlush), so a reader that
-// answered first could swallow it; the reader reads that rest, and only then answers, with no line
-// and errValueTimedOut.
 func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, controller *os.File, deadline time.Time) {
 	t.Helper()
 	notice := nextStep(t, steps, stepNotice)
@@ -174,13 +140,6 @@ func requireTheEntryReadToItsEnd(t *testing.T, steps <-chan deadlineStep, contro
 	}
 }
 
-// awaitTerminalInput waits until the terminal holds at least n bytes unread (TIOCINQ), what names
-// them. A write to the controller has reached the terminal side only once the kernel has moved it
-// there, so a test that writes and then lets a held read go on, a read whose quiet window is on
-// the real clock, waits here first, or that window races the move. Unlike unread, which sets the
-// terminal's mode before it counts, it changes no terminal setting: it is for a terminal the prompt
-// holds in its own mode, which turns ICANON off (readHiddenAtTerminal), so TIOCINQ counts every
-// byte queued, not only whole lines.
 func awaitTerminalInput(t *testing.T, terminal, n int, what string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s to reach the terminal, %d bytes (the bytes it held unread)", what, n), func() (int, bool) {
@@ -212,7 +171,7 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name  string
-		bytes []syscall.Signal // 0 for the deadline's byte
+		bytes []syscall.Signal
 		want  syscall.Signal
 	}{
 		{"a termination then the deadline", []syscall.Signal{syscall.SIGTERM, 0}, syscall.SIGTERM},
@@ -228,7 +187,6 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 					w.deadlinePassed()
 					continue
 				}
-				// The byte the watcher writes for a signal it took (run), with no signal sent.
 				if _, err := w.notify.Write([]byte{byte(sig)}); err != nil {
 					t.Fatal(err)
 				}
@@ -265,7 +223,6 @@ func TestAPromptWatchReadsTheDeadlinesByteAsNoSignal(t *testing.T) {
 func TestAValueDeadlineThatPassesWhileTheReaderHandlesInputReadsTheEntryToItsEnd(t *testing.T) {
 	fake := usePromptClock(t)
 	deadline := fake.Now().Add(2 * time.Second)
-	// The deadline's timer writes its byte as the move fires it, and the move waits for that.
 	controller, terminal, steps := startDeadlineEntry(t, deadline, func() { fake.Set(deadline) })
 	fake.AwaitArmedAt(t, "the value deadline", deadline)
 	if _, err := controller.Write([]byte(deadlineEntryHead)); err != nil {
@@ -299,12 +256,8 @@ func TestADeadlineByteOnThePipeWhenTheLineEndsEndsNoDrain(t *testing.T) {
 	read, ended := stopReaderFirst(t)
 	released := make(chan struct{})
 	release := sync.OnceFunc(func() { close(released) })
-	// Registered after stopReaderFirst's cleanup, so it runs first: a drain this test holds below
-	// goes on to the stop.
 	t.Cleanup(release)
-	// steps takes the held read and the answer; each is sent once, so the buffer holds both.
 	steps := make(chan deadlineStep, 2)
-	// The terminal turns the typed carriage return into a line feed.
 	lineEnded, eventAnswered, held := false, false, false
 	readTerminal = func(fd, wake int, buf []byte, timeout int) (int, error) {
 		if eventAnswered && !held {

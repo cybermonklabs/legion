@@ -19,12 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldListingLine is the line admission logs for a listed summary it holds until the Dispatch
-// consumer catches up (admit's reconcile).
 const heldListingLine = "admission reconcile: the stream may still hold or redeliver an event for this issue; holding it for the consumer to catch up"
 
-// retryCommittedLine is the line a pass of the retry after the boot logs once its listing has
-// committed (retryListedWritesOnce).
 const retryCommittedLine = "workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read, but for each it left out again"
 
 //nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
@@ -95,7 +91,6 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
 	r, before, mark := closeBeforeTheFirstRetry(t, false)
 	child, mirror := r.childAndMirror(r.child)
-	// The applied sequence tells a kept obligation from a dropped one, whose child stays at retro at 1.
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.ClosedOnChecksAt == nil ||
 		child.DispatchStatus != "testing" || child.LastDispatchSeq != 2 {
 		t.Errorf("the retry after the checks close did not keep the close over the daemon's testing the boot left out: child %+v, mirror %+v", child, mirror)
@@ -103,24 +98,16 @@ func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutL
 	r.parentKeeps(before, mark, "the retry after the checks close interrupted the parent's confirmed work")
 }
 
-// closeWithVerifyingListingHeld shares only the ordering setup. The close is real, and the
-// listing is held by admission, not by a replacement handler. retry makes the boot's first
-// history read answer HTTP 503 so the refresher prepares the held snapshot instead. The person
-// counterpart retains actual user-authored moves after the daemon's testing, at the same endpoint.
 func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*parentWaitsCloseLive, parentWaitsWork, int64, int64) {
 	t.Helper()
 	r, before, mark := verifyingChildWithConfirmedParent(t)
 	blocker := r.cfg.Project + "-3"
 	deliveryBlocked, deliveryRelease := make(chan struct{}, 1), make(chan struct{})
 	releaseDelivery := sync.OnceFunc(func() { close(deliveryRelease) })
-	// Defers run before daemon/database cleanups even if restart or an assertion fails.
 	defer releaseDelivery()
 	var historyReads atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues/"+blocker+"/events" && !req.URL.Query().Has("ids") {
-			// The unrecorded labelled triage root's label-setter read is in preparation,
-			// outside ApplyFact and its advisory lock. It cannot prevent the independent close.
-			// The intake's read-back of the event by its id comes before it and passes.
 			select {
 			case deliveryBlocked <- struct{}{}:
 			default:
@@ -144,8 +131,6 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	var target uint64
 	r.restart(func() {
 		r.listVerifyingChild(personRoundTrip, server.URL)
-		// This is a different root, absent from the project listing. Its real envelope keeps
-		// the consumer behind the target without delivering the child's history-only change.
 		subject := "notifications.dispatch.issue." + blocker + ".issue.updated"
 		r.publishDispatch(subject, map[string]any{
 			"issue_key": blocker, "project": r.cfg.Project, "seq": 1, "type": "issue.updated",
@@ -163,14 +148,11 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		}
 		target = message.Sequence
 	})
-	// This cleanup precedes the restarted daemon's stop, even on an assertion failure.
 	t.Cleanup(r.releaseClose)
 	testwait.Receive(t, "the unrelated event's preparation to hold delivery outside the fact transaction", deliveryBlocked)
 	held := []string{"issue=" + r.child, "status=testing", fmt.Sprintf("dispatch=%d", r.seq)}
 	testwait.Eventually(t, "admission to retain the original prepared listing behind the consumer", func() bool {
 		logged := daemonLogged(t)
-		// A gate that skips the history read must still reach the outcome assertion. Once the
-		// boot really fails that read, the retry's post-commit line proves its hold committed.
 		if retry && historyReads.Load() > 0 && matchingLogLine(logged, retryCommittedLine) == "" {
 			return false
 		}
@@ -204,8 +186,6 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 		}
 		return info.AckFloor.Stream >= target
 	})
-	// Wait for observation, not for the correct status: a mutation of the read gate or of close
-	// preservation must reach the caller's outcome assertion rather than hang on its wrong state.
 	testwait.Eventually(t, "the original held listing's sequence to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
 		return child != nil && child.LastDispatchSeq == r.seq
@@ -213,15 +193,10 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 	return r, before, mark, historyReads.Load()
 }
 
-// verifyingChildWithConfirmedParent is the start every ordering of this file shares: C's real
-// merge has taken it to verifying, the daemon's real testing write of C has reached Dispatch at 2
-// but its event never reaches NATS or the record, and R works its confirmed returned task. It
-// answers R's work then and the mark of the durable outbox history the parent checks read after.
 func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
-	// The real testing write reached Dispatch, but its event never reaches NATS or the record.
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: 2})
 	returned := r.imp.takeTask("")
 	before := r.parentWork()
@@ -236,11 +211,6 @@ func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, par
 	return r, before, mark
 }
 
-// listVerifyingChild sets, while no daemon runs, what the restart of a verifying C boots on: C's
-// record still verifying with testing and retro at 1, and the stopped Dispatch consumer caught up
-// (dispatchCaughtUp); the daemon's testing at 2 in Dispatch's event log alone, and after it, where
-// personRoundTrip is set, a person's in_progress at 3 and testing at 4; the listing of every issue
-// the board holds, C at the last of those sequences; and the next daemon's Dispatch at dispatchURL.
 func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) {
 	r.t.Helper()
 	child, _ := r.childAndMirror(r.child)
@@ -259,13 +229,6 @@ func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatch
 	r.cfg.DispatchURL = dispatchURL
 }
 
-// closeBeforeTheFirstRetry restarts on a verifying C whose history read Dispatch answers with HTTP
-// 503, so the boot leaves C out of admission and owes it the retry after the boot, and commits C's
-// real checks close before that retry's first pass, which runs 30 s after the refresher starts
-// (productionRepositoryReads). No unrelated delivery is held and the stopped consumer is caught
-// up, so the retry's listing applies rather than waiting for the consumer. Once the close has
-// committed, the read answers again, and the helper returns at the first retry pass's post-commit
-// line, waiting for no outcome, so a retry that drops C reaches the caller's outcome assertion.
 func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r, before, mark := verifyingChildWithConfirmedParent(t)
@@ -280,7 +243,6 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	}))
 	t.Cleanup(server.Close)
 	r.restart(func() { r.listVerifyingChild(personRoundTrip, server.URL) })
-	// This cleanup precedes the restarted daemon's stop, even on an assertion failure.
 	t.Cleanup(r.releaseClose)
 	testwait.Eventually(t, "the boot to leave the child out of admission on its history read's HTTP 503", func() bool {
 		return logLineWithFields(daemonLogged(t), serverErrorLine, "issue="+r.child) != ""
@@ -299,14 +261,12 @@ func closeBeforeTheFirstRetry(t *testing.T, personRoundTrip bool) (*parentWaitsC
 	r.note("the boot left %s out on HTTP 503, and its real checks close committed before the first retry pass: done, generation %d, retro at 1",
 		r.child, child.Generation)
 	refusing.Store(false)
-	// The done write stays held until cleanup: landed before the retry's read, it would list the child done at r.seq.
 	testwait.Eventually(t, "the first retry pass after the checks close to commit", func() bool {
 		return matchingLogLine(daemonLogged(t), retryCommittedLine) != ""
 	})
 	return r, before, mark
 }
 
-// daemonLogged is what the run's daemons have logged so far, in the file liveDaemonLogEnv names.
 func daemonLogged(t *testing.T) string {
 	t.Helper()
 	path := os.Getenv(liveDaemonLogEnv)
@@ -320,8 +280,6 @@ func daemonLogged(t *testing.T) string {
 	return string(logged)
 }
 
-// logLineWithFields is the first line of text that contains message and has each of fields as
-// one of its whitespace-separated fields, or "" where no line does.
 func logLineWithFields(text, message string, fields ...string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if !strings.Contains(line, message) {

@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -48,9 +47,9 @@ func TestNotRunSearchHasNoTimeAndExitsThree(t *testing.T) {
 	t.Setenv("MODELS_JAVA", "0")
 	m.Stages = []string{"exhaustive"}
 	m.Faults = []manifest.Fault{{Name: "planted", Violates: "mutex"}}
-	s.Tools = func(_ context.Context, _ string, java bool, _ io.Writer) (map[string]string, error) {
+	s.Tools = func(java bool) (map[string]string, error) {
 		if java {
-			t.Fatal("attempted to install Java")
+			t.Fatal("requested Java")
 		}
 		return map[string]string{"QUINT": "/quint", "QUINT_VERSION": "0.35.0", "QUINT_EVALUATOR_VERSION": "0.8.0", "APALACHE_VERSION": "0.62.4"}, nil
 	}

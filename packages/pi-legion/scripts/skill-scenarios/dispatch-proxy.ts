@@ -1,37 +1,4 @@
 #!/usr/bin/env bun
-/**
- * The proxy between a run's agents and the run's own Dispatch server. Each request goes to the
- * upstream server as it came, its method, path, query, headers and body, and its answer comes back
- * as the server gave it, its status, headers and body, compressed or not. The one exception is the
- * read of earlier plans: with `--plans`, `GET /api/v1/projects/<project>/plans` is answered, whatever
- * its query, with the recorded answer of a real Dispatch (the plan ratings proof's capture), every
- * whole key of the key map replaced by its value. That request never reaches the upstream server.
- * `/api/v1/issues`, a plans read of another project and every other request go through.
- *
- * Every request appends one line, `{at, method, path, query, status}` (`DispatchProxyLine`), to the
- * log: the run's record of what the agents asked of Dispatch. `query` is the raw query without its
- * `?`, and `""` for none.
- * With `--writes`, a second log starts empty and records requests other than GET and HEAD
- * (`DispatchWriteLine`). It keeps the JSON body or bounded multipart text, the refusal code or
- * success id, and the credential class. A cookie counts as another credential even with the
- * run's bearer. A successful document edit also keeps its returned markdown and new questions.
- * The logs never keep a credential header or a parsed cookie value.
- * Reading a gzipped answer for evidence does not change the bytes returned to the client.
- *
- * The recording's source is `plans-answer.source` beside `<answer>` (`PlansAnswerSource`): the
- * commit it was captured at, the sha256 of the recorded body, and the map from its project key and
- * issue keys to the run's. The proxy refuses to start, exit 2 naming what is wrong, unless the
- * recording is held to its source as recorded-plans.ts's readRecordedPlans holds it: its
- * sha256 is the source's (both sums named), it is a plans answer in JSON, and the map takes the
- * recording's project to `<project>` and each of its issues to a key of `<project>`. A key is
- * replaced where it is whole (mapRecordedKeys: no letter, digit, `-` or `_` stands beside it), so
- * a key that begins another (`P-1` and `P-12`) replaces only itself. Only the strings that hold a
- * key are written again; every other byte of the recording is served as recorded.
- *
- * Usage: `bun dispatch-proxy.ts <port> <upstream> <log> [--plans <answer> <project> | --writes <token file> <writes log>]`
- * Prints `listening on http://127.0.0.1:<port>` once the socket is open (port 0: the kernel's
- * pick).
- */
 import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { isDispatchDocumentEdit } from "./dispatch-routes";
 import { mapRecordedKeys, type RecordedPlansFiles, readRecordedPlans } from "./recorded-plans";
@@ -49,18 +16,11 @@ const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
 if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
 if (rest.length !== 0 && (rest.length !== 3 || !["--plans", "--writes"].includes(rest[0] ?? "")))
   refuse(USAGE);
-/** The upstream server's root, with no trailing `/`, which each request's path follows. */
 const upstream = upstreamArg.replace(/\/+$/, "");
 if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
 
-/** The JSON string tokens of a JSON text: each one whole, its quotes and escapes as written. */
 const STRING_TOKEN = /"(?:[^"\\]|\\.)*"/g;
 
-/**
- * The recorded answer with every whole key of `keyMap` replaced by its value (mapRecordedKeys).
- * Each JSON string of `raw` that holds a key is decoded, its keys replaced, and encoded again;
- * every other string, and every byte between strings, stays as recorded.
- */
 function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string {
   return raw.replace(STRING_TOKEN, (token) => {
     const text: unknown = JSON.parse(token);
@@ -70,8 +30,6 @@ function mapKeys(raw: string, keyMap: Readonly<Record<string, string>>): string 
   });
 }
 
-/** The plans read the proxy answers, and the body it answers it with; undefined without
- *  `--plans`. */
 const plans = rest[0] === "--plans" ? recordedPlans(rest[1] ?? "", rest[2] ?? "") : undefined;
 
 async function writeLog(tokenFile: string, file: string) {
@@ -100,7 +58,6 @@ function recordedPlans(
   };
 }
 
-/** Headers of one hop that a proxy does not hand on, and `host`, which names the proxy. */
 const HOP_HEADERS = [
   "connection",
   "keep-alive",
@@ -112,7 +69,6 @@ const HOP_HEADERS = [
   "host",
 ];
 
-/** The upstream server's answer to `request`, as it gave it. */
 async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<Response> {
   const headers = new Headers(request.headers);
   for (const name of HOP_HEADERS) headers.delete(name);
@@ -131,8 +87,6 @@ async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<
       { status: 502 }
     );
   }
-  // The body goes back as the server sent it, compressed or not, with its encoding header; its
-  // length goes with the hop's own headers, since the streamed body is framed again.
   const back = new Headers(answered.headers);
   for (const name of [...HOP_HEADERS, "content-length"]) back.delete(name);
   return new Response(answered.body, {
@@ -144,8 +98,6 @@ async function forward(request: Request, url: URL, body?: ArrayBuffer): Promise<
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Match literal credentials or their URL-escaped spellings, including mixed escapes. Longer
- * values go first in case one contains the other. */
 function credentialRedactor(tokens: string[]) {
   tokens.sort((a, b) => b.length - a.length);
   const alternatives = tokens.map((token) =>
@@ -196,7 +148,6 @@ type Json = DispatchWriteLine["body"];
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const fileDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-// Bound the whole replay (including part metadata) before asking Bun to parse it.
 const MULTIPART_EVIDENCE_LIMIT = 1024 * 1024;
 type Multipart = NonNullable<DispatchWriteLine["multipart"]>;
 
@@ -211,7 +162,6 @@ async function multipartEvidence(
   if (marker === undefined) return { parts: [], incomplete: "malformed" };
   let raw: string;
   try {
-    // Bun can replace invalid UTF-8 in scalar fields before returning them.
     raw = fileDecoder.decode(body);
   } catch {
     return { parts: [], incomplete: "non-text" };
@@ -220,8 +170,6 @@ async function multipartEvidence(
     return { parts: [], incomplete: "non-text" };
   try {
     const form = await new Response(body, { headers: { "Content-Type": contentType } }).formData();
-    // Bun rejects truncation, but silently drops parts with no name. Compare with the wire's
-    // part count rather than treating a partial parse as complete evidence.
     const partBoundary = new RegExp(`^--${escaped(marker)}[\\t ]*\\r?\\n`, "gm");
     const headerEnd = /\r?\n\r?\n/g;
     let expected = 0;
@@ -230,8 +178,6 @@ async function multipartEvidence(
       const start = part.index + part[0].length;
       headerEnd.lastIndex = start;
       const end = headerEnd.exec(raw)?.index;
-      // Go decodes quoted-printable transfer bodies, while Bun presents those bytes as-is.
-      // They are not a trustworthy readback of the text Dispatch consumed.
       if (end === undefined || /^Content-Transfer-Encoding:/im.test(raw.slice(start, end)))
         return { parts: [], incomplete: "malformed" };
     }
@@ -342,7 +288,6 @@ async function recordWrite(
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(portArg),
-  // A Dispatch read can wait on the server longer than Bun's default of ten idle seconds.
   idleTimeout: 0,
   async fetch(request) {
     const url = new URL(request.url);

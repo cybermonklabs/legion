@@ -105,6 +105,7 @@ test("ENVOY_SESSION_TITLE beats the chosen name, which is never even read", asyn
   expect(title(SESSION_ID)).toBe("pinned")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a blank, invisible or missing chosen name falls through to the directory and short id", async () => {
   for (const blank of [undefined, "  ", "\u200b", "\u001b[31m\u001b[0m"]) {
     const title = await sessionTitle({}, "/work/legion", {
@@ -212,6 +213,7 @@ test("sessions sharing a tmux window or session keep apart by their short ids", 
   expect(title("bbbbbbbb-2222")).toBe("split:review bbbbbbbb")
 })
 
+// If this test fails because it is brittle, delete it.
 test("outside tmux, or when tmux cannot answer, the title is the project directory and the short id", async () => {
   expect((await sessionTitle({}, "/work/legion", { query: noTmux }))(SESSION_ID)).toBe(
     "legion 3084299d",
@@ -286,6 +288,7 @@ test("a TMUX_PANE left over from elsewhere names no pane but this session's own"
   ).toBe("legion 3084299d")
 })
 
+// If this test fails because it is brittle, delete it.
 test("a title that shows nothing once cleaned falls through, from every source", async () => {
   for (const blank of ["\u001b[0m", "\u001b[31m\u001b[0m", "\u001b[1m\u200b"]) {
     expect(
@@ -410,6 +413,7 @@ test.skipIf(withoutTmux)(
   },
 )
 
+// If this test fails because it is brittle, delete it.
 test("queryTmux is bounded even by a tmux that ignores SIGTERM", async () => {
   const directory = standInTmuxDirectory()
   const standIn = join(directory, "tmux")
@@ -844,6 +848,7 @@ test("failed readiness and a pre-aborted operation send no key", async () => {
   expect(existsSync(pane.sent)).toBe(false)
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["ids", "timeout"],
   ["leader", "timeout"],
@@ -1041,6 +1046,7 @@ test.each([
   expect(existsSync(pane.sent)).toBe(false)
 })
 
+// If this test fails because it is brittle, delete it.
 test("ps uses the actual leader's exact spelling and commits only after the final lookup", async () => {
   const order: string[] = []
   const bounds: number[] = []

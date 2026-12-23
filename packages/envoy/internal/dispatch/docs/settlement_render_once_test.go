@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A settlement renders the tree it read once, and its version reuses that rendering only while the
-// tree is unchanged. A settlement that repairs an ask block's server attributes changes that tree
-// in place - once the fleet is one build it takes off what a peer forged on the block - and a peer
-// can have taken the same attributes off in the room first, so the repair writes nothing into the
-// room. The version still holds the repaired block, with none of the forged attributes, and its
-// indexed blocks are the room's: reusing the rendering made before the repair would version the
-// block as the forger left it and index that block's text.
 func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -80,12 +73,6 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	requireIndexedBlocks(t, service, artifactID, markdown, offsets)
 }
 
-// A settlement that stamps block ids versions the tree its stamp left, not the one it read before
-// it. Another writer can stamp the ids first, so the settlement's stamp mints nothing and writes
-// nothing into the room, and the tree it reconciles and versions is still the stamp's, not the
-// read. The version holds the ids the room's document holds, rendered and indexed: reusing the
-// rendering of the read would index no row for the appended paragraph, and version and index the
-// pasted callout under the id of the callout it copies.
 func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

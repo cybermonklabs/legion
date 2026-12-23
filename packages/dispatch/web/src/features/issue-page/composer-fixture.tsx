@@ -42,44 +42,23 @@ import {
 import { publishedTree } from "./projection-fixture";
 import { issueCommentsQuery } from "./useIssueTree";
 
-/**
- * The new issue page's box at the foot of its outline, drawn as the page draws it, for a test of
- * the box (`IssueComposer.test.tsx`) and for the box's draft matrix
- * (`conversation/draft-matrix.issue-page-outline.test.tsx`): under the page's writer and its words
- * (`slots/providers.tsx`), at the foot of the outline the body slot draws (`IssueTree`), or of a
- * view's rows where a view is on, as `IssueOutlinePage.tsx` draws the stage and the foot slot.
- * The outline is bob's comment, the reader's own, an open question, the question the reader
- * answered, and a statement of the spec; every read the box and the writer make is answered from
- * the test's own records (`answerBoxReads`), and what the box draws is read back as the reader
- * sees it.
- */
-
 export const KEY = "CORE-1";
 
-/** Who reads the page, and so who writes from the box. */
 export const READER = "alice";
 export const ALICE: Actor = { id: READER, kind: "user" };
 export const BOB: Actor = { id: "bob", kind: "user" };
 
-/** A statement of two paragraphs, one word of it marked, as the spec stores it; and its whole
- *  words as the server matches a quote against them (`wordsOf`). */
 export const STATEMENT_WORDS = "The page draws **one** box.\n\nIt sits at the foot.";
 export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
-/** The statement's words as a new version of the spec writes them. */
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
-/** The record a statement's words are a block of: the issue's spec (`tree-drafts.ts`). */
 export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
 
-/** The reads the box and the writer draw from, under the keys the outline reads them by: a
- *  test's own, and what the stubs of `answerBoxReads` answer when a write makes the page read one
- *  again. A test may change them as it goes. */
 export interface BoxReads {
   asks: IssueAskRow[];
   comments: CommentWithTrees[];
 }
 
-/** Question `id` as the issue's asks read sends it. */
 export function askRecord(id: string, fields: Partial<IssueAskRow> = {}): IssueAskRow {
   return {
     anchor: null,
@@ -106,7 +85,6 @@ export function askRecord(id: string, fields: Partial<IssueAskRow> = {}): IssueA
   };
 }
 
-/** Comment `id` by `author` as the issue's comments read sends it. */
 export function commentRecord(
   id: string,
   author: Actor,
@@ -167,7 +145,6 @@ export function askNode(id: string, state: "answered" | "open"): TreeNode {
   });
 }
 
-/** The row of comment `id` by `author` in the outline. */
 export function commentNode(id: string, author: Actor, text: string): TreeNode {
   return node({
     author,
@@ -178,7 +155,6 @@ export function commentNode(id: string, author: Actor, text: string): TreeNode {
   });
 }
 
-/** The row of the spec's statement, `spec#b-r1`. */
 export function statementNode(): TreeNode {
   const tree = displayTree(STATEMENT_WORDS);
   if (tree === undefined) throw new Error("the engine read no statement");
@@ -193,8 +169,6 @@ export function statementNode(): TreeNode {
   });
 }
 
-/** The outline the body slot draws: bob's comment, the reader's own, an open question, the
- *  question the reader answered, and a statement of the spec. */
 export function outline(): TreeNode {
   return node({
     children: [
@@ -209,7 +183,6 @@ export function outline(): TreeNode {
   });
 }
 
-/** The row of message `id` by `author` in the outline. */
 export function messageNode(id: string, author: Actor, text: string): TreeNode {
   return node({
     author,
@@ -220,15 +193,10 @@ export function messageNode(id: string, author: Actor, text: string): TreeNode {
   });
 }
 
-/** `drawn` as a read that no longer holds the entry of the row `nodeId` draws it: that comment,
- *  message or question deleted. */
 export function outlineWithout(nodeId: string, drawn: TreeNode = outline()): TreeNode {
   return { ...drawn, children: drawn.children.filter((child) => child.id !== nodeId) };
 }
 
-/** `drawn` as the reads draw it once a new version of the spec wrote its statement as `words`:
- *  the same row, whose whole words (`wordsOf`) are others, so a Reply on it aims the box at
- *  those. */
 export function outlineRewritten(words: string, drawn: TreeNode = outline()): TreeNode {
   const tree = displayTree(words);
   if (tree === undefined) throw new Error("the engine read no statement");
@@ -240,7 +208,6 @@ export function outlineRewritten(words: string, drawn: TreeNode = outline()): Tr
   };
 }
 
-/** bob's comment as a row's Reply hands it to the writer. */
 export const BOBS_COMMENT: ReplyItem = {
   author: BOB,
   id: "comment-1",
@@ -248,21 +215,17 @@ export const BOBS_COMMENT: ReplyItem = {
   text: "Earlier words",
 };
 
-/** Where the box stands, as the foot slot reads it off the address (`slots/foot.tsx`). */
 export interface Place {
   readonly closed?: boolean;
   readonly documentOpen?: boolean;
   readonly viewOn?: boolean;
 }
 
-/** The page's own `issue` scope, which every one of the tree's keys is registered in. */
 function IssueScope(): ReactNode {
   useKeymapScope("issue");
   return null;
 }
 
-/** A view's rows as the stage draws them in place of the outline (`slots/stage.tsx`): one tree,
- *  its row the tab stop, with the Reply and the Answer a view's row hands the writer. */
 function ViewRows(): ReactNode {
   const writer = useOutlineWriter();
   return (
@@ -279,11 +242,8 @@ function ViewRows(): ReactNode {
   );
 }
 
-/** A fixed outline, or the outline projected from each answer of the comments read. */
 export type BoxTree = TreeNode | ((comments: readonly CommentWithTrees[]) => TreeNode);
 
-/** The body and the foot of the page: the outline, or a view's rows while a view is on, and the
- *  box after them, as `IssueOutlinePage.tsx` draws the stage and the foot slot. */
 function Page({
   held,
   place,
@@ -296,7 +256,6 @@ function Page({
   held.writer = useOutlineWriter();
   const comments = useQuery({ ...issueCommentsQuery(KEY), enabled: typeof root === "function" });
   const tree = typeof root === "function" ? root(comments.data ?? []) : root;
-  // The conversation's current point, as the body slot reads it from the whole tree (R12).
   const point = useCurrentPoint(tree);
   return (
     <div data-issue-page="">
@@ -330,26 +289,15 @@ function Page({
   );
 }
 
-/** The box's page as `drawBoxPage` draws it, and the moves a test makes on it. */
 export interface BoxPage {
-  /** Focuses the row of `nodeId` and presses `key` there, as the reader does. */
   readonly press: (user: UserEvent, nodeId: string, key: string) => Promise<void>;
-  /** Draws the box in another place on the same mount: a view turned on or off, a document
-   *  opened, the issue closed. */
   readonly redraw: (at: Place) => void;
-  /** Draws the outline from another tree on the same mount, as the read a landed write makes
-   *  does. */
   readonly redrawOutline: (drawn: TreeNode) => void;
-  /** Remounts the writer and its box under the same router entry, as a stored page choice does. */
   readonly remountWriter: () => void;
   readonly view: RenderResult;
   readonly writer: () => OutlineWriter;
 }
 
-/** The page over `client`, every read the writer and the box make answered from `reads` before it
- *  mounts, the box at `place` under `root`. A client an earlier page was drawn over is that page
- *  mounted again in the same tab, its held sends and its kept drafts with it; signing the reader
- *  in on it is the test's. */
 export function drawBoxPage(
   client: QueryClient,
   reads: BoxReads,
@@ -399,11 +347,6 @@ export function drawBoxPage(
   };
 }
 
-/** Answers every read the box and the writer make, and the reads behind the reference picker and
- *  an edit's blocks, which the box hosts, from `reads` as they stand when each read is made: the
- *  picker's `@` door and a `[[` query offer everyone who has signed in beside the issue's people.
- *  Answers the comments read and the search the picker's `#` and `[[` doors read, for a test to
- *  read, and what puts every read back. */
 export function answerBoxReads(reads: BoxReads) {
   const commentsRead = spyOn(api, "listComments").mockImplementation(async () => reads.comments);
   const searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
@@ -417,8 +360,6 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
     spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
-    // The editor's read of a comment's body, which a save is held to: its body as `reads` holds
-    // it, not indexed, under ETag "0".
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = reads.comments.find((row) => row.id === id);
       if (comment === undefined) throw new Error(`no comment ${id} in the reads`);
@@ -434,22 +375,18 @@ export function answerBoxReads(reads: BoxReads) {
   };
 }
 
-/** The box's section. */
 export function composerBox(): HTMLElement {
   const found = document.querySelector<HTMLElement>(`[data-testid="${FOOT_BOX_TEST_ID}"]`);
   if (found === null) throw new Error("the page drew no box");
   return found;
 }
 
-/** The field of the line that writes on the issue, a reply and a statement's comment: drawn
- *  whether or not the line is hidden, so a test reads the draft it keeps. */
 export function writeField(): HTMLTextAreaElement {
   const found = composerBox().querySelector<HTMLTextAreaElement>("[data-composer-write] textarea");
   if (found === null) throw new Error("the box drew no write line");
   return found;
 }
 
-/** The words of the target line the box draws, the × beside them left out; null with none. */
 export function targetWords(): string | null {
   const line = [...composerBox().querySelectorAll<HTMLElement>("[data-composer-target]")].find(
     (one) => one.closest("[hidden]") === null
@@ -457,21 +394,15 @@ export function targetWords(): string | null {
   return line?.firstElementChild?.textContent ?? null;
 }
 
-/** What the target line reads: what the line does to its target (`doing`: "Replying to:" or
- *  "Editing:"), the name of the target's author where the line names one, and the page's word
- *  for its kind, a middle dot between the two. */
 export function targetNamed(doing: string, author: string | undefined, kind: NodeType): string {
   const named = author === undefined ? [] : [author, "·"];
   return [doing, ...named, NODE_TYPE_NAMES[kind]].join(" ");
 }
 
-/** What the target line reads for a reply, or for a comment on a statement (`targetNamed`). */
 export function replyingTo(author: string | undefined, kind: NodeType): string {
   return targetNamed(CONTROL_LABELS.replying_to, author, kind);
 }
 
-/** The lines the box draws of the drafts it keeps for other targets than the one it shows, in
- *  their order. A draft drawn whole beside the line, its target gone (`goneDrafts`), is no line. */
 export function keptLines(): string[] {
   return within(composerBox())
     .queryAllByRole("status")
@@ -480,13 +411,10 @@ export function keptLines(): string[] {
     .filter((text) => text.includes(" is kept"));
 }
 
-/** The drafts the box draws whole beside its line, each kept for a target the outline no longer
- *  draws, in their order: the words that lead it, its text, and the presses it offers. */
 export function goneDrafts(): { draft: string; lead: string; presses: string[] }[] {
   return within(composerBox())
     .queryAllByRole("button", { name: "Discard my draft" })
     .map((discard) => {
-      // An offer draws its words above its presses (`DraftOffer`).
       const offer = discard.parentElement?.parentElement;
       return {
         draft: offer?.querySelector("blockquote")?.textContent ?? "",
@@ -498,14 +426,9 @@ export function goneDrafts(): { draft: string; lead: string; presses: string[] }
     });
 }
 
-/** What the box says of what the reader wrote on the issue, and on a statement, that it keeps
- *  while it shows another target. */
 export const KEPT_FOR_ISSUE = ANSWER_LINES.kept_on_issue;
 export const KEPT_FOR_STATEMENT = ANSWER_LINES.kept_on_statement;
 
-/** What the box says of a reply it keeps for `author`'s post of `kind` - a comment unless named -
- *  while it shows another target: the page's one sentence, around the author's name
- *  (`COMPOSER_ANSWER_WORDS.kept_reply`). */
 export function keptReplyLine(
   author: string,
   kind: keyof typeof COMPOSER_ANSWER_WORDS.kept_reply = "comment"
@@ -514,10 +437,8 @@ export function keptReplyLine(
   return `${before}${author}${after}`;
 }
 
-/** What the box says of a send the reader stopped before Dispatch confirmed it. */
 export const STOPPED_IN_BOX = `${COMPOSER_ANSWER_WORDS.stopped.unconfirmed.before}${KEY_HOURS}${COMPOSER_ANSWER_WORDS.stopped.unconfirmed.after}`;
 
-/** The outline's row of `nodeId`. */
 export function rowOf(nodeId: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-node-row][data-node-id="${nodeId}"]`);
   if (row === null) throw new Error(`the outline drew no row for ${nodeId}`);

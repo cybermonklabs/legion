@@ -665,8 +665,7 @@ ci_tools__redirect_target() {
 # `--proto`. That request names the store's address as a command-line URL, where curl's redirect
 # protocol filter does not apply, so without it a `Location` of file://, gopher://, dict://, scp://
 # or sftp:// would be read. It is https alone, and https and http under CI_TOOLS_REDIRECT_HTTP=1,
-# which .github/scripts/ci-tools.test.sh and .github/scripts/mirror-ci-tools.test.sh set for their
-# http stand-ins and which no workflow and no action sets.
+# which the local test sets for its HTTP stand-in. No workflow or action sets it.
 ci_tools__store_proto() {
   if [ "${CI_TOOLS_REDIRECT_HTTP:-}" = 1 ]; then
     printf '=http,https\n'

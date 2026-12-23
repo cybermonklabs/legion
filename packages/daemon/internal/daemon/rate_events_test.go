@@ -31,13 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// rateLane is the github_rate lane, every subject the daemon's github_rate messages go on
-// (notifications.envoy.github_rate.<scope>.<id>).
 const rateLane = "notifications.envoy.github_rate.>"
 
-// createRateStream makes, as js's user, the notification stream (githubrateevents.Stream) carrying
-// the github_rate lane alone, at one replica and a 1 MiB byte limit, on a single server of the
-// test's own, with ClickHouse's durable reading the lane (readRateLane).
 func createRateStream(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if _, err := js.AddStream(&nats.StreamConfig{Name: githubrateevents.Stream, Subjects: []string{rateLane}, Replicas: 1, MaxBytes: 1 << 20}); err != nil {
@@ -46,9 +41,6 @@ func createRateStream(t *testing.T, js nats.JetStreamContext) {
 	readRateLane(t, js)
 }
 
-// readRateLane declares, as js's user, ClickHouse's durable (githubrateevents.ClickHouseDurable) on
-// the notification stream with the github_rate lane's filter: the reader each pass of the daemon's
-// waits for (githubrateevents.DurableReads).
 func readRateLane(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	if _, err := js.AddConsumer(githubrateevents.Stream, &nats.ConsumerConfig{Durable: githubrateevents.ClickHouseDurable,
@@ -57,8 +49,6 @@ func readRateLane(t *testing.T, js nats.JetStreamContext) {
 	}
 }
 
-// storedRate is one message the notification stream stored: its subject, its Nats-Msg-Id, its
-// bytes as they were published, and the envelope and its github_rate payload decoded.
 type storedRate struct {
 	subject, msgID string
 	data           []byte
@@ -66,7 +56,6 @@ type storedRate struct {
 	payload        githubrateevents.Payload
 }
 
-// storedRates is every message the notification stream holds, in the order it stored them.
 func storedRates(t *testing.T, js nats.JetStreamContext) []storedRate {
 	t.Helper()
 	info, err := js.StreamInfo(githubrateevents.Stream)
@@ -93,7 +82,6 @@ func storedRates(t *testing.T, js nats.JetStreamContext) []storedRate {
 	return held
 }
 
-// onSubject is each of held stored on subject, in the order the stream stored them.
 func onSubject(held []storedRate, subject string) []storedRate {
 	var on []storedRate
 	for _, stored := range held {
@@ -104,12 +92,8 @@ func onSubject(held []storedRate, subject string) []storedRate {
 	return on
 }
 
-// rateGitHubToken is the installation token these tests' stand-in GitHub is called with.
 const rateGitHubToken = "ghs_rateEventsTestTokenNotASecret0000000000"
 
-// rateAnswers is a stand-in GitHub for the counter's transport: /ok answers 200 with a core window
-// of 5,000 whose used count is 10 and whose reset is an hour ahead, and /limited answers GitHub's
-// secondary limit, a 403 naming it with Retry-After 60.
 func rateAnswers(t *testing.T) *httptest.Server {
 	t.Helper()
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
@@ -136,8 +120,6 @@ func rateAnswers(t *testing.T) *httptest.Server {
 	return server
 }
 
-// callGitHub sends a GET of url with rateGitHubToken through client under the caller kind caller,
-// and reads the answer whole.
 func callGitHub(t *testing.T, client *http.Client, caller, url string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), caller), http.MethodGet, url, nil)
@@ -153,29 +135,11 @@ func callGitHub(t *testing.T, client *http.Client, caller, url string) {
 	_ = response.Body.Close()
 }
 
-// rateNotificationSubjects are the notification stream's subjects on the hub of the daemon's
-// github_rate grant test: every family the daemon's intake reads and the listener writes, the
-// github_rate lane among them (notifications.envoy.>).
 var rateNotificationSubjects = []string{
 	"notifications.dispatch.>", "notifications.github.>", "notifications.legion.>",
 	"notifications.role.>", "notifications.envoy.>", "notifications.agent.>",
 }
 
-// The daemon publishes its github_rate messages on its own NATS connection, the workflow's, which
-// the real NATS auth service admits under natsgrant.Daemon() (a daemon/-/* entry), never through
-// the listener's HTTP route. On a hub whose notification stream carries the github_rate lane, a
-// daemon whose App is on token_command, after one release of installation 171974194 on octo-org,
-// publishes at two whole minutes one message on each of its three subject forms: the
-// installation's (notifications.envoy.github_rate.octo-org._), the App's
-// (notifications.envoy.github_rate._app.5341305) and its none scope's
-// (notifications.envoy.github_rate._none.legion-daemon), and the stream stores both of each, under
-// their message ids. Between the two minutes the stand-in GitHub answers one call of the outbox's
-// with a core window and one with a secondary limit, so the installation's second message carries
-// a window, a call and a hold: it has the shape of the lane's example of the kind
-// (contractshape.Check) and its envelope validates with source legion-daemon. On the same
-// connection a publish on GitHub's lane, which the daemon reads and the stream carries, is
-// refused: the daemon's log and the hub's both name the refusal, and the stream stores nothing on
-// that subject.
 func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	hub := testnatscallout.Start(t, tokenServices, readServiceToken)
@@ -292,17 +256,8 @@ func TestTheDaemonPublishesItsRateEventsUnderItsOwnGrant(t *testing.T) {
 	}
 }
 
-// rateReleaseCommand is a token_command that releases installation 42 on acme, with a token that
-// expires at 01:00 on 2026-12-01 (UTC).
 const rateReleaseCommand = `printf '%s\n' '{"installations":{"acme":{"installation_id":42,"token":"ghs_rateEventsReleaseTokenNotASecret00000","expires_at":"2026-12-01T01:00:00Z"}}}'`
 
-// A daemon whose App is on token_command publishes for the installations its tokens were released
-// for in the previous 7 days, which each release writes to github_rate_installations. Its token
-// manager runs the App's command once at 00:00 on 2026-12-01, releasing installation 42 on acme.
-// Driven at chosen whole minutes, the daemon's pass publishes the installation's message a minute
-// after the release and still 7 days after it, each with leaving false; 7 days and a minute after
-// it, one message with leaving true, the installation having left the set; and a minute later
-// none. The App's and the none scope's messages go on at each minute, so the last pass ran.
 func TestATokenCommandDaemonsSetIsItsLastSevenDaysOfReleases(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -356,10 +311,6 @@ func TestATokenCommandDaemonsSetIsItsLastSevenDaysOfReleases(t *testing.T) {
 	}
 }
 
-// A token_command daemon's stop reads its set as every pass does: Run's final pass, after the
-// workflow's context has ended, reads github_rate_installations, logs no failed read, and
-// publishes the released installation's last message with leaving true. A read under the ended
-// context fails, logs rateReleasesUnread at every stop, and falls back to the last read set.
 func TestATokenCommandDaemonsStopReadsItsSetWithoutAFailedRead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -389,12 +340,7 @@ func TestATokenCommandDaemonsStopReadsItsSetWithoutAFailedRead(t *testing.T) {
 	}
 }
 
-// A daemon that holds an App's key publishes for the installations the rate reading's last list of
-// that App held, beside the App and its none scope: after a first pass whose list holds 77 on acme
-// and 78 on initech, the set is those two; after a second pass whose list holds 78 and 79 on
-// globex, it is 78 and 79, so 77 has left it. No database is read for a keyed App.
 func TestAKeyedDaemonsSetIsTheRateReadingsLastList(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	globex := rateInstallation{id: "79", owner: "globex", repository: "globex/gizmos"}
@@ -420,13 +366,7 @@ func TestAKeyedDaemonsSetIsTheRateReadingsLastList(t *testing.T) {
 	}
 }
 
-// A keyed daemon's set takes the installations a pass's list holds before the pass reads any of
-// them: the reads take a mint and calls each, so a pass over many installations runs past a whole
-// minute, and a call counted under an installation not yet in the set is let go at that minute's
-// messages. Each time the first pass reads an installation's GraphQL counter (GET /rate_limit),
-// the set already holds 77 and 78.
 func TestAKeyedDaemonsSetTakesEachListBeforeItsReads(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through newRateRig).
 	acme := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets"}
 	initech := rateInstallation{id: "78", owner: "initech", repository: "initech/gadgets"}
 	github := rateStandIn(t, acme, initech)
@@ -454,9 +394,6 @@ func TestAKeyedDaemonsSetTakesEachListBeforeItsReads(t *testing.T) {
 	}
 }
 
-// A daemon whose NATS connection cannot carry its github_rate messages takes the accumulator off
-// its counter: no message would take what it holds, and each secondary limit the counter notes
-// would be one more hold kept for the life of the process.
 func TestADaemonThatCannotPublishTakesTheAccumulatorOffItsCounter(t *testing.T) {
 	t.Parallel()
 	counter := githubrate.NewCounter()
@@ -470,8 +407,6 @@ func TestADaemonThatCannotPublishTakesTheAccumulatorOffItsCounter(t *testing.T) 
 	}
 }
 
-// rateNotifications is a server of the in-process pool whose notification stream carries the
-// github_rate lane (createRateStream), a connection to it, and that connection's JetStream.
 func rateNotifications(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.InProcessURL(t))
@@ -483,8 +418,6 @@ func rateNotifications(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	return conn, streams
 }
 
-// The daemon's pass waits for ClickHouse's durable: it publishes nothing before the durable reads
-// the lane, then publishes the buffered and current messages in sequence.
 func TestTheDaemonPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.InProcessURL(t))
@@ -514,8 +447,6 @@ func TestTheDaemonPublishesOnceClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 }
 
-// heldOn waits until the notification stream holds n messages on each of subjects, and answers
-// every message it holds.
 func heldOn(t *testing.T, streams nats.JetStreamContext, n int, subjects ...string) []storedRate {
 	t.Helper()
 	var held []storedRate
@@ -531,7 +462,6 @@ func heldOn(t *testing.T, streams nats.JetStreamContext, n int, subjects ...stri
 	return held
 }
 
-// callsBy is each caller kind's calls in payload, summed over its resources and status classes.
 func callsBy(payload githubrateevents.Payload) map[string]int {
 	calls := map[string]int{}
 	for _, caller := range payload.Callers {
@@ -542,14 +472,7 @@ func callsBy(payload githubrateevents.Payload) map[string]int {
 	return calls
 }
 
-// The App's own message carries the calls its JSON Web Token signed, each under its caller kind: a
-// read token minted for acme through the daemon's own counting token manager, for the outbox, reads
-// the App's installations and the installation's permissions under the App's JWT, as the outbox's
-// calls, and asks GitHub for the token itself under token_mint. The App's message,
-// notifications.envoy.github_rate._app.1, counts the token request under token_mint and at least the
-// two reads under outbox; the none scope's message counts no token request.
 func TestTheAppMessageCarriesTheCallsItsJWTSignedUnderTheirCaller(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, through rateTokens).
 	github := rateStandIn(t, rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour})
 	app := config.GitHubApp{AppID: "1", PrivateKey: github.key}
 	apps := config.GitHubApps{Implement: app, Review: app}
@@ -577,9 +500,6 @@ func TestTheAppMessageCarriesTheCallsItsJWTSignedUnderTheirCaller(t *testing.T) 
 	}
 }
 
-// A quiet minute's message names every caller kind of the daemon's (rateCallers, in the
-// accumulator's order by name), githubrate.Other among them, the kind of a call no code path
-// tagged, each with no calls.
 func TestAQuietDaemonMessageNamesEveryCallerKindWithNoCalls(t *testing.T) {
 	t.Parallel()
 	conn, streams := rateNotifications(t)
@@ -604,11 +524,6 @@ func TestAQuietDaemonMessageNamesEveryCallerKindWithNoCalls(t *testing.T) {
 	}
 }
 
-// The daemon's github_rate pass outlives serving: serve calls the stop startRateEvents returns only
-// once the API's drain and the workflow's loops are over, so a call counted after serving ended,
-// as a request the API drains makes, is in the none scope's last message. The pass never watches
-// serve's context for its end (watchedContext), and no message says leaving before the stop; the
-// stop then sends the leaving message, carrying the call.
 func TestTheDaemonsRatePassStopsAfterServingNotWithIt(t *testing.T) {
 	t.Parallel()
 	conn, streams := rateNotifications(t)
@@ -643,10 +558,6 @@ func TestTheDaemonsRatePassStopsAfterServingNotWithIt(t *testing.T) {
 	}
 }
 
-// watchedContext is serve's context as startRateEvents takes it, recording each read of its Done
-// channel. A context made to end with it reads that channel as it is made (context.WithCancel
-// registers with its parent), so a pass that ends with serving shows here at once, with no wait on
-// the real clock, while one made from context.WithoutCancel never reads it.
 type watchedContext struct {
 	context.Context
 	watched atomic.Bool
@@ -657,13 +568,7 @@ func (c *watchedContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// A booted daemon stores its github_rate messages through its own workflow's wiring: the workflow
-// opens its rate events beside its rate reading and runs them on its own NATS connection, so at
-// the first whole minute after the boot the notification stream holds its none scope's message,
-// of the daemon's project, whose process_started_at is after the test began, when the workflow
-// started, and before the message's read_at.
 func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
-	// Not parallel: it sets the REST client transport of the whole process (githubrest.SetTransport, in the boot's countingTokens).
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	began := time.Now()
 	github := rateStandInFor(t, map[string][]rateInstallation{
@@ -684,8 +589,6 @@ func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 		Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 		Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 	}
-	// Registered before the boot helper's cleanup: its cleanup cancels and joins the real daemon
-	// first, while this test's NATS connection remains open for the final-message check.
 	t.Cleanup(func() {
 		const subject = "notifications.envoy.github_rate._none.legion-daemon"
 		messages := onSubject(storedRates(t, streams), subject)
@@ -693,13 +596,17 @@ func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 			t.Errorf("the daemon's last none-scope message after graceful stop is %+v; want leaving=true", messages)
 		}
 	})
-	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, quietLogger(), quickAppMints()); err != nil {
+	tick := make(chan time.Time, 1)
+	if err := bootsOrExitsOn(t, cfg, nil, github.url, 60*time.Second, quietLogger(), quickAppMints(), func(o *overrides) {
+		o.rateEventsFirstTick = tick
+	}); err != nil {
 		t.Fatalf("boot = %v, want the daemon serving with a token manager of its own", err)
 	}
+	tick <- time.Now().Truncate(githubrateevents.Interval).Add(githubrateevents.Interval)
 
 	const noneSubject = "notifications.envoy.github_rate._none.legion-daemon"
 	var none []storedRate
-	if !testwait.Holds(3*time.Minute, time.Second, func() bool {
+	if !testwait.Holds(3*time.Minute, testwait.Poll, func() bool {
 		none = onSubject(storedRates(t, streams), noneSubject)
 		return len(none) > 0
 	}) {
@@ -712,12 +619,6 @@ func TestABootedDaemonStoresItsGithubRateMessages(t *testing.T) {
 	}
 }
 
-// A pass whose read of github_rate_installations fails keeps the set the last read that succeeded
-// gave, so no installation gets a last message with leaving true for a minute the database did not
-// answer: installation 42, released at 00:00, has one message at 00:01, one at 00:02 while the table
-// cannot be read, and one at 00:03 once it can, each with leaving false and seq 1 to 3. And a
-// release never moves an installation's last_seen_at back: one read at 23:00 the day before, written
-// after the one read at 00:00, leaves 00:00.
 func TestAFailedReadOfTheReleasesKeepsTheLastSetAndAReleaseNeverMovesBack(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

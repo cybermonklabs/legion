@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// switchableSpentProofs is a spent-proof store that answers nothing and records nothing while it
-// is down, as one that did not reach the bus leaves it, and the in-memory store otherwise.
 type switchableSpentProofs struct {
 	down atomic.Bool
 	spentProofsInMemory
@@ -39,11 +37,6 @@ func (s *switchableSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jt
 	return s.spentProofsInMemory.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, exp)
 }
 
-// A 503 the listener answers before a proof is spent leaves the proof unspent, so the one retry
-// Google's balancer sends of a body-less request after it, with the same proof, is served: the
-// closed /v1 gate's 503 (a list read's refilling answer and every other request's "service
-// starting") is answered before apiAuth reads the request, and a broker or a spent-proof store
-// that did not answer is the 503 of a check that stopped before the proof was recorded.
 func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	t.Parallel()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
@@ -106,15 +99,11 @@ func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
 	})
 }
 
-// edgeLBRig is an edge /v1 over the spent-proof bucket of a real bus, opened by the very call main
-// makes (brokerTokens.open), whose routes are stand-ins: each answers its first request with the
-// 503 a route of that kind answers a fault with, and every later one as served.
 type edgeLBRig struct {
 	handler http.Handler
 	caller  *ciphertokentest.Caller
 }
 
-// faultOnce is a route that answers its first request with fault and every later one 204.
 func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	var once sync.Once
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -128,11 +117,6 @@ func faultOnce(fault func(http.ResponseWriter)) http.Handler {
 	})
 }
 
-// newEdgeLBRig is the rig as an edge listener of edgeLBProject, whose bucket handles read with
-// stream message gets as an edge's do (bus.WithStreamMessageReads, edgeGrant.connectOptions), or
-// with edge false, as a listener of no edge that takes broker tokens beside no bearer, with the
-// bucket handles a hub's listener holds, trusting the forwarding proxies in trusted
-// (ENVOY_TRUSTED_PROXY_RANGES).
 func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	t.Helper()
 	var options []bus.ConnectOption
@@ -167,28 +151,12 @@ func newEdgeLBRig(t *testing.T, edge bool, trusted ...netip.Prefix) *edgeLBRig {
 	return &edgeLBRig{handler: v1API(auth, gate), caller: caller}
 }
 
-// send is p as Google's balancer delivers it, through the proxy peer.
 func (r *edgeLBRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	r.handler.ServeHTTP(recorder, p.through(peer, forwardedFor("203.0.113.9")))
 	return recorder
 }
 
-// A route's 503 after the proof was spent - a fault before anything was served - gives a
-// body-less request its proof back on the edge, so the balancer's one retry of it, with that
-// proof, is served, and a proof reused after a request it served is still refused: the refilling
-// list, the bus that did not answer a DELETE. A proof signs the method and the path and the
-// token, and not the query or the body: a request that carries a body keeps its proof spent,
-// since a given-back proof would carry another body, and the balancer does not retry it; its
-// client sends it again with a fresh proof. A given-back proof can be presented once more with
-// another query on the same method and path, which needs the token and the proof in plaintext:
-// TLS covers the client's hop to the balancer alone, and the hop from Google's proxy to the pod is
-// HTTP inside Google's network, so that is the accepted risk. A request served first keeps its
-// proof spent too, and so does one a route answered any other failing status than 503, a 500
-// among them: only a 503 says the listener cannot tell whether it acted. The record is the bucket
-// every replica shares, so the retry reaches the other replica's proxy. Controls: release on any
-// status at or past 500, and the 500's retry is served; give no proof back, and the 503s' retries
-// are refused.
 func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeLBRig(t, true)
@@ -218,14 +186,6 @@ func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
 	}
 }
 
-// A listener reached directly gives no proof back: no load balancer in front of it sends a retry
-// with the same proof, so a release there would gain nothing and would leave a proof good for one
-// more request. Its route's 503 keeps the proof spent, and its client sends the request again with
-// a fresh proof. A listener behind a trusted proxy, an internal Application Load Balancer that
-// retries a body-less request answered 503 once with the same headers, gives the proof back, as
-// the edge does, with a hub's bucket handles: the retry re-creates the key over the release's
-// delete marker and is served, and the proof reused after that is refused. Control: the same proof
-// from a peer outside the trusted ranges, to the same listener, stays spent.
 func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -254,14 +214,6 @@ func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 	}
 }
 
-// The hub runs its spent-proof bucket with several copies (ENVOY_NATS_REPLICAS), and a copy that
-// has not applied a release yet still holds the record the release deleted. Here the bucket's
-// ordinary reads, the direct gets any copy answers, are held to the record from before the release
-// (staleCopyLegacy, staleCopyJS), while the stream's leader holds the release's marker. A listener
-// that gives proofs back reads its spent-proof bucket from the leader (spentProofHandle), so the
-// balancer's retry of the released proof is admitted, and the proof presented once more after it
-// is still refused, by the leader's answer of the record the retry wrote. Control: the handle of a
-// listener that gives no proof back reads the stale copy and refuses the retry as a replay.
 func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -313,9 +265,6 @@ func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	}
 }
 
-// staleCopyLegacy is a spent-proof bucket's legacy handle whose reads answer record, the key's value
-// before a release, as a copy of a replicated bucket that has not applied the release answers a
-// direct get. Its writes go to the bucket.
 type staleCopyLegacy struct {
 	nats.KeyValue
 	record nats.KeyValueEntry
@@ -323,7 +272,6 @@ type staleCopyLegacy struct {
 
 func (k staleCopyLegacy) Get(string) (nats.KeyValueEntry, error) { return k.record, nil }
 
-// staleCopyJS is staleCopyLegacy's jetstream twin, whose writes go to the bucket too.
 type staleCopyJS struct {
 	jetstream.KeyValue
 	record jetstream.KeyValueEntry
@@ -333,9 +281,6 @@ func (k staleCopyJS) Get(context.Context, string) (jetstream.KeyValueEntry, erro
 	return k.record, nil
 }
 
-// Create is nats.go's Create (kvs.Create, jetstream/kv.go at v1.55.0) over this copy: a write at
-// revision 0, and when the stream refuses it, a read of the key, which this copy answers with the
-// live record, so the refusal stands as a write over a live key.
 func (k staleCopyJS) Create(ctx context.Context, key string, value []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
 	revision, err := k.Update(ctx, key, value, 0)
 	if err == nil {
@@ -351,19 +296,6 @@ func (k staleCopyJS) Create(ctx context.Context, key string, value []byte, _ ...
 	return 0, err
 }
 
-// After a release leaves a delete marker on a proof's key, the edge's create (its bucket handles
-// read with stream message gets, bus.WithStreamMessageReads) writes the key again against that
-// marker's revision, and of two presentations doing so at once the one that loses gets the
-// server's wrong-last-sequence error from that second write: 10071 on a bucket of one copy, 10164
-// on a replicated one. Either reads as a proof another presentation holds, a replay, and not as a
-// store that did not answer, whose 503 would be no refusal: bus.IsCASConflict reads both codes,
-// and the store answers a create refused with either as spent. The race itself is not driven
-// here: nothing orders the two writes of one create against another's, so the store's bucket
-// answers the second write's refusal itself. The store sends its create under the request's
-// context (bus.KeyValue.CreateWithin), so the refusal arrives through the jetstream handle, as
-// jetstream's APIError, and is read through bus's mapping of it to the legacy handle's
-// (legacyAnswer); the legacy handle refuses it the same way. Both codes must read as spent,
-// not as a store that did not answer.
 func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	t.Parallel()
 	for _, code := range []nats.ErrorCode{nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant} {
@@ -382,8 +314,6 @@ func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
 	}
 }
 
-// lostCreate is a spent-proof bucket whose every create is refused with code, as the second write
-// of the edge's create is when another presentation wrote over the same delete marker first.
 type lostCreate struct {
 	nats.KeyValue
 	code nats.ErrorCode
@@ -395,8 +325,6 @@ func (k lostCreate) Create(string, []byte) (uint64, error) {
 	return 0, &nats.APIError{Code: http.StatusBadRequest, ErrorCode: k.code, Description: "wrong last sequence"}
 }
 
-// lostCreateJS is lostCreate's jetstream twin: every create is refused with code, as the jetstream
-// handle reports the second write's refusal.
 type lostCreateJS struct {
 	jetstream.KeyValue
 	code nats.ErrorCode
@@ -406,11 +334,6 @@ func (k lostCreateJS) Create(context.Context, string, []byte, ...jetstream.KVCre
 	return 0, &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.ErrorCode(k.code), Description: "wrong last sequence"}
 }
 
-// A release deletes the record its own request's presentation wrote, and no other: the delete is
-// made against that record's revision. A record of the same proof written over the key after it -
-// once that first record left the bucket, as one whose age ran out does - stays, so the proof stays
-// spent. Control: the release's delete made against no revision; it deletes the later record, and
-// the proof reads unspent.
 func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
@@ -442,18 +365,12 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 	if present(t.Context()) {
 		t.Fatal("the presentation after the first record left read as a replay")
 	}
-	// The first request's route answers 503 now. Its release is made against its own record's
-	// revision, which the key is no longer at, so the bucket refuses it.
 	_ = spend.release(t.Context())
 	if !present(t.Context()) {
 		t.Fatal("the proof reads unspent after the first request's release: the release deleted a record its request did not write")
 	}
 }
 
-// Of two requests in flight at once on one edge, a 503 gives back its own request's proof alone:
-// A's route waits, B is served, then A's route answers 503. B's proof, presented again, is a
-// replay (401), and A's is served (the balancer's retry). Control: one proofSpend shared by every
-// request; A's 503 gives back B's proof, which is served again, and A's retry is refused.
 func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMessageReads())

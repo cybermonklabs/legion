@@ -20,33 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A watch's consumer create on a connection a bus client owns is held to that client's request
-// wait (bus.WithRequestWait), on that client's clock (bus.WithClock), and the wait ends the create
-// alone (bus.KeyValue.WatchKeys). Each row's client runs on a fake clock that the row moves itself
-// (requestWaitBucket), and each row orders the create against the wait by a fact it reads.
-//
-// A create the server leaves unanswered ends at the wait, and the watcher's first start fails with
-// a timeout. A create that ends with a cancellation of its own before the wait passes answers that
-// cancellation, not a timeout. A watcher whose create returned before the wait is still the
-// cache's after it: the context its subscription lives in is live once every timer the move fired
-// has run, and it delivers a write made after the move. A create that returns its watcher only
-// after the wait passed answers a timeout, and the bus retires that watcher; one that returns it
-// only after its caller's run ended goes back to that caller, which retires it
-// (TestAnAbandonedWatchersDiscardEnds). A late watcher whose updates never close does not hold the
-// timeout while its stop is held, and its drain reads it only until the shared drain bound
-// (bus.AbandonedWatcherDrain) passes on the client's clock after the stop. A history read whose
-// caller ends as its watch hands back such a watcher answers its caller's end without waiting for
-// the watcher's stop, and what it leaves reading the watcher ends at that same bound. A history
-// read whose watch delivered every revision waits for its watcher's stop while its caller lasts;
-// once its caller ends, it answers those revisions with the stop still held, and what it leaves
-// reads the watcher while the stop is held, joins the stop, and ends at that same bound after it.
+// If this test fails because it is brittle, delete it.
 func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a create left unanswered ends at the wait", func(t *testing.T) {
 		t.Parallel()
 		fake, requestWait, kv := requestWaitBucket(t)
-		// The create waits until its context ends and then answers that end, as nats.go's
-		// request does when the server sends no answer.
 		sent := make(chan struct{})
 		unanswered := scripted(kv, func(ctx context.Context, _ jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 			close(sent)
@@ -70,8 +49,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 	t.Run("a create that cancels itself before the wait passes answers its cancellation", func(t *testing.T) {
 		t.Parallel()
 		_, _, kv := requestWaitBucket(t)
-		// The create ends with a cancellation of its own under the first start's live run, and
-		// the client's clock never moves, so the create's wait never passes.
 		cancelled := scripted(kv, fails(context.Canceled))
 		logger, _ := jsonLogger(t)
 		w := kvwatch.New("test cache", cancelled.handle(), newSeen(), kvwatch.WithLogger(logger))
@@ -88,8 +65,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 	t.Run("a watcher installed before the wait outlives it", func(t *testing.T) {
 		t.Parallel()
 		fake, requestWait, kv := requestWaitBucket(t)
-		// The create hands over the context it runs in, the one nats.go ends the watcher's
-		// subscription with (bus.KeyValue.WatchKeys).
 		lives := make(chan context.Context, 1)
 		installed := scripted(kv, func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 			lives <- ctx
@@ -97,17 +72,11 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		})
 		logger, records := jsonLogger(t)
 		into := newSeen()
-		// The watcher's own waits are held (pending), so no stream probe's read is in flight when
-		// the row moves the client's clock and ends that read at its bound.
 		w := kvwatch.New("test cache", installed.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc((&pending{}).afterFunc()))
 		t.Cleanup(w.Stop)
 		w.Start()
 		lifetime := testwait.Receive(t, "the first start's create", lives)
 		eventually(t, "the first read's completion", w.Following)
-		// The fake runs each timer function the move makes due on a goroutine the move starts, and
-		// the move waits for it. So once the move and every goroutine it started have returned, a
-		// timer armed for the create has done all it does: a context it cancelled, or a deadline of
-		// the fake's that the move passed, already reads ended.
 		moving := make(chan uint64, 1)
 		go func() {
 			moving <- goroutinetest.ID()
@@ -150,8 +119,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		t.Cleanup(w.Stop)
 		w.Start()
 		watcher := testwait.Receive(t, "the first start's create to build its watcher", built)
-		// The first start's context ends only after its watch returns, so the create's own wait is
-		// what ends the create's context, and the create returns its watcher only after the move.
 		fake.Advance(requestWait)
 		if err := w.WaitReady(testwait.Context(t)); err != nil {
 			t.Fatalf("WaitReady once the client's clock passed the create's request wait: %v", err)
@@ -160,9 +127,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 			t.Fatalf("the first start whose create returned its watcher after its request wait passed = %v, want a timeout at the client's request wait", err)
 		}
 		wait(t, watcher.stopped, "the late watcher to be stopped")
-		// The bus's drain of the watcher runs on a goroutine of the create's, beside nats.go's own
-		// for the watcher's subscription; the drain's bound is never reached, since the fake does
-		// not move again, so the drain ends only once the watcher's updates close.
 		testwait.Until(t, "the goroutines the late watcher's create started to return", func() ([]string, bool) {
 			children := startedIn(watcher.creator, "")
 			return children, len(children) == 0
@@ -181,8 +145,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 			updates:  make(chan jetstream.KeyValueEntry),
 		}
 		t.Cleanup(func() { close(abandon.updates) })
-		// The create builds its watcher and then moves the client's clock past its own wait before
-		// it returns the watcher: the fake has run the wait's timer once the move returns.
 		abandon.end = func() { fake.Advance(requestWait) }
 		var releasing sync.Once
 		release := func() { releasing.Do(func() { close(abandon.release) }) }
@@ -191,7 +153,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams()), newSeen(), kvwatch.WithLogger(logger))
 		t.Cleanup(w.Stop)
 		w.Start()
-		// The late watcher's stop is held until release, so a timeout that waited on it would not come.
 		if err := w.WaitReady(testwait.Context(t)); err != nil {
 			t.Fatalf("WaitReady while the late watcher's stop was held: %v", err)
 		}
@@ -207,7 +168,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		release()
 		wait(t, abandon.stopped, "the late watcher's stop to return")
 		fake.AwaitArmedAt(t, "the late watcher's drain bound, armed once its stop returned", bound)
-		// Nothing ever closes the watcher's updates, so only the bound ends the drain.
 		fake.Advance(bus.AbandonedWatcherDrain)
 		returned(t, "the late watcher's drain to return at its bound", drain)
 		testwait.Until(t, "the goroutines the drain started to return", func() ([]string, bool) {
@@ -221,8 +181,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		fake, _, kv := requestWaitBucket(t)
 		run, end := context.WithCancel(testwait.Context(t))
 		t.Cleanup(end)
-		// The create is answered and builds its real watcher, and the read's caller ends before the
-		// watcher is handed back: nothing ever closes its updates.
 		abandon := &abandonKV{
 			KeyValue: kv.WatchHandle(),
 			end:      end,
@@ -242,7 +200,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 			_, err := history.ReadHistory(run, "history")
 			read <- err
 		}()
-		// The watcher's stop is held until release, so a read that waited on it would not answer.
 		if err := testwait.Receive(t, "the history read to answer while its watcher's stop is held", read); !errors.Is(err, context.Canceled) {
 			t.Fatalf("a history read whose caller ended as its watch returned = %v, want its caller's end", err)
 		}
@@ -263,7 +220,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		release()
 		wait(t, abandon.stopped, "the history read's watcher's stop to return")
 		fake.AwaitArmedAt(t, "the drain bound of the history read's watcher, armed once its stop returned", bound)
-		// Nothing ever closes the watcher's updates, so only the bound ends their read.
 		fake.Advance(bus.AbandonedWatcherDrain)
 		testwait.Until(t, "the goroutines the history read started to return", func() ([]string, bool) {
 			children := startedIn(reader, "")
@@ -286,9 +242,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		fake, _, kv := requestWaitBucket(t)
 		run, end := context.WithCancel(testwait.Context(t))
 		t.Cleanup(end)
-		// The create is answered and builds its real watcher under the read's live caller, and the
-		// row delivers the key's revisions and the nil entry that ends them on the watcher's
-		// updates, which nothing ever closes.
 		abandon := &abandonKV{
 			KeyValue: kv.WatchHandle(),
 			stopping: make(chan struct{}),
@@ -316,8 +269,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 1},
 			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 2},
 		}
-		// The updates are unbuffered and only the read takes them until the nil entry, so each
-		// send lands in the read, in order.
 		for _, entry := range [...]jetstream.KeyValueEntry{want[0], want[1], nil} {
 			testwait.Until(t, "the history read to take each entry of its watch's first delivery", func() (jetstream.KeyValueEntry, bool) {
 				select {
@@ -335,7 +286,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		default:
 		}
 		end()
-		// The watcher's stop is held until release, so a read that waited on it would not answer.
 		got := testwait.Receive(t, "the completed history read to answer its caller's end while its watcher's stop is held", read)
 		if got.err != nil || !slices.Equal(got.entries, want) {
 			t.Fatalf("a history read whose caller ended after its watch delivered every revision = %v, %v, want %v and no error", got.entries, got.err, want)
@@ -360,7 +310,6 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		release()
 		wait(t, abandon.stopped, "the completed history read's watcher's stop to return")
 		fake.AwaitArmedAt(t, "the drain bound of the completed history read's watcher, armed once its stop returned", bound)
-		// Nothing ever closes the watcher's updates, so only the bound ends their read.
 		fake.Advance(bus.AbandonedWatcherDrain)
 		testwait.Until(t, "the goroutines the completed history read started to return", func() ([]string, bool) {
 			children := startedIn(reader, "")
@@ -386,9 +335,6 @@ type revisionEntry struct {
 
 func (e revisionEntry) Revision() uint64 { return e.revision }
 
-// lateWatcher is a real watcher whose create a row held back until the create's context ended
-// (heldUntilItsContextEnds). creator is the goroutine the create ran on, and stopped closes at the
-// watcher's first stop.
 type lateWatcher struct {
 	jetstream.KeyWatcher
 	creator uint64
@@ -401,9 +347,6 @@ func (w *lateWatcher) Stop() error {
 	return w.KeyWatcher.Stop()
 }
 
-// heldUntilItsContextEnds is a watch whose create builds a real watcher, hands it to built, and
-// returns it only once the create's context has ended: a create the server answered whose answer
-// reached the bus only after its wait passed.
 func heldUntilItsContextEnds(built chan<- *lateWatcher) watchStep {
 	return func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
 		watcher, err := kv.WatchAll(ctx)
@@ -417,12 +360,6 @@ func heldUntilItsContextEnds(built chan<- *lateWatcher) watchStep {
 	}
 }
 
-// requestWaitBucket opens the test bucket as clientBucket does, on the connection of a bus client
-// of its own, and returns the client's clock (bus.WithClock), a fake the row moves itself, the
-// client's request wait (bus.WithRequestWait) and the bucket. The wait is the time left to the
-// test's give-up (bustest.AnsweredWait), so the requests the client sends on the wall clock are
-// answered, and the bus's own RequestTimeout under -timeout 0, whose waits have no end. The fake
-// stands still until the row moves it, so the create's wait ends wait after the fake's start.
 func requestWaitBucket(t *testing.T) (*clocktest.Fake, time.Duration, bus.KeyValue) {
 	t.Helper()
 	fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))

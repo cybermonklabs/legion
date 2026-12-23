@@ -17,8 +17,6 @@ var _ = declareRoute(routeDecl{
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.ArchitectureSource{},
-		// A project with no source answers 200 and the JSON literal `null`
-		// (architecture_source.go).
 		Nullable: true,
 	},
 })

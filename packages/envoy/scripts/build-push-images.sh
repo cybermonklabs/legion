@@ -1,12 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-# The shared Dockerfile builds from the repo root: its bun stage bakes the
-# dispatch SPA and regenerates the Go contracts from the whole workspace.
 cd "$(dirname "$0")/../../.."
 
-# The tag is also the LEGION_COMMIT build argument, which the Dockerfile refuses unless it is a
-# full 40-character commit sha.
 TAG="${1:?Usage: build-push-images.sh <full 40-character commit sha>}"
 REGISTRY="${ENVOY_REGISTRY:?ENVOY_REGISTRY is required (e.g. ghcr.io/your-org/your-repo)}"
 

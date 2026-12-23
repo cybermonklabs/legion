@@ -253,40 +253,7 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 	return held[0]
 }
 
-// A write that read an older version of a document cannot state a parent a newer version has
-// replaced. The race is built rather than waited for: a pass reads the document at the version
-// it stands at and is held open before its commit, a newer version that moves one block under
-// another parent is written through the real version write path, and the older pass then runs
-// on to its commit. The fence refuses it - document_block_versions still holds the newer
-// revision, the moved block's current part_of tuple is the one the newer version appended,
-// under that version's own event, and the older pass appended no tuple at all - and the same
-// pass at a revision above the stored one does state its parents, so it is the fence and not
-// the pass's own work that refused.
-//
-// The fence is one conditional write under the document owner's lock. Each of the writers R23
-// holds to it - a version's write, which a person's edit runs through NamedVersion and an upload
-// through reference_excerpts.go, the reconciliation tick and the backfill command - decides
-// whether it wins the fence in its read phase, under the owner's advisory lock (store.LockOwner,
-// through lockArtifactOwner or events.LockOwnerRows), and its write phase writes only what that
-// decision let it. Nothing can store a newer revision between that decision and the write: every
-// writer of the revision takes the owner's lock before it reads the revision it writes against - a
-// version's own index, the trigger a version insert fires, the tick and the backfill, as
-// indexOwedDocument's comment states.
-//
-// Each writer is driven through the same race, its holder standing for the newer pass: a writer
-// of this build, which takes the owner's lock and then the document_block_versions row.
-// The two version writes are the ones production runs: a person's edit that names its version, through the document
-// service's calls the edit route makes (ApplyOps, then NamedVersion), and an upload to a document
-// that exists, through the calls the upload route makes to write the version and its index. The
-// writer is read waiting at the owner's lock rather than at a later step -
-// for a version write by requireTheWriteIsFenced's requireWaitingAtTheOwner call, on the statement
-// the write's own connection waits at (statementOf), and for the tick by the same check on its
-// backend - and a newer revision is stored while it waits; the writer then decides against that
-// revision and commits no tuple below it. The backfill takes the fence row after its owner lock
-// and reads its rows again under it, so its holder takes that row alone. That no statement of the
-// source tree writes a revision into document_block_versions outside the fence, and that
-// refs.IndexOwedItemBlocks, which R23 reads as a writer outside the fence, carries no revision
-// test, is the code-rule analyzer revisionfence (internal/lint/revisionfence).
+// If this test fails because it is brittle, delete it.
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -402,23 +369,6 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 
 }
 
-// A mark of a higher marking rule that a writer taking no owner lock commits between a lower-rule
-// pass's read phase and its stand survives the stand, the pass still states its version, and the
-// higher rule's build then states that version itself.
-//
-// Four writers of document_block_versions take no owner lock (R23): the tick's marking
-// (markVersionedDocuments), oweDocumentIndex, the re-index of a scope and refs.RebuildAll. Each may
-// write store_owed_rule while a pass that has read the row is planning, so the stand decides in
-// its own statement, against the row as it stands then, whether it clears the mark
-// (refs.BlockIndexing.queueStand): from what the read phase saw it would clear a mark of a higher
-// rule written meanwhile, and the higher rule's build would then list the document no more. The
-// race is built rather than waited for, with the harness of
-// TestAStaleWriteCannotAssertAParentANewerEditReplaced: a pass of the lower rule on a connection of
-// its own reads the document's index (refs.ReadBlockIndex), the version's row and its render and
-// plans the pass (refs.PlanBlocks), on a document whose row stands at the version it indexes, below
-// it in store_version, with a mark of the pass's own rule; a statement of the higher rule then
-// commits on that row, one statement at a time; and only then does the pass queue its write
-// phase (store.RunWrite of refs.BlockIndexing.Queue) and commit.
 func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

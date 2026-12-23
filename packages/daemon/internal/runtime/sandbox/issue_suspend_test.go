@@ -34,15 +34,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// migratedStore is a migrated store on a database of its own, cloned from the package's template:
-// the daemon's authorization of an issue's close, which SuspendIssue runs under its pod's launch
-// turn.
 func migratedStore(t *testing.T) *store.Store {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_sandbox_test")
 }
 
-// authorizeClose is the daemon's authorization of close, the store's check (store.IssueSuspension).
 func authorizeClose(st *store.Store, close store.IssueClose) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
 		return st.IssueSuspension(ctx, testProject, close, record.OutOfWorkflow)
@@ -72,7 +68,6 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	if err := st.PutClaim(g.ctx, stored); err != nil {
 		t.Fatal(err)
 	}
-	// A stored role still working keeps the close a wait, independently of runtime membership.
 	if err := g.r.SuspendIssue(g.ctx, testTree, testTree, authorize); !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "stored claim") {
 		t.Fatalf("issue suspension with a remaining role process = %v, want the stored claim's wait", err)
 	}
@@ -124,14 +119,6 @@ func TestIssueSuspensionReadmissionResumesTheRetainedSession(t *testing.T) {
 	}
 }
 
-// A child's close never touches its parent's pod: the parent runs in a pod of its own. Whichever
-// state the close's stops left the child's claim in — suspended with its session for a child
-// parked in backlog, icebox or triage, retired for one closed as done — the close deletes the
-// child's Sandbox, since keeping it keeps nothing: the disk the roles worked on was the pod's own
-// and went with the pod. The delete is a foreground one, fenced to the object as read, and
-// awaited until the API no longer has it, so garbage collection takes the role Secrets the
-// Sandbox owns; the restricted runtime sends no PVC request itself. A retried close finds the
-// Sandbox gone and finishes.
 func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -154,8 +141,6 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if _, err := st.OpenTreeLifecycle(g.ctx, testProject, testTree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
-			// The root's tree run is its generation, as PutStanding records a root: the column's
-			// default serves only an insert that names none.
 			if _, err := st.Pool().Exec(g.ctx, `insert into issues
 				(key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
 				values ($1, $1, 'LEGION', 'root', 'implementing', 7, 7, 'in_progress', 'A', 1),
@@ -168,8 +153,6 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 			if err := g.r.Suspend(g.ctx, child); err != nil {
 				t.Fatal(err)
 			}
-			// The child's one stored claim is where the close's stops left it: suspended with its
-			// session for a parked child, retired with none for a done one.
 			stored := supervise.Claim{Token: childToken, Project: testProject, Tree: testTree, TreeEpoch: 1, Issue: childIssue, Role: claim.RoleImplementer,
 				Generation: 1, State: tc.state}
 			if tc.session {
@@ -211,7 +194,6 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 					t.Fatalf("the restricted runtime sent a PVC request: %s", a)
 				}
 			}
-			// A retry after the delete — the outbox row run again — finds no Sandbox and finishes.
 			if err := g.r.SuspendIssue(g.ctx, childIssue, testTree, authorize); err != nil {
 				t.Fatalf("retried close = %v, want it finished on the Sandbox already gone", err)
 			}
@@ -222,13 +204,8 @@ func TestChildIssueSuspensionKeepsItsParentRunning(t *testing.T) {
 	}
 }
 
-// authorized is the store's answer that lets an issue's close or release act (store.IssueSuspension,
-// store.IssueRelease), for a test whose subject is what the runtime does once the act is
-// authorized, not the store's check.
 func authorized(context.Context) (bool, error) { return true, nil }
 
-// issueSecrets are the Secrets an issue's Sandbox owns under a runtime whose deployment defines no
-// role of its own: its provisioning Secret and the role Secret of each of Legion's six roles.
 func issueSecrets(sandbox string) []string {
 	secrets := []string{secretName(sandbox)}
 	for _, role := range claim.Roles {
@@ -237,14 +214,6 @@ func issueSecrets(sandbox string) []string {
 	return secrets
 }
 
-// A Sandbox under the issue's name whose labels name another project, issue or tree is not the
-// issue's to end. The close (SuspendIssue) and the release (ReleaseIssue) refuse it, and they do so
-// before they ask authorize. The daemon's authorize of a release commits the release where it acts
-// (store.Store.CommitIssueRelease), and a committed release is never cancelled. A refusal after
-// that commit would come on every attempt, and the release would never end. The refusal leaves the
-// Sandbox, its pod and its Secrets as the launch made them. The control is each end of the issue's
-// own Sandbox, whose labels name the issue and its tree: it asks authorize once, and where
-// authorize answers false it acts on nothing.
 func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.T) {
 	t.Parallel()
 	for _, end := range []struct {
@@ -260,9 +229,7 @@ func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.
 		}},
 	} {
 		for _, other := range []struct {
-			name string
-			// tree is the tree the end names. labels are the labels the test sets on the
-			// launch's Sandbox.
+			name   string
 			tree   string
 			labels map[string]string
 		}{
@@ -342,25 +309,10 @@ func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.
 	}
 }
 
-// An issue whose microVM pod keeps its volume (keptVolume) keeps one claim through every end of a
-// pod that leaves the issue in the workflow. The claim is the Sandbox's own, made by Agent Sandbox
-// from the one `issue` template, and each of those ends keeps the Sandbox and so the claim: an
-// eviction, which deletes the pod while the Sandbox stays Running; the update round's ReplacePod; a
-// launch that fails once its Running patch is sent; the release of an idle pod, which keeps the
-// Sandbox Suspended and deletes the Secrets that its next launch writes again; and a launch under a
-// new tree, which relabels the Sandbox. The next pod after each of them mounts the same claim at
-// TreeRoot. The release records on the Sandbox that it deleted the Secrets
-// (secretsReleasedAnnotation), and the released Sandbox runs no pod, so IssueSandbox answers it
-// absent: the release of a pod no claim owns has nothing of it to release. The next launch removes
-// that record before it writes the first Secret. The daemon makes no request on a
-// PersistentVolumeClaim at any step: it has no PVC verb, and the claim's life is the Sandbox's.
 func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 	t.Parallel()
 	name, claimName := SandboxName(childToken), IssueClaimName(childToken)
 	labels := map[string]string{labelProject: testProject, labelIssue: childIssue, labelVolume: volumeKept}
-	// keeps fails the test unless, after step, the issue's Sandbox is still uid and owns the one
-	// kept template it was made with, and the pod that loc records mounts the kept volume's claim at
-	// TreeRoot.
 	keeps := func(t *testing.T, g *rig, step string, loc runtime.Locator, uid types.UID, template volumeClaimTemplate) {
 		t.Helper()
 		s := g.sandbox(name)
@@ -420,14 +372,10 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			if g.r.IssueKeepsVolume(childIssue, created) {
 				t.Fatal("IssueKeepsVolume = true for a round opened when the Sandbox was made, want false: such a Sandbox holds a new volume")
 			}
-			// The API server records the Sandbox's creation to the second alone. A round that
-			// opened in that same second may have opened before the Sandbox was made.
 			if g.r.IssueKeepsVolume(childIssue, created.Add(time.Second/2)) {
 				t.Fatal("IssueKeepsVolume = true for a round opened in the second the Sandbox was made, want false: such a Sandbox may hold a new volume")
 			}
 
-			// An eviction deletes the pod and leaves the Sandbox Running. The next launch reads the
-			// pod store, so it starts once that store has lost the evicted pod.
 			if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 				t.Fatal(err)
 			}
@@ -438,16 +386,12 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "an eviction", loc, uid, template)
 
-			// The update round ends the pod once every role in it has answered.
 			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "the round's ReplacePod", loc, uid, template)
 
-			// A launch that fails once its Running patch is sent: the server applies the patch and
-			// its answer never arrives, so the launch sets the Sandbox Suspended again. The round
-			// ends the live pod first, so that the launch replaces it and reaches the patch.
 			if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: childToken, Locator: &loc}, stillDue); err != nil {
 				t.Fatalf("ReplacePod: %v", err)
 			}
@@ -478,7 +422,6 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 			loc = g.relaunchOnNewPod(loc, &spec)
 			keeps(t, g, "a launch that failed after its Running patch", loc, uid, template)
 
-			// The release of the idle pod keeps the Sandbox, Suspended, and deletes its Secrets.
 			secrets := issueSecrets(name)
 			before := map[string]types.UID{}
 			for _, secret := range secrets {
@@ -542,10 +485,6 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 				t.Fatalf("IssueSandbox after the launch = %q, %t; want %s present", sandbox, present, name)
 			}
 
-			// The issue is re-admitted as a root of its own: its launch relabels the Sandbox for the
-			// new tree and keeps it. The relabel is fenced to the Sandbox's resourceVersion, which an
-			// API server gives every object and the rig's tracker does not, so the test gives the
-			// Sandbox one first.
 			object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 			if err != nil {
 				t.Fatal(err)
@@ -573,10 +512,6 @@ func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 	}
 }
 
-// A Pod GET can report NotFound while an older Running reconcile is about to create a pod.
-// The relaunch stays Suspended until the controller removes that late pod and acknowledges this
-// generation. The late pod is live in the API when created, unlike the informer-only stale pod
-// in TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds.
 func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(childToken)
@@ -640,23 +575,18 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 		s, err := g.r.storedSandbox(name)
 		return err == nil && s != nil && s.mode() == modeSuspended && s.Generation > running.Generation
 	})
-	// Require a wait check made with the new spec already in the store and no pod anywhere.
 	g.step(fc, premature.Load)
 	if premature.Load() {
 		t.Fatal(testwait.Receive(t, "the premature launch result", resumed).err)
 	}
 	close(create)
 
-	// The pod watch opened before eviction and sees that delete, then the old pass's create.
 	testwait.Receive(t, "the eviction event", pods.ResultChan())
 	late := testwait.Receive(t, "the old pass's pod creation", pods.ResultChan())
 	latePod, ok := late.Object.(*corev1.Pod)
 	if late.Type != watch.Added || !ok || latePod.Name != name {
 		t.Fatalf("after eviction got a %s event for %T, want the old pass's pod creation", late.Type, late.Object)
 	}
-	// The fake's spec patches do not move resourceVersion, so the Pod add can wake the waiter
-	// before the Sandbox store has processed the Running patch. Recheck once both stores agree
-	// and the launcher is ready, which also has no informer event of its own.
 	g.eventually("the new Running generation, its pod and its launcher", func() bool {
 		s, err := g.r.storedSandbox(name)
 		pod := g.r.storedPod(name)
@@ -682,12 +612,6 @@ func TestARelaunchWaitsForTheControllerToFinishSuspendingItsSandbox(t *testing.T
 	}
 }
 
-// A kept volume does not outlive its issue's time in the workflow. Each end that takes the issue
-// out of the workflow deletes the Sandbox that owns the kept volume, in the foreground, so garbage
-// collection takes the claim with it: the issue's suspension (SuspendIssue: a close or a tree's
-// linger) waits the pod out first; the tree's cleanup (CleanupTree)
-// deletes each kept Sandbox of the tree; and the orphan sweep (ReconcileOrphans) deletes a kept
-// Sandbox of a tree that is not live. The API then holds no Sandbox of the name.
 func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {
 	t.Parallel()
 	t.Run("the issue's suspension", func(t *testing.T) {
@@ -737,9 +661,6 @@ func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {
 		}
 	})
 
-	// deletedKept fails the test unless c's runtime deleted each issue Sandbox of the tree, both of
-	// them kept, in the foreground, fenced to the uid and resourceVersion it read, and the API holds
-	// neither any more, while the other tree's Sandbox stays.
 	deletedKept := func(t *testing.T, c *cleanupRig) {
 		t.Helper()
 		for name, uid := range map[string]types.UID{c.root: "uid-sandbox-root", c.child: "uid-sandbox-child"} {
@@ -780,9 +701,6 @@ func TestAKeptVolumeGoesWithItsIssuesSuspension(t *testing.T) {
 	})
 }
 
-// keptCleanupRig is cleanupRig with each of the tree's two issue Sandboxes owning the claim
-// template of a kept volume (withKeptTemplate), as a microVM issue under keep_volume leaves them,
-// each at the resourceVersion cleanupRig gave it, and the runtime's Sandbox store holding both so.
 func keptCleanupRig(t *testing.T) *cleanupRig {
 	t.Helper()
 	c := newCleanupRig(t)
@@ -808,15 +726,6 @@ func keptCleanupRig(t *testing.T) *cleanupRig {
 	return c
 }
 
-// IssueSandbox answers a Sandbox that is going absent, though the informer's store still holds
-// it. The API answers a delete (awaitSandboxDeleted) before the watch carries it to the store, so
-// a Sandbox this runtime's own delete took answers absent from the moment the API accepted the
-// delete, by what the runtime keeps of that delete (its uid), until the store lets it go, and a
-// Sandbox made again under the name answers present. A stored Sandbox that carries a
-// deletionTimestamp, whoever deleted it, answers absent too. A release that finds no Sandbox says
-// it released none (ReleaseIssue's false). A kept Sandbox is the same case with the release's
-// record in place of the delete: it answers absent from the moment the API answered the patch
-// that wrote the record, and a release of it after that takes nothing and answers false.
 func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 	t.Parallel()
 	name := SandboxName(workerToken)
@@ -836,8 +745,6 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 		}
 		took := stored.GetUID()
 
-		// The release calls its writing callback once, before its first write: it took the pod. The
-		// callback reads the runtime's writes since the clear below, which must be none yet.
 		var wrote int
 		var before []action
 		writing := func(context.Context) error {
@@ -865,15 +772,11 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 		if got, present := g.r.IssueSandbox(testTree); present {
 			t.Fatalf("IssueSandbox of the Sandbox the release deleted = %q, present; want it absent while the store still holds it", got)
 		}
-		// The teardown of a second release, as the daemon's would run, finds no Sandbox and
-		// answers that it released none.
 		if released, err := g.r.ReleaseIssue(g.ctx, testTree, testTree, authorized, writing); err != nil || released || wrote != 1 {
 			t.Fatalf("a second ReleaseIssue = %t, %v with the callback called %d times in all; want false and no call: there is no Sandbox left to release",
 				released, err, wrote)
 		}
 
-		// A Sandbox made again under the name is another object, and answers present once the
-		// store holds it, behind the deletion it was made after.
 		again := stored.DeepCopy()
 		again.SetUID("uid-sandbox-made-again")
 		again.SetResourceVersion("")
@@ -884,9 +787,6 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 			t.Fatalf("IssueSandbox = %q, present, while the store still holds the deleted Sandbox; want it absent", got)
 		}
 		let()
-		// The informer writes its store before it hands the delete on to the runtime, which drops
-		// what it keeps of the release only then (notify), so the store may answer first: both are
-		// waited for.
 		g.eventually("the store to hold the Sandbox made again, IssueSandbox to answer it present, and the runtime to drop the release's delete", func() bool {
 			u, err := g.r.storedObject(name)
 			got, present := g.r.IssueSandbox(testTree)
@@ -904,8 +804,6 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 		if _, present := g.r.IssueSandbox(testTree); !present {
 			t.Fatal("IssueSandbox of the running pod's Sandbox = absent, want present, or this case proves nothing")
 		}
-		// A delete by another hand, held by a finalizer: the API server keeps the object, with
-		// its deletionTimestamp, until the finalizer is removed.
 		object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, name)
 		if err != nil {
 			t.Fatal(err)
@@ -947,8 +845,6 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 		if got, present := g.r.IssueSandbox(childIssue); present {
 			t.Fatalf("IssueSandbox of the Sandbox the release kept = %q, present; want it absent while the store has not shown the release's record", got)
 		}
-		// The teardown of a second release, as the daemon's would run, finds the Sandbox the first
-		// one kept, takes nothing and answers that it released nothing.
 		g.clearActions()
 		var wrote int
 		writing := func(context.Context) error { wrote++; return nil }
@@ -974,10 +870,6 @@ func TestIssueSandboxAnswersASandboxThatIsGoingAbsent(t *testing.T) {
 	})
 }
 
-// A release whose writing callback fails ends there, before its first write
-// (runtime.IssueReleaser): it answers the callback's error and false, writes nothing, and leaves
-// the Sandbox and its pod as they were. So the daemon's teardown, which notes its mark from the
-// callback, takes no pod it could not note, and its retry finds the Sandbox to release.
 func TestAReleaseWhoseWritingCallbackFailsWritesNothing(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

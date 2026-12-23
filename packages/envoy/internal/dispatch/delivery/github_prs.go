@@ -37,17 +37,14 @@ type FetchedPullRequest struct {
 	Author         string
 	Labels         []string
 	CreatedAt      time.Time
-	MergedAt       *time.Time // nil if the pull request has not actually merged
+	MergedAt       *time.Time
 	MergeCommitSHA *string
 	Additions      *int
 	Deletions      *int
-	Body           string // for issue attribution
-	HeadRef        string // the head branch's name, for issue attribution; empty on a search result
-	// HeadRepo is the repository GitHub names for the head branch, "" where it names none (a
-	// deleted fork) and on a search result, which reads no head: the attribution holds a fork's
-	// head to nobody by it (AttributionInputs.HeadRepo).
-	HeadRepo      string
-	FirstCommitAt *time.Time
+	Body           string
+	HeadRef        string
+	HeadRepo       string
+	FirstCommitAt  *time.Time
 }
 
 type githubLabel struct {
@@ -58,11 +55,6 @@ type githubUser struct {
 	Login string `json:"login"`
 }
 
-// pullRequestPayload is a pull request as GitHub's REST API answers it, limited to the fields
-// FetchPullRequest and the pull request head reader (pull_request_heads.go) read:
-// GET /repos/{owner}/{repo}/pulls/{number}, and each element of
-// GET /repos/{owner}/{repo}/commits/{sha}/pulls, which is the same object in its list form (it
-// carries merged_at but no merged, so a merge is read from whichever of the two GitHub sent).
 type pullRequestPayload struct {
 	Number         int           `json:"number"`
 	Title          string        `json:"title"`
@@ -78,17 +70,11 @@ type pullRequestPayload struct {
 	MergeCommitSHA *string       `json:"merge_commit_sha"`
 	Additions      int           `json:"additions"`
 	Deletions      int           `json:"deletions"`
-	// ChangedFiles is how many files the change touches, which a listing of its files that GitHub
-	// cut short holds fewer of (FetchPullRequestEnd).
-	ChangedFiles int `json:"changed_files"`
-	// Locked reports whether GitHub locked the pull request conversation.
-	Locked bool `json:"locked"`
-	Head   struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
-		// Repo is the repository the head branch lives in, which the attribution holds a pull
-		// request's head to (headInOwnRepository): a fork's head is another repository, and
-		// GitHub sends null for it once a fork is deleted.
+	ChangedFiles   int           `json:"changed_files"`
+	Locked         bool          `json:"locked"`
+	Head           struct {
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo *struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
@@ -96,18 +82,12 @@ type pullRequestPayload struct {
 	Base struct {
 		Ref  string `json:"ref"`
 		Repo struct {
-			// Archived reports whether GitHub made the base repository read-only.
-			Archived bool `json:"archived"`
-			// FullName is the pull request's own repository as GitHub names it now, which a
-			// rename or a transfer changes. The attribution reads the head against it, not
-			// against the name Dispatch stores (headRepositoryOf).
+			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
 }
 
-// commitPayload is one element of GET /repos/{owner}/{repo}/pulls/{number}/commits, limited to
-// the fields FetchPullRequest's first-commit lookup reads.
 type commitPayload struct {
 	SHA    string `json:"sha"`
 	Commit struct {
@@ -177,12 +157,6 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 	}, nil
 }
 
-// fetchPullRequestPayload is GET /repos/{owner}/{repo}/pulls/{number} under token, through
-// readGitHubPage's bounded retry: a 404 or 410 is ErrPullRequestNotFound — the pull request or
-// its repository is gone — and every other failure is githubapp.CheckRepositoryResponse's,
-// wrapped naming the pull request, so a 403 the installation is refused is
-// githubapp.ErrRepositoryUnreadable, which a caller stamps the row for rather than retrying it
-// every pass (RefreshPullRequestHead).
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
 	pullPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, pullPath)
@@ -205,11 +179,6 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 	return payload, nil
 }
 
-// fetchRepositoryParent is the repository GitHub names as owner/repo's parent, the one it was forked
-// from (GET /repos/{owner}/{repo}, its `parent`), and "" for a repository that is no fork, read under
-// token through readGitHubPage's bounded retry; every failure is
-// githubapp.CheckRepositoryResponse's, wrapped naming the repository. A pull request GitHub lists for
-// a fork's commit is the parent's only where its repository is this one (parentRepositoryOf).
 func fetchRepositoryParent(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string) (string, error) {
 	repoPath := fmt.Sprintf("/repos/%s/%s", url.PathEscape(owner), url.PathEscape(repo))
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, repoPath)
@@ -233,8 +202,6 @@ func fetchRepositoryParent(ctx context.Context, waits pageClock, client *githuba
 	return answer.Parent.FullName, nil
 }
 
-// forkParentOf is fetchRepositoryParent through parents, a memo of the parent of each repository a
-// caller reads, keyed by owner/repo lowercased, so one pass reads each fork's parent once.
 func forkParentOf(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, parents map[string]string) (string, error) {
 	key := strings.ToLower(owner + "/" + repo)
 	if parent, read := parents[key]; read {
@@ -248,24 +215,8 @@ func forkParentOf(ctx context.Context, waits pageClock, client *githubapp.Client
 	return parent, nil
 }
 
-// commitPullPages bounds the pages of one commit's pull requests: a commit is in few pull
-// requests, and one GitHub lists in more pages fails its read rather than standing at a part of
-// them.
 const commitPullPages = 10
 
-// fetchCommitPullPayloads is every pull request GitHub associates with one commit
-// (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`), every page GitHub's Link names up to
-// commitPullPages, each page through pageRetry's bounded retry under a token of its own and read
-// within githubapp.CommitPullRequestsResponseLimit, decoded as the same pullRequestPayload the
-// single-pull-request read answers, so both of the head row's GitHub readers build it from one
-// type. Dispatch reads this when a result names a commit that is the head of no pull request it has
-// an event for, so a pull request opened while Dispatch was not listening is known at once.
-//
-// A commit the repository does not have answers an empty list, as GitHub's own 422 for it
-// does. Every other answer is githubapp.CheckRepositoryResponse's, so a 403 or 404 is
-// githubapp.ErrRepositoryUnreadable, which the results read takes as unknown, never as a
-// commit it placed elsewhere. A page past the bound is a *githubapp.ResponseTooLargeError and
-// answers no pull request, so the results read takes it as a failed read too.
 func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, sha string) ([]pullRequestPayload, error) {
 	var payloads []pullRequestPayload
 	err := client.ListCommitPullRequests(ctx, owner, repo, sha, commitPullPages, pageRetry(waits), func(body []byte) error {
@@ -282,13 +233,6 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 	return payloads, nil
 }
 
-// fetchAttributionFacts reads what the issue attribution needs of a pull request already stored
-// complete, and nothing else: the pull request (its title, body, head branch and the repository
-// that branch lives in, "" where GitHub names none) and then its commits' messages, one page of
-// 100 at a time. A complete row already holds every other fact FetchPullRequest reads, its first
-// commit's time included, so the backfill makes one call plus one per commits page rather than
-// FetchPullRequest's two plus fetchCommitMessages' pages. It answers how many calls it made, a
-// failed one included (retries inside readGitHubPage aside), for the backfill's call budget.
 func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
@@ -308,9 +252,6 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	return facts, headRepositoryOf(payload, repoFull), 1 + pages, nil
 }
 
-// commitDate reads one commit's authored time: commit.author.date, or commit.committer.date when
-// GitHub reports no author for the commit (an unlinked email still carries a committer date).
-// Neither present is a malformed answer.
 func commitDate(c commitPayload) (time.Time, error) {
 	if c.Commit.Author != nil {
 		return c.Commit.Author.Date, nil
@@ -329,14 +270,6 @@ func labelNames(labels []githubLabel) []string {
 	return names
 }
 
-// searchPullRequestsResponse is the GraphQL search query's answer, limited to the fields
-// searchMergedPullRequests reads. GitHub's REST `/search/issues` endpoint refuses some App
-// installation tokens on a private repository ("cannot be searched... do not have permission")
-// even though the same token reads that repository's pulls/commits/actions endpoints directly;
-// GraphQL's `search` connection does not share that restriction (confirmed against a real
-// installation token during this slice's acceptance verification), so this is GraphQL, not REST,
-// despite otherwise mirroring REST search's query string syntax (`repo:`/`is:pr`/`is:merged`/
-// `merged:`/`author:`, built by mergedPullRequestQuery below) and its 1,000-result cap.
 type searchPullRequestsResponse struct {
 	Data struct {
 		Search struct {
@@ -355,23 +288,6 @@ type searchPullRequestsPage struct {
 	EndCursor   string `json:"endCursor"`
 }
 
-// searchPullRequestNode is one `... on PullRequest` search result, limited to the fields
-// searchMergedPullRequests reads. A search result that is not a pull request (the query's `is:pr`
-// qualifier should prevent this, but GraphQL's inline fragment simply omits every field when the
-// node is some other type) decodes as its zero value and is skipped by requiring a non-zero Number.
-// Carries no `body`: the field is large enough on its own (a long PR description, times up to 100
-// results per page) to push a page over the 1 MiB response limit on its own, and nothing in this
-// path reads it -- reconcile's search-found PRs are stored Partial until a later per-PR
-// FetchPullRequest completes them, which is also where their issue-reference body text is read.
-//
-// Author.Typename is GraphQL's own discriminator ("User", "Bot", "Organization", ...) for the
-// `Actor` interface `author` resolves to. GitHub's GraphQL login for a bot-authored pull request
-// is the bare account name ("sjawhar-agent"); its REST `user.login` for the identical account
-// carries the "[bot]" suffix ("sjawhar-agent[bot]") REST adds for every App-created identity.
-// IsPopulationPR (population.go) and delivery_settings.population_authors are both written and
-// compared in REST's form -- Dispatch's own intake and every other fetcher in this package read
-// REST -- so a GraphQL result normalizes to that same form here, at decode time, rather than
-// teaching every consumer to recognize two spellings of one account.
 type searchPullRequestNode struct {
 	Number int    `json:"number"`
 	Title  string `json:"title"`
@@ -391,8 +307,6 @@ func fetchedPullRequestFromSearchNode(node searchPullRequestNode) FetchedPullReq
 	pr := FetchedPullRequest{
 		Number: node.Number, Title: node.Title, URL: node.URL,
 		CreatedAt: node.CreatedAt, MergedAt: node.MergedAt,
-		// Body, MergeCommitSHA, Additions, Deletions and FirstCommitAt stay nil/empty: this
-		// search response never carries them.
 	}
 	if node.Author != nil {
 		pr.Author = node.Author.Login
@@ -432,13 +346,6 @@ func SearchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 	return found, nil
 }
 
-// installationSearchConcurrency bounds how many installations SearchMergedPullRequestsAcrossInstallation
-// searches at once -- the same reasoning as reconcile.go's reconcilePartialConcurrency: enough to
-// meaningfully parallelize an App installed on several accounts without treating one reconcile
-// pass as free to hammer GitHub as hard as it can.
-// This bounds the search workers, not HTTP concurrency: the client's bulk GraphQL lane shares
-// four connections across installations. A page that cannot take its slot inside the client's
-// 20-second wait or the caller's earlier deadline returns a slot error without sending.
 const installationSearchConcurrency = 8
 
 // SearchMergedPullRequestsAcrossInstallation finds every pull request merged in [since, until)
@@ -537,7 +444,6 @@ func SearchMergedPullRequestsAcrossInstallation(
 	return nil
 }
 
-// searchOneInstallation is SearchMergedPullRequestsAcrossInstallation's per-installation body.
 func searchOneInstallation(ctx context.Context, waits pageClock, client *githubapp.Client, installation githubapp.Installation, authors []string, since, until time.Time, visit func(time.Time, []FetchedPullRequest) error) error {
 	repos, err := client.ListInstallationRepositoriesByID(ctx, installation.ID)
 	if err != nil {
@@ -550,17 +456,8 @@ func searchOneInstallation(ctx context.Context, waits pageClock, client *githuba
 	return searchMergedPullRequests(ctx, waits, client, token, repos, authors, since, until, visit)
 }
 
-// searchMergedPullRequestsWindow bounds how many results one window of the merged-PR search
-// hands to its visit callback, and so how much a failed pass redoes: GitHub's own 1,000-result
-// cap, which at 100 results a page is ten pages. Unlike a run listing, nothing here costs a
-// GitHub call per result -- each one is classified and upserted against Postgres alone -- so a
-// window is its pages and no more.
 const searchMergedPullRequestsWindow = githubResultCap
 
-// searchQueryRepositories bounds the repo: qualifiers of one search query. GitHub searches at most
-// 4,000 repositories of a query (REST search documentation, "Search scope limits"). On 2026-12-15
-// its GraphQL search answered a query of 7,000 repo: qualifiers and answered 502 to one of 8,000;
-// 2,000 of the longest names GitHub allows make 292 KB, under a 390 KB query it answered.
 const searchQueryRepositories = 2000
 
 type mergedSearch struct {
@@ -569,15 +466,6 @@ type mergedSearch struct {
 	started, done bool
 }
 
-// searchMergedPullRequests walks GraphQL search queries over [since, until] through walkWindowed
-// (windowed.go), handing each completed window to visit. newFetcher builds fresh queries, each of
-// at most searchQueryRepositories of repos, with fresh (nil) cursors for every window walkWindowed
-// asks for -- the original call and each recursive half -- so GitHub's own cursors, not a REST page
-// number, are this fetcher's only pagination state. A window's first fetch reads the first page of
-// every query and answers the sum of their totals, so walkWindowed halves a window that any one
-// query could not read whole, and visits a window once with what every query found in it. Each
-// page asks token for its own installation token, by readGitHubPage's rule; walkWindowed's error
-// names the scope and the window, and each page's names its cursor.
 func searchMergedPullRequests(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), repos, authors []string, since, until time.Time, visit func(time.Time, []FetchedPullRequest) error) error {
 	scope := searchScopeLabel(repos)
 	newFetcher := func(since, until time.Time) func() ([]FetchedPullRequest, int, error) {
@@ -636,7 +524,6 @@ func searchMergedPullRequests(ctx context.Context, waits pageClock, client *gith
 	return walkWindowed(since, until, "search merged PRs for "+scope, searchMergedPullRequestsWindow, newFetcher, visit)
 }
 
-// searchScopeLabel is what an error message calls the search scope.
 func searchScopeLabel(repos []string) string {
 	if len(repos) == 1 {
 		return repos[0]
@@ -644,8 +531,6 @@ func searchScopeLabel(repos []string) string {
 	return fmt.Sprintf("%d installation repositories", len(repos))
 }
 
-// mergedPullRequestQuery builds one repo: qualifier per entry in repos. The query string syntax
-// is GitHub's search syntax (GitHub ORs repeated repo:/author: qualifiers of the same kind).
 func mergedPullRequestQuery(repos, authors []string, since, until time.Time) string {
 	var b strings.Builder
 	for _, repo := range repos {
@@ -682,9 +567,6 @@ type searchPage struct {
 	issueCount int
 }
 
-// fetchSearchPage runs one page of query, after cursor ("" for the first page), returning the
-// page's pull requests, its own pagination cursor, and the connection's total issueCount (the
-// 1,000-result cap walkWindowed checks).
 func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, query, after string) (searchPage, error) {
 	var variables map[string]any
 	if after == "" {
@@ -709,9 +591,6 @@ func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	items := make([]FetchedPullRequest, 0, len(response.Data.Search.Nodes))
 	for _, node := range response.Data.Search.Nodes {
 		if node.Number == 0 {
-			// A search result GitHub's own is:pr qualifier should have excluded (not a pull
-			// request): the inline fragment decodes every field to its zero value instead of
-			// erroring, so this is the one way to detect and skip it.
 			continue
 		}
 		items = append(items, fetchedPullRequestFromSearchNode(node))

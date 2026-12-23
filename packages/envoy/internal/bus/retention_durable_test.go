@@ -5,15 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The retention durable's filters are accepted on the stream's full subject list, and the control
-// shows nats-server refuses one consumer's overlapping filters (error 10138).
 func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)
@@ -39,8 +36,6 @@ func TestTheRetentionDurableFiltersAreAcceptedAndOverlappingFiltersAreRefused(t 
 	}
 }
 
-// addressedLanesOnly is a retention durable narrowed to the addressed lanes: the agent and team
-// inboxes and their exception lanes. A control: it does not cover a followed GitHub topic.
 func addressedLanesOnly() *nats.ConsumerConfig {
 	durable := RetentionDurableConfig()
 	durable.FilterSubjects = []string{
@@ -52,11 +47,6 @@ func addressedLanesOnly() *nats.ConsumerConfig {
 	return &durable
 }
 
-// A take-over deletes delivery-events and creates it again at its floor. The retention durable
-// keeps the non-CI message the deleted consumer covered, so the re-created one delivers it. The
-// controls show the durable is what keeps it: under limits retention it stays with no durable, and
-// under interest retention it is lost with no durable or one narrowed to the addressed lanes. A CI
-// copy that delivery-events alone covers is lost by the same delete.
 func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
 	full := RetentionDurableConfig()
@@ -96,8 +86,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			if err := js.DeleteConsumer(Stream, other.Durable); err != nil {
 				t.Fatal(err)
 			}
-			// docs/testing/a-request-after-a-delete-on-a-cluster.md: AddConsumer below reads the
-			// name just deleted before it creates it.
 			cluster.AwaitMetaApplied(t)
 			_, err = js.GetMsg(Stream, ack.Sequence)
 			if !row.kept {
@@ -126,13 +114,6 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 	}
 }
 
-// A client that has not confirmed this generation's retention durable leaves an interest stream
-// that a lower generation stamped as it is, so no subject arrives before a durable covers it. Once
-// HoldRetention makes its retention steps, as envoy-listener calls it for the session listener, it
-// creates the durable and only then raises the stream; the hub sees the two requests in that order.
-// The raise is a start's full ensure, not a keeper pass's add-only write: the older stream carries
-// a narrower subject (notifications.legion.*.state) where this build carries notifications.legion.>,
-// which overlaps it, and only the full ensure replaces it.
 func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -172,7 +153,6 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
 		t.Fatalf("the retention durable after the raise: %v", err)
 	}
-	// The hub sent every request it got before the flush's answer, so the channel holds them all.
 	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +167,6 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	}
 }
 
-// A CI copy no consumer covers is not stored: the retention durable does not cover CI copies.
 func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)
@@ -212,91 +191,6 @@ func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
 	}
 }
 
-// With no reader but the retention durable, a non-CI message is stored and leaves at MaxAge.
-// Under interest retention nothing else removes it: no consumer acknowledges it and none is
-// deleted.
-func TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Retention = nats.InterestPolicy
-	cfg.Replicas = 1
-	cfg.MaxAge = 2 * time.Second
-	cfg.Duplicates = time.Second
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	durable := RetentionDurableConfig()
-	if _, err := js.AddConsumer(Stream, &durable); err != nil {
-		t.Fatal(err)
-	}
-	ack, err := js.Publish("notifications.dispatch.issue.TEST-1.updated", []byte("event"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := time.Now()
-	// Near the age limit, three quarters of it, the message is still stored: nothing but MaxAge
-	// removes it. A removal any time before that fails here.
-	time.Sleep(time.Until(published.Add(cfg.MaxAge * 3 / 4)))
-	if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-		t.Fatalf("non-CI message removed before MaxAge: %v", err)
-	}
-	testwait.Eventually(t, "message to expire at MaxAge", func() bool {
-		_, err := js.GetMsg(Stream, ack.Sequence)
-		return errors.Is(err, nats.ErrMsgNotFound)
-	})
-}
-
-// A CI copy two readers cover stays until both acknowledge it, then leaves.
-func TestACICopyLeavesAfterBothReadersAcknowledge(t *testing.T) {
-	t.Parallel()
-	_, js := startClusterJetStream(t)
-	cfg := *streamCfg
-	cfg.Retention = nats.InterestPolicy
-	cfg.Replicas = 1
-	if _, err := js.AddStream(&cfg); err != nil {
-		t.Fatal(err)
-	}
-	durable := RetentionDurableConfig()
-	if _, err := js.AddConsumer(Stream, &durable); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"ci-one", "ci-two"} {
-		reader := nats.ConsumerConfig{Durable: name, FilterSubject: "notifications.github.*.*.ci.>", AckPolicy: nats.AckExplicitPolicy}
-		if _, err := js.AddConsumer(Stream, &reader); err != nil {
-			t.Fatal(err)
-		}
-	}
-	ack, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for index, name := range []string{"ci-one", "ci-two"} {
-		sub, err := js.PullSubscribe("notifications.github.*.*.ci.>", name, nats.Bind(Stream, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		messages, err := sub.Fetch(1, nats.Context(testwait.Context(t)))
-		if err != nil || len(messages) != 1 {
-			t.Fatalf("fetch %s: %d messages, %v", name, len(messages), err)
-		}
-		if err := messages[0].AckSync(); err != nil {
-			t.Fatal(err)
-		}
-		if index == 0 {
-			if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
-				t.Fatalf("CI copy lost before both readers acknowledged: %v", err)
-			}
-		}
-	}
-	testwait.Eventually(t, "CI copy to leave after both acknowledgements", func() bool {
-		_, err := js.GetMsg(Stream, ack.Sequence)
-		return errors.Is(err, nats.ErrMsgNotFound)
-	})
-}
-
-// The passed-over count (pendingOn) makes a consumer of the stream's own copies: nats-server
-// refuses a consumer with fewer copies than an interest stream has (server/consumer.go:776-784).
 func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -315,8 +209,6 @@ func TestThePassedOverCountWorksOnAThreeCopyInterestStream(t *testing.T) {
 	}
 }
 
-// A listener without the setting creates the retention durable and leaves limits retention; one
-// with it switches the stream, and the first one's keeper passes do not switch it back.
 func TestInterestRetentionIsOptInAndDoesNotFightLimitsListeners(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

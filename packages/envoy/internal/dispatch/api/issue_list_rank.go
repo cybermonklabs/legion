@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 )
 
-// rankScope is the project scope of a listing in the one board order, which picks its text: every
-// project, one project, or (on /api/v2) several.
 type rankScope int
 
 const (
@@ -18,18 +16,11 @@ const (
 	rankScopeProjects
 )
 
-// rankListingTexts are one order's texts: the four shapes of each source of the present
-// (listingTexts), the same shapes with the route_status filter in SQL (routed: its argument after
-// the page's limit and offset, routeStatusPredicate), and /api/v1's unpaged and paged texts at a
-// cut.
 type rankListingTexts struct {
 	present, routed   listingTexts
 	atCut, pagedAtCut string
 }
 
-// The project arms of a rank listing's scopes. Every project's keeps its parameter, as a test of
-// no column that the plan answers once, so every text binds the same arguments; one project's is an
-// equality the scan of issues_project_rank_order seeks, and /api/v2 binds that project as $1 alone.
 const (
 	rankArmAllV1    = `($1::text = '')`
 	rankArmAllV2    = `(cardinality($1::text[]) = 0)`
@@ -38,14 +29,10 @@ const (
 )
 
 var (
-	// rankListingsV1 are /api/v1's texts in the one board order, by scope: each scope before
-	// rankScopeProjects, since /api/v1 names one project at most.
 	rankListingsV1 = [rankScopeProjects]rankListingTexts{
 		rankScopeAll:        rankListingTextsOf(false, rankArmAllV1, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
 		rankScopeOneProject: rankListingTextsOf(false, rankArmOne, issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank}), true),
 	}
-	// rankListingsV2 are /api/v2's texts in the one board order, by whether they read it
-	// descending, then by scope.
 	rankListingsV2 = func() map[bool][rankScopeProjects + 1]rankListingTexts {
 		texts := map[bool][rankScopeProjects + 1]rankListingTexts{}
 		for _, descending := range []bool{false, true} {
@@ -58,23 +45,14 @@ var (
 		}
 		return texts
 	}()
-	// reverseStatusListingsV2 are /api/v2's texts for sort=-status: every term of the status order
-	// reversed, in main's terms, so the read with no sort and this one list ties as mirror images.
 	reverseStatusListingsV2 = rankListingTextsOf(true, issueListProjectFilterV2,
 		issueStatusCase+` desc, i.rank desc, i.created_at desc, i.key desc`, false)
 )
 
-// rankScopeOf is the scope of a listing that names projects.
 func rankScopeOf(projects int) rankScope {
 	return rankScope(min(projects, int(rankScopeProjects)))
 }
 
-// rankListingTextsOf writes one order's texts over /api/v1's filters or /api/v2's (v2), with arm
-// for the project arm. indexed reads each page of the present straight from issues in order
-// (orderedIssueListingQuery's pageFilters): the arm stays a condition of the scan, and every other
-// filter is a test of each row behind OFFSET 0, so a generic plan, which multiplies the unknown
-// selectivities of those filters down to one row, still reads the order's index into the page's
-// limit instead of sorting every issue.
 func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTexts {
 	filters, projectArm, parameters := issueListFilters, issueListProjectFilter, issueListFiltersParameters
 	if v2 {
@@ -85,7 +63,6 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 	build := func(pinned, paged, routed bool, source issueListingSource) string {
 		filters := filters
 		if routed {
-			// The roster binds after the pinned login, the page's limit and its offset.
 			parameter := parameters + 3
 			if pinned {
 				parameter++
@@ -114,18 +91,10 @@ func rankListingTextsOf(v2 bool, arm, order string, indexed bool) rankListingTex
 	return texts
 }
 
-// routedQuery is the paged text from source with the route_status filter in SQL.
 func (texts rankListingTexts) routedQuery(pinned bool, source issueListingSource) string {
 	return texts.routed.selectText(pinned, true, source)
 }
 
-// rankListing is a listing's statement in the one board order: the text texts holds for pinned,
-// paged and source, or for a route_status page of the present the routed text, with the roster it
-// is judged by and that roster's argument (routeStatusRoster), which the caller binds after the
-// page's limit and offset and fills each row's reach from. Such a page is cut in SQL like every
-// other filter, so it reads the order's index to its limit. Where the roster cannot judge, it
-// answers the unpaged text and no roster, and the listing judges its candidates as before. It
-// writes a refusal itself and answers false.
 func (s *server) rankListing(
 	w http.ResponseWriter, r *http.Request, texts rankListingTexts, pinned, paged bool, source issueListingSource, routeStatus string,
 ) (string, *routeRoster, []byte, bool) {
@@ -142,10 +111,6 @@ func (s *server) rankListing(
 	return texts.routedQuery(pinned, source), roster, argument, true
 }
 
-// indexedPageTerms are a paged listing's `page` and `listed` terms read straight from issues in
-// order, through an index of that order, where the listing's pageFilters let it (rankListingTextsOf),
-// with no `filtered` term to sort; and the select's columns, total first, which counts the issues
-// filters match. parameter binds the page's limit and parameter+1 its offset.
 func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter int, columns string) (string, string) {
 	terms := fmt.Sprintf(`page as materialized (
 		select i.key from issues i%s
@@ -162,9 +127,6 @@ func indexedPageTerms(filters, pageFilters, pinnedJoin, order string, parameter 
 	return terms, "(select count(*) from issues i" + pinnedJoin + "\n\t\t" + filters + ") as total, listed.in_page,\n\t       " + columns
 }
 
-// query is the text a listing sends from source: at a cut, /api/v1's text for one (a pinned
-// listing at a cut is refused before it reads), and otherwise the shape pinned and paged pick of
-// the source of the present.
 func (texts rankListingTexts) query(pinned, paged bool, source issueListingSource) string {
 	if source == listingAtCut {
 		if paged {

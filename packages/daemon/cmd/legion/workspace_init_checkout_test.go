@@ -19,10 +19,6 @@ func fixtureTreeFile(i int) (rel, body string) {
 	return fmt.Sprintf("d%02d/s%02d/f%04d.txt", i/100, (i/10)%10, i), fmt.Sprintf("file %04d body line\n", i)
 }
 
-// withFixtureTree gives the volume a bare remote whose defaultBranch holds one commit containing
-// nestedCount files in nested directories, an executable file, a symlink, an empty file and a
-// 5 MiB file. It writes the commit directly through `git fast-import`, so 3,000+ files commit in
-// one process. It returns the total number of tree entries and the 5 MiB file's bytes.
 func (v *issueVolume) withFixtureTree(t *testing.T, defaultBranch string, nestedCount int) (int, []byte) {
 	t.Helper()
 	dir := t.TempDir()
@@ -151,22 +147,25 @@ func assertWholeCheckout(t *testing.T, v *issueVolume, ws string, wantCount int)
 		}
 	}
 
-	findCmd := exec.Command("find", ws,
-		"(", "-path", filepath.Join(ws, ".git"), "-o", "-path", filepath.Join(ws, ".jj"), ")", "-prune",
-		"-o", "(", "-type", "f", "-o", "-type", "l", ")", "-print",
-	)
-	findOut, err := findCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("find: %v\n%s", err, findOut)
-	}
 	found := 0
-	for _, line := range strings.Split(strings.TrimSpace(string(findOut)), "\n") {
-		if line != "" {
+	walkErr := filepath.WalkDir(ws, func(path string, entry fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case path == filepath.Join(ws, ".git") || path == filepath.Join(ws, ".jj"):
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+		case entry.Type().IsRegular() || entry.Type()&fs.ModeSymlink != 0:
 			found++
 		}
+		return nil
+	})
+	if walkErr != nil {
+		t.Fatalf("walk %s: %v", ws, walkErr)
 	}
 	if found != len(lines) {
-		t.Errorf("find counted %d files and links outside .git/.jj, want %d", found, len(lines))
+		t.Errorf("the walk counted %d files and links outside .git/.jj, want %d", found, len(lines))
 	}
 
 	if diff := v.jj(t, "diff", "--summary", "-R", ws); diff != "" {

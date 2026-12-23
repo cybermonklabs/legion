@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// TestAFindingNamedAsAReferenceTargetAnswersItsTextTree reads a lens's finding through
-// GET /api/v1/reference-targets with Dispatch-Trees: 1. The route answers text_tree on each member
-// whose kind is block, and a finding is a block: its member answers kind block, its text as its
-// name and not gone, so a reader who draws the reference whole must get its tree as it gets a
-// document block's. A document block of the same read answers its tree, which shows the read asked
-// for trees.
 func TestAFindingNamedAsAReferenceTargetAnswersItsTextTree(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

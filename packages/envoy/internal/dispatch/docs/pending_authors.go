@@ -25,11 +25,6 @@ type inflightCredit struct {
 	consumed  bool
 }
 
-// UpdateCredit is a browser update's in-flight credit as it crosses VersionedStore: the store
-// takes it in the transaction that appends the update, under the document's advisory lock (take),
-// and reports it landed before it releases that lock (landed). Its fields are unexported, so a
-// test store in another package can only pass it on. A nil credit is an update no browser edit
-// credited, whose append writes no author.
 type UpdateCredit struct {
 	service    *Service
 	room       string

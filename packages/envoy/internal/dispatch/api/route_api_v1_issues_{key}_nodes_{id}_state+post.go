@@ -13,9 +13,6 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).writeNodeStateRoute,
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
-	// The node state (node_state.go): one write of a node's state, the
-	// settle of a proposed node, whose body is an actor alone and may be empty, and the proposed
-	// nodes of an issue, each a graph node with its excerpt.
 	Shape: routeShape{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: nodeStateInput{},
 		Refusals: []routeAnswer{{Status: http.StatusGone, Body: artifactDeletedBody{}}},

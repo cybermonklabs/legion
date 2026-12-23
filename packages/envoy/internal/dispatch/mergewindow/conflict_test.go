@@ -11,9 +11,64 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
+
+// The lower request itself outranks the protected head; only the upper run asks about the
+// lower change. Both requests can use the worker's answer about that same landing.
+func TestFullyReadStackUsesBaseConflictFoundByAnUpperRun(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	root := o.Commit(t, work, o.SHA("main"), "common base", map[string]string{"case.txt": "original\n"})
+	base := o.Commit(t, work, root, "main edits the line", map[string]string{"case.txt": "main\n"})
+	lower := o.Commit(t, work, root, "lower edits the same line", map[string]string{"case.txt": "lower\n"})
+	upper := o.Commit(t, work, lower, "upper adds a file", map[string]string{"upper.txt": "upper\n"})
+	protected := o.Commit(t, work, base, "another ready change", map[string]string{"other.txt": "other\n"})
+	s := window(
+		pull(1, issueAt("ACME", 15), layerOf(5, "main"), changesRequested, atHead(lower)),
+		pull(2, issueAt("ACME", 52), layerOf(5, "b1"), atHead(upper)),
+		pull(22, issueAt("ACME", 19), atHead(protected)),
+	)
+	s.BaseSHA = base
+	if !asks(s, lower, protected) {
+		t.Fatal("the upper run did not ask about the lower change")
+	}
+	cmd := exec.CommandContext(t.Context(), "git", "merge-tree", "--write-tree", base, lower)
+	cmd.Dir, cmd.Env = work, o.Environment()
+	out, err := cmd.CombinedOutput()
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 || !strings.Contains(string(out), "CONFLICT (content): Merge conflict in case.txt") {
+		t.Fatalf("merging the base and lower head = %v, %s; want a content conflict in case.txt", err, out)
+	}
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	defer server.Close()
+	r, err := conflicts.NewClient(server.URL, server.Client()).Conflicts(t.Context(), conflicts.Request{
+		Repo: "o/r", Base: base, Questions: mergewindow.Needed(s),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := mergewindow.Answers{}
+	for _, a := range r.Answers {
+		q := a.Question
+		answers[mergewindow.ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}] = a
+	}
+	baseAnswer := answers[mergewindow.ConflictKey{Base: base, Head: lower, Protected: protected}]
+	if baseAnswer.Verdict != conflicts.VerdictChangeConflictsBase || !slices.Equal(baseAnswer.Files, []string{"case.txt"}) {
+		t.Fatalf("worker answer for lower change = %+v; want a base conflict in case.txt", baseAnswer)
+	}
+	e := mergewindow.Evaluate(s, answers)
+	requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "#1 conflicts with main: GitHub holds it until main is merged in")
+	s.QueueCap = 1
+	e = mergewindow.Evaluate(s, answers)
+	requireKind(t, e.Heads, 1, mergewindow.ConflictsWithBase, "")
+	if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 }) {
+		t.Fatal("the conflicting lower request takes a queue place")
+	}
+}
 
 // scriptVerdict is one row of testdata/script_verdicts.json: the script's answer for one method
 // case of testdata/origin.sh against one priority head.

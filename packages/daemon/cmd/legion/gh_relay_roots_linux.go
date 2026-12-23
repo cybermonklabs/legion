@@ -7,11 +7,8 @@ import (
 	"strings"
 )
 
-// Linux's roots are loaded from explicit system paths, so no process setting needs changing.
 func ghRelayPlatformStart() {}
 
-// These are crypto/x509's Linux system locations, read explicitly rather than through
-// SystemCertPool, whose SSL_CERT_FILE and SSL_CERT_DIR belong to legion's caller, not gh.
 var ghRelaySystemFilesLinux = []string{
 	"/etc/ssl/certs/ca-certificates.crt",
 	"/etc/pki/tls/certs/ca-bundle.crt",
@@ -41,7 +38,6 @@ func ghRelaySystemRoots() *x509.CertPool {
 			if path == bundle {
 				continue
 			}
-			// Like crypto/x509, skip aliases whose targets this directory also lists.
 			if file.Type()&os.ModeSymlink != 0 {
 				if target, err := os.Readlink(path); err == nil && !strings.ContainsRune(target, filepath.Separator) {
 					continue

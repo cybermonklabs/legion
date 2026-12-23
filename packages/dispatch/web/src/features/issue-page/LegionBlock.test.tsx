@@ -61,7 +61,6 @@ function answerOf(state: Partial<LegionIssueState> = {}): LegionIssueResponse {
   };
 }
 
-/** The block alone, as Details draws it while it is open. */
 function renderBlock(): void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(client);
@@ -74,7 +73,6 @@ function renderBlock(): void {
   );
 }
 
-/** The page's live socket, accepted, and the `legion_issue` subscription it sent last. */
 async function subscribed(): Promise<{ socket: FakeLiveSocket; sub: string }> {
   await waitFor(() => expect(sockets.sockets.length).toBeGreaterThan(0));
   const socket = sockets.latest();
@@ -98,8 +96,6 @@ function roleLines(region: HTMLElement): (string | null)[] {
     .map((item) => item.textContent);
 }
 
-/** Dispatch's refusal of the subscription `sub`: a failure of its own, never `INVALID_FRAME`,
- *  which closes the socket rather than the subscription. */
 function refusal(sub: string) {
   return errorFrame(sub, "INTERNAL", "the state could not be read: refused by the store");
 }

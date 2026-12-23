@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A registration in the fresh naming mode whose user may not read the selection bucket is refused
-// 503 no_grant, as a refused consumer call is: the read refusal is the grant's, not lost selection
-// state, and nothing is created. The control is the same registration by a user the server lets
-// read the bucket, which gets its consumer.
 func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	// Not parallel: its row of a refused read sets an environment variable of the whole process
-	// (t.Setenv of NATS_NKEY_SEED), which Go refuses under a parallel parent.
 	seed, public := testnats.User(t)
 	stream := "KV_" + consumernames.SessionBucket
 	uri := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream, "$JS.API.DIRECT.GET."+stream+".>")
@@ -43,8 +38,6 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
-		// Its calls wait until the give-up, as freshDelivery's do: this row asserts which refusal a
-		// registration gets, not how soon.
 		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")

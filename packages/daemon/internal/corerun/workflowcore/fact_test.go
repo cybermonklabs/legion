@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// An apply inside a fact of the engine a handler opened, as the engine's pull request handlers
-// raise the core's event, leaves that fact's settle to the handler: the run of the step the apply
-// moved its task past is still open after the apply, and the handler's own settle ends it.
 func TestAnApplyInsideAHandlersFactLeavesItsSettleToTheHandler(t *testing.T) {
 	t.Parallel()
 	r, _ := planned(t)

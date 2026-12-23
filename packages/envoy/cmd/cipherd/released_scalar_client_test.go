@@ -26,23 +26,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The driver is built inside a git archive of the actual released module, not linked to this
-// checkout. testdata keeps its release-specific source out of ordinary package builds.
 const releasedScalarClientVariable = "BROKER_TEST_RELEASED_CLIENT"
 
-// scalarCaptureVariable names the directory both tests write their scalar captures into, one JSON
-// file per shape. Unset, they write nothing.
 const scalarCaptureVariable = "BROKER_TEST_SCALAR_CAPTURE_DIR"
 
-// scalarCaptureRequest is the request whose answer every capture records.
 const scalarCaptureRequest = "POST /v1/oauth/introspect"
 
 type releasedScalarClient struct {
 	dir, commit, version string
 }
 
-// releasedScalarResult is one token's result as the probe prints it: the release's outcome, the
-// caller its Verifier read, and that Verifier's own Lapsed judgment of the caller.
 type releasedScalarResult struct {
 	Outcome string             `json:"outcome"`
 	Caller  ciphertoken.Caller `json:"caller"`
@@ -77,8 +70,6 @@ func openReleasedScalarClient(t *testing.T) releasedScalarClient {
 	return client
 }
 
-// verify sends every credential through memory and the child's stdin pipe. Only the probe's
-// nonsecret outcomes, caller identities and release stamp can reach test output.
 func (c releasedScalarClient) verify(t *testing.T, brokerURL, accountToken string, key *ecdsa.PrivateKey, tokens ...string) []releasedScalarResult {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -115,11 +106,6 @@ func (c releasedScalarClient) verify(t *testing.T, brokerURL, accountToken strin
 	return output.Results
 }
 
-// candidateBroker builds this tree's broker and answers its path and vcs.revision, the candidate
-// commit every capture names. Ordinary shared test builds suppress VCS metadata. This
-// compatibility build needs the serving binary's source revision and dirty flag, including under
-// the negative overlay. GOTOOLCHAIN=auto lets go.mod and go.work choose the toolchain. Both tests
-// ask for the same build, so cmdtest builds it once per test process.
 func candidateBroker(t *testing.T) (binary, revision string) {
 	t.Helper()
 	binary = cmdtest.BuildCommand(t, cmdtest.Command{
@@ -144,9 +130,6 @@ func candidateBroker(t *testing.T) (binary, revision string) {
 	return binary, revision
 }
 
-// releasedSession logs who's machine host in through the broker at addr under a key of its own, as
-// devBoxSession does, and trades that login for a session token under the session name host. It
-// answers the key beside the token, because the released probe signs that key's proofs for it.
 func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.PrivateKey, string) {
 	t.Helper()
 	key := proofKey(t)
@@ -155,16 +138,12 @@ func releasedSession(t *testing.T, addr, apiToken, who, host string) (*ecdsa.Pri
 	return key, live.exchanged(t, machineTrade(machine, host, ""))
 }
 
-// scalarObservation is one scalar introspection: the moment the test sent the request, read just
-// before it left, and the status and whole decoded body that came back.
 type scalarObservation struct {
 	sent   time.Time
 	status int
 	body   map[string]any
 }
 
-// observeScalar introspects token as the caller whose ServiceAccount token is bearer, and keeps
-// when it sent the request. It holds the answer to nothing: the caller checks each shape.
 func observeScalar(t *testing.T, live *liveBroker, token, bearer string) scalarObservation {
 	t.Helper()
 	sent := time.Now()
@@ -172,19 +151,15 @@ func observeScalar(t *testing.T, live *liveBroker, token, bearer string) scalarO
 	return scalarObservation{sent: sent, status: status, body: body}
 }
 
-// validityPresent is whether the answer carries valid_for at all, whatever its value.
 func (o scalarObservation) validityPresent() bool {
 	_, present := o.body["valid_for"]
 	return present
 }
 
-// scalarCaptures writes one test's captures into dir, named <prefix>-<shape>.json, each with that
-// test's producer and candidate stamps. An empty dir writes nothing.
 type scalarCaptures struct {
 	dir, prefix, producerRelease, producerCommit, candidateCommit string
 }
 
-// openScalarCaptures reads BROKER_TEST_SCALAR_CAPTURE_DIR, which must name a directory when set.
 func openScalarCaptures(t *testing.T, prefix, producerRelease, producerCommit, candidateCommit string) scalarCaptures {
 	t.Helper()
 	dir, set := os.LookupEnv(scalarCaptureVariable)
@@ -199,9 +174,6 @@ func openScalarCaptures(t *testing.T, prefix, producerRelease, producerCommit, c
 	return scalarCaptures{dir: dir, prefix: prefix, producerRelease: producerRelease, producerCommit: producerCommit, candidateCommit: candidateCommit}
 }
 
-// write records one shape's observation, mode 0600; each caller writes a shape once its checks
-// pass. The response is the whole decoded introspection body, which holds no token, caller
-// credential, proof or key.
 func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObservation) {
 	t.Helper()
 	if c.dir == "" {
@@ -233,8 +205,6 @@ func (c scalarCaptures) write(t *testing.T, shape string, observed scalarObserva
 	}
 }
 
-// requireFutureDeadline holds the release to its reading of a not-held answer whose deadline is
-// still ahead: verified as who, not held, NotHeldUntil at the deadline's whole second, not lapsed.
 func requireFutureDeadline(t *testing.T, result releasedScalarResult, who string, deadline time.Time) {
 	t.Helper()
 	if result.Outcome != "verified" || result.Caller.Person != who || result.Caller.Held ||
@@ -243,8 +213,6 @@ func requireFutureDeadline(t *testing.T, result releasedScalarResult, who string
 	}
 }
 
-// requireHeld holds the release to its reading of a held answer: verified as who, Held set, not
-// lapsed. The Envoy listener refuses a held caller after verification; the Verifier does not.
 func requireHeld(t *testing.T, result releasedScalarResult, who string) {
 	t.Helper()
 	if result.Outcome != "verified" || result.Caller.Person != who || !result.Caller.Held || result.Lapsed {

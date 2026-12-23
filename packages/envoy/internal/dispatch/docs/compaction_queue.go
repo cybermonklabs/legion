@@ -35,11 +35,6 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 	s.compactions.note(room)
 }
 
-// SchedulesCompaction reports whether the service's compaction queue has not been shut, so it can
-// schedule a compaction of a document a load or a commit notes. It is false for a service built
-// with Deps.NoCompactionQueue, whose queue New shuts as it starts it, and for one whose Shutdown
-// has begun. A pause by Quiesce leaves it true: the queue resumes when Quiesce returns. It reads
-// the queue's state under the queue's lock.
 // kept for one release: decisions-step
 func (s *Service) SchedulesCompaction() bool {
 	q := s.compactions

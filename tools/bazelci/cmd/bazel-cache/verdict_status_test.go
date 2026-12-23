@@ -64,15 +64,25 @@ func TestNativeVerdictNamesTheStatusAndTheDeletedPackages(t *testing.T) {
 		}
 		return true
 	})
-	if got, out := runNativeVerdict(t, deleting, "//:fail_test\n"); !slices.Equal(got.DeletedPackages, []string{"tools/a", "tools/b", "tools/c"}) {
+	got, out := runNativeVerdict(t, deleting, "//:fail_test\n")
+	if !slices.Equal(got.DeletedPackages, []string{"tools/a", "tools/b", "tools/c"}) {
 		t.Errorf("deleted packages %q, want every --deleted_packages in order: %s", got.DeletedPackages, out)
+	}
+	for _, want := range []string{"--deleted_packages=tools/a,tools/b", "--deleted_packages=tools/c"} {
+		if !slices.Contains(got.Options, want) {
+			t.Errorf("canonical options %q omit %q", got.Options, want)
+		}
 	}
 	silent := alterNative(t, nativeFixture(t, "failure"), func(e map[string]any) bool {
 		id := nativeID(e, "structuredCommandLine")
 		return id == nil || id["commandLineLabel"] != "canonical"
 	})
-	if got, out := runNativeVerdict(t, silent, "//:fail_test\n"); got.DeletedPackages != nil || !strings.Contains(out, `"deleted_packages":null`) {
+	got, out = runNativeVerdict(t, silent, "//:fail_test\n")
+	if got.DeletedPackages != nil || !strings.Contains(out, `"deleted_packages":null`) {
 		t.Errorf("no canonical command line reads %s, want deleted_packages null", out)
+	}
+	if !strings.Contains(out, `"options":null`) {
+		t.Errorf("no canonical command line reads %s, want options null", out)
 	}
 }
 

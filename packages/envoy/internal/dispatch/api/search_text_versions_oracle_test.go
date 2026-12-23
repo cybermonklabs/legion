@@ -16,14 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keywordItem is one item of the keyword table: its kind and its id, an issue's key or a post's or
-// an ask's uuid.
 type keywordItem struct{ kind, id string }
 
-// keptItem is an item as a kept time read it: the text its search column is made from (an issue's
-// title, a post's body, or an ask's question, a space and ask_search_suffix of its options and
-// answer), the column as text, its issue, and for an issue its primary document and that
-// document's latest version.
 type keptItem struct {
 	text, search string
 	issueKey     *string
@@ -31,17 +25,13 @@ type keptItem struct {
 	specVersion  *int32
 }
 
-// keptTime is a database time at which nothing else was written, and every item as it stood then.
 type keptTime struct {
-	step  string
-	at    time.Time
-	items map[keywordItem]keptItem
-	// inside is the kept time inside the reversed pair's transaction A, which was open then.
+	step   string
+	at     time.Time
+	items  map[keywordItem]keptItem
 	inside bool
 }
 
-// keywordVersion is one row the relation answered at a kept time, with the columns of the event
-// that started it.
 type keywordVersion struct {
 	issueKey     *string
 	projectKey   string
@@ -53,11 +43,7 @@ type keywordVersion struct {
 	specArtifact *string
 	specVersion  *int32
 	search       string
-	// deletedAt is the relation's deleted_at: the post's own delete mark, whatever the time.
-	deletedAt *time.Time
-	// The event's: its type, seq, created_at, issue and project as the log names them, the item it
-	// is of (an issue event's issue, else its payload's id), and whether it cut the post's body.
-	// eventType is "" for an event the log does not hold.
+	deletedAt    *time.Time
 	eventType    string
 	eventSeqOf   int32
 	eventAt      time.Time
@@ -67,35 +53,25 @@ type keywordVersion struct {
 	truncated    bool
 }
 
-// keywordHistory is the kept times of a test that writes items through the API, and what the
-// relation answered at each once the fill ran.
 type keywordHistory struct {
-	t        *testing.T
-	database *store.Store
-	kept     []keptTime
-	versions []map[keywordItem][]keywordVersion
-	// reversed is the reversed pair's comment, and reversedEvent transaction A's event of it.
+	t             *testing.T
+	database      *store.Store
+	kept          []keptTime
+	versions      []map[keywordItem][]keywordVersion
 	reversed      keywordItem
 	reversedEvent int64
 }
 
-// keep keeps a database time after step at which no other transaction of the database is open,
-// and every item's search column and text as they stand then (keywordHistory.read).
 func (h *keywordHistory) keep(step string) {
 	h.t.Helper()
 	h.keepAt(step, nil)
 }
 
-// keepInside keeps a time as keep does while the transaction of backend is open, inside its
-// window, which no other kept time falls in.
 func (h *keywordHistory) keepInside(step string, backend int32) {
 	h.t.Helper()
 	h.keepAt(step, []int32{backend})
 }
 
-// keepAt keeps a time as keep does while the transactions of the backends open may be open: a
-// time inside their window when open names any. Its wait for that moment has one bound, the test
-// binary's deadline (testwait.Until).
 func (h *keywordHistory) keepAt(step string, open []int32) {
 	h.t.Helper()
 	var kept keptTime
@@ -109,8 +85,6 @@ func (h *keywordHistory) keepAt(step string, open []int32) {
 	h.kept = append(h.kept, kept)
 }
 
-// keywordBusyQuery answers how many events are committed, and whether another client backend of
-// this database is in a transaction, other than those of $1.
 const keywordBusyQuery = `
 	select (select count(*) from events),
 	       exists (select from pg_stat_activity a
@@ -118,8 +92,6 @@ const keywordBusyQuery = `
 	                  and a.backend_type = 'client backend' and a.xact_start is not null
 	                  and a.pid <> all($1::int[]))`
 
-// keywordItemsQuery reads every item and the text its search column is made from, the column
-// itself, its issue, and an issue's primary document and that document's latest version.
 const keywordItemsQuery = `
 	select 'issue', i.key, i.title, i.search::text, i.key, a.id::text,
 	       (select max(v.number) from artifact_versions v where v.artifact_id = a.id)
@@ -133,12 +105,6 @@ const keywordItemsQuery = `
 	       k.issue_key, null, null
 	  from asks k`
 
-// read reads a kept time and the items at it, and answers whether the moment was quiet. The time
-// is read with the count of the events committed then; then no other transaction may be open (but
-// those of open), so each transaction that began before the time has committed; then the items are
-// read in one snapshot; then again no other transaction may be open, and the count of events must
-// not have changed since the time was read, so no write that began after the time is among what
-// the snapshot read.
 func (h *keywordHistory) read(open []int32) (keptTime, bool) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -194,8 +160,6 @@ func (h *keywordHistory) read(open []int32) (keptTime, bool) {
 	return kept, !open2 && before == during && during == after
 }
 
-// keywordVersionsQuery reads the relation at a time, whose SQL stands in for {relation}, joined
-// with the table's own row of each version, for its body_from, and with the event that started it.
 const keywordVersionsQuery = `
 	select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body, t.body_from,
 	       v.spec_artifact_id::text, v.spec_version, v.search::text, v.deleted_at,
@@ -210,11 +174,6 @@ const keywordVersionsQuery = `
 	  left join issues ei on ei.key = e.issue_key
 	  left join artifacts ea on ea.id = e.artifact_id`
 
-// verify reads the relation at each kept time through store.TextVersionsAt once the fill has
-// stored a reach at or past the last of them (fillTextVersionsPast), so each TextVersionsAt
-// answers from the stored reach and never computes the reach again. It holds each item that
-// existed then to the relation at that time (keywordHistory.check). At the last kept time each
-// item's version is also its last row.
 func (h *keywordHistory) verify() {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -284,14 +243,6 @@ func (h *keywordHistory) verify() {
 	}
 }
 
-// check holds the versions of key at kept time index to the item as it stood then: one version;
-// its vector the kept column; its body the kept text (word for word for a body read from a
-// comment's blocks, which keep the words of the body and not the white space between its blocks)
-// and none of the words written into the item only after the time, later; an issue's naming the
-// primary document and the version of it the issue held; and its issue, project, seq and start
-// its event's, an event of the item. A message with no issue has no version. Inside the reversed
-// pair's window its comment's version is transaction A's, whose text was written after the time,
-// and the controls on the vector and the text do not apply; after A's commit its version is A's.
 func (h *keywordHistory) check(fail func(string, ...any), index int, key keywordItem, item keptItem, later []string) {
 	kept := h.kept[index]
 	got := h.versions[index][key]
@@ -345,8 +296,6 @@ func (h *keywordHistory) check(fail func(string, ...any), index int, key keyword
 	}
 }
 
-// deleteMarks reads the delete mark of each deleted comment and message as it stands now, which
-// the relation answers on every version of the post at every time (store.TextVersions).
 func (h *keywordHistory) deleteMarks() map[keywordItem]*time.Time {
 	h.t.Helper()
 	rows, err := h.database.Pool.Query(h.t.Context(), `
@@ -372,13 +321,10 @@ func (h *keywordHistory) deleteMarks() map[keywordItem]*time.Time {
 	return marks
 }
 
-// keywordSameTime is whether a and b are both nil or name the same instant.
 func keywordSameTime(a, b *time.Time) bool {
 	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
 }
 
-// laterWords answers, for each item and kept time, the words its texts at later kept times hold
-// that none of its texts up to that time held: the text written after the time.
 func (h *keywordHistory) laterWords() map[keywordItem]map[int][]string {
 	out := map[keywordItem]map[int][]string{}
 	items := map[keywordItem]bool{}
@@ -417,7 +363,6 @@ func (h *keywordHistory) laterWords() map[keywordItem]map[int][]string {
 	return out
 }
 
-// requireVersion fails unless the version of key at the time kept after step holds want.
 func (h *keywordHistory) requireVersion(step string, key keywordItem, want func(keywordVersion) bool, wanted string) {
 	h.t.Helper()
 	index := slices.IndexFunc(h.kept, func(k keptTime) bool { return k.step == step })
@@ -430,8 +375,6 @@ func (h *keywordHistory) requireVersion(step string, key keywordItem, want func(
 	}
 }
 
-// keywordSameBody is whether v's body is text: the same words for a body read from a comment's
-// first blocks, which drop the white space that ends each block, and the same string otherwise.
 func keywordSameBody(v keywordVersion, text string) bool {
 	if v.bodyFrom == "blocks" {
 		return strings.Join(strings.Fields(v.body), " ") == strings.Join(strings.Fields(text), " ")
@@ -439,7 +382,6 @@ func keywordSameBody(v keywordVersion, text string) bool {
 	return v.body == text
 }
 
-// keywordWords is the set of words of text, lower case.
 func keywordWords(text string) map[string]bool {
 	words := map[string]bool{}
 	for _, word := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
@@ -450,7 +392,6 @@ func keywordWords(text string) map[string]bool {
 	return words
 }
 
-// keywordExcerpt is text cut for a failure message.
 func keywordExcerpt(text string) string {
 	if len(text) > 160 {
 		return text[:160] + fmt.Sprintf("… (%d bytes)", len(text))
@@ -458,12 +399,10 @@ func keywordExcerpt(text string) string {
 	return text
 }
 
-// keywordSame is whether a and b are both nil or point to equal values.
 func keywordSame[T comparable](a, b *T) bool {
 	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }
 
-// keywordValue is the value value points to, for a failure message, and nil for none.
 func keywordValue[T any](value *T) any {
 	if value == nil {
 		return nil

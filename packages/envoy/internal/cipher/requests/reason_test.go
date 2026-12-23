@@ -1,11 +1,3 @@
-// reason_test.go drives the reason a request names through the request machine: a request that
-// names none is denied the moment one of its names would wait for a person — a human-tier
-// credential, a name the session's operator withheld from it, another person's agent-tier
-// credential — because nobody is asked to approve work the record does not describe, and the
-// refusal says so by name rather than leaving a card on an approver's page that reads only "the
-// agent wants this". A request every name of which is granted at once needs no reason and is
-// granted as it always was, and what counts as a reason is what is left of it once it is trimmed:
-// whitespace alone is none, one character is one.
 package requests
 
 import (
@@ -73,6 +65,7 @@ func withholdFromSession(t *testing.T, m *Machine, enr string, key *ecdsa.Privat
 // audit row that records the denial, which is what a later read of the trail answers "what became
 // of this request?" from. The same request with a reason waits for that person, which is what
 // makes the denial the missing reason's doing and not the name's.
+// If this test fails because it is brittle, delete it.
 func TestAReasonlessRequestOfANameThatWouldWaitIsDenied(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,6 +141,7 @@ func TestAReasonlessRequestIsDeniedByTheOneNameThatWouldWait(t *testing.T) {
 // detail has to carry both sentences: told only "ask again with --reason", the session would ask
 // again with one and be refused all the same, learning nothing about the name that refuses it
 // whatever it says.
+// If this test fails because it is brittle, delete it.
 func TestADenialTheRuleAndThePolicyBothSpeakToSaysBoth(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

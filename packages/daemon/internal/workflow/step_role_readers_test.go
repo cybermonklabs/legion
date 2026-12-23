@@ -21,15 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// deploymentChecker is a role the issue's plan defines: no phase of Legion's is its, so a step of
-// it runs as the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
 const deploymentChecker claim.Role = "checker"
 
-// standAtStep writes issue standing at the phase step, or held from it (a failed claim's hold,
-// which keeps the phase it left), with the plan `implementer checker` of task a, placed at step 2
-// over that plan (seedAt), so the running role read with the issue is the checker. It answers the
-// issue as the store reads it.
 func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = phase.Step, nil
@@ -43,25 +36,12 @@ func standAtStep(t *testing.T, pool *pgxpool.Pool, issue record.Issue, held bool
 	return issue
 }
 
-// checkerRunning is the running steps of issue, standing at step or held from it, as the store
-// reads them from the plan rows standAtStep writes (record.RunningOf): the checker's step 2 of
-// task a.
 func checkerRunning(issue record.Issue) []record.RunningStep {
 	return record.RunningOf(record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold}, true,
 		[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(deploymentChecker), At: 2}})
 }
 
-// An issue whose running step is of a role the issue's plan defines stands at step, which no role
-// of Legion's works, so each path that brings a worker back to its work reads the role of the
-// running step with the issue (OpenStepsOf, Issue.Running): the ready of a claim
-// (readyWorkerTask), the boot's resume by rule (booted, through suspendedPhaseOwners), the silence
-// repair (workerSilent, through phaseWorkerRecord and unpromptedPhaseWorker) and the CI
-// settlement's wake of a released pod
-// (wakeOnSettlement) each give the checker its work. Held from step, the issue stands in held,
-// which no role works, so none of them gives the checker anything. Stranded reads the phase the
-// hold took the issue from, so it names a failed checker on a held issue as on one at step: only
-// its architect's retry starts it again.
-func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
+func TestTheResumePathsGiveTheRunningPlanRoleItsWork(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		name := "at step"
@@ -178,13 +158,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 	})
 }
 
-// Each other reader of the workflow that names the worker of an issue's phase reads the role
-// of the running step (OpenStepsOf, the stored run), so at step it names the role of that step:
-// the silence rule's unprompted phase worker (unpromptedPhaseWorker), the members a design gate's
-// move tells (tellGateMoved), the roles a CI settlement tells beside the architect and the
-// implementer (tellChecks), and the closing sentence of the architect's task for a root carried
-// at step, whose worker the daemon starts itself (writeCarriedPhase).
-func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
+func TestTheWorkflowsOtherReadersNameTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the unprompted phase worker", func(t *testing.T) {
 		s := aSilentImplementer()
@@ -261,9 +235,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 	})
 }
 
-// The architect's catch-up names the role that runs a member at step, beside its phase: step alone
-// does not say which role of the issue's plan works it. A member at a phase of Legion's names none.
-func TestTheCatchUpNamesTheRunningDeploymentRole(t *testing.T) {
+func TestTheCatchUpNamesTheRunningPlanRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := seedAdmittedTree(t, pool, 1)

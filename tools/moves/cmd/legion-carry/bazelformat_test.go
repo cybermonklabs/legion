@@ -44,13 +44,20 @@ func newNative(t *testing.T) *nativeCheckout {
 			strings.Join(missing, "; "), bazelGraph, bazelGraphSource)
 	}
 	bin := testrepo.LegionCarry(t, ".")
-	dropPodEnvironment(t)
-	testrepo.Isolate(t)
+	fetch := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = testrepo.Env(withoutPodEnv(cmd.Environ()))
+		if _, err := testrepo.TryCommand(cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "legion")
-	testrepo.Git(t, parent, "init", "-q", "-b", "main", dir)
-	testrepo.Git(t, dir, "fetch", "-q", "--depth=1", "--no-tags", source, bazelGraph)
-	testrepo.Git(t, dir, "checkout", "-q", "-B", "main", bazelGraph)
+	fetch(parent, "init", "-q", "-b", "main", dir)
+	fetch(dir, "fetch", "-q", "--depth=1", "--no-tags", source, bazelGraph)
+	fetch(dir, "checkout", "-q", "-B", "main", bazelGraph)
 	c := &nativeCheckout{dir: dir, bin: bin}
 	t.Cleanup(func() {
 		if !c.started {
@@ -66,6 +73,7 @@ func newNative(t *testing.T) *nativeCheckout {
 func nativeRun(dir, program string, args ...string) (int, string, string) {
 	cmd := exec.Command(program, args...)
 	cmd.Dir = dir
+	cmd.Env = testrepo.Env(withoutPodEnv(cmd.Environ()))
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
@@ -533,7 +541,7 @@ func TestBazelFormatExtract(t *testing.T) {
 // resolved and the README's formatting finished, the native checks pass.
 func TestRegistryComposedMap(t *testing.T) {
 	c := newNative(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	testrepo.Git(t, c.dir, "checkout", "-q", "-b", "move")
 	m := c.rootModule(t, true)
 	r := repoOf(t, c.dir)

@@ -35,8 +35,6 @@ func init() {
 	})
 }
 
-// withoutLaunchProfile is issue with no claim view carrying `launchProfile`, the one key
-// launchProfileContract added to the state's routes; nothing else of that contract is on them.
 func withoutLaunchProfile(issue Issue) (Issue, bool) {
 	return withEachClaimView(issue, func(view ClaimView) ClaimView {
 		view.LaunchProfile = ""

@@ -6,12 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A next change of an issue whose merge snapshot names only its pull request knows neither the
-// base that pull request merged into nor the head it merged, and its branch row leaves both
-// unknown (record.IssueBranchOf). The row starts at the recorded default branch and moves no
-// branch GitHub has: a missing branch is made at the default branch's head, and a branch GitHub
-// has is left where it stands and the owning architect told, since no merged head says its tip is
-// the work that merged.
 func TestABranchRowThatKnowsNeitherItsBaseNorItsMergedHeadStartsAtTheDefaultBranchAndMovesNoBranch(t *testing.T) {
 	t.Parallel()
 	t.Run("a branch GitHub does not have", func(t *testing.T) {
