@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import {
   contextId,
   decodeEnvoyContextCommitAnswer,
@@ -17,6 +17,7 @@ import { settled } from "@legion/test-fixtures/wait";
 import contextRecords from "../../../contracts/fixtures/envoy-native/context-records.json";
 import positionVectors from "../../../contracts/fixtures/envoy-native/position.json";
 import { drivenClock } from "../../test/native/driven-clock";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import { nativePeriods } from "../native/clock";
 import type { ContextInbox } from "../native/inbox";
 import {

@@ -25,7 +25,6 @@ import {
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { connectionGate } from "../../test/native/connection-gate";
@@ -39,6 +38,7 @@ import {
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   envelopeBody,
@@ -79,7 +79,7 @@ const REAL_NATIVE = { ...native };
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-forged-source-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const LIVE = sessionUser("sess-forged-live");
 const CAUGHT_UP = sessionUser("sess-forged-catchup");
@@ -248,7 +248,7 @@ interface InheritedOutcome {
   readonly forgedSource: number;
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the source rule of a copy's envelope",
   () => {
     const service = catchupService(clusterDirectory);

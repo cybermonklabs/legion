@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import {
   type CatchupFramesResult,
   contextId,
@@ -42,6 +42,7 @@ import {
   TAIL_1,
   tail,
 } from "../../test/native/frame-builders";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import {
   FRAME_DROP_REASONS,
   FrameAcceptance,

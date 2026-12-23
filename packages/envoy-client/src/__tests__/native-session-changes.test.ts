@@ -16,7 +16,6 @@ import { type CatchupStandIn, catchupStandIn, changeOf } from "../../test/native
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
@@ -27,6 +26,7 @@ import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
 import { writeGenerationKey } from "../../test/native/generation-key";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { type RequestLog, requestLog } from "../../test/native/request-log";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   PROJECT,
@@ -60,7 +60,7 @@ import { endNativeSession } from "../native/session-end";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-changes-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat and no presence put falls inside a row's moves of the clock unless it means one. */
@@ -111,7 +111,7 @@ function contextGaps(host: HostStandIn, sid: string): string[] {
 
 // The protocol check lets its refusal-word cases run against a stand-in catch-up, and the
 // merged-view check its change cases, so these rows keep the stand-in.
-describe.skipIf(!nativeClusterEnabled)(
+describe.skipIf(!takesStandInRows)(
   "a context's follow and unfollow, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, {
@@ -543,7 +543,7 @@ describe.skipIf(!nativeClusterEnabled)(
   }
 );
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "a context's follow and unfollow, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -570,8 +570,8 @@ describe.skipIf(!nativeClusterEnabled)(
 
     /** `user`'s session on a driven clock, its host following SEED, through `gate` where one is
      *  given, once its first read is answered and no request of it waits for an answer, with the
-     *  count of the reports of its first registration's challenges, which Verification v11's
-     *  preamble leaves out, each asked for before that registration committed. */
+     *  count of the reports of its first registration's challenges, each asked for before that
+     *  registration committed, which the cases leave out. */
     async function begin(
       user: NativeSessionUser,
       options: { readonly periods?: NativePeriods; readonly gate?: ConnectionGate } = {}
@@ -703,7 +703,7 @@ describe.skipIf(!nativeClusterEnabled)(
         "the recovered registration's view accounted",
         (position) => position.registration_seq === commit.registration_seq && position.read_seq > 0
       );
-      // Verification v11's preamble leaves out the reports of the first registration's challenges.
+      // The cases leave out the reports of the first registration's challenges.
       expect(contextGaps(host, sid).slice(firstReports)).toEqual([
         `context_retired ${retirementSeq}`,
       ]);
@@ -757,7 +757,7 @@ describe.skipIf(!nativeClusterEnabled)(
         registration_seq: lastRegistration(UNKNOWN).commit.registration_seq,
       });
       expect(await headFollows(UNKNOWN)).toEqual(digests([SEED, TOPIC_A]));
-      // Verification v11's preamble leaves out the reports of the first registration's challenges.
+      // The cases leave out the reports of the first registration's challenges.
       await until("the gap shown", () => gaps(host, sid, "effect").length > firstReports);
       expect(contextGaps(host, sid).slice(firstReports)).toEqual(["context_unknown"]);
       log.stop();
@@ -796,7 +796,7 @@ describe.skipIf(!nativeClusterEnabled)(
         ],
       });
       expect(log.verbs().slice(from)).toEqual(["retire"]);
-      // Verification v11's preamble leaves out the reports of the first registration's challenges.
+      // The cases leave out the reports of the first registration's challenges.
       expect(gaps(host, sid, "called")).toHaveLength(firstReports);
       log.stop();
     });

@@ -11,13 +11,10 @@ import { hostGate } from "@legion/test-fixtures/host-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
-import {
-  nativeCluster,
-  nativeClusterEnabled,
-  useNativeClusterDirectory,
-} from "../../test/native/cluster";
+import { nativeCluster, useNativeClusterDirectory } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
 import { CTX } from "../../test/native/frame-builders";
+import { otherTest, takesServiceRows } from "../../test/native/row-kinds";
 import { clusterHooks, sessionUser } from "../../test/native/session-harness";
 import { randomId128 } from "../native/ids";
 import { ContextInbox } from "../native/inbox";
@@ -30,12 +27,12 @@ import { ContextInbox } from "../native/inbox";
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server LEGION_CATCHUP_RIG_BIN=<catchuprig> bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-inbox.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 /** A session context whose session id is at the native bound. */
 const AT_BOUND = sessionUser("s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES));
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the context inbox on the cluster",
   () => {
     const service = catchupService(clusterDirectory);
@@ -114,24 +111,27 @@ function transport() {
   return { connection, subscriptions, sent };
 }
 
-test("ContextInbox refuses a session id one byte above the native bound before subscribing or sending a request", () => {
-  const wire = transport();
-  expect(() => {
-    const inbox = new ContextInbox({
-      connection: wire.connection,
-      session: "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1),
-      context: CTX,
-      clock: drivenClock(),
-      random: (into) => into.fill(0xff),
-    });
-    try {
-      void inbox.request("native-inbox-request", new Uint8Array(), 1_000, () => ({
-        value: "answer",
-      }));
-    } finally {
-      inbox.close();
-    }
-  }).toThrow();
-  expect(wire.subscriptions).toEqual([]);
-  expect(wire.sent).toEqual([]);
-});
+otherTest(
+  "ContextInbox refuses a session id one byte above the native bound before subscribing or sending a request",
+  () => {
+    const wire = transport();
+    expect(() => {
+      const inbox = new ContextInbox({
+        connection: wire.connection,
+        session: "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES + 1),
+        context: CTX,
+        clock: drivenClock(),
+        random: (into) => into.fill(0xff),
+      });
+      try {
+        void inbox.request("native-inbox-request", new Uint8Array(), 1_000, () => ({
+          value: "answer",
+        }));
+      } finally {
+        inbox.close();
+      }
+    }).toThrow();
+    expect(wire.subscriptions).toEqual([]);
+    expect(wire.sent).toEqual([]);
+  }
+);

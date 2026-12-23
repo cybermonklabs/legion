@@ -20,7 +20,6 @@ import { catchupRigMissing, catchupService } from "../../test/native/catchup-ser
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
@@ -42,6 +41,7 @@ import {
   roleStandIn,
   type StoredRoleItem,
 } from "../../test/native/role-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -73,7 +73,7 @@ import { type NativeSession, startNativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-roles-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const ONE = sessionUser("sess-roles-one");
 const TWO = {
@@ -192,7 +192,7 @@ function receiptLog(standIn: RoleStandIn) {
   }));
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session's role retention cases",
   () => {
     const service = catchupService(clusterDirectory);

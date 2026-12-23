@@ -44,7 +44,9 @@ and 45000 ms for the third, test:native, which runs the native session library's
 (`src/__tests__/native-*.test.ts`), most of them each on a NATS cluster of its own
 (`test/native/cluster.ts`: under Docker with `LEGION_E2E=1`, or from the nats-server binary
 `LEGION_NATS_SERVER_BIN` names). test:main runs every other file, leaving the `native-*` files
-out. A wait of
+out. `LEGION_TEST_NATIVE_ROWS=service` makes test:native run only the rows on the catch-up
+service, and `other` only the rest (`test/native/row-kinds.ts`); Bazel runs the two as
+`:bun_test_native_service`, a suite of two parts, and `:bun_test_native`. A wait of
 `@legion/test-fixtures/wait` (`until`, `settled`, `span`) ends before its declared guard, with a
 failure that names what it waited for, and it cannot infer a row's own timeout argument; the
 command supplies that guard by default.

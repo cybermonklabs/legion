@@ -28,13 +28,13 @@ import {
   mailboxesState,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
 import { drivenClock } from "../../test/native/driven-clock";
 import { mintingStart, writeGenerationKey } from "../../test/native/generation-key";
 import { hostStandIn, shown } from "../../test/native/host-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   CATCHUP_START_MS,
   clusterHooks,
@@ -77,7 +77,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const BEAT = sessionUser("sess-clocks-beat");
 const MISSING = sessionUser("sess-clocks-missing");
@@ -92,7 +92,7 @@ const FILLER = sessionUser("sess-clocks-filler");
 
 const HOUR_MS = 60 * 60 * 1000;
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session on the injected clock, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -494,7 +494,7 @@ const HOUR_MS = 60 * 60 * 1000;
 // clock a row moves: ts-v-merged-view names "a stand-in catch-up service whose tail responses carry
 // its clock" for its watermark cases, and a stand-in that carries the gap for its retention gap
 // cases.
-describe.skipIf(!nativeClusterEnabled)(
+describe.skipIf(!takesStandInRows)(
   "the native session's watermark and an answer's retention gap on the injected clock, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, { sessions: [WATERMARK, GAP] });

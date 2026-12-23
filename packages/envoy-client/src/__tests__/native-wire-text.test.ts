@@ -16,14 +16,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { Msg, NatsConnection, Subscription } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
-import {
-  nativeCluster,
-  nativeClusterEnabled,
-  useNativeClusterDirectory,
-} from "../../test/native/cluster";
+import { nativeCluster, useNativeClusterDirectory } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { tailRegistration } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   PROJECT,
@@ -53,7 +50,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-wire-text-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const REQUESTS = sessionUser("sess-wire-requests");
 const CONTROL = sessionUser("sess-wire-control");
@@ -107,7 +104,7 @@ const REFUSED = {
   drops: { no_pending_request: 0, undecodable_answer: 1, wrong_request_id: 0 },
 } as const;
 
-describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire text", () => {
+describe.skipIf(!takesStandInRows)("the library's strict reading of wire text", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [REQUESTS] });
   const inboxes: ContextInbox[] = [];
   const subscriptions: Subscription[] = [];
@@ -319,7 +316,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
   });
 });
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the library's strict reading of an agent-stream control, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);

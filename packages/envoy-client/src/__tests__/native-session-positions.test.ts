@@ -50,7 +50,6 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   publishFanout,
   storeFanoutMarker,
   useNativeClusterDirectory,
@@ -63,6 +62,7 @@ import {
   republished,
 } from "../../test/native/frame-builders";
 import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyHeaders,
@@ -104,7 +104,7 @@ import { headerEntries, type NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const GRANT = sessionUser("sess-positions-grant");
 const OTHER = sessionUser("sess-positions-other");
@@ -231,7 +231,7 @@ function positionWire(connection: NatsConnection, user: NativeSessionUser) {
   };
 }
 
-describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
+describe.skipIf(!takesStandInRows)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [
       GRANT,
@@ -1373,7 +1373,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   });
 });
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native position record, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);

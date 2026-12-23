@@ -24,7 +24,6 @@ import {
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -38,6 +37,7 @@ import {
   shown,
 } from "../../test/native/host-stand-in";
 import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -81,7 +81,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-term-marker-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat or presence put falls due, so no tail check reads catch-up during a row. */
@@ -132,7 +132,7 @@ interface GapItemRun {
   readonly stop: { onApplied: boolean };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "a session mailbox's term marker and predecessor header",
   () => {
     const service = catchupService(clusterDirectory);

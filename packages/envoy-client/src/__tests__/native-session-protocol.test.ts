@@ -38,7 +38,6 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -55,6 +54,7 @@ import {
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -100,7 +100,7 @@ import { endNativeSession } from "../native/session-end";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const ORDER = sessionUser("sess-protocol-order");
 const STREAMS = sessionUser("sess-protocol-streams");
@@ -184,7 +184,7 @@ function recording(host: HostStandIn): {
   };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session's protocol cases, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -737,8 +737,8 @@ function recording(host: HostStandIn): {
       await until("the copy on the live subject", () => observedEach(seen, [seq]));
       await until("the copy dropped", () => session.counters().frames.duplicate_header === 1);
       // The registration asked contextIsNew over the new context's missing head; no copy reached
-      // the host. Verification v11's preamble leaves out the reports of the first registration's
-      // challenges, each asked for before it committed.
+      // the host. The case leaves out the reports of the first registration's challenges, each
+      // asked for before it committed.
       expect(
         host.events().filter((event) => event.item !== "context" && event.item !== "gap")
       ).toEqual([]);
@@ -1453,10 +1453,10 @@ function recording(host: HostStandIn): {
       }
       await requestsAnswered(retired.clock, periods);
       await requestsAnswered(unknown.clock, periods);
-      // Verification v11's preamble leaves out the reports of each first registration's
-      // challenges, each asked for before it committed.
+      // The cases leave out the reports of each first registration's challenges, each asked for
+      // before it committed.
       const leftOut = [retired.leftOut(), unknown.leftOut()];
-      // The host's follows now are no longer what the library sends: it holds its own follow set.
+      // Emptied, the host's follows are not what the library sends: it holds its own follow set.
       retired.host.setFollows([]);
       unknown.host.setFollows([]);
       // Another instance retires RETIRED's context, and a restore of the context records leaves
@@ -1530,7 +1530,7 @@ function recording(host: HostStandIn): {
 
 // The protocol check names a catch-up stand-in for the transfer_pending case, so this row keeps
 // it.
-describe.skipIf(!nativeClusterEnabled)(
+describe.skipIf(!takesStandInRows)(
   "the native session's protocol case of transfer_pending, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, { sessions: [PENDING] });

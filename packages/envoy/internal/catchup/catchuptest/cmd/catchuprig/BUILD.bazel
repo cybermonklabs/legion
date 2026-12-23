@@ -156,8 +156,8 @@ go_library(
     }),
 )
 
-# A test-only program: the TypeScript rig of //packages/envoy-client:bun_test_native runs it, and no
-# deploy or image target takes it.
+# A test-only program: the TypeScript rig of //packages/envoy-client:bun_test_native_service runs
+# it, and no deploy or image target takes it.
 go_binary(
     name = "catchuprig",
     testonly = True,  # keep

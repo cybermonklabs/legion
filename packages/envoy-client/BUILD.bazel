@@ -197,26 +197,95 @@ _CATCHUP_RIG = "//packages/envoy/internal/catchup/catchuptest/cmd/catchuprig"
 
 # The test script's third run (`bun run test:native`): the native session library's tests on the
 # two-account three-server cluster of test/native/cluster.ts, which LEGION_E2E runs from
-# //bazel/images under the test's Docker. The catch-up rig runs on the runner and dials the
-# cluster's published ports; the test reads it at its rlocationpath (LEGION_TEST_CATCHUP_RIG), and
-# the BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy of the tree
-# (bazel/bun/runner.sh).
+# //bazel/images under the test's Docker. One run of every row nears a medium test's timeout, so
+# each target takes one kind of row by LEGION_TEST_NATIVE_ROWS (test/native/row-kinds.ts): this one
+# the rows on the stand-ins, on fakes and on no cluster, bun_test_native_service those on the
+# catch-up service.
 bun_test(
     name = "bun_test_native",
     size = "medium",
     srcs = _NATIVE,
-    data = _TEST_DATA + _TEST_SUPPORT + [_CATCHUP_RIG],
+    data = _TEST_DATA + _TEST_SUPPORT,
     env = {
-        "BUN_RUNNER_RUNFILE_ONLY_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
         "LEGION_E2E": "1",
-        "LEGION_TEST_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
         "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_NATIVE_ROWS": "other",
     },
     images = ["//bazel/images:ci_nats_2_15_4_alpine"],
     overlay = API_GENERATED,
     script = "test:native",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
+)
+
+# The rows on the catch-up service, in two parts, each well inside a medium test's timeout where
+# one run of them all is not; bun_test_native_service runs both. The second part takes every
+# native file the first leaves, so each file's service rows run in one part. The rig runs on the
+# runner and dials the cluster's published ports; the test reads it at its rlocationpath
+# (LEGION_TEST_CATCHUP_RIG), and the BUN_RUNNER_RUNFILE_ONLY_ twin keeps it out of the test's copy
+# of the tree (bazel/bun/runner.sh). Each part's name is a literal string, so that
+# .github/scripts/bun_test_reports.py can tell the suite of that name from a bun_test target.
+_NATIVE_SERVICE_1 = [
+    "src/__tests__/native-pair-change.test.ts",
+    "src/__tests__/native-report-before-replacement.test.ts",
+    "src/__tests__/native-send-dial.test.ts",
+    "src/__tests__/native-session-end.test.ts",
+    "src/__tests__/native-session-protocol.test.ts",
+    "src/__tests__/native-session-restore.test.ts",
+]
+
+_NATIVE_SERVICE_2 = [file for file in _NATIVE if file not in _NATIVE_SERVICE_1]
+
+_NATIVE_SERVICE_DATA = _TEST_DATA + _TEST_SUPPORT + [_CATCHUP_RIG]
+
+_NATIVE_SERVICE_ENV = {
+    "BUN_RUNNER_RUNFILE_ONLY_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
+    "LEGION_E2E": "1",
+    "LEGION_TEST_CATCHUP_RIG": "$(rlocationpath %s)" % _CATCHUP_RIG,
+    "LEGION_TEST_NATIVE_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+    "LEGION_TEST_NATIVE_ROWS": "service",
+}
+
+bun_test(
+    name = "bun_test_native_service_1",
+    size = "medium",
+    srcs = _NATIVE_SERVICE_1,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_SERVICE_1],
+    data = _NATIVE_SERVICE_DATA,
+    env = _NATIVE_SERVICE_ENV,
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["requires-docker"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_native_service_2",
+    size = "medium",
+    srcs = _NATIVE_SERVICE_2,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _NATIVE_SERVICE_2],
+    data = _NATIVE_SERVICE_DATA,
+    env = _NATIVE_SERVICE_ENV,
+    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["requires-docker"],
+    tmpdir_left_empty = True,
+)
+
+test_suite(
+    name = "bun_test_native_service",
+    tests = [
+        ":bun_test_native_service_1",
+        ":bun_test_native_service_2",
+    ],
 )
 
 bun_test(

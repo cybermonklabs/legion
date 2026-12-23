@@ -35,13 +35,13 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   readStream,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { otherDescribe, takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   CATCHUP_START_MS,
   clusterHooks,
@@ -90,7 +90,7 @@ import { connectResolving } from "./resolving-connect";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-send-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const SENDER = sessionUser("sess-send-sender");
 const RATED = sessionUser("sess-send-rated");
@@ -259,7 +259,7 @@ function reservationOf(service: CatchupService, user: NativeSessionUser, publica
   };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "a native session's sends, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory, { senderRate: SENDER_RATE });
@@ -1064,7 +1064,7 @@ function reservationOf(service: CatchupService, user: NativeSessionUser, publica
 
 // The empty-budget case is the one case of the send checks that runs on the catch-up stand-in,
 // whose clock a row moves past the budget's wait, in a cluster of its own.
-describe.skipIf(!nativeClusterEnabled)("a native session's empty sender budget", () => {
+describe.skipIf(!takesStandInRows)("a native session's empty sender budget", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [LIMITED] });
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
@@ -1169,7 +1169,7 @@ const UNREACHED_HOST: NativeHost = {
   contextIsNew: async () => "known",
 };
 
-describe("the bounded dial at a native session's start", () => {
+otherDescribe("the bounded dial at a native session's start", () => {
   const servers: FakeNatsServer[] = [];
   /** nats.js's own timers, while a row holds them (`./held-nats-timers`). */
   let nats: HeldNatsTimers | undefined;

@@ -6,13 +6,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
-import {
-  nativeCluster,
-  nativeClusterEnabled,
-  useNativeClusterDirectory,
-} from "../../test/native/cluster";
+import { nativeCluster, useNativeClusterDirectory } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   envelopeBody,
@@ -37,7 +34,7 @@ import type { NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-send-refusal-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const SENDER = sessionUser("sess-refusal-sender");
 
@@ -56,7 +53,7 @@ function recipientSubject(): string {
   return agentSubject(PROJECT, `sess-refusal-to-${randomId128().slice(0, 12)}`);
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "a native send that cannot be delivered",
   () => {
     const service = catchupService(clusterDirectory, { senderRate: SENDER_RATE });

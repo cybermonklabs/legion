@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { agentSubject } from "@legion/contracts";
 import {
   AGENT_INPUT_REFUSED,
@@ -24,6 +24,7 @@ import {
   SID,
   sessionCopyHeaders,
 } from "../../test/native/frame-builders";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import {
   type AcceptedCopy,
   type FrameAcceptance,

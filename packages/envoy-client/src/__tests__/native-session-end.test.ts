@@ -12,19 +12,23 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { type ConnectionOptions, type NatsConnection, nanos } from "@nats-io/nats-core";
 import { connect as natsConnect } from "@nats-io/transport-node";
-import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
+import {
+  type CatchupServiceOptions,
+  catchupRigMissing,
+  catchupService,
+} from "../../test/native/catchup-service";
 import { fillRecords } from "../../test/native/catchup-states";
 import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
 import { collectHead } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import { clusterHooks, START_MS, startSession, TOKEN } from "../../test/native/session-harness";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { CatchupClient } from "../native/catchup-client";
@@ -51,7 +55,7 @@ import { endNativeSession, type NativeSessionEndReport } from "../native/session
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-end-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 /** The project lists of a session's contexts: each a token of its own, so a context of its own. */
 const PROJECT_LISTS = [["INFRA"], ["INFRA", "OPS"], ["OPS"]] as const;
@@ -83,6 +87,11 @@ const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 24 * 60 * 60 * 
 
 /** How long a collected head's delete marker stays before the stream drops it. */
 const COLLECTED_MARKER_TTL = "1s";
+
+/** The landing_wait of the service whose store a row fills, which answers the retirement it cannot
+ *  write only once the change's bound, 10 s beside two landing waits, has passed; each record of
+ *  that cluster still lands well inside it. */
+const FULL_STORE_LANDING_WAIT_MS = 2_000;
 
 /** How a session opens its connection. */
 type Connect = (options: ConnectionOptions) => Promise<NatsConnection>;
@@ -212,11 +221,11 @@ async function endedOnRetries(
 }
 
 /**
- * The cluster of the `describe` that calls it, with the catch-up service and a user for each of
- * `contexts`, its start and stop, and what its rows use of it.
+ * The cluster of the `describe` that calls it, with the catch-up service on `serviceOptions` and a
+ * user for each of `contexts`, its start and stop, and what its rows use of it.
  */
-function endingRig(contexts: readonly SessionContext[]) {
-  const service = catchupService(clusterDirectory);
+function endingRig(contexts: readonly SessionContext[], serviceOptions?: CatchupServiceOptions) {
+  const service = catchupService(clusterDirectory, serviceOptions);
   const cluster = nativeCluster(clusterDirectory, {
     sessions: contexts.map((context) => context.user),
     catchup: service,
@@ -405,7 +414,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
   );
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the end of a native session, on the catch-up service",
   () => {
     const {
@@ -652,14 +661,17 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
   }
 );
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the end of a native session while catch-up's context store is full",
   () => {
-    const { service, harness, gated, begin, retirementChanges } = endingRig(RETRIED);
+    const { service, harness, gated, begin, retirementChanges } = endingRig(RETRIED, {
+      landingWaitMs: FULL_STORE_LANDING_WAIT_MS,
+    });
 
     // The first context's retirement waits on its connection until the second's is answered; the
-    // service then finds its store full, as its full-bucket live tests fill it, and answers the
-    // first unavailable, and the store has room again before the retry.
+    // service then finds its store full, as its full-bucket live tests fill it, reads the change
+    // back until its bound has passed and answers the first unavailable, and the store has room
+    // again before the retry.
     test("ending a session while catch-up answers one retirement unavailable and the retry success reports the unavailable answer and the retry's success, the same request under the same change id sent again after the answer's interval", async () => {
       const clock = drivenClock(START_MS);
       const gate = gated();
@@ -738,7 +750,7 @@ async function expireThrough(connection: NatsConnection, seq: number): Promise<v
   }
 );
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the end of a native session whose retirement record left ENVOY_NOTIFICATIONS",
   () => {
     const { service, harness, begin, retiredElsewhere, retirementChanges } = endingRig(REFUSED);

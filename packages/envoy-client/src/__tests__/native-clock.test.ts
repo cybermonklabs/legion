@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { agentSubject, LISTENER_CALL_TIMEOUT_MS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
@@ -10,6 +10,7 @@ import {
 import { settled, until } from "@legion/test-fixtures/wait";
 import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import { envelopeBody } from "../../test/native/session-harness";
 import type { CatchupClient, CatchupReply, ContextChangeReply } from "../native/catchup-client";
 import {

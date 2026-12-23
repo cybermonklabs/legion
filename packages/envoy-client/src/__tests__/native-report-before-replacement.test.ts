@@ -39,7 +39,6 @@ import { fillRecords } from "../../test/native/catchup-states";
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -59,6 +58,7 @@ import {
   hostStandIn,
 } from "../../test/native/host-stand-in";
 import { refuseTails } from "../../test/native/refused-tails";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   PROJECT,
@@ -94,7 +94,7 @@ import { endNativeSession } from "../native/session-end";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-report-before-replacement-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat or presence put falls inside a row's moves of the clock unless it means one. */
@@ -199,7 +199,7 @@ interface BeginOptions {
   readonly connect?: (options: ConnectionOptions) => Promise<NatsConnection>;
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "report before replacement in a native session, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -1034,7 +1034,7 @@ interface BeginOptions {
 // The catch-up service writes each challenge's members in the contracts' order and cannot be made
 // to write another, so the one row whose case is a challenge whose members arrive in another order
 // runs on the catch-up stand-in (test/native/catchup-stand-in.ts).
-describe.skipIf(!nativeClusterEnabled)(
+describe.skipIf(!takesStandInRows)(
   "report before replacement in a native session, a challenge the catch-up stand-in reorders",
   () => {
     const cluster = nativeCluster(clusterDirectory, { sessions: [REORDERED] });

@@ -16,12 +16,12 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
 import { IDENTITY_I, OWN_MAILBOX, sessionCopyHeaders } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { otherTest, takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   envelopeBody,
@@ -37,7 +37,7 @@ import { cryptoRandomBytes, type RandomBytes, type RandomId128, randomId128 } fr
 import { ContextInbox } from "../native/inbox";
 import type { NativeSession } from "../native/session";
 
-test("an id is the 16 bytes its source gave, as 32 lowercase hexadecimal characters", () => {
+otherTest("an id is the 16 bytes its source gave, as 32 lowercase hexadecimal characters", () => {
   const asked: number[] = [];
   const id = randomId128((into) => {
     asked.push(into.length);
@@ -50,33 +50,41 @@ test("an id is the 16 bytes its source gave, as 32 lowercase hexadecimal charact
   expect<string>(id).toBe("00010a7f80abcdeff0102030405060ff");
 });
 
-test("the default source draws a new id each time", () => {
+otherTest("the default source draws a new id each time", () => {
   const ids = new Set(Array.from({ length: 64 }, () => randomId128()));
   expect(ids.size).toBe(64);
   for (const id of ids) expect(id).toMatch(/^[0-9a-f]{32}$/);
 });
 
-test("the contracts take an id as a catch-up request id, a publication id and a frame's request", () => {
-  const id = randomId128();
-  const tail = encodeCatchup("CatchupTailRequest", { request_id: id });
-  expect(decodeCatchup("CatchupTailRequest", tail).request_id).toBe(id);
-  const reserve = encodeCatchup("CatchupReserveRequest", {
-    request_id: randomId128(),
-    publication_id: id,
-    source: "agent",
-  });
-  expect(decodeCatchup("CatchupReserveRequest", reserve).publication_id).toBe(id);
-  const frame = buildServiceFrame({
-    kind: "catchup",
-    stored: { subject: OWN_MAILBOX, sequence: 2n, storedAtNs: 1n, headers: sessionCopyHeaders(2n) },
-    readStreamId: IDENTITY_I,
-    requestId: id,
-    lastSequence: 1n,
-  });
-  expect(frame.ok).toBe(true);
-  const decoded = frame.ok ? decodeFrame(frame.value, new Uint8Array()) : undefined;
-  expect(decoded?.ok && decoded.value.catchup_request_id).toBe(id);
-});
+otherTest(
+  "the contracts take an id as a catch-up request id, a publication id and a frame's request",
+  () => {
+    const id = randomId128();
+    const tail = encodeCatchup("CatchupTailRequest", { request_id: id });
+    expect(decodeCatchup("CatchupTailRequest", tail).request_id).toBe(id);
+    const reserve = encodeCatchup("CatchupReserveRequest", {
+      request_id: randomId128(),
+      publication_id: id,
+      source: "agent",
+    });
+    expect(decodeCatchup("CatchupReserveRequest", reserve).publication_id).toBe(id);
+    const frame = buildServiceFrame({
+      kind: "catchup",
+      stored: {
+        subject: OWN_MAILBOX,
+        sequence: 2n,
+        storedAtNs: 1n,
+        headers: sessionCopyHeaders(2n),
+      },
+      readStreamId: IDENTITY_I,
+      requestId: id,
+      lastSequence: 1n,
+    });
+    expect(frame.ok).toBe(true);
+    const decoded = frame.ok ? decodeFrame(frame.value, new Uint8Array()) : undefined;
+    expect(decoded?.ok && decoded.value.catchup_request_id).toBe(id);
+  }
+);
 
 // Ids no session can take, on the three-server cluster with the catch-up service
 // (test/native/catchup-service.ts): a test session takes first the ids a predicting library would
@@ -88,7 +96,7 @@ test("the contracts take an id as a catch-up request id, a publication id and a 
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-ids-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 /** Session A, whose ids the test session takes first. */
 const A_SEND = sessionUser("sess-ids-a-send");
@@ -131,7 +139,7 @@ function readAhead(): { readonly random: RandomBytes; upcoming(count: number): s
   };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)("ids no session can take", () => {
+(takesServiceRows ? catchupGate.describe : describe.skip)("ids no session can take", () => {
   const service = catchupService(clusterDirectory);
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [A_SEND, A_CATCHUP, A_DRAWS, TAKER],

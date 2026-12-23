@@ -38,15 +38,11 @@ import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { type Msg, type NatsConnection, PermissionViolationError } from "@nats-io/nats-core";
 import { catchupRigMissing, catchupService } from "../../test/native/catchup-service";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
-import {
-  nativeCluster,
-  nativeClusterEnabled,
-  publishFanout,
-  useNativeClusterDirectory,
-} from "../../test/native/cluster";
+import { nativeCluster, publishFanout, useNativeClusterDirectory } from "../../test/native/cluster";
 import { REGISTRATION_STREAM } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
+import { otherDescribe, takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import { clusterHooks } from "../../test/native/session-harness";
 import type { NativeCopy, NativeGapReport } from "../native/host";
 import { randomId128 } from "../native/ids";
@@ -61,7 +57,7 @@ import { headerEntries } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const SID = "sess-native-rig";
 const CTX = contextId(SID, "session", false, ["INFRA"]);
@@ -92,7 +88,7 @@ function tail(connection: NatsConnection, requestId: string): Promise<Msg> {
   );
 }
 
-describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", () => {
+describe.skipIf(!takesStandInRows)("the native cluster and its stand-ins", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [{ sid: SID, ctx: CTX }] });
   let harness: NatsConnection;
   let catchup: CatchupStandIn | undefined;
@@ -334,7 +330,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
   });
 });
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native cluster's session grant, with the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -394,7 +390,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
   }
 );
 
-describe("the host stand-in", () => {
+otherDescribe("the host stand-in", () => {
   /** A copy whose publication digest a role gap below shares. */
   const copy: NativeCopy = {
     session: SID,

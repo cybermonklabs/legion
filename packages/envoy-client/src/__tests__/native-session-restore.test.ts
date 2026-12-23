@@ -23,12 +23,12 @@ import {
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { catchupFrame } from "../../test/native/frame-builders";
 import { answered, type HostCrashPoint, hostStandIn, shown } from "../../test/native/host-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -64,7 +64,7 @@ import type { NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const ROLLBACK = sessionUser("sess-restore-rollback");
 const LOST = sessionUser("sess-restore-lost");
@@ -92,7 +92,7 @@ const RESTORED_SOURCE = "t".repeat(32);
 const HOUR_MS = 60 * 60 * 1000;
 const CLOCK_MARGIN_MS = 5 * 60 * 1000;
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session's restore and return cases",
   () => {
     const service = catchupService(clusterDirectory);

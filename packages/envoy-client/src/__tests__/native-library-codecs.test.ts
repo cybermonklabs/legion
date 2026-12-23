@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as contracts from "@legion/contracts";
@@ -7,6 +7,7 @@ import { type Msg, type NatsConnection, headers as natsHeaders } from "@nats-io/
 import ts from "typescript";
 import { drivenClock } from "../../test/native/driven-clock";
 import { CTX, SID } from "../../test/native/frame-builders";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import {
   CatchupClient,
   type CatchupClientVerb,

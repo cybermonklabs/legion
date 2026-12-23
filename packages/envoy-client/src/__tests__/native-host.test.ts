@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts/envoy-native";
 import {
   activatedMachine,
@@ -12,6 +12,7 @@ import {
   SID,
   sessionGapHeaders,
 } from "../../test/native/frame-builders";
+import { otherTest as test } from "../../test/native/row-kinds";
 import { type AcceptedGap, type FrameAcceptance, isAcceptedGap } from "../native/frame-acceptance";
 import { roleFrameGapReport, sessionFrameGapReport } from "../native/host";
 

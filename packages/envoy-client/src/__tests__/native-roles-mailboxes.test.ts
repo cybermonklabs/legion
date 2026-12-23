@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
 import type { RoleClaimAnswer } from "@legion/contracts";
 import {
   decodeRoleCatchupAnswer,
@@ -30,6 +30,7 @@ import {
   TAIL_1,
   tail,
 } from "../../test/native/frame-builders";
+import { otherDescribe as describe, otherTest as test } from "../../test/native/row-kinds";
 import { nativePeriods } from "../native/clock";
 import {
   FrameAcceptance,

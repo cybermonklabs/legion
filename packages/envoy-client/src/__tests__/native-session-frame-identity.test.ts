@@ -23,7 +23,6 @@ import {
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
@@ -37,6 +36,7 @@ import {
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -76,7 +76,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-session-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const FIRST = sessionUser("sess-identity-first");
 const RECONNECT = sessionUser("sess-identity-reconnect");
@@ -90,7 +90,7 @@ const REPLACED = sessionUser("sess-identity-replaced");
 const FILLER = sessionUser("sess-identity-filler");
 const ROLE = "reviewer";
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the native session's frame identity cases, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);

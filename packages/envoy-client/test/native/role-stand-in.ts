@@ -95,7 +95,7 @@ export type RoleCatchupOutcome =
  * declared catch-up frames and answer on NATS. It answers only the lease holder and keeps deleted
  * copies and retention descriptors in stored order: above the requested position it names the whole
  * history, and at or below it each decided gap and descriptor whose evidence the stand-in still
- * owes, since INFRA-8631's role catch-up answer keeps gap evidence at or below the requested
+ * owes, since the contracts' role catch-up answer keeps gap evidence at or below the requested
  * position. Evidence is owed until the stand-in sends it once, in a gap frame or a read. A restore
  * forgets that old history.
  *

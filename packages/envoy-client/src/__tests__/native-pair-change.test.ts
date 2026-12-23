@@ -26,7 +26,6 @@ import {
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   nativeCluster,
-  nativeClusterEnabled,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -47,6 +46,7 @@ import {
   restoreStream,
   streamState,
 } from "../../test/native/notifications-restore";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   PROJECT,
@@ -79,7 +79,7 @@ import type { NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-pair-change-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat or presence put falls inside a row's moves of the clock unless it means one. */
@@ -143,7 +143,7 @@ function retryingClock(start: number): DrivenClock {
   };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "a registration marker that names a new pair, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -768,6 +768,10 @@ function retryingClock(start: number): DrivenClock {
         });
         expect(service.requestsOf("tail", LATE)).toHaveLength(tails + 1);
         expect(watch.writes.filter((write) => write.outcome === "registered")).toEqual([]);
+        // The read that brought R1's marker is answered before the restore: the service answers
+        // the context's next read unavailable until that read's run has ended, and a run the
+        // restore cuts into can hold it past this row's guard.
+        await requestsAnswered(clock, periods);
         // A later restore of ENVOY_MAILBOXES keeps R1's marker at or below restored_through, and
         // fan-out rebuilds R2's marker above it.
         const { identity, through } = await restoreMailboxes();

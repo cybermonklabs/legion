@@ -189,6 +189,13 @@ export interface CatchupServiceOptions {
    * given): none unless given, and with none the service answers every reservation uncounted.
    */
   readonly senderRate?: { readonly perMinute: number; readonly burst?: number };
+  /**
+   * The service's landing_wait (ENVOY_CATCHUP_LANDING_WAIT), in milliseconds: the service's own
+   * default unless given. A context change runs within a fixed 10 s beside two landing waits, and
+   * a settling write the full bucket refuses is read back again until that bound has passed, so a
+   * change answered unavailable that way answers only then.
+   */
+  readonly landingWaitMs?: number;
 }
 
 export interface CatchupService {
@@ -522,6 +529,10 @@ export function catchupService(
           [settings.dispatch_health_url]: new URL("/healthz", dispatch.url).href,
           [settings.drain_limit]: `${DRAIN_LIMIT_MS}ms`,
           ...senderRateSettings(options.senderRate),
+          // The plan names no landing_wait setting, so this is catchup.LandingWaitSetting's name.
+          ...(options.landingWaitMs === undefined
+            ? {}
+            : { ENVOY_CATCHUP_LANDING_WAIT: `${options.landingWaitMs}ms` }),
         },
         stdin: "ignore",
         stdout: "pipe",

@@ -9,7 +9,6 @@ import { catchupRigMissing, catchupService } from "../../test/native/catchup-ser
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
@@ -22,6 +21,7 @@ import {
   hostStandIn,
   shown,
 } from "../../test/native/host-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   fence,
@@ -52,7 +52,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-handler-order-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const REFUSED = sessionUser("sess-order-refused");
 const LIMIT = sessionUser("sess-order-limit");
@@ -74,7 +74,7 @@ function stepAt(host: HostStandIn, sid: string, key: string, step: "called" | "a
     .findIndex((event) => event.session === sid && event.key === key && event.step === step);
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the order of a native context's handle calls",
   () => {
     const service = catchupService(clusterDirectory);

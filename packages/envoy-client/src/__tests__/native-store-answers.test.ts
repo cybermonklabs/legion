@@ -27,12 +27,12 @@ import { failHistoryRead } from "../../test/native/catchup-states";
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { headRecords } from "../../test/native/context-heads";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   PROJECT,
@@ -62,8 +62,8 @@ import type { NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-store-answers-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
-const onService = nativeClusterEnabled ? catchupGate.describe : describe.skip;
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
+const onService = takesServiceRows ? catchupGate.describe : describe.skip;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** No heartbeat and no presence put falls inside a row's moves of the clock. */
@@ -146,7 +146,7 @@ async function nothingSentBefore(
   clock.advance(1);
 }
 
-describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answers", () => {
+describe.skipIf(!takesStandInRows)("the store's unavailable and missing answers", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [HELD_CHANGE, HELD_PART, HELD_TAIL, BUDGET, LANDING, TEXT],
   });

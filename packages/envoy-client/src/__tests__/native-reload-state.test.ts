@@ -32,7 +32,6 @@ import {
   mailboxesState,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
@@ -43,6 +42,7 @@ import {
   roleReadStandIn,
 } from "../../test/native/role-read-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
+import { takesServiceRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   copyEnvelope,
@@ -71,7 +71,7 @@ import { endNativeSession } from "../native/session-end";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-reload-state-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const STATE = sessionUser("sess-reload-state");
 const QA_EVENTS = sessionUser("sess-reload-qa-events");
@@ -159,7 +159,7 @@ function followHold(user: NativeSessionUser) {
   };
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "the reload list of a native session's gap reports",
   () => {
     const service = catchupService(clusterDirectory);

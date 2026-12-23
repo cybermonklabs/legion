@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { CATCHUP_LIMITS, decodeCatchup, encodeCatchup } from "@legion/contracts/envoy-native";
 import vectors from "../../../contracts/fixtures/envelope-blank-fields.json";
+import { otherTest as test } from "../../test/native/row-kinds";
 import { envelopeRefusal, readEnvelope } from "../native/envelope";
 
 // Go's native client decodes a copy through listenerwire.Envelope.Validate, whose verdicts on the

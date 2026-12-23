@@ -6,11 +6,11 @@ import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-s
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
 import { called, type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
+import { takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   positionWhen,
@@ -39,7 +39,7 @@ const hostDirectory = temporaryDirectories("native-withheld-host");
 const MIDDLE = sessionUser("sess-withheld-middle");
 const LAST = sessionUser("sess-withheld-last");
 
-describe.skipIf(!nativeClusterEnabled)("the withheld gap item", () => {
+describe.skipIf(!takesStandInRows)("the withheld gap item", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [MIDDLE, LAST] });
   const periods = nativePeriods();
   const sessions: NativeSession[] = [];

@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import {
   type ProjectVisibility,
   scopePermits,
   tokenAnswerScopePermits,
 } from "@legion/contracts/envoy-native";
 import vectors from "../../../contracts/fixtures/envoy-native/scope-permits.json";
+import { otherTest as test } from "../../test/native/row-kinds";
 
 // Go's native.ScopePermits runs these same rows, so the TypeScript and Go libraries cannot judge a
 // copy apart and give it to a host under one and not the other.

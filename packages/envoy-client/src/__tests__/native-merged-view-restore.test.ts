@@ -13,7 +13,6 @@ import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-s
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   storeFanoutMarker,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
@@ -25,6 +24,7 @@ import {
   hostStandIn,
   shown,
 } from "../../test/native/host-stand-in";
+import { takesStandInRows } from "../../test/native/row-kinds";
 import {
   type CopyOptions,
   clusterHooks,
@@ -109,7 +109,7 @@ function direct(sid: string, project: string, label: string): CopyOptions {
   };
 }
 
-describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
+describe.skipIf(!takesStandInRows)("activation after a restore", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [O1, W1, N2, C3, W3, N4, N4K, W4K, N5, W5, N5Z, W5Z, N6, W6, X].map(
       (each) => each.user

@@ -23,11 +23,11 @@ import {
 import {
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
+import { takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   positionWhen,
@@ -76,7 +76,7 @@ const LOST = largeUser("sess-changes-large");
 const TEXT = largeUser("sess-changes-text-missing");
 const AUTHORITY = largeUser("sess-changes-authority-missing");
 
-describe.skipIf(!nativeClusterEnabled)("the merged view's change cases", () => {
+describe.skipIf(!takesStandInRows)("the merged view's change cases", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [LOST, TEXT, AUTHORITY] });
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;

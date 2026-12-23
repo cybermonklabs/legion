@@ -24,7 +24,6 @@ import {
   type NativeCluster,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   type StoreUser,
   storeFanoutMarker,
   useNativeClusterDirectory,
@@ -32,6 +31,7 @@ import {
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { republished } from "../../test/native/frame-builders";
 import { answered, called, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   CATCHUP_START_MS,
   type CopyOptions,
@@ -72,8 +72,8 @@ import { type AgentStreamControl, headerEntries, type NativeSession } from "../n
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-merged-view-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
-const onService = nativeClusterEnabled ? catchupGate.describe : describe.skip;
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
+const onService = takesServiceRows ? catchupGate.describe : describe.skip;
 
 const ALPHA = "ALPHA";
 const BRAVO = "BRAVO";
@@ -411,7 +411,7 @@ onService("a change of scope's merged view, on the catch-up service", () => {
   });
 });
 
-describe.skipIf(!nativeClusterEnabled)("a change of scope's merged view", () => {
+describe.skipIf(!takesStandInRows)("a change of scope's merged view", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [
       O2,

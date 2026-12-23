@@ -25,7 +25,6 @@ import {
   type NativeCluster,
   type NativeSessionUser,
   nativeCluster,
-  nativeClusterEnabled,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type ConnectionGate, connectionGate } from "../../test/native/connection-gate";
@@ -40,6 +39,7 @@ import {
   shown,
 } from "../../test/native/host-stand-in";
 import { progressReports, type RequestLog, requestLog } from "../../test/native/request-log";
+import { takesServiceRows, takesStandInRows } from "../../test/native/row-kinds";
 import {
   clusterHooks,
   fence,
@@ -75,7 +75,7 @@ import type { AgentStreamControl, NativeSession } from "../native/session";
 
 const clusterDirectory = useNativeClusterDirectory();
 const hostDirectory = temporaryDirectories("native-inherited-read-host");
-const catchupGate = hostGate({ reason: nativeClusterEnabled ? catchupRigMissing() : "" });
+const catchupGate = hostGate({ reason: takesServiceRows ? catchupRigMissing() : "" });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** A heartbeat a row moves the clock to, well inside R, and no presence put. */
@@ -197,7 +197,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
   return shown(host, user.sid).filter((digest) => digests.includes(digest));
 }
 
-(nativeClusterEnabled ? catchupGate.describe : describe.skip)(
+(takesServiceRows ? catchupGate.describe : describe.skip)(
   "predecessor mail through the inherited read, on the catch-up service",
   () => {
     const service = catchupService(clusterDirectory);
@@ -523,7 +523,7 @@ function shownOf(host: HostStandIn, user: NativeSessionUser, digests: readonly s
 // the catch-up service, whose inherited read in this branch sends no gap item; the two rows of
 // R8's library part, outside that check's cases, run a predecessor's retention gap item on the
 // stand-in (`gapItems`), so the library's handling of it runs where the service sends none.
-describe.skipIf(!nativeClusterEnabled)(
+describe.skipIf(!takesStandInRows)(
   "predecessor mail through the inherited read, on the catch-up stand-in",
   () => {
     const cluster = nativeCluster(clusterDirectory, {
