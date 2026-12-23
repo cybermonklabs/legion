@@ -6,7 +6,7 @@ description: "Use when a goal-check notice arrives for the root issue you own."
 # Goal check
 
 The council offers outside perspectives to help your team work more effectively and deliver the approved outcomes sooner.
-Its findings concern the plan Legion is running.
+The council studies the plan Legion runs, not a draft.
 
 **Done when:** both rounds are complete, Dispatch has saved a new `goal-check.md` version, and any plan change has a registration result.
 
@@ -33,8 +33,9 @@ Its findings concern the plan Legion is running.
    Start three `task(agent="goal-council")` subagents together, one per perspective.
    Give each member the root key, goal, and approved spec document and version, or why they are unavailable.
    List each issue by key with its running plan document and version, confirmed default task, or unavailable plan record.
+   Include the task and worker states from `read_record`.
    Include the pull request step and the member's perspective.
-   Each member draws its own conclusions from those sources.
+   The records let each member judge the work rather than the wording of a status summary.
    Use `wait` until all three return findings.
 
    - **Read pull requests in both rounds.**
@@ -72,6 +73,7 @@ Its findings concern the plan Legion is running.
    Reread the approved spec and running plans as in step 1.
    Read any version that changed.
    Choose a change if it helps the team deliver the approved spec in full.
+   A change adds only work covered by the approved spec.
    If a person asks for work outside the approved spec, send that person a proposed spec change.
 
 5. **Register at most one plan change.**
@@ -94,48 +96,55 @@ Its findings concern the plan Legion is running.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**
-   Save one version with the spec and plan versions the council read.
+   Use the form below and name the spec and plan versions the council read.
    If the decision uses a newer spec, add `Decision spec version: <N>\` below `Spec version:`.
    Read `date -u` for `Checked at`.
    Keep `Outcome` at or below 800 characters.
    In `Outcome`, name the plan version Legion took, what changed, the finding and why.
    If nothing changed, write `No change: <reason>`, including any refusal.
    If you could not confirm the result, say what remains unconfirmed and why.
-   Write the findings and remaining disagreements as ordinary Markdown, by perspective.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
    The first creation can appear to people or sessions that follow the issue.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Leave recipients unspecified and read the recipients line after each write.
    The replacement is confirmed quiet when the line says nobody.
+   If a replacement names recipients or gives no audience, report what the write returned.
 
-   ```markdown
-   # Goal check of <ROOT>
-   Spec version: <N>\
-   Plan: <DOCUMENT>@v<VERSION>\
-   Checked at: <date -u output>
+## Document form
 
-   ## Outcome
-   <plan decision and its reason>
+```markdown
+# Goal check of <ROOT>
 
-   ## State
+Spec version: <N>\
+Plan: <DOCUMENT>@v<VERSION>\
+Checked at: <date -u output>
 
-   ### Next required results
-   - <next required result>
+## Outcome
 
-   ### Holds
-   - <hold>. Evidence: <link>. Since: <recorded time or unknown>. Who can act: <person or role>.
+<plan decision and its reason>
 
-   ## Critical-path skeptic
-   <findings and evidence>
+## State
 
-   ## Dropped-work check
-   <findings and evidence>
+### Next required results
 
-   ## Loop breaker
-   <findings and evidence>
-   ```
+- <next required result>
 
-   When Legion confirms the root runs its default task, write `Plan: default task\`.
-   If the root's plan cannot be read, write `Plan: unavailable\` and explain why in `Outcome`.
-   Keep Markdown hard breaks so Dispatch preserves header lines.
+### Holds
+
+- <hold>. Evidence: <link>. Since: <recorded time or unknown>. Who can act: <person or role>.
+
+## Critical-path skeptic
+
+<findings and evidence>
+
+## Dropped-work check
+
+<findings and evidence>
+
+## Loop breaker
+
+<findings and evidence>
+```
+
+Use `Plan: default task\` for a confirmed default task, or `Plan: unavailable\` if you could not read the plan.
