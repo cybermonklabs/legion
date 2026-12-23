@@ -15537,7 +15537,9 @@ func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string
 // githubapp/deliveries.go:398 and internal/serverwait/serverwait.go:55; at B and H
 // githubrate.ClassifyLimit's LimitWait, githubrate/limits.go:62-73, from
 // githubapp/deliveries.go:225). The clock rule holds updated_at inside its side's window. An until
-// the window left as it found it compares as any column does.
+// the window left as it found it compares as any column does. Where both sides' rows carry the
+// columns c5102ba74b adds (B” 298a7f84 and the head after it), it binds each side's shared_until
+// (identifierRateLimitSharedOwn) and revision (identifierRateLimitRevisionOwn) to its own write.
 func (c *identifierEffectContext) bindRateLimitUntil(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	waits := c.cfg.RateLimitWaits
 	written := func(prior, after map[string]any) bool {
@@ -15556,6 +15558,85 @@ func (c *identifierEffectContext) bindRateLimitUntil(root, table string, lPrior,
 		res.differ(fmt.Sprintf("%s is not its own updated_at plus its side's Retry-After: left=%v right=%v", path, lErr, rErr),
 			identifierGeneratedFact("rate-limit-until", path, "limit's end is not its own updated_at plus its side's Retry-After", left, right))
 	}}
+	_, lShared := lAfter["revision"]
+	_, rShared := rAfter["revision"]
+	if !lShared || !rShared {
+		return
+	}
+	sides := func(kind, what string, own func(prior, after map[string]any, wait time.Duration) error) identifierTimestampBinding {
+		return identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			lErr, rErr := own(lPrior, lAfter, waits[0]), own(rPrior, rAfter, waits[1])
+			if lErr == nil && rErr == nil {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: kind, Source: what})
+				return
+			}
+			res.differ(fmt.Sprintf("%s is not %s: left=%v right=%v", path, what, lErr, rErr), identifierGeneratedFact(kind, path, "is not "+what, left, right))
+		}}
+	}
+	times[root+".after.shared_until"] = sides("rate-limit-shared-until", "each side's own shared end of the limit its write recorded", identifierRateLimitSharedOwn)
+	times[root+".after.revision"] = sides("rate-limit-revision", "each side's own revision of the row, raised by its write",
+		func(prior, after map[string]any, _ time.Duration) error {
+			return identifierRateLimitRevisionOwn(prior, after)
+		})
+	if lPrior != nil && rPrior != nil && lPrior["revision"] != nil && rPrior["revision"] != nil {
+		times[root+".before.revision"] = sides("rate-limit-revision", "each side's own revision of the row as the request found it",
+			func(prior, _ map[string]any, _ time.Duration) error {
+				return identifierRateLimitRevisionOwn(nil, prior)
+			})
+	}
+}
+
+// identifierRateLimitSharedOwn is nil where image after holds the shared end its side's write of a
+// limit gives it (github_rate_limits.shared_until, c5102ba74b): null on a row the write inserted,
+// else the later of the end the row shared before, or its end where it shared none, and the
+// write's own end, its updated_at plus wait (githubapp/ratelimit/ratelimit.go:163-167,246-247 at
+// 298a7f84). It is a time of each side's own run, never compared across.
+func identifierRateLimitSharedOwn(prior, after map[string]any, wait time.Duration) error {
+	if prior == nil {
+		if after["shared_until"] != nil {
+			return fmt.Errorf("a row the window inserted shares the end %v, where an insert shares none", after["shared_until"])
+		}
+		return nil
+	}
+	parse := func(v any) (time.Time, bool) {
+		s, ok := v.(string)
+		at, err := time.Parse(time.RFC3339Nano, s)
+		return at, ok && err == nil
+	}
+	floor, ok := parse(prior["shared_until"])
+	if prior["shared_until"] == nil {
+		floor, ok = parse(prior["until"])
+	}
+	updated, uOK := parse(after["updated_at"])
+	shared, sOK := parse(after["shared_until"])
+	if !ok || !uOK || !sOK {
+		return fmt.Errorf("shared_until %v, updated_at %v or the end before %v is no time", after["shared_until"], after["updated_at"], prior["until"])
+	}
+	want := updated.Add(wait)
+	if floor.After(want) {
+		want = floor
+	}
+	if !shared.Equal(want) {
+		return fmt.Errorf("shared_until %s is not %s, the later of the end before and the write's own", shared.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+	}
+	return nil
+}
+
+// identifierRateLimitRevisionOwn is nil where image after holds a revision above the one before:
+// the github_rate_limits_write trigger draws one from its own database's sequence on every write
+// (store/migrations/20261222194400_github_rate_limits_shared_until.up.sql:34-49 at 298a7f84).
+func identifierRateLimitRevisionOwn(prior, after map[string]any) error {
+	revision, err := json.Number(fmt.Sprint(after["revision"])).Int64()
+	if err != nil || revision <= 0 {
+		return fmt.Errorf("revision %v is no positive integer", after["revision"])
+	}
+	if prior == nil || prior["revision"] == nil {
+		return nil
+	}
+	if before, err := json.Number(fmt.Sprint(prior["revision"])).Int64(); err != nil || revision <= before {
+		return fmt.Errorf("revision %d is not above the row's %v before", revision, prior["revision"])
+	}
+	return nil
 }
 
 // identifierRateLimitUntilOwn is nil where image's until is its updated_at plus wait
@@ -16202,6 +16283,7 @@ func (c *identifierEffectContext) pairOwnProofs(res *identifierComparisonResult)
 // request its side sent and the answer it stored.
 func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey string, l, r map[string]any, times map[string]identifierTimestampBinding) {
 	present := func(col string) bool { return l[col] != nil || r[col] != nil }
+	c.bindRunTimes(at, table, l, r, times)
 	if cols, ok := identifierRowDays[table]; ok && present(cols.day) {
 		times[at+"."+cols.day] = identifierTimestampBinding{Derived: identifierOwnRowDay(l, r, cols.day, cols.at)}
 	}
@@ -16301,6 +16383,83 @@ func (c *identifierEffectContext) bindRowDerived(at, table, image, lKey, rKey st
 			times[at+".headers."+name+"[0]"] = identifierTimestampBinding{Derived: storedTokenExpiry}
 		}
 	}
+}
+
+// identifierModelCallTables keep a model-aided write's calls, each with its summed pacer wait and
+// model time in whole milliseconds, calls[*].queued_ms and .elapsed_ms (caad4bbb6d, #10285).
+var identifierModelCallTables = map[string]bool{"definitions": true, "ask_rewrites": true}
+
+// bindRunTimes binds the times of a model-aided write that each side measured on its own clock,
+// where both sides' images hold them (B” 298a7f84 and the head after it), each to its own side
+// and never across: each call's queued_ms and elapsed_ms, a whole number of milliseconds no longer
+// than its side's capture window, which holds the case's calls (reviewerCall and callsOf,
+// api/ask_rewrite.go:520-552 at 298a7f84); and an ask rewrite's heartbeat_at
+// (identifierHeartbeatOwn).
+func (c *identifierEffectContext) bindRunTimes(at, table string, l, r map[string]any, times map[string]identifierTimestampBinding) {
+	lWin, rWin, ok := c.windows()
+	if !ok {
+		return
+	}
+	if identifierModelCallTables[table] {
+		lCalls, _ := l["calls"].([]any)
+		rCalls, _ := r["calls"].([]any)
+		for i := range min(len(lCalls), len(rCalls)) {
+			lCall, _ := lCalls[i].(map[string]any)
+			rCall, _ := rCalls[i].(map[string]any)
+			for _, member := range []string{"queued_ms", "elapsed_ms"} {
+				_, lHas := lCall[member]
+				_, rHas := rCall[member]
+				if !lHas || !rHas {
+					continue
+				}
+				times[fmt.Sprintf("%s.calls[%d].%s", at, i, member)] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+					if identifierDurationInside(left, lWin) && identifierDurationInside(right, rWin) {
+						res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "run-duration", Source: "whole milliseconds inside each side's own capture window"})
+						return
+					}
+					res.differ(path+" is no whole number of milliseconds inside its own side's capture window", identifierGeneratedFact("run-duration", path, "duration outside its own capture window", left, right))
+				}}
+			}
+		}
+	}
+	if table == "ask_rewrites" && l["heartbeat_at"] != nil && r["heartbeat_at"] != nil {
+		times[at+".heartbeat_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+			lErr, rErr := identifierHeartbeatOwn(l, lWin), identifierHeartbeatOwn(r, rWin)
+			if lErr == nil && rErr == nil {
+				res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "run-heartbeat", Source: "each side's own run's heartbeat"})
+				return
+			}
+			res.differ(fmt.Sprintf("%s is not its own run's heartbeat: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("run-heartbeat", path, "heartbeat is not its own run's", left, right))
+		}}
+	}
+}
+
+// identifierHeartbeatOwn is nil where image's heartbeat_at is its own run's: the run stamps it at its
+// start, beside started_at, and every 5 s while it runs (api/ask_rewrite.go:217-222,350-356 at
+// 298a7f84), so it is at or after started_at, at or before finished_at where the run finished, and
+// no later than its side's window's end.
+func identifierHeartbeatOwn(image map[string]any, win identifierTimeWindow) error {
+	parse := func(v any) (time.Time, error) {
+		s, _ := v.(string)
+		return time.Parse(time.RFC3339Nano, s)
+	}
+	beat, bErr := parse(image["heartbeat_at"])
+	started, sErr := parse(image["started_at"])
+	if bErr != nil || sErr != nil {
+		return fmt.Errorf("heartbeat_at %v or started_at %v is no time", image["heartbeat_at"], image["started_at"])
+	}
+	end := win.End
+	if image["finished_at"] != nil {
+		finished, err := parse(image["finished_at"])
+		if err != nil {
+			return fmt.Errorf("finished_at %v is no time", image["finished_at"])
+		}
+		end = finished
+	}
+	if beat.Before(started) || beat.After(end) || beat.After(win.End) {
+		return fmt.Errorf("heartbeat_at %s is outside its run, from %s to %s", beat.Format(time.RFC3339Nano), started.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+	}
+	return nil
 }
 
 // storedTokenExpiry binds the Dispatch-Token-Expires a request_keys row stored as the answer's,
@@ -25011,6 +25170,97 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if limited(l, r, wait, wait+time.Second).Equal {
 			t.Error("an end held to a wait its side's stand-in did not name must fail")
+		}
+	})
+
+	t.Run("a-rate-limit's-shared-end-and-revision-bind-to-each-side's-own-write", func(t *testing.T) {
+		const scope, wait = "app", time.Minute
+		lapsed := lWin.Start.Add(-time.Hour)
+		prior := func(revision string) map[string]any {
+			return map[string]any{"scope": scope, "until": stamp(lapsed), "updated_at": stamp(lapsed.Add(-wait)), "strikes": nil, "struck_at": nil,
+				"shared_until": nil, "shared_until_writes": json.Number("0"), "revision": json.Number(revision)}
+		}
+		limit := func(win identifierTimeWindow, before map[string]any, updated time.Time, shared any, revision string) *identifierRequestEffectDelta {
+			after := map[string]any{"scope": scope, "until": stamp(updated.Add(wait)), "updated_at": stamp(updated), "strikes": nil, "struck_at": nil,
+				"shared_until": shared, "shared_until_writes": json.Number("1"), "revision": json.Number(revision)}
+			columns := map[string]any{"operation": "added", "after": after}
+			if before != nil {
+				columns = map[string]any{"operation": "changed", "before": before, "after": after}
+			}
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"github_rate_limits": {{Key: "scope=" + scope, Columns: columns}}})
+		}
+		bToH := func(l, r *identifierRequestEffectDelta, waits [2]time.Duration) identifierComparisonResult {
+			return compareIdentifierAnswersUnrecorded(answerOf(l), answerOf(r), identifierComparisonConfig{Mode: compareBToH, RateLimitWaits: waits})
+		}
+		both := [2]time.Duration{wait, wait}
+		lUpdated, rUpdated := lWin.Start.Add(500*time.Millisecond), rWin.Start.Add(700*time.Millisecond)
+		l := limit(lWin, prior("4"), lUpdated, stamp(lUpdated.Add(wait)), "5")
+		r := limit(rWin, prior("9"), rUpdated, stamp(rUpdated.Add(wait)), "12")
+		if res := bToH(l, r, both); !res.Equal || !bound(res, "rate-limit-shared-until", "") || !bound(res, "rate-limit-revision", "") {
+			t.Fatalf("each side's own shared end and revision must bind: %v", res.Differences)
+		}
+		if res := bToH(limit(lWin, nil, lUpdated, nil, "1"), limit(rWin, nil, rUpdated, nil, "3"), both); !res.Equal {
+			t.Fatalf("an insert's null shared end and each database's own revision must bind: %v", res.Differences)
+		}
+		if bToH(l, r, [2]time.Duration{}).Equal {
+			t.Fatal("the two sides' shared ends compared equal with no wait to bind them, so this test controls nothing")
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"the-left's-shared-end":          limit(rWin, prior("9"), rUpdated, stamp(lUpdated.Add(wait)), "12"),
+			"a-shared-end-one-second-past":   limit(rWin, prior("9"), rUpdated, stamp(rUpdated.Add(wait+time.Second)), "12"),
+			"a-revision-not-above-its-own":   limit(rWin, prior("9"), rUpdated, stamp(rUpdated.Add(wait)), "9"),
+			"an-insert-that-shares-an-end":   limit(rWin, nil, rUpdated, stamp(rUpdated.Add(wait)), "3"),
+			"an-insert-of-revision-0":        limit(rWin, nil, rUpdated, nil, "0"),
+			"a-shared-end-below-its-own-end": limit(rWin, prior("9"), rUpdated, stamp(lapsed), "12"),
+		} {
+			left := l
+			if r.Tables["github_rate_limits"][0].Columns["before"] == nil {
+				left = limit(lWin, nil, lUpdated, nil, "1")
+			}
+			if bToH(left, r, both).Equal {
+				t.Errorf("%s: a shared end or revision that is not its side's own write's must fail", name)
+			}
+		}
+	})
+
+	t.Run("a-model-run's-times-bind-to-each-side's-own-window", func(t *testing.T) {
+		run := func(win identifierTimeWindow, queued, elapsed any, beat time.Time) *identifierRequestEffectDelta {
+			started, finished := win.Start.Add(100*time.Millisecond), win.Start.Add(1500*time.Millisecond)
+			call := map[string]any{"purpose": "rewrite", "deployment": "rewrite", "served": "stand-in", "input_tokens": json.Number("12"), "output_tokens": json.Number("3"),
+				"cache_write_tokens": json.Number("0"), "cache_read_tokens": json.Number("0")}
+			if queued != nil {
+				call["queued_ms"], call["elapsed_ms"] = queued, elapsed
+			}
+			define := maps.Clone(call)
+			define["purpose"], define["deployment"] = "define", "define"
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{
+				"ask_rewrites": {{Key: "ask_id=a-1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+					"ask_id": "a-1", "state": "rewritten", "started_at": stamp(started), "finished_at": stamp(finished), "heartbeat_at": stamp(beat), "calls": []any{call}}}}},
+				"definitions": {{Key: "id=d-1", Columns: map[string]any{"operation": "added", "after": map[string]any{"id": "d-1", "calls": []any{define}}}}},
+			})
+		}
+		bToH := func(l, r *identifierRequestEffectDelta) identifierComparisonResult {
+			return compareIdentifierAnswersUnrecorded(answerOf(l), answerOf(r), identifierComparisonConfig{Mode: compareBToH})
+		}
+		lBeat, rBeat := lWin.Start.Add(100*time.Millisecond), rWin.Start.Add(100*time.Millisecond)
+		l := run(lWin, json.Number("0"), json.Number("400"), lBeat)
+		if res := bToH(l, run(rWin, json.Number("5"), json.Number("900"), rBeat)); !res.Equal || !bound(res, "run-duration", "") || !bound(res, "run-heartbeat", "") {
+			t.Fatalf("each side's own call times and heartbeat must bind: %v", res.Differences)
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"an-elapsed-time-past-its-window": run(rWin, json.Number("5"), json.Number("60000"), rBeat),
+			"a-negative-wait":                 run(rWin, json.Number("-1"), json.Number("900"), rBeat),
+			"a-fractional-time":               run(rWin, json.Number("0.5"), json.Number("900"), rBeat),
+			"a-heartbeat-before-its-start":    run(rWin, json.Number("5"), json.Number("900"), rWin.Start),
+			"a-heartbeat-after-its-finish":    run(rWin, json.Number("5"), json.Number("900"), rWin.Start.Add(1600*time.Millisecond)),
+			"the-left's-heartbeat":            run(rWin, json.Number("5"), json.Number("900"), lBeat),
+		} {
+			if bToH(l, r).Equal {
+				t.Errorf("%s: a run time that is not its side's own must fail", name)
+			}
+		}
+		if bToH(run(lWin, nil, nil, lBeat), run(rWin, json.Number("5"), json.Number("900"), rBeat)).Equal {
+			t.Error("call times on one side alone, which nothing binds, must fail")
 		}
 	})
 

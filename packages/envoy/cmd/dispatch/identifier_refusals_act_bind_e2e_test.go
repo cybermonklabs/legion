@@ -1113,22 +1113,59 @@ func actRowBindDefinitionRow(
 	if lDocID == "" || rDocID == "" {
 		return
 	}
-	load := func(pool *pgxpool.Pool, docID string) (string, time.Time, bool) {
+	load := func(pool *pgxpool.Pool, docID string) (string, time.Time, []byte, bool) {
 		var id string
 		var ts time.Time
+		var calls []byte
 		err := pool.QueryRow(ctx, `
-			SELECT id::text, created_at FROM definitions
-			WHERE artifact_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, docID).Scan(&id, &ts)
-		return id, ts, err == nil
+			SELECT id::text, created_at, calls FROM definitions
+			WHERE artifact_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, docID).Scan(&id, &ts, &calls)
+		return id, ts, calls, err == nil
 	}
-	lID, lTS, lOK := load(lPool, lDocID)
-	rID, rTS, rOK := load(rPool, rDocID)
+	lID, lTS, lCalls, lOK := load(lPool, lDocID)
+	rID, rTS, rCalls, rOK := load(rPool, rDocID)
 	if !lOK || !rOK {
 		return
 	}
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "definitions.id", lID, rID)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.artifact_id", "artifacts.id", lDocID, rDocID)
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "definitions.created_at", &lTS, &rTS, false)
+	actRowBindOwnRowCallTimes(built, lCalls, rCalls)
+}
+
+// actRowBindOwnRowCallTimes declares each call's queued_ms and elapsed_ms in a definition's answer a
+// value each side's answer must give exactly as its own definitions row stores it (lCalls, rCalls,
+// the rows' calls): each side measured its own calls (callsOf, api/ask_rewrite.go:537-552 at
+// 298a7f84), and the rows' values are held to their own capture windows (bindRunTimes). It declares
+// nothing for a member either row lacks, as W's.
+func actRowBindOwnRowCallTimes(built *identifierBuiltRequest, lCalls, rCalls []byte) {
+	decode := func(raw []byte) []map[string]any {
+		var calls []map[string]any
+		decoder := json.NewDecoder(strings.NewReader(string(raw)))
+		decoder.UseNumber()
+		if decoder.Decode(&calls) != nil {
+			return nil
+		}
+		return calls
+	}
+	l, r := decode(lCalls), decode(rCalls)
+	for i := range min(len(l), len(r)) {
+		for _, member := range []string{"queued_ms", "elapsed_ms"} {
+			lWant, lHas := l[i][member]
+			rWant, rHas := r[i][member]
+			if !lHas || !rHas {
+				continue
+			}
+			built.TimestampPaths[fmt.Sprintf("$.calls[%d].%s", i, member)] = identifierTimestampBinding{SourceColumn: "definitions.calls", Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+				if jsonEqualExact(left, lWant) && jsonEqualExact(right, rWant) {
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "own-row-call-time", Source: "definitions.calls of each side's own row"})
+					return
+				}
+				res.differ(fmt.Sprintf("%s is not each side's own definitions row's (left row %v, right row %v)", path, lWant, rWant),
+					identifierGeneratedFact("own-row-call-time", path, "call time is not each side's own row's", left, right))
+			}}
+		}
+	}
 }
 
 func actRowBindMintedTokenRow(
