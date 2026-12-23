@@ -9,6 +9,7 @@ import (
 // Both the list and each row's keys are arrays on the wire, empty rather than null: the plugin's
 // reader refuses a null, and an admission with nothing blocked is the common case.
 func TestTheStatesBlockedIsNeverNull(t *testing.T) {
+	t.Parallel()
 	encoded, err := json.Marshal(Admission{Cap: 2})
 	if err != nil {
 		t.Fatalf("marshal the admission: %v", err)

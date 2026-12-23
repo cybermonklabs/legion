@@ -40,13 +40,8 @@ const GoogleAccountCacheTTL = 30 * time.Second
 // that takes this long is a fault rather than a slow network.
 const GoogleAccountMintTimeout = 10 * time.Second
 
-// googleIAMCredentialsURL is IAM Service Account Credentials, whose generateIdToken mints a
-// service account's identity token for a caller that may act as that account.
 const googleIAMCredentialsURL = "https://iamcredentials.googleapis.com"
 
-// maxMintAnswer bounds what one answer of generateIdToken is read of, and maxMintRefusal how much
-// of a refusal's body its error carries: an identity token is a few KiB, and the reason Google
-// gives for a refusal fits in a few hundred bytes.
 const (
 	maxMintAnswer  = 1 << 20
 	maxMintRefusal = 512
@@ -81,40 +76,19 @@ const (
 // Either token rotates as a projected one does, so it is asked for at call time and never once at
 // boot.
 type GoogleAccount struct {
-	// Audience is the 'aud' the token is minted for: the broker's own audience, as the broker's
-	// verifier of its callers' Google tokens requires it (BROKER_GOOGLE_OIDC_AUDIENCE), or the
-	// model gateway's, for the broker's judge (BROKER_JUDGE_MODEL_AUDIENCE).
-	Audience string
-	// ServiceAccount is the email of the service account whose identity token Read mints at
-	// generateIdToken, and empty for this machine's own, read from the metadata server's identity
-	// path. It is set before the first Read and never after.
-	ServiceAccount string
-	// IAMCredentialsURL is the origin generateIdToken is called at, Google's own
-	// (https://iamcredentials.googleapis.com) when empty. A test names its stand-in here.
+	Audience          string
+	ServiceAccount    string
 	IAMCredentialsURL string
-	// HTTP is the client the mint is called on, http.DefaultClient when nil. Either is used as a
-	// copy that refuses redirects (redirects.Refused says why): the call carries this pod's own
-	// access token, which no 3xx may take anywhere.
-	HTTP *http.Client
-	// MintTimeout is the one bound over a mint, GoogleAccountMintTimeout for every reader
-	// NewGoogleAccount builds. Zero reads as that constant, never as no bound. A test that
-	// proves the bound holds shortens it.
-	MintTimeout time.Duration
-	// TTL is how long Read reuses what it read, GoogleAccountCacheTTL for every reader
-	// NewGoogleAccount builds. A test that proves a second read reaches the metadata server
-	// lapses the cache by zeroing it.
-	TTL time.Duration
+	HTTP              *http.Client
+	MintTimeout       time.Duration
+	TTL               time.Duration
 
-	mu     sync.Mutex
-	cached string
-	readAt time.Time
-	// flight is the one read in progress, which every reader that finds nothing fresh enough
-	// joins rather than opening a second one.
-	flight singleflight.Group
-	// access is this pod's own access token, which accessOnce makes on the first mint and every
-	// later mint reuses: oauth2.ReuseTokenSource answers the token it holds until that token
-	// nears its expiry, so a mint every TTL asks the metadata server for an access token about
-	// once an hour rather than once per mint.
+	metadataToken func(context.Context, string) (string, error)
+
+	mu         sync.Mutex
+	cached     string
+	readAt     time.Time
+	flight     singleflight.Group
 	accessOnce sync.Once
 	access     oauth2.TokenSource
 }
@@ -153,8 +127,6 @@ func (g *GoogleAccount) Read() (string, error) {
 		return token, nil
 	}
 	shared, err, _ := g.flight.Do(g.Audience, func() (any, error) {
-		// The flight's own look at the cache: a reader that waited out this flight's predecessor
-		// would otherwise ask again for a token just read.
 		if token, fresh := g.fresh(); fresh {
 			return token, nil
 		}
@@ -173,19 +145,21 @@ func (g *GoogleAccount) Read() (string, error) {
 	return shared.(string), nil
 }
 
-// read asks for the token once, by the route ServiceAccount picks.
 func (g *GoogleAccount) read() (string, error) {
 	if g.ServiceAccount != "" {
 		return g.mint()
 	}
-	token, err := googleidentity.Token(context.Background(), g.Audience)
+	read := g.metadataToken
+	if read == nil {
+		read = googleidentity.Token
+	}
+	token, err := read(context.Background(), g.Audience)
 	if err != nil {
 		return "", fmt.Errorf("brokertoken: read this machine's Google identity token for %s: %w", g.Audience, err)
 	}
 	return token, nil
 }
 
-// fresh is the cached token while it is younger than TTL, and false once it is not.
 func (g *GoogleAccount) fresh() (string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -195,11 +169,6 @@ func (g *GoogleAccount) fresh() (string, bool) {
 	return "", false
 }
 
-// mint is ServiceAccount's identity token for Audience, from one generateIdToken call that spends
-// this pod's own access token, the read and the call both inside one MintTimeout. Every error
-// opens with the account and the audience, then says what failed, and none holds the access token
-// or an identity token: a refusal's body is quoted, cut to maxMintRefusal bytes, and the body of a
-// 2xx answer, which carries the token, never is.
 func (g *GoogleAccount) mint() (string, error) {
 	token, err := g.generateIDToken()
 	if err != nil {
@@ -208,7 +177,6 @@ func (g *GoogleAccount) mint() (string, error) {
 	return token, nil
 }
 
-// generateIDToken is mint's work, its errors not yet naming the account and the audience.
 func (g *GoogleAccount) generateIDToken() (string, error) {
 	bound := g.MintTimeout
 	if bound <= 0 {
@@ -255,11 +223,6 @@ func (g *GoogleAccount) generateIDToken() (string, error) {
 	return minted.Token, nil
 }
 
-// accessToken is this pod's own access token from the reader's one access source, or ctx's error
-// once ctx ends first. A TokenSource's Token takes no context, so it runs on a goroutine of its
-// own that this read stops waiting for at ctx's end; that goroutine ends within
-// internal/googleidentity's own 10-second bound, and a token it reads then is kept by the source
-// for the next mint.
 func (g *GoogleAccount) accessToken(ctx context.Context) (string, error) {
 	g.accessOnce.Do(func() { g.access = oauth2.ReuseTokenSource(nil, googleidentity.AccessTokenSource()) })
 	source := g.access
@@ -267,7 +230,6 @@ func (g *GoogleAccount) accessToken(ctx context.Context) (string, error) {
 		token *oauth2.Token
 		err   error
 	}
-	// One slot, so a read nothing waits for any more does not block on its send.
 	answered := make(chan answer, 1)
 	go func() {
 		token, err := source.Token()
