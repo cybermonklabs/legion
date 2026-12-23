@@ -80,7 +80,7 @@ theorem timeoutWithAndWithoutNativeLimits (merge : OpaqueMerge.State) :
     results := put s.fleet.results 5 (some (.timedOut s.fleet.now)) }
   let t := { s with fleet := f, native := s.native.captureFleet s.fleet (.timeout 5) f }
   have native : TimedFleet.Step s.fleet .daemon (.timeout 5) f :=
-    .timeout _ 5 fixtureTicket ⟨rfl, rfl, rfl⟩ (by decide)
+    .timeout _ 5 fixtureTicket ⟨rfl, rfl, rfl⟩ (show 1 ≤ 1 from Nat.le_refl 1)
   have move : RuleRunner.Step Original s .daemon (.fleet (.timeout 5)) t :=
     .fleet s (.native native) (by intro _ impossible; cases impossible)
       rfl trivial (Or.inl rfl) trivial trivial
