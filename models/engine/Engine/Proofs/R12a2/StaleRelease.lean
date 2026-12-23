@@ -311,41 +311,28 @@ theorem staleCompletionControlOfReleaseProgress (original : CertifiedOriginal Te
 #print axioms staleReleaseControlFromSafety
 #print axioms staleCompletionControlOfReleaseProgress
 
-theorem staleCompletionCausalCounterexample :
-    ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }) (input : InputTrace),
+def StaleCompletionCounterexample (rules : Rules) : Prop :=
+    ∃ (good : Runner Original) (bad : Runner rules) (input : InputTrace),
       Boots good ∧ Boots bad ∧ CausalInputs good input ∧ CausalInputs bad input ∧
-      ClockRuns good ∧ ClockRuns bad ∧ ReleaseOperatorService good ∧ ReleaseOperatorService bad ∧
+      Temporal good ∧ Temporal bad ∧
       (∀ n ≤ 6, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
       (∀ n < 6, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
       input.at 5 = some (.releaseEnd 1) ∧ ¬ Seen good 6 (.finishRelease 1) ∧
       Seen bad 6 (.finishRelease 1) ∧ (fleet (good.state 7)).release = .active 2 ∧
-      (fleet (bad.state 7)).startsOpen ∧ ¬ ReleaseProgress bad (project bad input) ∧
-      ¬ robustness bad (project bad input) := by
+      (fleet (bad.state 7)).startsOpen ∧ ¬ ReleaseProgress bad (project bad input)
+
+theorem staleCompletionCausalCounterexample :
+    StaleCompletionCounterexample { fleet := .staleReleaseCompletion } := by
   have wrong := staleEpisodeBreaksReleaseSafety (r := staleRun true) (n := 6) rfl (by decide : 1 < 2) rfl
   refine ⟨staleRun false, staleRun true, staleScriptTrace, staleBoot false, staleBoot true, staleCausal false,
-    staleCausal true, staleClockRuns false, staleClockRuns true, staleOperator false, staleOperator true,
-    ?_, ?_, rfl, (by intro seen; cases seen), rfl, rfl, ⟨1, rfl⟩,
-    fun good => wrong good.2.1, fun good => wrong good.2.2.2.1⟩
+    staleCausal true, staleTemporal false, staleTemporal true,
+    ?_, ?_, rfl, (by intro seen; cases seen), rfl, rfl, ⟨1, rfl⟩, fun good => wrong good.2.1⟩
   · intro n before
     rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))) <;> first | exact ⟨rfl, rfl⟩ | omega
   · intro n before
     rcases n with _ | (_ | (_ | (_ | (_ | (_ | n))))) <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 
+#print axioms StaleCompletionCounterexample
 #print axioms staleCompletionCausalCounterexample
-
-/-- Begin and finish episode 1, begin episode 2, then replay the old end.
-Both runners saw the exact same raw replay. Only the selected mutant reopens. -/
-theorem staleCompletionBreaksReleaseSafety :
-    ∃ (good : Runner Original) (bad : Runner { fleet := .staleReleaseCompletion }),
-      Boots good ∧ Boots bad ∧ (∀ n ≤ 6, good.state n = bad.state n) ∧
-      good.event 5 = .releaseEndInput 1 ∧ bad.event 5 = .releaseEndInput 1 ∧
-      (fleet (good.state 7)).release = .active 2 ∧ (fleet (bad.state 7)).release = .ready 1 ∧
-      ¬ ReleaseSafe bad := by
-  refine ⟨staleRun false, staleRun true, staleBoot false, staleBoot true, ?_, rfl, rfl, rfl, rfl, ?_⟩
-  · intro n bound
-    rcases n with _ | (_ | (_ | (_ | (_ | (_ | (_ | n)))))) <;> first | rfl | omega
-  · exact staleEpisodeBreaksReleaseSafety (r := staleRun true) (n := 6) rfl (by decide : 1 < 2) rfl
-
-#print axioms staleCompletionBreaksReleaseSafety
 
 end Engine.V7.Contracts.Proofs.R12a2

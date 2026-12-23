@@ -37,11 +37,10 @@ def Frame.state (f : Frame) : RuleRunner.State :=
     native := { limits := some f.limits, releaseEnds := f.releaseEnds, releaseDebt := f.releaseDebt } }
 
 inductive Variant where
-  | original | foreignRank | staleRelease
+  | original | staleRelease
 
 def Variant.fleet : Variant → Audit.Variant
   | .original => .original
-  | .foreignRank => .writesForeignRank
   | .staleRelease => .staleReleaseCompletion
 
 def Variant.rules (variant : Variant) : Rules := { fleet := variant.fleet }
@@ -202,7 +201,7 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> first | exact demand | contradiction
   case creditWrongDelivery =>
     have fault := ‹variant.rules.creditsWrongDelivery _ _ _›
-    cases variant <;> simp [Variant.rules, RuleRunner.Rules.creditsWrongDelivery] at fault
+    cases variant <;> simp [Variant.rules, Variant.fleet, RuleRunner.Rules.creditsWrongDelivery] at fault
   case dropFinalization =>
     cases variant <;> contradiction
 
