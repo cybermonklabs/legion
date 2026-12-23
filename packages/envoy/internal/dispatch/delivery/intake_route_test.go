@@ -523,22 +523,34 @@ func TestTheRouteRecordsWindowFacts(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAFailedWindowWriteIsLoggedNotReturned(t *testing.T) {
+func TestAMalformedWindowEventIsParkedAsAGapOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	logs := captureIntakeLogs(t)
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}
-	if handled, err := in.route(ctx, nil, &contracts.Envelope{Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}); err != nil || handled {
-		t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+	envelope := &contracts.Envelope{SourceEventID: "delivery-no-review-id", Payload: `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","state":"approved","author":"alice"}`}
+	for range 2 {
+		if handled, err := in.route(ctx, nil, envelope); err != nil || handled {
+			t.Fatalf("route of a review the window cannot record = %t, %v; want not handled and no error", handled, err)
+		}
+	}
+	var gaps int
+	if err := pool.QueryRow(ctx, `select count(*) from merge_window_event_gaps where repo = 'acme/widgets'`).Scan(&gaps); err != nil {
+		t.Fatal(err)
+	}
+	if gaps != 1 {
+		t.Fatalf("%d gaps of acme/widgets after the malformed review came twice, want one", gaps)
+	}
+	if effects := appliedEffects(t, ctx, pool, "delivery-no-review-id"); effects[effectMergeWindow] != 1 {
+		t.Fatalf("the malformed review's delivery claimed %v, want the window's effect once", effects)
 	}
 	var logged []map[string]any
 	for _, record := range logs() {
-		if record["msg"] == "dispatch delivery: record the merge window's facts; the window's reconcile repairs them" {
+		if record["msg"] == "dispatch delivery: parked a merge window event; the repair pass reads what it names" {
 			logged = append(logged, record)
 		}
 	}
-	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["kind"] != "review" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
-		t.Fatalf("the intake logged %v of the window's failed write, want one error naming the review and its missing review id", logged)
+	if len(logged) != 1 || logged[0]["level"] != "ERROR" || logged[0]["repo"] != "acme/widgets" || !strings.Contains(fmt.Sprint(logged[0]["error"]), "review id") {
+		t.Fatalf("the intake logged %v of the park, want one error naming acme/widgets and the missing review id", logged)
 	}
 }

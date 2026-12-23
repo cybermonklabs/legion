@@ -90,6 +90,7 @@ type windowTestGitHub struct {
 	readers              map[string]bool
 	nextReviews          map[int][]any
 	spelling             string
+	base                 string
 	failListOf           string
 	stackRefused         bool
 	directRefused        bool
@@ -109,6 +110,7 @@ type windowTestGitHub struct {
 	queue                []any
 	directReads          int
 	queueReads           int
+	listReads            int
 	queueRefused         bool
 	queueRateLimited     bool
 	restRateLimited      bool
@@ -263,8 +265,12 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
+			base := state.base
+			if base == "" {
+				base = "base"
+			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
-				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base"}},
+				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
 			state.reviewPages++
@@ -283,6 +289,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
 				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+			state.listReads++
 			if !strings.Contains(body.Query, "stack{") {
 				t.Error("the list does not ask for the pull request's stack")
 			}
