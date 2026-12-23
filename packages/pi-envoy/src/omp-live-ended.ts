@@ -42,18 +42,7 @@ function mergeWindows(
  *  where that came later: only its binding goes on past its end, and the release can end a run
  *  past the calls of its last reply, whose time its end keeps, which begin their work after that
  *  reply. A run whose start this process did not hear gives none. */
-export function runWindows(
-  runs: readonly {
-    readonly id: number;
-    readonly start?: number;
-    readonly end?: number;
-    readonly settled?: number;
-    readonly first: boolean;
-    readonly parked?: boolean;
-    readonly framedEnd?: boolean;
-  }[],
-  lastUntil?: number
-): OmpLiveWindow[] {
+export function runWindows(runs: readonly RunOfWindow[], lastUntil?: number): OmpLiveWindow[] {
   return runs.flatMap(({ end, first, framedEnd, id, parked, settled, start }, place) => {
     if (start === undefined) return [];
     const last = place === runs.length - 1;
@@ -63,6 +52,36 @@ export function runWindows(
     const owns = (last && goesOn) || end === undefined ? until : Math.max(end, settled ?? end);
     return [{ from: start, later: !first, owns, run: id, until }];
   });
+}
+
+interface RunOfWindow {
+  readonly id: number;
+  readonly start?: number;
+  readonly end?: number;
+  readonly settled?: number;
+  readonly first: boolean;
+  readonly parked?: boolean;
+  readonly framedEnd?: boolean;
+}
+
+/** The windows this process ran a subagent in by the runs `facts` hold (`runWindows`), those of the
+ *  runs let go of first (`past`): the last to its binding's stop where a binding of this process
+ *  ran it (`bound`, `stoppedAt`), its records written until then being this process's own, though
+ *  the work it owns ends with that run. None for no facts, or none of a run it saw start. */
+export function heldWindows(
+  facts:
+    | {
+        readonly runs: readonly RunOfWindow[];
+        readonly past?: readonly OmpLiveWindow[];
+        readonly bound?: boolean;
+        readonly stoppedAt?: number;
+      }
+    | undefined
+): OmpLiveWindow[] {
+  if (facts === undefined) return [];
+  const stopped = facts.bound === true ? (facts.stoppedAt ?? Number.POSITIVE_INFINITY) : undefined;
+  const windows = runWindows(facts.runs, stopped);
+  return facts.past === undefined ? windows : [...facts.past, ...windows];
 }
 
 /** What the events of this process gave of a subagent's last run in a serving whose facts went:
@@ -191,9 +210,8 @@ export class EndedServings {
   /** Keeps `earlier` of the subagent `id` of `session`, over what was kept of it before: windows
    *  of runs kept before that it does not hold stay, each apart, the newest `bound` of them, so no
    *  window spans the time between two runs, which another process may have served the session
-   *  in. A run of it ended by `closed.owns`, an end that came later of the run that went on, its
-   *  `agent_end` or its end frame, or the stop of its binding, owns no work begun after that, and
-   *  one ended by `closed.until`, that end frame or that stop, wrote no record of its own since. */
+   *  in; and `closed` closes each window kept that is open then, its work at `closed.owns` and
+   *  its records at `closed.until` (`ended`, `started`). */
   keep(
     session: string,
     id: string,
@@ -220,6 +238,22 @@ export class EndedServings {
       ...(windows.length > 0 && { windows }),
     };
     rememberBoundedEntry(this.#earlierEnds, key, now, this.#bound);
+  }
+
+  /** The run of the subagent `id` of `session` that went on ended by `at`, as `state` says where
+   *  an end frame gave it: it owns no work begun after that, and wrote no record of its own since
+   *  but where a binding of this process runs it (`bound`), which writes its records, its
+   *  dispose's exit among them, until it stops, as a kept-alive subagent's later run sends its end
+   *  frame before that (`task/executor.ts:3232-3243`, `:3949-3953`). */
+  ended(session: string, id: string, at: number, bound: boolean, state?: AgentWorkEnd): void {
+    const closed = { owns: at, ...(!bound && { until: at }) };
+    this.keep(session, id, state === undefined ? {} : { end: { at, state } }, closed);
+  }
+
+  /** A run of the subagent `id` of `session` started at `at`: every run of it kept here ended by
+   *  then, though no end of theirs came. */
+  started(session: string, id: string, at: number): void {
+    this.keep(session, id, {}, { owns: at, until: at });
   }
 
   /** Keeps what `runs`, the subagent `id`'s runs in a serving of `session`, give its last run,
