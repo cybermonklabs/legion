@@ -114,7 +114,6 @@ beforeEach(() => {
   answerRequests(...documentSurfaceHandlers());
 });
 
-/** The keys of the page's `localStorage` that hold input a going page kept. */
 function keptUnloadKeys(): string[] {
   const keys: string[] = [];
   for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -124,9 +123,6 @@ function keptUnloadKeys(): string[] {
   return keys;
 }
 
-/** The rows a page of Yjs client `clientId`, signed in as `login`, kept of `artifactId` as it went:
- *  the edit that typed `text` at the end of the live document's paragraph. Written to the page's
- *  `localStorage` as that page wrote them, and a fresh move of them is due, as at the next load. */
 function keptAsThePageWent(
   artifactId: string,
   text: string,
@@ -153,7 +149,6 @@ function keptAsThePageWent(
   return rows;
 }
 
-/** `document`'s deleted page, as a reload of its address draws it, signed in as alice. */
 function renderDeletedPage(document: typeof artifact) {
   const queryClient = createQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -172,10 +167,6 @@ function renderDeletedPage(document: typeof artifact) {
   );
 }
 
-// A page that went kept its unsaved input in `localStorage`, where its own IndexedDB write may
-// never have committed (`@legion/proof-editor/unload-fallback`). The next page moves that input
-// into the store as saved rows before the document's connection opens, so the connection's first
-// restore takes it.
 test("ProofDocument moves the input a going page kept into the store before the document's connection opens", async () => {
   const document = { ...artifact, id: "artifact-kept-as-the-page-went" };
   const kept = keptAsThePageWent(document.id, " typed as the page went");
@@ -201,9 +192,6 @@ test("ProofDocument moves the input a going page kept into the store before the 
   }
 });
 
-// The document was deleted while its page went. The reload draws the deleted page, which opens
-// no live document; the input the page kept is moved into the store all the same, and the page
-// shows it as a kept edit.
 test("a reload onto a deleted document's page shows the input the page kept as it went", async () => {
   const document = { ...artifact, id: "artifact-kept-then-deleted" };
   keptAsThePageWent(document.id, " typed as the page went");
@@ -227,9 +215,6 @@ test("a reload onto a deleted document's page shows the input the page kept as i
   }
 });
 
-// The store refuses the kept input at the next load too - the browser's quota, say. The input
-// stays in `localStorage` for a later load, and the page shows it as not saved, with its text to
-// copy, rather than nowhere.
 test("input a going page kept that the store refuses at the next load shows as not saved, and stays kept", async () => {
   const document = { ...artifact, id: "artifact-kept-and-refused" };
   keptAsThePageWent(document.id, " typed as the page went");
@@ -256,10 +241,6 @@ test("input a going page kept that the store refuses at the next load shows as n
   }
 });
 
-// A browser two people sign in to keeps each one's input as their pages went. The store refuses
-// both at the next load, and the page shows as not saved only the input of the login signed in:
-// another login's typed text, and its Copy text, stay off this person's page, as that login's
-// saved rows do (`readKeptRows`), and its key stays for that login's next load.
 test("input another login's page kept that the store refuses is not shown to the login signed in", async () => {
   const document = { ...artifact, id: "artifact-kept-by-two-logins" };
   keptAsThePageWent(document.id, " typed by alice");
@@ -287,8 +268,6 @@ test("input another login's page kept that the store refuses is not shown to the
   }
 });
 
-// The page's `pagehide` is all that keeps, for a browser reload, a navigation or a tab close, the
-// input no store has confirmed: a document's page installs it.
 test("a document's page keeps the input no store holds in localStorage as it goes", async () => {
   const document = { ...artifact, id: "artifact-kept-on-pagehide" };
   const { connections, editors, sync, view } = renderProofDocument({ document });
@@ -518,10 +497,6 @@ test("ProofDocument keeps locally saved edits when another 404 blocks admission"
   }
 });
 
-// as the issue's and the project's document addresses do (`DeletedDocumentRoute`). The editor
-// takes the input its page holds that it has not read yet, and its live document goes with it;
-// every saved edit of the document stays, whatever count of deletes it was written at, and the
-// page shows them and offers no restore. Input the store refused shows there as not saved.
 test("a document's deleted page saves the editor's unread input, drops its live state, keeps every saved edit of it, shows refused input as not saved, and offers no restore", async () => {
   const document = { ...artifact, id: "artifact-deleted-keeps-edits" };
   for (const [client, count] of [
@@ -565,9 +540,6 @@ test("a document's deleted page saves the editor's unread input, drops its live 
     );
 
     const page = await screen.findByTestId("deleted-document");
-    // The switch removes the editor's root in the commit that draws the deleted page, before the
-    // editor's teardown, so the editor takes its unread input in that commit; the teardown after
-    // it takes what is left, with the root gone.
     expect(editors[0]?.saves).toEqual([true, false]);
     await waitFor(() => expect(live.savedAsked).toBe(2));
     expect(live.destroyed).toBe(true);
@@ -924,9 +896,6 @@ test("ProofDocument counts a delete close in the run of refusals it backs off by
   }
 });
 
-// A socket the server closed - outside the Proof schema (4409), or opened before a delete (4410) -
-// tears the editor down. First the editor takes the input its page holds that it has not read
-// yet, and the page waits until that input is a saved row: the teardown would lose it.
 test.each([
   ["outside the Proof schema", (fake: FakeDocumentRuntime) => fake.refuse()],
   [
@@ -951,7 +920,6 @@ test.each([
       expect(editors[0]?.destroyed, "the editor waits for the save").toBe(false);
       act(() => release());
       await waitFor(() => expect(connections[0]?.destroyed).toBe(true));
-      // The teardown has the editor take what was typed while the save waited, then closes it.
       expect(connections[0]?.savedAsked).toBe(2);
       expect(editors[0]?.saves).toEqual([true, true]);
       expect(editors[0]?.destroyed).toBe(true);
@@ -962,8 +930,6 @@ test.each([
   }
 );
 
-// A save that fails still ends in the teardown and the next admission: the page says why, and
-// does not stay on a closed socket.
 test("ProofDocument tears down and reconnects after a refused socket whose save fails", async () => {
   const logged = quietConsoleError();
   const { connections, editors, refuse, sync, view } = renderProofDocument();
@@ -989,9 +955,6 @@ test("ProofDocument tears down and reconnects after a refused socket whose save 
   }
 });
 
-// A store that refused the editor's last input - the browser's quota, say - holds none of it: the
-// page shows that input as not saved, with its text and Copy text, and keeps showing it beside the
-// fresh copy it opens after a 4410 close, which a later connection's answers do not take away.
 test("ProofDocument shows input the store refused as not saved, with Copy text, beside the fresh copy it opens after a 4410", async () => {
   const user = userEvent.setup();
   const copied: string[] = [];
@@ -1027,15 +990,8 @@ test("ProofDocument shows input the store refused as not saved, with Copy text, 
   }
 });
 
-// A clipboard the browser refuses - a page without the permission, a browser whose fallback the
-// document blocks - leaves the person with nothing copied. This panel is the one that asks them to
-// copy before they reload, so a press that copied nothing says so and prints the text to select by
-// hand; the entry and its Copy text stay, and the next press can succeed.
 test("Copy text that the browser refuses says so and prints the text, and the rows stay", async () => {
   const user = userEvent.setup();
-  // Both routes refuse, as a browser that allows neither does: the clipboard rejects the write and
-  // the legacy fallback copies nothing. A row that only rejects the clipboard leaves the fallback
-  // free, and would read a copy that went through it as one that failed.
   const restoreCopy = stubFailedCopy();
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const { callbacks, connections, editors, sync, view } = renderProofDocument({

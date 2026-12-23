@@ -1,6 +1,3 @@
-// A reload the page starts waits until the input of every open document is a saved row, or the
-// store refused it and the page shows it as not saved, and then reloads; a store that does not
-// answer holds it no longer than the bound, and the page's `pagehide` keeps what it left unsaid.
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { unsavedInputOf } from "@legion/proof-editor/editing-session";
 import {
@@ -18,7 +15,6 @@ afterEach(() => {
   for (const session of opened.splice(0)) session.close();
 });
 
-/** The keys of the page's `localStorage` that hold input a going page kept of `artifactId`. */
 function keptKeysOf(artifactId: string): string[] {
   const keys: string[] = [];
   for (let index = 0; index < window.localStorage.length; index += 1) {
@@ -38,12 +34,9 @@ test("reloadAfterSave reloads only once the save of every open document has sett
     const reloading = reloadAfterSave();
     expect({ first: first.asked(), second: second.asked() }).toEqual({ first: 1, second: 1 });
     first.answer({ unsaved: [] });
-    // Every promise step a reload behind one answered save would take, so a reload that waited
-    // for any one save rather than every save has run by the check.
     await settle();
     expect(reload, "one document's save is still out").not.toHaveBeenCalled();
 
-    // A refused row stays shown as not saved; the reload goes ahead.
     second.answer({ unsaved: [{ from: 1, text: "refused", to: 1 }] });
     await reloading;
 
@@ -56,8 +49,6 @@ test("reloadAfterSave reloads only once the save of every open document has sett
   }
 });
 
-// IndexedDB that never answers holds the reload five seconds and no longer. The reload fires the
-// page's `pagehide`, which keeps in `localStorage` the input no store has confirmed.
 test("reloadAfterSave reloads at the bound when the store never answers, and the pagehide keeps the input", async () => {
   const row: UnloadRow = {
     artifactId: "artifact-store-never-answers",
@@ -76,8 +67,6 @@ test("reloadAfterSave reloads at the bound when the store never answers, and the
   try {
     const reloading = reloadAfterSave();
     jest.advanceTimersByTime(4_999);
-    // Every promise step a reload behind a bound that has passed would take, so a shorter bound has
-    // reloaded by the check.
     await settle();
     expect(reload, "the reload waits while the bound runs").not.toHaveBeenCalled();
 

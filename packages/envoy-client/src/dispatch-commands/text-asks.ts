@@ -3,24 +3,12 @@ import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legio
 import { DispatchServiceError } from "../dispatch-http";
 import { oneLineJson } from "./one-line-json";
 
-// `delete_count` is how many times the document was deleted, which a Dispatch older than the count
-// does not answer.
 export type LiveText = {
   readonly markdown: string;
   readonly asks?: readonly TextAsk[] | null;
   readonly delete_count?: number;
 };
 
-// The count of deletes that `read`, a read of a document's live text, answers: the count a write
-// of the caller's content to that document names as the one it was made at (`delete_count`), which
-// Dispatch holds to the document's own and refuses `409 DOCUMENT_DELETED_SINCE_READ` where the two
-// differ. A document whose stored tree is outside the Proof schema, which an upload repairs, is
-// refused `409 DOC_SCHEMA` with its count beside the refusal. Undefined where the answer names
-// none, as a Dispatch older than the count answers, and where Dispatch refuses the read for any
-// other reason, a name its owner holds no document under (404) among them: the write then names
-// none, which Dispatch reads as 0, so the write can be refused for its count but never stored past
-// a delete. A read that Dispatch itself did not answer fails the call, as every other read of the
-// call does.
 export async function deleteCountOf(read: Promise<LiveText>): Promise<number | undefined> {
   try {
     const { delete_count: count } = await read;
@@ -31,9 +19,6 @@ export async function deleteCountOf(read: Promise<LiveText>): Promise<number | u
   }
 }
 
-/** The lines a read or a write of a document prints to name the document as it read or wrote it:
- *  its token, and on the line under it the count of deletes, which a write made from that read
- *  names beside the token; each only where Dispatch answered it. */
 export function documentTrailer(
   token: string | undefined,
   deleteCount: number | undefined

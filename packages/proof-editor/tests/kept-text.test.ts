@@ -1,11 +1,4 @@
 /**
- * What the view of kept rows shows for each entry (`../src/kept-text.ts`): one client's
- * consecutive rows joined into one entry, what the entry changes, with the inserted text its rows
- * carry and did not delete, each run in the order the page last showed it, and whether its rows
- * apply to the current document without parking. An entry that applies is read from the document
- * itself (`../src/document-diff.ts`), every other one from its saved edits alone, hedged. Rows are
- * built from real Yjs documents, as a page records them, so no expected byte comes from the code
- * under test.
  */
 
 import { expect, jest, test } from "bun:test";
@@ -225,9 +218,6 @@ test("an entry of a million rows reads its time range without overflowing the ca
   ]);
 });
 
-// Apply to this document is offered for an entry whose rows apply to the current document without
-// parking: a document that holds what they were typed against, as a restore keeps the document's
-// history. One whose history was rebuilt lacks their origins, and they would park.
 test("an entry applies to a document that holds what its rows were typed against, and not to a rebuilt one", () => {
   const server = serverWith("shared", 100);
   const rows = rowsOf(server, 7, [
@@ -251,8 +241,6 @@ test("an entry applies to a document that holds what its rows were typed against
       },
     ],
   ]);
-  // The rows park on the rebuilt document, so it is read from the saved edits alone, and never
-  // as one the document already holds.
   expect(keptEntries(rows, rebuilt).map((entry) => [entry.applies, entry.summary])).toEqual([
     [
       false,
@@ -270,8 +258,6 @@ test("an entry applies to a document that holds what its rows were typed against
   expect(paragraphText(current).toString()).toBe("shared");
 });
 
-// Past the diff's size limit, an entry that applies is read from its saved edits alone, hedged,
-// and Apply is still offered.
 test("an entry that applies past the diff's size limit is read from its saved edits alone", () => {
   const server = serverWith("a".repeat(12_000), 100);
   const rows = rowsOf(server, 7, [
@@ -309,10 +295,6 @@ test("an entry whose rows need an earlier entry's rows does not apply alone", ()
   expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
 });
 
-// A refused row can type text inside an element the editor cannot draw where it lands - a list
-// inside a requirement's text, as the server's refusal of a bullet list in a requirement leaves
-// one. Read against the live document, that element is one object in its textblock, and the text
-// inside it is the person's typing all the same: the entry shows it, to read and copy.
 test("text a row types inside an element nested in a block of text shows, read against the document", () => {
   const server = serverWith("shared", 100);
   const rows = rowsOf(server, 7, [
@@ -340,9 +322,6 @@ test("text a row types inside an element nested in a block of text shows, read a
   ).toEqual([[true, true, "A second listed line."]]);
 });
 
-// The server stored the rows' edits and their receipts never reached the page; a restore brings
-// them back. Applying them again would add nothing, so no Apply is offered, and the entry says the
-// document holds its edits.
 test("an entry whose edits the document already holds does not apply, and says so", () => {
   const server = serverWith("shared", 100);
   const rows = rowsOf(server, 7, [(browser) => typeInto(browser, " stored before the delete")]);
@@ -355,8 +334,6 @@ test("an entry whose edits the document already holds does not apply, and says s
   ).toEqual([[false, true]]);
 });
 
-// An entry that only writes a margin record changes no text and no formatting, but the document
-// does not hold it: Apply is offered, and the entry is not one the document already holds.
 test("an entry that only writes a margin record applies, and is not one the document holds", () => {
   const server = serverWith("shared", 100);
   const rows = rowsOf(server, 7, [
@@ -381,10 +358,6 @@ test("an entry that only writes a margin record applies, and is not one the docu
   ]);
 });
 
-// square. The row holds no clock of its own: the run is long enough that a reading of the square's
-// cost runs past the deadline the suite gives every row (`bun test --timeout 47000`). Measured
-// here, the quadratic reading took 9.2 s at 60,000 characters, so about 100 s at 200,000, and the
-// linear one a fraction of a second.
 test("an entry of one run of two hundred thousand characters reads its text", () => {
   const server = serverWith("shared", 100);
   const typed = "A sentence of the person's own. ".repeat(6_250);
@@ -396,10 +369,6 @@ test("an entry of one run of two hundred thousand characters reads its text", ()
   expect(entry?.summary.insertedText).toBe(typed);
 });
 
-// The view of kept rows reads its entries again as the document changes: a burst of edits, as
-// remote edits arrive one frame after another, gives one reading once it settles. The stop clears
-// a wait already started and removes the subscription, so a change after it gives none. The clock
-// is the test's, so the window is moved past, not waited out.
 test("a burst of changes to the document gives one call once it settles, and none after it stops", () => {
   jest.useFakeTimers();
   try {

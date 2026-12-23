@@ -1,22 +1,3 @@
-/** What `e2e/acceptance/release-smoke.sh`, the smoke of one released Dispatch image, decides from
- *  what it reads: the digests the registry names for the tag's image under its version tag and its
- *  commit tag, the three readings of each running Dispatch process (its executable's SHA-256, its
- *  `/healthz` commit and the entry chunk it serves) against the build it should run, the
- *  earlier-page precondition and each row's report.
- *
- *  Every row runs the real script, and the real `with-harness.sh` and `extract-envoy-image.sh`
- *  beside it, from a miniature repository whose one commit carries the tag. Stand-ins of `crane`,
- *  `bun` and `bunx` stand ahead of PATH. The stand-in `crane` serves two images from files, the
- *  tag's and another release's, under the references of the run's own tag table. The stand-in
- *  `bun` builds no contracts (it records the call and exits with the status the row asks for) and
- *  is the stack `e2e/harness-up.ts` would start: for each Dispatch process, a server process run
- *  from the binary the harness was handed (a copy of `sleep` that names its port, which is what the
- *  script finds and hashes) and an HTTP server on that port that answers `/healthz` with the commit
- *  beside the binary and serves the web dist the harness was handed. A row replaces any of the
- *  three for process A or B (`STUB_A_BINARY`, `STUB_B_COMMIT`, ...). The stand-in `bunx` is
- *  Playwright: it writes the JSON report of the status the row asks for, for the precondition spec
- *  and for each row, and records each run. */
-
 import { beforeAll, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
@@ -34,20 +15,24 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 const repository = join(import.meta.dir, "../../..");
 const shortChildSeconds = 60;
-const rowLimit = (...children: readonly "short"[]) => (children.length * shortChildSeconds + 30) * 1_000;
+const rowLimit = (...children: readonly "short"[]) =>
+  (children.length * shortChildSeconds + 30) * 1_000;
 
 async function runSmokeChild(argv: string[], cwd: string, env: Record<string, string | undefined>) {
   const child = Bun.spawn(["timeout", "--kill-after=5s", `${shortChildSeconds}s`, ...argv], {
-    cwd, env, stdout: "pipe", stderr: "pipe",
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
   });
   const [code, stdout, stderr] = await Promise.all([
-    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
   ]);
   if (code === 124 || code === 137) throw new Error(`release smoke did not end: ${stderr}`);
   return { code, stdout, stderr };
 }
-// One directory for the suite, removed after it: each run makes its own inside it, since the rows
-// run at once and a per-row removal would take a running row's directory with it.
 const fixtures = temporaryDirectory("release-smoke-fixtures");
 
 const tag = "legion-envoy-v1.2.3";
@@ -57,14 +42,11 @@ const tagDigest = `sha256:${"a".repeat(64)}`;
 const otherDigest = `sha256:${"b".repeat(64)}`;
 const otherCommit = "1".repeat(40);
 const earlierCommit = "2".repeat(40);
-/** The commit the tag names in the miniature repository, read once that repository is made. */
 let tagCommit = "";
 
 const mini = join(fixtures, "repository");
 const registry = join(fixtures, "registry");
-/** The earlier build directory `--earlier` names, as build-dispatch-build.sh writes one. */
 const earlier = join(fixtures, "earlier");
-/** A build that is no image's: what a harness that ignored DISPATCH_E2E_SERVER_BIN would run. */
 const unrelated = join(fixtures, "unrelated");
 const bin = join(fixtures, "bin");
 
@@ -81,14 +63,12 @@ function run(argv: readonly string[], cwd: string): string {
 
 const sleepBinary = Bun.which("sleep");
 
-/** A server binary whose bytes say which build it is: `sleep`, with a marker after its end. */
 function serverBinary(path: string, marker: string): void {
   copyFileSync(sleepBinary as string, path);
   appendFileSync(path, `\n${marker}\n`);
   chmodSync(path, 0o755);
 }
 
-/** A web dist whose entry chunk is `/assets/index-<name>.js`. */
 function webDist(path: string, name: string): void {
   mkdirSync(join(path, "assets"), { recursive: true });
   writeFileSync(
@@ -98,8 +78,6 @@ function webDist(path: string, name: string): void {
   writeFileSync(join(path, "assets", `index-${name}.js`), `console.log("${name}");\n`);
 }
 
-/** One image of the stand-in registry: a directory named by its digest's hex, holding the
- *  image's files as `crane export` streams them and the commit its revision label names. */
 function publish(name: string, commit: string, digest: string): void {
   const root = join(registry, digest.slice("sha256:".length));
   const files = join(root, "files");
@@ -206,8 +184,6 @@ printf '{"suites":[{"title":"spec","specs":[{"title":"row","tests":[%s]}],"suite
 
 beforeAll(() => {
   if (sleepBinary === null) throw new Error("these rows need sleep on PATH");
-  // The miniature repository: the four scripts the smoke runs, linked to this checkout's, in one
-  // commit that the tag names.
   for (const path of [
     ".github/scripts/repo-paths.sh",
     "packages/envoy/scripts/extract-envoy-image.sh",
@@ -243,7 +219,6 @@ beforeAll(() => {
   }
 });
 
-/** The three readings of one Dispatch process, or of the build it should run. */
 interface Readings {
   readonly exe_sha256: string;
   readonly entry_chunk: string;
@@ -268,7 +243,6 @@ interface SmokeRecord {
   readonly result: string;
 }
 
-/** What one stand-in Dispatch process runs in place of what the harness handed it. */
 interface StandInServer {
   readonly binary?: string;
   readonly web?: string;
@@ -276,17 +250,12 @@ interface StandInServer {
 }
 
 interface Stub {
-  /** The status the stand-in Playwright reports for each row, `expected` unless given. */
   readonly row?: string;
   readonly precondition?: string;
-  /** Each reference `crane digest` answers, with its digest or `down` (no answer); the version
-   *  tag and the commit tag both name the tag's digest unless given. */
   readonly tags?: Readonly<Record<string, string>>;
   readonly a?: StandInServer;
   readonly b?: StandInServer;
-  /** The exit status of the stand-in `bun run build:contracts`, 0 unless given. */
   readonly contracts?: number;
-  /** Whether each row's run overwrites the result files written before it. */
   readonly damage?: boolean;
 }
 
@@ -295,13 +264,9 @@ interface Smoke {
   readonly record: SmokeRecord | undefined;
   readonly stdout: string;
   readonly stderr: string;
-  /** The command line of each row the stand-in Playwright ran. */
   readonly rowsRun: readonly string[];
-  /** The earlier web dist each precondition run was given. */
   readonly preconditions: readonly string[];
-  /** How many times the stand-in `bun run build:contracts` ran. */
   readonly contractBuilds: number;
-  /** The environment the stand-in harness started with, or undefined where none started. */
   readonly harness: Readonly<Record<string, string>> | undefined;
 }
 
@@ -369,7 +334,6 @@ async function smoke(args: readonly string[], stub: Stub = {}): Promise<Smoke> {
 const row = "e2e/smoke.e2e.ts:an anonymous user is sent to Google sign-in";
 const earlierRow = "e2e/two-builds.multiprocess.e2e.ts:a missing asset answers 404";
 
-/** The verdict a run's record and exit code give, with each row's. */
 const verdict = (run: Smoke) => ({
   code: run.code,
   digest_served: run.record?.digest_served,
@@ -378,7 +342,6 @@ const verdict = (run: Smoke) => ({
   rows: run.record?.rows.map((each) => `${each.row} ${each.result}`),
 });
 
-/** The readings of a process that differ from its build's. */
 const differing = (served: Readings | null | undefined, files: Readings | null | undefined) => ({
   binary: served?.exe_sha256 !== files?.exe_sha256,
   commit: served?.healthz_commit !== files?.commit,
@@ -494,8 +457,6 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short")
   );
 
-  // Each reading of Dispatch A broken alone: the run reads the digest served as UNKNOWN, never the
-  // tag's, runs no row, and still takes and records the other two readings.
   for (const { reading, server } of [
     { reading: "binary", server: () => ({ binary: join(unrelated, "envoy-dispatch") }) },
     { reading: "commit", server: () => ({ commit: otherCommit }) },
@@ -564,8 +525,6 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short", "short")
   );
 
-  // Each reading of Dispatch B broken alone, the page by --no-earlier-page, under which B serves
-  // A's page: the rows are UNKNOWN, and neither a precondition nor a row runs.
   for (const { reading, args, server } of [
     { reading: "binary", args: [], server: () => ({ binary: join(unrelated, "envoy-dispatch") }) },
     { reading: "commit", args: [], server: () => ({ commit: otherCommit }) },

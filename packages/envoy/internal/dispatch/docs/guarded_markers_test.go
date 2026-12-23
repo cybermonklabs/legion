@@ -258,7 +258,6 @@ func TestAGuardedLandingCarryingACollectedDeletedBlockApplies(t *testing.T) {
 				t.Fatal("the guarded fixture carries no collected deleted paragraph")
 			}
 			page.sendSync(ygsync.EncodeUpdate(f.update))
-			// A 0 with no refusal ends nothing: read to the answer, with the socket open.
 			page.readUntil("the room's answer to the guarded page update", func() bool { return len(page.statuses) == page.answered })
 			guardedFrame := len(page.statuses) - 1
 			live := s.srv.GetDoc(room)

@@ -429,14 +429,12 @@ func (s *server) openAsk(
 }
 
 type editAskInput struct {
-	Question *string            `json:"question"`
-	Options  *[]model.AskOption `json:"options"`
-	Multiple *bool              `json:"multiple"`
-	Urgency  *string            `json:"urgency"`
-	Actor    *model.Actor       `json:"actor"`
-	// DeleteCount is read only for an ask held in a document's block, whose reword writes that
-	// document; an ask of no block writes no document's text.
-	DeleteCount *int64 `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+	Question    *string            `json:"question"`
+	Options     *[]model.AskOption `json:"options"`
+	Multiple    *bool              `json:"multiple"`
+	Urgency     *string            `json:"urgency"`
+	Actor       *model.Actor       `json:"actor"`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
 }
 
 func (s *server) editAsk(w http.ResponseWriter, r *http.Request) {
@@ -523,7 +521,6 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		return model.Ask{}, false
 	}
 	if unlockedAsk.BlockID != nil {
-		// The transaction holds no lock yet: the owner's is the first it takes, below.
 		if document, err := blockArtifactOf(unlockedAsk); err == nil {
 			s.pauseContentWrite(r.Context(), document)
 		}
@@ -621,10 +618,6 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
-// event carries it and is quiet, so it reaches no session as a card. deleteCount is the count of
-// deletes of a block ask's document the wording was made at (model.EditPrecondition.DeleteCount):
-// the request's own on the edit route, and on a Rewrite the count its transaction reads under the
-// owner's lock, since Dispatch makes that wording from the ask as it stands. It answers
 func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, wording askWording, actor model.Actor, rewrite *model.AskRewriteEdit, deleteCount *int64) (model.Ask, model.AskEditPrevious, *model.Event, error) {
 	previous := model.NewAskEditPrevious(ask)
 	ask = wording.applyTo(ask)

@@ -99,7 +99,6 @@ filegroup(
     name = "reads_dispatch_harness",
     # The full-lane and shard-split tests read the shard runner's project selection.
     # browser-job.test.ts copies the shared runtime script to its fixture checkout.
-    # release-smoke.test.ts runs release-smoke.sh, which reads the envoy image here.
     srcs = [
         "dispatch-browser-runtime-inputs.sh",
         "dispatch-browser-shard-suite.sh",

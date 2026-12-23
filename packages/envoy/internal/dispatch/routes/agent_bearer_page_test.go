@@ -76,8 +76,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			t.Fatalf("the room holds %q after the bearer's socket typed, want its paragraph: the socket answered read-write and wrote nothing", room)
 		}
 
-		// The Spec tab's read mark: a page write a person's token makes as its person, with no
-		// session in its body.
 		mark := rig.bearerRequest(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", token.Token, map[string]int{"version": 1})
 		mark.Header.Set(contracts.DispatchLoginHeader, agentBearerOwner)
 		written := rig.serve(mark)
@@ -195,9 +193,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 		live := openBearerLiveSocket(t, rig.server.URL, token.Token)
 
-		// The server arms a socket's next heartbeat before it resolves the bearer again, and takes
-		// that heartbeat only once the check before it has returned, so the third heartbeat armed
-		// for both sockets proves each found the bearer at the first.
 		first := opened.Add(agentBearerHeartbeat)
 		awaitBothArmed(t, fake, first)
 		fake.Set(first)
@@ -233,9 +228,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		}
 	})
 
-	// A token its person narrows in place closes its socket at the next heartbeat, whether the
-	// narrowing drops the person scope or keeps it: the socket holds the token to the scopes that
-	// admitted it, and the page's reconnect is admitted as the token now stands.
 	for _, narrowing := range []struct {
 		name   string
 		scopes []string
@@ -253,8 +245,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			if scope != "read-write" {
 				t.Fatalf("the document socket under the bearer answered %q, want read-write", scope)
 			}
-			// The third heartbeat armed proves the socket found its token as admitted at the first
-			// (the Revoke row says why).
 			first := opened.Add(agentBearerHeartbeat)
 			awaitArmed(t, fake, first, 1)
 			fake.Set(first)
@@ -268,7 +258,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			default:
 			}
 
-			// The person narrows the token in place, as Settings does.
 			if narrowed := rig.cookieRequest(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID, map[string]any{"scopes": narrowing.scopes}); narrowed.Code != http.StatusOK {
 				t.Fatalf("narrow the token to %v: %d %s", narrowing.scopes, narrowed.Code, narrowed.Body.String())
 			}
@@ -282,9 +271,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		caller := ciphertokentest.NewCaller(t)
 		const token = "a-broker-token-acting-for-the-owner"
 		answer := rig.ownerBrokerToken(caller, token)
-		// The page's identity read names the present (event_head), so it refuses what every read
-		// of the present refuses: an approve-only token, and a token narrowed to reading as of a
-		// cut, each of which acts for its person.
 		approveOnly, cut := answer, answer
 		approveOnly.Scope = ciphertoken.ScopeApprove
 		cut.ProjectScope, cut.Scope, cut.AsOf = "read-person", "read person", "2026-11-18T09:30:00.123456Z"
@@ -304,8 +290,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				t.Errorf("whoami under %s answered %d %s, want 403 %s", limited.name, refused.Code, refused.Body.String(), limited.code)
 			}
 		}
-		// A document no room holds, so a socket the credential admits is answered 404 rather than
-		// upgraded on a recorder.
 		absent := "/ws/doc/00000000-0000-0000-0000-000000000001"
 		for _, presentation := range []struct{ path string }{{"/auth/whoami"}, {absent}} {
 			path := presentation.path
@@ -316,8 +300,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				request.Header.Set("DPoP", signed.Header.Get("DPoP"))
 				return rig.serve(request)
 			}
-			// The fresh proof is admitted: whoami answers the owner, and the socket passes to the
-			// document service, which answers 404 for a document no room holds.
 			want := http.StatusOK
 			if path == absent {
 				want = http.StatusNotFound
@@ -329,8 +311,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				t.Fatalf("GET %s under a broker token whose proof was already used answered %d %s, want 401", path, spent.Code, spent.Body.String())
 			}
 		}
-		// A broker token is no page's credential, so a write it sends naming its own person as the
-		// one who pressed it is refused as a press by nobody, and nothing runs.
 		markPath := agentBearerOrigin + "/api/v1/me/documents/" + rig.artifactID + "/read"
 		signed := caller.Signed(t, http.MethodPut, markPath, token)
 		mark := rig.request(http.MethodPut, "/api/v1/me/documents/"+rig.artifactID+"/read", map[string]int{"version": 1})
@@ -383,9 +363,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 					credential.name, refused.Code, refused.Body.String())
 			}
 		}
-		// A broker-issued token acting for the owner is held to the project as the owner's own
-		// token is: its upgrade on the private project's document gets exactly a room no document
-		// has. Each upgrade presents a proof of its own, since a proof is single use.
 		caller := ciphertokentest.NewCaller(t)
 		const broker = "a-broker-token-acting-for-the-owner"
 		rig.ownerBrokerToken(caller, broker)
@@ -427,10 +404,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			rig.roomState(t, peer)
 			sockets[index].peer = peer
 		}
-		// Isolate the project read's timing from the regular credential checks. The broker
-		// still checks earlier at the end of each kept answer; wait for each new deadline
-		// after its answer before moving the clock again. Its in-flight deadline is later
-		// than the next kept answer, so it cannot be mistaken for an armed check.
 		due := opened.Add(projectInterval)
 		rig.giveProjectAway(t)
 		beforeText, beforeVersion := rig.storedDocument(t)
@@ -482,8 +455,6 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 			return
 		}
 		for _, socket := range sockets {
-			// The socket is closed, so the write may fail; what counts is that nothing of it is
-			// applied.
 			_ = socket.peer.Write(ygsync.EncodeUpdate(typedUpdate(t, socket.peer, "Typed after the loss through "+socket.name+".")))
 		}
 		if text := rig.documentTextAs(t, rig.other, rig.artifactID); strings.Contains(text, "Typed after the loss") {
@@ -572,8 +543,6 @@ func TestLiveEditRetriesAfterFlushingARefusedSocketUpdate(t *testing.T) {
 	}
 }
 
-// The lost-access socket is writable at admission. Keep the check clock fixed and
-// block the append while both peers send, so a store refusal must retire their room.
 func writeAfterProjectLoss(t *testing.T, bearer bool) {
 	t.Helper()
 	fake := clocktest.New(time.Now())
@@ -610,8 +579,6 @@ func writeAfterProjectLoss(t *testing.T, bearer bool) {
 	}
 	const denied = "Typing after losing access."
 	typeParagraph(t, losing, denied)
-	// The server relays awareness after the earlier updates on the same socket,
-	// even while it holds their document frames and receipts.
 	witness := func(from, to *documentPeer, client uint64) {
 		t.Helper()
 		if err := from.SetAwareness(client, map[string]bool{"typed": true}); err != nil {
@@ -695,28 +662,14 @@ func (rig *agentBearerRig) storedDocument(t *testing.T) (string, int64) {
 }
 
 const (
-	// agentBearerOwner is the person who mints the agent's tokens, and agentBearerOther another
-	// person signed in beside them.
-	agentBearerOwner = rigGoogleEmail
-	agentBearerOther = "b.person@example.com"
-	// agentBearerOrigin is the origin the rig's requests name and its broker tokens' proofs are
-	// signed for.
-	agentBearerOrigin = "http://dispatch.test"
-	// agentBearerHeartbeat is how often a socket resolves its caller again on a rig whose server
-	// clock the row moves; no other timer of the server is armed at its multiples.
+	agentBearerOwner     = rigGoogleEmail
+	agentBearerOther     = "b.person@example.com"
+	agentBearerOrigin    = "http://dispatch.test"
 	agentBearerHeartbeat = time.Second
-	// agentBearerProject is the project the owner creates, public until a row gives it away
-	// (giveProjectAway), and agentBearerPrivate the private project the other person owns
-	// (privateDocument).
-	agentBearerProject = "TEST"
-	agentBearerPrivate = "PRIV"
+	agentBearerProject   = "TEST"
+	agentBearerPrivate   = "PRIV"
 )
 
-// agentBearerRig is a Dispatch router over a database of its own, whose people sign in through
-// the sign-in issuer's code flow with the cookie identity production runs (cmd/dispatch's
-// signin.go), whose broker tokens a stub secrets broker answers for, and which serves its sockets
-// on a listener of its own. The owner and the other person are signed in, and the owner has
-// created the project agentBearerProject and an issue in it whose spec is artifactID.
 type agentBearerRig struct {
 	handler    http.Handler
 	server     *httptest.Server
@@ -729,9 +682,6 @@ type agentBearerRig struct {
 	artifactID string
 }
 
-// newAgentBearerRig builds the rig. With fake, the server's clock is fake and its sockets resolve
-// their caller every agentBearerHeartbeat on it, and a live socket's pings and read deadline run on
-// fakes no one moves.
 func newAgentBearerRig(t *testing.T, fake *clocktest.Fake) *agentBearerRig {
 	t.Helper()
 	return newAgentBearerRigWithCheck(t, fake, agentBearerHeartbeat)
@@ -757,12 +707,11 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		now = fake.Now
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: broker.Server.URL,
-		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
-		Origins:   []string{agentBearerOrigin},
-		Replay:    dpopreplay.NewDPoPProofs(database.Pool),
-		Address:   auth.ForwardedAddress,
-		// What cmd/dispatch's brokerTokenVerifier passes.
+		BrokerURL:      broker.Server.URL,
+		Account:        ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:        []string{agentBearerOrigin},
+		Replay:         dpopreplay.NewDPoPProofs(database.Pool),
+		Address:        auth.ForwardedAddress,
 		ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		Now: now,
 	})
@@ -825,7 +774,6 @@ func (rig *agentBearerRig) serve(request *http.Request) *httptest.ResponseRecord
 	return response
 }
 
-// request is method on path at the rig's origin, carrying body as JSON when it is not nil.
 func (rig *agentBearerRig) request(method, path string, body any) *http.Request {
 	var reader *bytes.Reader
 	if body != nil {
@@ -844,21 +792,17 @@ func (rig *agentBearerRig) request(method, path string, body any) *http.Request 
 	return request
 }
 
-// bearerRequest is the request an agent's page sends with token as its bearer and no cookie.
 func (rig *agentBearerRig) bearerRequest(method, path, token string, body any) *http.Request {
 	request := rig.request(method, path, body)
 	request.Header.Set("Authorization", "Bearer "+token)
 	return request
 }
 
-// cookieRequest serves what the owner's own page sends: their session cookie, on a write the
-// same-origin request the cookie fence admits.
 func (rig *agentBearerRig) cookieRequest(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.cookieRequestAs(t, rig.owner, method, path, body)
 }
 
-// cookieRequestAs is cookieRequest from the page of the person cookie signs in.
 func (rig *agentBearerRig) cookieRequestAs(t *testing.T, cookie *http.Cookie, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := rig.request(method, path, body)
@@ -867,8 +811,6 @@ func (rig *agentBearerRig) cookieRequestAs(t *testing.T, cookie *http.Cookie, me
 	return rig.serve(request)
 }
 
-// createSpec creates project from the page of the person cookie signs in, and an issue in it
-// titled title with a spec, and answers the spec's id.
 func (rig *agentBearerRig) createSpec(t *testing.T, cookie *http.Cookie, project, title string) string {
 	t.Helper()
 	if created := rig.cookieRequestAs(t, cookie, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}); created.Code != http.StatusCreated {
@@ -887,8 +829,6 @@ func (rig *agentBearerRig) createSpec(t *testing.T, cookie *http.Cookie, project
 	return issue.PrimaryArtifactID
 }
 
-// privateDocument is the spec of an issue in agentBearerPrivate, which the other person creates
-// and makes private, so the owner cannot see it.
 func (rig *agentBearerRig) privateDocument(t *testing.T) string {
 	t.Helper()
 	document := rig.createSpec(t, rig.other, agentBearerPrivate, "A private issue")
@@ -896,15 +836,11 @@ func (rig *agentBearerRig) privateDocument(t *testing.T) string {
 	return document
 }
 
-// giveProjectAway gives agentBearerProject to the other person and makes it private, so the owner
-// no longer sees it.
 func (rig *agentBearerRig) giveProjectAway(t *testing.T) {
 	t.Helper()
 	rig.makePrivate(t, agentBearerProject, agentBearerOther)
 }
 
-// makePrivate gives project to owner and makes it private, in one transaction, as the project's
-// access writes do.
 func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	t.Helper()
 	ctx := context.Background()
@@ -925,13 +861,11 @@ func (rig *agentBearerRig) makePrivate(t *testing.T, project, owner string) {
 	}
 }
 
-// mintedToken is the answer of POST /api/v1/me/agent-tokens: the token's id and its plaintext.
 type mintedToken struct {
 	ID    string `json:"id"`
 	Token string `json:"token"`
 }
 
-// mint makes the owner a personal agent token holding scopes, at Settings' route.
 func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) mintedToken {
 	t.Helper()
 	response := rig.cookieRequest(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "scopes": scopes})
@@ -942,13 +876,11 @@ func (rig *agentBearerRig) mint(t *testing.T, name string, scopes ...string) min
 	return minted
 }
 
-// documentText is the document's text as the owner's page reads it.
 func (rig *agentBearerRig) documentText(t *testing.T) string {
 	t.Helper()
 	return rig.documentTextAs(t, rig.owner, rig.artifactID)
 }
 
-// documentTextAs is the text of document as the page of the person cookie signs in reads it.
 func (rig *agentBearerRig) documentTextAs(t *testing.T, cookie *http.Cookie, document string) string {
 	t.Helper()
 	response := rig.cookieRequestAs(t, cookie, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil)
@@ -961,7 +893,6 @@ func (rig *agentBearerRig) documentTextAs(t *testing.T, cookie *http.Cookie, doc
 	return text.Markdown
 }
 
-// readMark is the version the owner's own read mark of the document names, nil for none.
 func (rig *agentBearerRig) readMark(t *testing.T) *int {
 	t.Helper()
 	response := rig.cookieRequest(t, http.MethodGet, "/api/v1/me/documents/"+rig.artifactID+"/read", nil)
@@ -974,13 +905,10 @@ func (rig *agentBearerRig) readMark(t *testing.T) *int {
 	return read.Version
 }
 
-// documentURL is the address of document's socket as the page's editor opens it.
 func (rig *agentBearerRig) documentURL(document string) string {
 	return "ws" + strings.TrimPrefix(rig.server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 }
 
-// openDocument opens the document's socket with header on the upgrade and sends its token, and
-// answers the peer and the scope the room granted, "read-write" or "readonly".
 func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*documentPeer, string) {
 	t.Helper()
 	peer := &documentPeer{Peer: docstest.Dial(t, rig.documentURL(rig.artifactID), header, rig.artifactID, crdt.New()), asked: 1}
@@ -991,8 +919,6 @@ func (rig *agentBearerRig) openDocument(t *testing.T, header http.Header) (*docu
 	return peer, scope
 }
 
-// refusedUpgrade dials the document's socket with header and answers the status and body of the
-// refused upgrade, failing the test when the upgrade is accepted.
 func (rig *agentBearerRig) refusedUpgrade(t *testing.T, header http.Header) (int, string) {
 	t.Helper()
 	status, body, accepted := rig.dialDocument(t, rig.artifactID, header)
@@ -1002,8 +928,6 @@ func (rig *agentBearerRig) refusedUpgrade(t *testing.T, header http.Header) (int
 	return status, body
 }
 
-// dialDocument dials document's socket with header and answers the upgrade's status, the body of a
-// refused upgrade, and whether the upgrade was accepted, closing an accepted socket at once.
 func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header http.Header) (int, string, bool) {
 	t.Helper()
 	connection, response, err := gws.DefaultDialer.Dial(rig.documentURL(document), header)
@@ -1020,8 +944,6 @@ func (rig *agentBearerRig) dialDocument(t *testing.T, document string, header ht
 	return response.StatusCode, body.String(), false
 }
 
-// ownerBrokerToken has the rig's broker answer token as a broker-issued token acting for the owner
-// with the person scope, bound to caller's key, and answers what the broker says of it.
 func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, token string) ciphertoken.Introspection {
 	answer := ciphertoken.Introspection{
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
@@ -1032,25 +954,17 @@ func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, toke
 	return answer
 }
 
-// brokerSocketHeader is the upgrade header of document's socket under the broker-issued token,
-// with a proof of caller's signed for that upgrade alone, since a proof is single use.
 func brokerSocketHeader(t *testing.T, caller *ciphertokentest.Caller, token, document string) http.Header {
 	t.Helper()
 	signed := caller.Signed(t, http.MethodGet, agentBearerOrigin+"/ws/doc/"+document, token)
 	return http.Header{"Authorization": signed.Header.Values("Authorization"), "DPoP": signed.Header.Values("DPoP")}
 }
 
-// documentPeer is a document socket a row opened, counting the answers to the room's document it
-// has asked for: one at its dial, and one at each roomState.
 type documentPeer struct {
 	*docstest.Peer
 	asked, received int
 }
 
-// roomState asks the room for its document and answers what the room's answer renders, once every
-// answer asked for before it has arrived. The room answers one socket's frames in order, so the
-// answer reflects every update the socket sent before the ask, applied or dropped, and the peer's
-// copy of the document holds the room's.
 func (rig *agentBearerRig) roomState(t *testing.T, peer *documentPeer) string {
 	t.Helper()
 	if err := peer.AskForDocument(); err != nil {
@@ -1075,8 +989,6 @@ func (rig *agentBearerRig) roomState(t *testing.T, peer *documentPeer) string {
 	return renderDocument(t, document)
 }
 
-// typeParagraph appends a paragraph of text to peer's copy of the document in one transaction and
-// sends the update it made, as a keystroke does.
 func typeParagraph(t *testing.T, peer *documentPeer, text string) {
 	t.Helper()
 	if err := peer.Write(ygsync.EncodeUpdate(typedUpdate(t, peer, text))); err != nil {
@@ -1084,8 +996,6 @@ func typeParagraph(t *testing.T, peer *documentPeer, text string) {
 	}
 }
 
-// typedUpdate appends a paragraph of text to peer's copy of the document in one transaction and
-// answers the update it made, unsent.
 func typedUpdate(t *testing.T, peer *documentPeer, text string) []byte {
 	t.Helper()
 	typed, err := pmdoc.Parse(text)
@@ -1109,7 +1019,6 @@ func typedUpdate(t *testing.T, peer *documentPeer, text string) []byte {
 	return update
 }
 
-// renderDocument is the markdown document renders.
 func renderDocument(t *testing.T, document *crdt.Doc) string {
 	t.Helper()
 	tree, err := pmdoc.Read(document.GetXmlFragment("prosemirror"))
@@ -1123,17 +1032,14 @@ func renderDocument(t *testing.T, document *crdt.Doc) string {
 	return markdown
 }
 
-// bearerHeader is the upgrade header of an agent's page: its bearer, and no cookie.
 func bearerHeader(token string) http.Header {
 	return http.Header{"Authorization": {"Bearer " + token}}
 }
 
-// cookieHeader is the upgrade header of a person's own page: their session cookie, and no bearer.
 func cookieHeader(cookie *http.Cookie) http.Header {
 	return http.Header{"Cookie": {(&http.Cookie{Name: cookie.Name, Value: cookie.Value}).String()}}
 }
 
-// whoamiOfBearer decodes a whoami answer, failing the test unless it is a 200.
 func whoamiOfBearer(t *testing.T, response *httptest.ResponseRecorder) whoamiAnswer {
 	t.Helper()
 	var answer whoamiAnswer
@@ -1143,7 +1049,6 @@ func whoamiOfBearer(t *testing.T, response *httptest.ResponseRecorder) whoamiAns
 	return answer
 }
 
-// refusalCode is the code a refusal's JSON body carries.
 func refusalCode(response *httptest.ResponseRecorder) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -1152,8 +1057,6 @@ func refusalCode(response *httptest.ResponseRecorder) string {
 	return refusal.Code
 }
 
-// bearerLiveSocket is a GET /ws/live socket an agent's page opened with its bearer: ended closes
-// once its reader stops, with err the read that stopped it.
 type bearerLiveSocket struct {
 	ended chan struct{}
 	err   error
@@ -1184,13 +1087,11 @@ func openBearerLiveSocket(t *testing.T, serverURL, token string) *bearerLiveSock
 	return socket
 }
 
-// awaitBothArmed waits until both sockets of the revoke row have armed their heartbeat at at.
 func awaitBothArmed(t *testing.T, fake *clocktest.Fake, at time.Time) {
 	t.Helper()
 	awaitArmed(t, fake, at, 2)
 }
 
-// awaitArmed waits until n timers of the server's clock are armed for at.
 func awaitArmed(t *testing.T, fake *clocktest.Fake, at time.Time, n int) {
 	t.Helper()
 	testwait.Until(t, strconv.Itoa(n)+" sockets to arm their heartbeat at "+at.Format(time.RFC3339Nano)+" (the deadlines armed)", func() ([]time.Time, bool) {
@@ -1199,7 +1100,6 @@ func awaitArmed(t *testing.T, fake *clocktest.Fake, at time.Time, n int) {
 	})
 }
 
-// armedAt counts the deadlines of armed at at.
 func armedAt(armed []time.Time, at time.Time) int {
 	count := 0
 	for _, deadline := range armed {
@@ -1210,13 +1110,6 @@ func armedAt(armed []time.Time, at time.Time) int {
 	return count
 }
 
-// closeByTheNextHeartbeat moves the server's clock to next, the heartbeat armed when the row changed
-// the token or the project, then to the heartbeat after it once each socket still open has armed
-// that one, and fails the test unless every socket closes before any arms the heartbeat after
-// those. The server arms a socket's next heartbeat as it takes one, takes it only once the check
-// before it has returned, and stops a closed socket's heartbeat, so that last heartbeat armed means
-// a check at next found its socket still admitted. A socket that stays open fails the row within
-// those heartbeats of the row's own clock, rather than at the test binary's deadline.
 func closeByTheNextHeartbeat(t *testing.T, fake *clocktest.Fake, next time.Time, ended ...<-chan struct{}) {
 	t.Helper()
 	open := func() int {

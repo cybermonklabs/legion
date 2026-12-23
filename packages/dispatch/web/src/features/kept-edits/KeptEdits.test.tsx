@@ -61,8 +61,6 @@ const notes = { issue: "CORE-1", name: "Notes", slug: "notes-md" };
 const alice: RowWriter = { document: notes, login: "alice" };
 const bob: RowWriter = { document: notes, login: "bob" };
 
-/** Saves, as one page load of `writer` at count `deletes` that applied `server`, one row for each
- *  of `changes`. */
 async function saveChanges(
   artifactId: string,
   writer: RowWriter,
@@ -102,15 +100,12 @@ async function parkAll(artifactId: string, login: string): Promise<void> {
   }
 }
 
-/** A connection of the document runtime below, as the row that drives it sees it. */
 interface ScriptedConnection {
   callbacks: ConnectionCallbacks;
   destroyed: boolean;
   doc: Y.Doc;
 }
 
-/** A document runtime whose connections the row drives: each connect is recorded with its
- *  callbacks and a document holding what `seed` holds, and none admits or syncs by itself. */
 function scriptedTransport(seed?: Y.Doc): {
   connections: ScriptedConnection[];
   runtime: DocumentRuntimeValue;
@@ -141,7 +136,6 @@ function scriptedTransport(seed?: Y.Doc): {
   return { connections, runtime };
 }
 
-/** Admits `connection` writable and has its first sync complete, as the server answers a page. */
 function admitWritable(connection: ScriptedConnection | undefined): void {
   if (connection === undefined) throw new Error("the panel opened no connection");
   act(() => {
@@ -150,9 +144,6 @@ function admitWritable(connection: ScriptedConnection | undefined): void {
   });
 }
 
-/** `children` under a router, a document runtime and a query client whose sign-in read answers
- *  `login`. The runtime's connections connect nowhere unless a row drives them. `redraw` draws
- *  other children in the same tree. */
 function renderSignedIn(
   login: string,
   children: ReactNode,
@@ -200,9 +191,6 @@ test("a removed document's panel shows each client's run of rows as one entry of
   ).toBeNull();
 });
 
-// A document address whose document is gone draws, for the document this tab had open there, the
-// input no store holds, as the document's page and the deleted-document page do: input the store
-// refused is held only by the page, so the address must not hide it.
 test("a document address's not-found branch shows the input of the document this tab had open there as not saved", async () => {
   const artifactId = documentId();
   const owner = { issue: "CORE-1" };
@@ -218,8 +206,6 @@ test("a document address's not-found branch shows the input of the document this
   const unsaved = await screen.findByRole("region", { name: "Edits not saved" });
   expect(within(unsaved).getByText("typed as the document went")).not.toBeNull();
   expect(within(unsaved).getByRole("button", { name: "Copy text" })).not.toBeNull();
-  // The panel and the Inbox's line read the store, which holds no row of this document: the row
-  // ends once their reads have settled, and unmounts before TanStack tells them so on a later task.
   await waitFor(() => {
     expect(queryClient.getQueryState(["kept-edits", "rows", artifactId, "alice"])?.status).toBe(
       "success"
@@ -230,10 +216,6 @@ test("a document address's not-found branch shows the input of the document this
   view.unmount();
 });
 
-// One entry typed text, one only deleted text and one only changed formatting: each says what
-// it changes, and only the one that typed text has text to copy. With no document to read them
-// in, each entry says it reads its saved edits alone; this Dispatch restores no document, so it
-// promises no restore.
 const hedged = (what: string) =>
   `As far as its saved edits show, this entry ${what}. The exact effect shows only against the live document.`;
 
@@ -271,8 +253,6 @@ test.each(["deleted", "removed"] as const)(
   }
 );
 
-// Rows typed before the document's delete apply to the live document after a restore: the panel
-// reads the entry from the document itself, so it says what it changes without the hedge.
 test("an entry that applies to the live document says what it changes without the hedge", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -300,10 +280,6 @@ test("an entry that applies to the live document says what it changes without th
   }
 });
 
-// After a restore the document holds again what rows typed before its delete were typed against:
-// they apply to it without parking, and Apply saves them again as rows at the current count, which
-// the panel's connection, opened again, restores and sends. The source rows go in the transaction
-// that stores the new ones, and the connection stays open until no row waits to be sent.
 test("an entry that applies to the current document offers Apply, which saves its rows again at the current count and sends them", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -339,8 +315,6 @@ test("an entry that applies to the current document offers Apply, which saves it
     expect(held?.rows[0]?.key).not.toEqual(source?.key);
     await waitFor(() => expect(screen.queryByTestId("kept-edits")).toBeNull());
 
-    // The applied rows wait to be sent: the connection stays open while any does, and closes once
-    // none waits.
     const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
     expect(transport.connections[1]?.destroyed).toBe(false);
     act(() => transport.connections[1]?.callbacks.onPending(waiting));
@@ -353,10 +327,6 @@ test("an entry that applies to the current document offers Apply, which saves it
   }
 });
 
-// The document the panel opens to apply rows to is loaded lazily, and a browser that is offline,
-// or a deployment that replaced the chunk, fails that load. The rows are the person's either way:
-// the panel keeps them, with their text to copy and Discard, says the document could not be
-// opened, and offers Apply once it can.
 test("a document the panel cannot open leaves the rows, their text and Discard, and says so", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -378,7 +348,6 @@ test("a document the panel cannot open leaves the rows, their text and Discard, 
     renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, refusing);
 
     const panel = await screen.findByTestId("kept-edits");
-    // Each entry has a copy status of its own, so the panel's own notice is named by its words.
     await waitFor(() =>
       expect(within(panel).getByText(/could not be opened/)).toHaveAttribute("role", "status")
     );
@@ -399,9 +368,6 @@ test("a document the panel cannot open leaves the rows, their text and Discard, 
   }
 });
 
-// The server stored the row's edit and its receipt never reached the page; a restore brings it
-// back. The entry says so, and offers neither Copy text, which would paste the text twice, nor
-// Apply, which would add nothing.
 test("an entry whose edits the live document already holds says so, with no Copy text and no Apply", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -438,9 +404,6 @@ test("an entry whose edits the live document already holds says so, with no Copy
   }
 });
 
-// Other people's edits reach the live document while the panel shows it: here one brings the very
-// text the entry typed, as another tab that stored it would. The panel reads its entries again, so
-// the entry says the document holds it, and Apply goes.
 test("when a remote edit makes the live document hold an entry's edits, the entry says so and offers no Apply", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -480,10 +443,6 @@ test("when a remote edit makes the live document hold an entry's edits, the entr
   }
 });
 
-// The server refused an update the panel's connection sent - a row Apply saved again can carry
-// one - and closed its socket: the panel offers no Apply on that connection from then on, and once
-// the store has parked the refused rows (the outcome `onUpdateRefused` hands it) it reads the rows
-// again.
 test("a panel whose connection the server closes for a refused update offers no Apply and reads the rows again once the drop commits", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -509,8 +468,6 @@ test("a panel whose connection the server closes for a refused update offers no 
     await waitFor(() =>
       expect(within(panel).queryByRole("button", { name: "Apply to this document" })).toBeNull()
     );
-    // Model the store's drop before reporting its completion to the panel. The parked heading
-    // can only render after the panel's refetch has finished, not merely when its read starts.
     await parkAll(artifactId, "alice");
     const parkedHeading = { name: "Saved edits that no longer fit this document" };
     expect(within(panel).queryByRole("heading", parkedHeading)).toBeNull();
@@ -566,8 +523,6 @@ test("a read-only admission of the current document offers no Apply", async () =
   }
 });
 
-// The store refuses a new row here because a row already holds the key the new client draws: the
-// transaction aborts, the source row stays, and the entry says that it was not applied.
 test("an Apply the store refuses keeps the entry's rows and says so", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -600,9 +555,6 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
       expect((await within(panel).findByRole("alert")).textContent).toBe(
         "These edits could not be applied."
       );
-      // The refusal ends Apply's hold, and Apply takes a press again: the hold's last render
-      // (`useHeldThroughAnswer`) can come a task after the alert's, so the row waits for it
-      // rather than let it land outside `act`.
       await waitFor(() => expect(apply.getAttribute("aria-disabled")).toBeNull());
     } finally {
       random.mockRestore();
@@ -616,8 +568,6 @@ test("an Apply the store refuses keeps the entry's rows and says so", async () =
   }
 });
 
-// Apply starts a write, and a control whose write is out is held, never disabled: a disabled
-// control drops the reader's focus to the page's body (`packages/dispatch/ARCHITECTURE.md:44`).
 test("Apply is held while its write is out, keeps the focus, and takes no second press", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();
@@ -625,7 +575,6 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
   await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " typed")], 0);
   const transport = scriptedTransport(server);
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
-  // The write is held out, so the row can read the control while it is still out.
   const writing = Promise.withResolvers<void>();
   let writes = 0;
   const applyKeptRows = spyOn(pendingStore, "applyKeptRows").mockImplementation(async () => {
@@ -642,17 +591,11 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
 
     await pressHeld(user, apply, { name: "Apply to this document", sent: () => writes });
 
-    // The write answers: the panel opens the document afresh for the rows it now holds.
     await act(async () => {
       writing.resolve();
       await writing.promise;
     });
     await waitFor(() => expect(transport.connections).toHaveLength(2));
-    // The hold releases a commit after the write answers: useHeldThroughAnswer's effect cleanup
-    // sets `answering` false once `pending` turns false. Wait for it so that update lands inside
-    // act and not as this row ends. Apply may be gone by then (its rows now hold the document), so
-    // a fresh query that finds it re-enabled or finds it gone both pass; the held element's own
-    // aria-disabled would stay "true" on a detached node and never settle.
     await waitFor(() =>
       expect(
         within(panel)
@@ -706,8 +649,6 @@ test("Copy text puts the entry's text on the clipboard", async () => {
     await user.click(within(panel).getByRole("button", { name: "Copy text" }));
     await waitFor(() => expect(copied).toEqual([" copy me"]));
 
-    // The entry says it copied, and says it for 1.5 s: the row waits that out, so the clearing
-    // lands here and not in a row after this one.
     const said = within(within(panel).getByTestId("kept-edit")).getByRole("status");
     await waitFor(() => expect(said).toHaveTextContent("Copied"));
     await waitFor(() => expect(said.textContent).toBe(""), { timeout: 4_000 });
@@ -716,8 +657,6 @@ test("Copy text puts the entry's text on the clipboard", async () => {
   }
 });
 
-// This panel asks a person to copy text no store holds before they discard it, so a press that
-// copied nothing must not read as one that did.
 test("Copy text says so when the browser copied nothing, and leaves the text on the page", async () => {
   const user = userEvent.setup();
   const artifactId = documentId();

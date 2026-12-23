@@ -134,8 +134,6 @@ type routeDecl struct {
 
 	WriteClass writeScope
 
-	// WritesContent is a route whose write stores content its caller sent into a document, as a
-	// routeRow's WritesContent says; v1Route copies it there.
 	WritesContent bool
 
 	ID *idRoute

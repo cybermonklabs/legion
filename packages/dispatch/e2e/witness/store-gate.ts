@@ -1,12 +1,6 @@
 /**
  *
  *
- *  No socket receives what a room ran ahead with: Dispatch sends a document's edits to its
- *  sockets only once Postgres stores them (INFRA-9179's R4, `docs/send_hold.go`). So no raw
- *  observer shows that a room took an edit while the gate holds its store. The room's append
- *  does: it waits on the gate's lock (`roomAppendsWaiting`). The hold fails the room instance,
- *  closing its sockets with 4412, once a store waits past its 10 s limit (`failDelivery`), so a
- *  row holds the gate across a room's edit for less than that.
  *
  */
 
@@ -18,17 +12,8 @@ import { spawnPsql, sql } from "../psql";
 import { expect } from "../test";
 import { artifactLiteral } from "./shadow";
 
-/** How long a row watches a socket for an edit the store does not hold yet. A room relays an edit
- *  within milliseconds of applying it where nothing holds the relay, so two seconds would show
- *  one; it is well inside the hold's 10 s limit. */
 export const UNSTORED_WATCH_MS = 2_000;
 
-/** How many appends of `artifactId`'s rooms wait on the document's advisory lock now: backends of
- *  Dispatch's room-appends pool, which name themselves `dispatch-room-appends` in every process
- *  (`store/pool.go`), whose lock of the key `lockDocumentRoom` takes is not granted. A room
- *  appends only what it applied, and each room appends one batch at a time, so with the store
- *  held this counts the rooms that took an edit the store does not hold. The key is the
- *  `bigint` of `hashtext`, which `pg_locks` splits into its high and low 32 bits. */
 export async function roomAppendsWaiting(artifactId: string): Promise<number> {
   const waiting = await sql(
     `select count(distinct l.pid) from pg_locks l
@@ -43,19 +28,12 @@ export async function roomAppendsWaiting(artifactId: string): Promise<number> {
   return Number(waiting);
 }
 
-/** How a row waits for the held rooms' appends (`receivedWhileHeld`): the poll's message, its
- *  timeout and, where the row sets them, its intervals. */
 export interface HeldRoomsWait {
   readonly intervals?: number[];
   readonly message: string;
   readonly timeout: number;
 }
 
-/** The watch of a row that holds `artifactId`'s store: it waits until at least `rooms` appends of
- *  the document's rooms wait on its lock (`roomAppendsWaiting`), so each of those rooms took an
- *  edit it cannot store, watches the sockets for `UNSTORED_WATCH_MS`, and answers what `received`
- *  then reads: what an observer received meanwhile, which a row expects to be nothing, since no
- *  socket receives an edit the store lacks (INFRA-9179's R4). The row records and judges it. */
 export async function receivedWhileHeld<T>(
   artifactId: string,
   rooms: number,
@@ -63,8 +41,6 @@ export async function receivedWhileHeld<T>(
   received: () => T
 ): Promise<T> {
   await expect.poll(() => roomAppendsWaiting(artifactId), wait).toBeGreaterThanOrEqual(rooms);
-  // No room may relay an edit while the lock keeps its append from storage; a relay nothing holds
-  // arrives in milliseconds, so UNSTORED_WATCH_MS would show one.
   await sleep(UNSTORED_WATCH_MS);
   return received();
 }

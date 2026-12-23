@@ -126,8 +126,6 @@ describe("formatZodIssues", () => {
     ]);
   });
 
-  // A key the command takes as its own flag, put inside a nested object, is named by that flag:
-  // `allowed: op, find, …` would not tell the caller where the field goes.
   test("names a field's own flag for a top-level field put inside a nested object", () => {
     expect(
       problemsFor("dispatch_doc_edit", {

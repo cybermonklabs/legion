@@ -326,9 +326,7 @@ export function ProofDocument({
   onFirstTextRef.current = onFirstText;
   const root = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorHandle | undefined>(undefined);
-  // The editor effect's construction, for an access change: the editor from its construction on,
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
-  // The editor effect's editing session, for the close below.
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
@@ -761,11 +759,6 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // A parent that draws something else in the document's place, as the deleted page on a 410 read
-  // (`DeletedDocumentRoute`), removes the editor's root in that commit, and the effect below tears
-  // the editor down only after it. So the session has the editor take its unread input here, while
-  // its root still stands and an open composition can still end. Nothing can wait in a commit: the
-  // teardown that follows closes the store only after that input's write (`PendingSync.destroy`).
   useLayoutEffect(() => () => sessionRef.current?.takeUnreadInput(), []);
 
   useEffect(() => {
@@ -777,14 +770,9 @@ export function ProofDocument({
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
-    // edits from its first, so an admission reaches the editor being built through this. Its
-    // `destroy` and `setAccess` are the bound handle's own.
     let construction: EditorConstruction | undefined;
-    // The document's connection and the editor drawn over it, opened and mounted through this,
-    // which closes the editor only once it has taken the input its page holds that it has not read.
     const session = createEditingSession(artifact.id);
     sessionRef.current = session;
-    // The page saves every open session's input as it goes (`pagehide`), from one listener.
     installPagehideSave();
     let handedOver = false;
     let disposeEditorBindings: (() => void) | undefined;
@@ -820,8 +808,6 @@ export function ProofDocument({
       currentSync = undefined;
       if (mounted && syncWaitOver) setSyncGivenUp(true);
       disposeEditorBindings?.();
-      // The session closes the editor, built or still building - a bound editor is torn down and a
-      // build still running stops alike - and then its connection.
       session.close();
       if (editorRef.current === tornDown) {
         editorRef.current = undefined;
@@ -922,8 +908,6 @@ export function ProofDocument({
         }
       };
     };
-    // Where `after` is given - the save of the editor's unread input before its teardown - the
-    // read and the failure each wait for it too.
     const backOff = (attempt: number, failure: string, after?: Promise<void>) => {
       const delay = SCHEMA_REFUSAL_DELAYS_MS[attempt];
       if (delay === undefined) {
@@ -937,10 +921,6 @@ export function ProofDocument({
         delay
       );
     };
-    // before a delete that has committed since (`onDeletedSinceOpened`). The editor's unread input
-    // becomes a saved row, or unsaved input where the store refuses it, then the editor and its
-    // refusals ends when a socket syncs (`onSynced`), so a server that keeps closing the sockets of
-    // either kind is given up on after the same five tries.
     const readAfterRefusal = (sync: { synced: boolean }) => {
       if (!mounted || currentSync !== sync) {
         return;
@@ -955,8 +935,6 @@ export function ProofDocument({
       );
       refusals += 1;
     };
-    // (`DOCUMENT_DELETED_CLOSE_CODE`). The connection opens only once the input a page kept as it
-    // went is in the store (`keptInputSettled`).
     const admit = () => {
       let deleteCount: number | undefined;
       const textRead = queryClient
@@ -1011,8 +989,6 @@ export function ProofDocument({
             },
             onOutsideSchema: () => readAfterRefusal(sync),
             onDeletedSinceOpened: () => readAfterRefusal(sync),
-            // The editor takes its unread input before the refusal is judged, so that input is a
-            // row the refusal keeps or parks, not an update the stopped recording ignores.
             readUnreadInput: () => {
               if (mounted && document === connection) session.takeUnreadInput();
             },

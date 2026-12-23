@@ -343,15 +343,10 @@ type liveWritePauseQuery struct {
 	Wait string `query:"wait"`
 }
 
-// socketPauseQuery is the query of GET /api/v1/artifacts/{id}/_test/socket-pauses/{point} and of
-// GET /api/v2/_test/artifacts/{id}/socket-pauses/{point}.
 type socketPauseQuery struct {
-	// Wait is how long to wait for a token step to park, a positive Go duration such as "10s".
 	Wait string `query:"wait"`
 }
 
-// writePauseQuery is the query of GET /api/v1/artifacts/{id}/_test/write-pauses/{point} and of
-// GET /api/v2/_test/artifacts/{id}/write-pauses/{point}.
 type writePauseQuery struct {
 	Wait string `query:"wait"`
 }

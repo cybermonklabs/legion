@@ -36,33 +36,30 @@ type roomState struct {
 	appendsFlushed    time.Time
 	appendWaiters     int
 	idle              wakeSignal
-	// Parked bytes not handed to persistence by OnUpdate wait here with the instance that
-	// parked them. The appender takes them without holding the room's delivery or document lock.
-	// appendingParked marks an appender that holds the record until it ends (handOffParked).
-	parked          []parkedBytes
-	appendingParked bool
-	shadow          *roomShadow
-	settle          clock.Timer
-	settleDue       time.Time
-	unrecorded      map[pmdoc.MarkRef]time.Time
-	departed        map[string]time.Time
-	durableAppends  atomic.Int64
-	roomGeneration  uint64
-	liveWriter      *liveWrite
-	settleDeferred  bool
-	settleWarming   bool
-	warmed          *warmedRoom
-	retiring        chan struct{}
-	settleFailures  int
-	settling        int
-	closed          bool
-	closedRead      time.Time
-	admitting       int
-	failed          error
-	failedDone      chan struct{}
-	reloading       bool
-	reservedFor     *crdt.Doc
-	released        bool
+	parked            []parkedBytes
+	appendingParked   bool
+	shadow            *roomShadow
+	settle            clock.Timer
+	settleDue         time.Time
+	unrecorded        map[pmdoc.MarkRef]time.Time
+	departed          map[string]time.Time
+	durableAppends    atomic.Int64
+	roomGeneration    uint64
+	liveWriter        *liveWrite
+	settleDeferred    bool
+	settleWarming     bool
+	warmed            *warmedRoom
+	retiring          chan struct{}
+	settleFailures    int
+	settling          int
+	closed            bool
+	closedRead        time.Time
+	admitting         int
+	failed            error
+	failedDone        chan struct{}
+	reloading         bool
+	reservedFor       *crdt.Doc
+	released          bool
 }
 
 type documentUpdateClass struct {
@@ -86,11 +83,8 @@ type queuedClass struct {
 	stored        atomic.Bool
 	shadowed      bool
 	shadowChanged bool
-	// queuedAt is when the class was classified (queueUpdateClass), and committedAt when the
-	// room append that stored it committed, in Unix nanoseconds, 0 until then: the store wait's
-	// parts (holdTimings).
-	queuedAt    time.Time
-	committedAt atomic.Int64
+	queuedAt      time.Time
+	committedAt   atomic.Int64
 }
 
 func (s *Service) lockState(room string) *roomState {

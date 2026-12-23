@@ -1,18 +1,5 @@
 /**
  *
- *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt, closed}]` in
- *    the order they opened, `openedAt` in epoch milliseconds, `open` false once either side
- *    closed, `closed` the `{code, reason}` the upstream closed the page's side with, if it did),
- *    and `POST /_proxy/reset` empties every list, disarms the answer capture below, puts the
- *    handshake back to eager and starts both alternations over at A while leaving the stopped
- *    set as it is.
- *  - A websocket upgrade is answered eagerly by default: the proxy accepts the browser's upgrade
- *    and then opens the upstream, so an upgrade the upstream refuses reaches the page as a socket
- *    that opened and closed 1011. `POST /_proxy/handshake/passthrough` makes it open the upstream
- *    first, as a load balancer does: an upgrade the upstream refuses is answered with the
- *    upstream's own status, `Content-Type` and body, a failed handshake in the browser, and is
- *    listed by `GET /_proxy/refused-upgrades` (`[{at, path, upstream, status, body}]`, `at` in
- *    epoch milliseconds); `POST /_proxy/handshake/eager` puts the default back.
  */
 import type { RumEvent } from "@datadog/browser-rum-slim";
 
@@ -45,9 +32,6 @@ export interface ProxiedRequest {
   readonly upstream: DispatchProcess;
 }
 
-/** One websocket the proxy relayed, as `GET /_proxy/sockets` lists it: `closed` is the close the
- *  upstream sent the page while the page's side was still open (1006 where the upstream failed),
- *  absent where the page's side closed first or the socket is open. */
 export interface ProxiedSocket {
   readonly id: number;
   readonly path: string;
@@ -57,9 +41,6 @@ export interface ProxiedSocket {
   closed?: { readonly code: number; readonly reason: string };
 }
 
-/** One websocket upgrade the upstream refused while the handshake was passthrough, as `GET
- *  /_proxy/refused-upgrades` lists it: the upstream's status and body, which the browser got as
- *  its failed handshake. */
 export interface RefusedUpgradeRecord {
   readonly at: number;
   readonly path: string;

@@ -68,30 +68,14 @@ function uploadName(file: File, name: string | undefined): string {
 }
 
 /**
- * there is none to name, with the document's count of deletes the same read answered
- * (`deleteCount`, `undefined` where it answered none); or the failure the read of it ended with.
  *
- * one value. Dispatch's key covers the whole body, the `precondition` and `delete_count` fields
- * included (`bodyDigest` in the server's `api/request_keys.go`), so an attempt made again under
- * the key with a base read afresh would be answered `422 KEY_REUSED` rather than with what the
- * first attempt did.
  */
 export type UploadBase =
   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
   | { readonly unreadable: unknown };
 
 /**
- * Reads the base for `file`'s upload to `owner`: the token and the count of deletes of the live
- * document the owner already holds under the name this upload is stored as, through the route
- * that resolves a slug or a filename.
  *
- * repair exception in `docs.Service.ReplaceText`). That refusal answers the document's count of
- * deletes in its body, which the repair sends; a server of the build before the count answers
- * none. Every other failure - the request never reached Dispatch, the session lapsed, Dispatch
- * answered a 5xx, or the name is one that more than one document answers to
- * (`400 ARTIFACT_REFERENCE_AMBIGUOUS`) - comes back as `unreadable` and ends the upload
- * (`UploadBaseUnreadableError`): the page does not know what it would be replacing, and Dispatch
- * refuses an upload over an existing document that names no base.
  *
  */
 export async function captureUploadBase(

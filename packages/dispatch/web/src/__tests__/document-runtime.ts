@@ -53,8 +53,6 @@ export interface FakeEditor {
   references: EditorReferences | null | undefined;
   revealed: boolean;
   referencePicker: EditorReferencePicker | null | undefined;
-  /** Each save of the editor's unread input the host asked for (`saveInputBeforeTeardown`), in
-   *  order: whether the editor's root still stood in the page then. */
   saves: boolean[];
   insertions: ReferenceInsertion[];
   selectionEmpty: boolean;
@@ -64,10 +62,8 @@ export interface FakeEditor {
 
 interface FakeConnection extends DocumentConnection {
   destroyed: boolean;
-  /** What each `saved` answers of the store: none unsaved, unless a test says otherwise. */
   outcome: SaveOutcome;
   readmitted: number;
-  /** How many times the host waited for this connection's edits to be saved rows (`saved`). */
   savedAsked: number;
 }
 
@@ -77,8 +73,6 @@ export interface FakeDocumentRuntime {
   connections: FakeConnection[];
   editors: FakeEditor[];
   holdBuilds(): () => void;
-  /** Holds each save of the editor's unread input the host asks for until the answer is called,
-   *  as a real editor's save waits for its store to answer the write of that input. */
   holdSaves(): () => void;
   pending(state: PendingState): void;
   refuse(): void;
@@ -107,8 +101,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
   const connections: FakeConnection[] = [];
   const editors: FakeEditor[] = [];
   let held: Promise<void> | undefined;
-  // What the saves of each editor's unread input wait for before they answer, while a test holds
-  // them.
   let heldSaves: Promise<void> | undefined;
   const connect: ConnectDocument = (_artifactId, nextCallbacks) => {
     const doc = new Y.Doc();
@@ -124,8 +116,6 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.destroyed = true;
       },
       doc,
-      // The session reads `saved` again at each change a connection reports; this fake reports
-      // none, so its reads are the saves a test asks for (`@legion/proof-editor/editing-session`).
       onUnsavedChanged: () => () => {},
       readmit() {
         connection.readmitted += 1;

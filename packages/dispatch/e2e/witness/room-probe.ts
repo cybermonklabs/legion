@@ -1,4 +1,3 @@
-
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -70,12 +69,7 @@ export interface ProbeHandshake {
   readonly statusText: string;
 }
 
-/** One frame the probe's socket received, as Chromium's DevTools protocol reports it
- *  (`Network.webSocketFrameReceived`), in the order of `frames`. */
 export interface ProbeReceipt {
-  /** When Chromium received the frame, in epoch milliseconds: its monotonic timestamp placed on
-   *  the wall clock by the socket's handshake request, which Chromium stamps with both clocks.
-   *  Undefined where Chromium reported no handshake request before the frame. */
   readonly at: number | undefined;
   readonly bytes: Uint8Array;
 }
@@ -87,10 +81,6 @@ export interface RoomProbe {
   readonly sent: readonly ProbeFrame[];
   readonly closes: readonly WireClose[];
   readonly handshakes: readonly ProbeHandshake[];
-  /** Every frame the socket received, timed by Chromium as it took the frame. `frames` is timed by
-   *  this process as it handles Playwright's event, which comes later, by tens of milliseconds on
-   *  a loaded machine. This record comes off a DevTools session of the probe's own, so it can
-   *  trail `frames`. */
   readonly received: readonly ProbeReceipt[];
   scope(): string | undefined;
   failure(): string | undefined;
@@ -114,9 +104,6 @@ export function frameOf(
 }
 
 /**
- *  page has opened the socket; `synced()` says when the room's state has arrived. `query` adds
- *  parameters to the socket's own, such as the capability a page names (`web_capabilities`) and
- *  the count of deletes it read (`delete_count`). A context whose probe could not be opened is
  *  closed before the failure is thrown. */
 export async function openRoomProbe(
   browser: Browser,
@@ -201,8 +188,6 @@ async function probeIn(
   devtools.on("Network.webSocketHandshakeResponseReceived", ({ response }) => {
     handshakes.push({ at: Date.now(), status: response.status, statusText: response.statusText });
   });
-  // Chromium stamps a socket's frames with its monotonic clock alone, and its handshake request
-  // with that clock and the wall clock at once, which places each frame on the wall clock.
   const receipts: ProbeReceipt[] = [];
   let socketRequest: string | undefined;
   let clock: { readonly monotonic: number; readonly wall: number } | undefined;

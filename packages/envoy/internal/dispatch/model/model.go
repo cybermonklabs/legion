@@ -5224,14 +5224,9 @@ type Event struct {
 // EditPrecondition asks Dispatch to apply document operations only against the
 // document or blocks the caller read, and only at the count of deletes it read them at.
 type EditPrecondition struct {
-	Document string                  `json:"document,omitempty"`
-	Blocks   []EditBlockPrecondition `json:"blocks,omitempty"`
-	// DeleteCount is the document's count of deletes (artifact_deletions.delete_count) the caller
-	// read the content it writes at, nil where it names none, which the write takes as 0. The
-	// storing transaction refuses the write when the document's count differs. A request names
-	// it in its own body field, delete_count, never in the precondition object, so it is not
-	// read from or written to this object's JSON.
-	DeleteCount *int64 `json:"-"`
+	Document    string                  `json:"document,omitempty"`
+	Blocks      []EditBlockPrecondition `json:"blocks,omitempty"`
+	DeleteCount *int64                  `json:"-"`
 }
 
 // ChecksContent reports whether p holds a write to the content its caller read: a document token

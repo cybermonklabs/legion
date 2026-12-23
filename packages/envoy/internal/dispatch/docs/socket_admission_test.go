@@ -36,8 +36,6 @@ func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
 	return admitSocketAt(t, socketURL(serverURL, id), what)
 }
 
-// admitSocketAt is admitSocket for the document socket at url, such as a page of this build opens
-// (currentPageURL).
 func admitSocketAt(t *testing.T, url, what string) *gws.Conn {
 	t.Helper()
 	connection, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{"alice"}})

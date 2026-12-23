@@ -364,9 +364,6 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const urgency = askUrgency(args);
   const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
-  // An ask held in a document's block is reworded in that document's text, so the edit names the
-  // count of deletes of the read the caller's wording was made at, else of its own read of that
-  // text. An ask of no block writes no document.
   const block =
     given === undefined ? (read ?? (await client.getAsk(id))).ask.block_artifact?.id : undefined;
   const deleteCount =

@@ -196,8 +196,6 @@ test("the snapshot is written with setQueryData and resolves the first load", as
   const { observer, unsubscribe } = observe();
   try {
     const { socket, sub } = await opened();
-    // A page with no build - bun's test runner defines none - names nothing in the address: the
-    // live socket carries no capability either, since Dispatch reads none off it.
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
     expect(socket.url).toBe(`${protocol}//${window.location.host}/ws/live`);
     expect(socket.subscribed("timeline")).toEqual({ type: "subscribe", sub, view });
@@ -881,8 +879,6 @@ test("a 1012 reopens within the first attempt's spread and reports a gap to the 
   }
 });
 
-// which is how Dispatch tells a socket of one build from another's. It names nothing else: no
-// answer on the live socket depends on what the page's code can do.
 test("the socket names the page's entry chunk in its address, and no capability", async () => {
   const script = runningPage("/assets/index-current.js");
   const stop = live.subscribeEvents(eventFeed().handlers);

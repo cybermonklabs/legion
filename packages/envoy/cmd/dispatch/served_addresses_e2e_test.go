@@ -835,12 +835,6 @@ func TestServedAddressesLive(t *testing.T) {
 		})
 	})
 
-	// A document socket opened with the session cookie carries a person's edits on that cookie, so
-	// at a former address it is a cookie write too: R1 refuses every cookie write there, and a page at
-	// a former address writes as no one. The socket at the served address is the control: the same
-	// dial, cookie and document there are admitted read-write, so a refusal at the former address is
-	// the fence and not a broken dial. The fence refuses such a socket there whatever Authorization
-	// header rides beside the cookie, so one beside it is refused at the former address too.
 	t.Run("c-l-served (7) a document socket at the former address writes as no one", func(t *testing.T) {
 		requireSession(t)
 		const title = "Edited through a document socket"

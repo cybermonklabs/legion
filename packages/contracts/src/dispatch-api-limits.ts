@@ -168,43 +168,16 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
 
 /**
- * The close code the document websocket (`/ws/doc/{room}`) closes a connection of a page with the
- * `document-delete` capability with when the connection is not of the document its page read: the
- * count of deletes it carries is lower than the document's own (`artifact_deletions.delete_count`),
- * so the document was deleted after the page read it, or the room it joined holds another document
- * than the one that read answered, because the room was loaded before a delete the document has
- * had since or has dropped an update. What the page holds of the document, and what it typed
- * since, is not the document's to store. The page reads the count from the answer to its read of
- * the document's text (`ArtifactText.delete_count`) and puts it on the socket's URL as
- * `delete_count`; a page that carries none is held to count 0. The server closes with this code in
- * place of any sync when a socket's admission finds the count lower; before any answer to the
- * socket's token when the count the token step reads again is not the one the admission held the
- * socket to, or the document has been deleted since; and where a delete closes the room the socket
- * joined. An earlier page, one without the capability, destroys its editor on this code, so it is
- * never closed with it: its upgrade is refused `409 EARLIER_PAGE_REFUSED` at a count above 0, and
- * its token step and a delete's close give it `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`. The
- * dashboard reads this code as "this document was deleted since you opened it": it stops the
- * provider, drops its copy of the document, and reads the document again, so the connection that
- * follows carries the count of that read and sweeps the edits its browser kept at a lower count.
- * The pinned `@hocuspocus/provider` (2.15) stops reconnecting only on 4401, 4403 and 1009
  */
 export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
 /**
- * The code of the `503` a write answers whose transaction the bound of one server transaction (5 s)
- * stopped before its commit: the transaction rolled back, nothing was written, and sending the
- * write again is safe. It is Dispatch's verdict, though its keyed layer keeps it under no key, so a
- * keyed write asks again under its key. Go's `apicode.TransactionTimeout`.
  */
 export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
 
 /**
- * The code of the `503` a write answers whose bound of one server transaction ended while its
- * commit ran: Postgres may have written it all, so its outcome is unknown, and a read shows whether
- * it was applied. Every route that answers it makes no second change when the same write is sent
- * again, so sending it again is safe. Go's `apicode.TransactionOutcomeUnknown`.
  */
 export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
 
@@ -237,20 +210,8 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
-/** The request header a page puts on every request it makes, beside `DISPATCH_WEB_BUILD_HEADER`:
- *  what its code can do, as tokens separated by commas, each trimmed of spaces and matched exactly,
- *  where every value of a repeated header counts. A page that names its build and not
- *  `WEB_CAPABILITY_DOCUMENT_DELETE` is an earlier page, which Dispatch answers in the forms that
- *  keep its saved rows. It grants no authority. Generated into Go as
- *  `contracts.DispatchWebCapabilitiesHeader`. */
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
-/** The query parameter a page's document socket names its capabilities in, the value
- *  `DISPATCH_WEB_CAPABILITIES_HEADER` carries, since a browser sets no header on a websocket.
- *  Generated into Go as `contracts.WebCapabilitiesParam`. */
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
-/** The capability of a page that keeps what was typed through a document's delete and restore: it
- *  saves its input before it tears its editor down, and draws a deleted document and its restore.
- *  Generated into Go as `contracts.WebCapabilityDocumentDelete`. */
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";

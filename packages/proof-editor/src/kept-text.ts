@@ -1,18 +1,5 @@
 /**
- * The entries of the rows a page keeps and cannot send, as the view of kept rows shows them: each
- * row holds one Yjs update, and a row whose document is gone, or that parks, carries none of the
- * text around its own, so its typing can only be shown as text whose place in the document is
- * unknown.
  *
- * range of its rows; a row's client is the one whose id the row is stored under. An entry says what
- * its rows change together, and whether they apply, in turn, to the current document without
- * parking, judged as a writable restore judges a row (`addsParking`). An entry that applies is read
- * from the document itself, the current document against the document after its rows
- * (`./document-diff.ts`); Apply to this document is offered for it unless the document already
- * holds every edit. Any other entry, and one past the diff's size limit, is read from its saved
- * edits alone (`./update-summary.ts`), and its reading is never exact: the page cannot see what
- * its deletes removed, nor whether the document holds its text already. The view reads its entries
- * again as the current document changes (`watchDocument`).
  */
 
 import type * as Y from "yjs";
@@ -22,17 +9,11 @@ import { addsParking, scratchOf } from "./parking";
 import type { KeptRow, PendingKey } from "./pending-rows";
 import { summarizeUpdates, type UpdateSummary } from "./update-summary";
 
-/** What an entry changes, as the view of kept rows says it. */
 export interface EntrySummary extends UpdateSummary {
-  /** Read from the document itself: false for a reading of the saved edits alone, which the view
-   *  hedges. */
   exact: boolean;
-  /** The current document already holds every edit of the entry. */
   alreadyHeld: boolean;
 }
 
-/** One entry of kept rows: the rows it joins, their time range, what they change, and whether
- *  they apply to the current document without parking and add to it. */
 export interface KeptEntry {
   keys: PendingKey[];
   from: number;
@@ -76,20 +57,14 @@ function timeRange(rows: readonly KeptRow[]): { from: number; to: number } {
   return { from, to };
 }
 
-/** A copy of `current` with `rows` applied in turn, or undefined where one of them parks. */
 function afterRows(current: Y.Doc, rows: readonly KeptRow[]): Y.Doc | undefined {
   const scratch = scratchOf(current);
   return rows.every((row) => !addsParking(scratch, row.update)) ? scratch : undefined;
 }
 
-/** How long the view of kept rows lets the current document settle after a change before it reads
- *  its entries again: a burst of edits, as remote edits arrive frame by frame, gives one reading. */
 export const DOCUMENT_SETTLE_MS = 200;
 
 /**
- * Calls `onChange` once the current document `doc` has settled after a change, at most once every
- * `DOCUMENT_SETTLE_MS`: the first change of a burst starts the wait, and the changes during it
- * join it. Returns the stop, which calls nothing more.
  */
 export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -109,9 +84,6 @@ export function watchDocument(doc: Y.Doc, onChange: () => void): () => void {
 }
 
 /**
- * The entries of `rows`, one for each run of one client's consecutive rows. `current` is the
- * document as the page holds it at its current count of deletes, where it has one: an entry
- * applies only to it, and is read against it, rendered once for every entry of the call.
  */
 export function keptEntries(rows: readonly KeptRow[], current?: Y.Doc): KeptEntry[] {
   let rendered: RenderedDocument | undefined;

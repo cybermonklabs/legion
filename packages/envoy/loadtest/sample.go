@@ -686,12 +686,9 @@ func readXIDRate(ctx context.Context, url string, from, to time.Time) (float64, 
 }
 
 type stat struct {
-	N   int     `json:"n"`
-	P50 float64 `json:"p50"`
-	P90 float64 `json:"p90"`
-	// P95 is read by the hold check, which bounds a delivery at p95 and at p99. A summary.json
-	// written before stats held it has none: noP95 marks such a stat, whose P95 (0) is not a
-	// measurement (measuredP95).
+	N     int     `json:"n"`
+	P50   float64 `json:"p50"`
+	P90   float64 `json:"p90"`
 	P95   float64 `json:"p95"`
 	P99   float64 `json:"p99"`
 	Max   float64 `json:"max"`
@@ -724,17 +721,12 @@ func (s stat) MarshalJSON() ([]byte, error) {
 	if !s.noP95 {
 		return json.Marshal(plain(s))
 	}
-	// The p95 here hides plain's own, as UnmarshalJSON's does (encoding/json takes the shallower of
-	// two fields of one name), and a nil one is left out: every other field of stat is written as
-	// plain writes it, a field stat gains among them.
 	return json.Marshal(struct {
 		plain
 		P95 *float64 `json:"p95,omitempty"`
 	}{plain: plain(s)})
 }
 
-// measuredP95 is the stat's P95, or NaN when its summary.json held none (noP95): num shows NaN as
-// "-", and a limit compared with it does not hold.
 func (s stat) measuredP95() float64 {
 	if s.noP95 {
 		return math.NaN()

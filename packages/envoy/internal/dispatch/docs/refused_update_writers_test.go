@@ -126,8 +126,6 @@ func TestALiveWriteWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *testing.
 			held.lift(t)
 
 			writer := model.Actor{Kind: "user", ID: "carol"}
-			// Made at the document's count once the refusal is lifted: 1 after the delete and
-			// restore, 0 for the closed issue.
 			precondition := madeAtCurrent(t, held.database, held.artifactID)
 			if err := joinedWrite(held.service, func(ctx context.Context) error {
 				_, err := held.service.ApplyOps(ctx, held.artifactID,

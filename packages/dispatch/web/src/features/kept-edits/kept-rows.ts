@@ -1,6 +1,4 @@
 /**
- * of, so this view is keyed by that id. Only the person's Discard removes one, or the person's
- * Apply to this document, in the transaction that stores its new copy (`applyKeptRows`).
  *
  */
 
@@ -52,11 +50,6 @@ export function keptEditsPath(artifactId: string, { readOnly = false } = {}): st
   return addressPath(`${KEPT_EDITS_PATH}/${encodeURIComponent(artifactId)}`, query);
 }
 
-/** The page's move of the input a page kept as it went into the store (`keptInputMoved`, once per
- *  load), with each edit of `login`, the signed-in login, that the store would not take shown as
- *  not saved on its document's page (`UnsavedInput`): another login's stays unshown, as its saved
- *  rows do. Every reader of saved rows and every document's admission waits for it. It never
- *  rejects. */
 export async function keptInputSettled(login: string | undefined): Promise<void> {
   try {
     const { keptInputMoved } = await importWhenOnline(
@@ -70,7 +63,6 @@ export async function keptInputSettled(login: string | undefined): Promise<void>
 }
 
 /**
- *  rows with no Yjs: the Inbox's line reads it on every load. It waits for the page's move of the
  *  input a page kept as it went, as signed in as `login` (`keptInputSettled`). */
 export async function loadKeptStore(login: string | undefined) {
   const [store] = await Promise.all([
@@ -136,17 +128,11 @@ export function keptGroups(
     .map((reason) => ({ reason, rows: groups[reason] }));
 }
 
-/** The document as the rows recorded it, or none where no row names it: a row of v36.7.0's form
- *  names no document. */
 export function recordedDocument(rows: readonly KeptRow[]): RowDocument | undefined {
   return rows.find((row) => row.document !== undefined)?.document;
 }
 
 /**
- * What an entry's rows change, in the words the panel says it with. Where the summary was not read
- * from the document itself - a reading of the saved edits alone (`keptEntries`) - the sentence says
- * so, and that only the live document shows the exact effect; where the document already holds
- * every edit, it says so.
  */
 export function entryChanges({
   alreadyHeld,

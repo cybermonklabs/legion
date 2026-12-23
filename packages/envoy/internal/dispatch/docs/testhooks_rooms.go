@@ -74,14 +74,10 @@ type testHooks struct {
 	holds         map[string]time.Time
 	flushHolds    map[string]chan struct{}
 	pauses        map[livePauseKey]*livePause
-	// socketPauses are the armed pauses of document sockets' token steps (testhooks.go).
-	socketPauses map[socketPauseKey]*livePause
-	// writePauses are the armed pauses of writes of caller content (write_pauses.go).
-	writePauses  map[writePauseKey]*livePause
-	taskProgress *taskProgressWorker
-	// answers is, per document, the hold's record of each SyncStatus it decided
-	// (testhooks_hold_verdicts.go).
-	answers map[string]*answerLog
+	socketPauses  map[socketPauseKey]*livePause
+	writePauses   map[writePauseKey]*livePause
+	taskProgress  *taskProgressWorker
+	answers       map[string]*answerLog
 }
 
 type keptForLoad struct {
@@ -100,7 +96,6 @@ type livePause struct {
 	released chan struct{}
 }
 
-// armPause arms a pause in pauses under key, or answers armed where one is armed there already.
 func armPause[K comparable](h *testHooks, pauses map[K]*livePause, key K, armed error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -111,8 +106,6 @@ func armPause[K comparable](h *testHooks, pauses map[K]*livePause, key K, armed 
 	return nil
 }
 
-// awaitPause waits until a caller has parked at the pause armed in pauses under key, or ctx ends.
-// It answers notArmed where no pause is armed there.
 func awaitPause[K comparable](ctx context.Context, h *testHooks, pauses map[K]*livePause, key K, notArmed error) error {
 	h.mu.Lock()
 	pause := pauses[key]
@@ -128,9 +121,6 @@ func awaitPause[K comparable](ctx context.Context, h *testHooks, pauses map[K]*l
 	}
 }
 
-// releasePause disarms the pause armed in pauses under key and lets the caller parked there, if
-// one is, go on, and reports whether one had parked. It answers notArmed where no pause is armed
-// there.
 func releasePause[K comparable](h *testHooks, pauses map[K]*livePause, key K, notArmed error) (bool, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -143,8 +133,6 @@ func releasePause[K comparable](h *testHooks, pauses map[K]*livePause, key K, no
 	return pause.taken, nil
 }
 
-// takePause takes the pause armed in pauses under key for the caller, when one is armed there and
-// no caller has taken it yet, and answers it; nil where there is none to take.
 func takePause[K comparable](h *testHooks, pauses map[K]*livePause, key K) *livePause {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -156,7 +144,6 @@ func takePause[K comparable](h *testHooks, pauses map[K]*livePause, key K) *live
 	return pause
 }
 
-// hold parks the caller that took p (takePause) until the test releases it or ctx ends.
 func (p *livePause) hold(ctx context.Context) {
 	close(p.parked)
 	select {

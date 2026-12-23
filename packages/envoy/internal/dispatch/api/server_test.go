@@ -105,7 +105,6 @@ func TestMain(m *testing.M) {
 			strings.Join(undeclared, "\n\t"))
 		code = max(code, 1)
 	}
-	// Keep stdout available for -test.list, which the shard partition check reads as test names.
 	census := takeContentWriteCensus()
 	switch {
 	case census.requested == 0:
@@ -184,14 +183,10 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 }
 
 type testServerOptions struct {
-	newIssueLabel   string
-	newIssueSession string
-	specRoots       string
-	testHooks       bool
-	// documentTestHooks builds the document service with its own test hooks (docs.Deps.TestHooks),
-	// which a test that parks a socket's token step through the API's socket-pause routes needs, as
-	// does the pause of a write of caller content. Off by default: a test of the router's test hooks
-	// over a document service built without them reads 404 TEST_HOOKS_OFF.
+	newIssueLabel            string
+	newIssueSession          string
+	specRoots                string
+	testHooks                bool
 	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
@@ -412,8 +407,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
-	// A server with the test hooks holds one set of the safe delete's switches, which its API and
-	// its document service share, as cmd/dispatch builds one under DISPATCH_TEST_HOOKS=1.
 	var safeDeleteHooks *safedeletehooks.Switches
 	if options.testHooks {
 		safeDeleteHooks = &safedeletehooks.Switches{}
@@ -2351,10 +2344,6 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	}
 }
 
-// socketStandIn is a document socket (documentSocket) that hands every socket it is given to
-// itself, for a test that walks the document socket's chain (documentSocketHandler) with the
-// service replaced. Its refusals answer as the service's do: 404 for a hidden room, 401 for a
-// sign-in that does not resolve.
 type socketStandIn func(http.ResponseWriter, *http.Request)
 
 func (serve socketStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) { serve(w, r) }

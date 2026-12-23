@@ -708,8 +708,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	st.startHeartbeat(ctx, reg)
 	lp := st.startLoopSessions(ctx, ns)
 
-	// The editors connect and sync before the load starts (startEditors); they type once the
-	// window is open (startTyping).
 	ed := st.startEditors(ctx)
 	st.openWindow(time.Now())
 	meta.Start, meta.WindowStart, meta.WindowEnd = st.start, st.winStart, st.winEnd

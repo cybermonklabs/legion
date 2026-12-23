@@ -1,76 +1,4 @@
 #!/usr/bin/env bash
-# The smoke of one released Dispatch build: the server image a legion-envoy tag published, run on
-# the test stack of e2e/acceptance/with-harness.sh, with named Playwright rows run against it.
-#
-# Usage, from a checkout that holds the rows (normally the tag's own commit):
-#
-#   DATABASE_URL=<a PostgreSQL this run may empty> \
-#     packages/dispatch/e2e/acceptance/release-smoke.sh <tag> <row>... [--earlier <build directory>]
-#
-# <tag> is a legion-envoy-vX.Y.Z tag of this checkout. The digest wanted is what `crane digest`
-# reads for <envoy image>:X.Y.Z, the tag release-envoy-listener.yaml writes only once it has
-# checked that it names the index that run built and attested; the envoy image is
-# .github/scripts/repo-paths.sh's. A release from before that tag was written, legion-envoy-v37.0.0
-# among them, has none: the registry answers MANIFEST_UNKNOWN, and the digest wanted is that of
-# <envoy image>:<the tag's commit>. The commit tag is read in both cases, since a later run can
-# push another image under it. Where both tags name digests and they differ, or a read gives
-# neither a digest nor MANIFEST_UNKNOWN, the digest wanted is UNKNOWN and no stack starts.
-#
-# Each <row> is <spec>[:<grep>]: a spec file from packages/dispatch and a Playwright --grep, as
-# `bun run e2e -- <spec> -g <grep>` takes them, or every test of the spec where no grep is given. A
-# row passes when it matched a test and every test it matched passed. A skipped test fails it, and
-# a row that matched no test is UNKNOWN.
-#
-# Before the stack starts, `bun run build:contracts` builds @legion/contracts: the rows' Playwright
-# configuration imports it from its build, and e2e/global-setup.ts leaves that build to whoever
-# starts Playwright.
-#
-# The stack runs the image's own files, copied out of the image by its digest with
-# packages/envoy/scripts/extract-envoy-image.sh, since no container may run where the e2e harness
-# runs: its envoy-dispatch is the harness's Dispatch (DISPATCH_E2E_SERVER_BIN), and its web app is
-# the page that server serves and the rows read (DISPATCH_E2E_WEB_DIST). Three readings of the
-# running Dispatch process tie it to the image: the SHA-256 of its executable (/proc/<pid>/exe),
-# its /healthz commit, and the entry chunk it serves with that chunk's SHA-256. Each is taken
-# whatever the others gave, and compared with the image's envoy-dispatch, revision label and
-# entry chunk. Where all three match, the digest served is the image's; otherwise it is UNKNOWN.
-# The rows run only once the digest served is the digest wanted.
-#
-# --earlier <build directory>: a build of an earlier release, as
-# packages/envoy/scripts/build-dispatch-build.sh or extract-envoy-image.sh writes one
-# (envoy-dispatch, web/ and COMMIT). The stack is then the two-process harness that
-# `bun run e2e:multiprocess` runs, with Dispatch B on that build (DISPATCH_E2E_BINARY_B and
-# DISPATCH_E2E_WEB_DIST_B). The same three readings of Dispatch B must match the build directory,
-# or no row runs. Before each row, e2e/acceptance/release-smoke-precondition.spec.ts checks the
-# earlier-page precondition: build B's page, loaded through the stack's proxy, sends no
-# Dispatch-Web-Capabilities and loads build B's entry chunk. A row whose precondition fails does
-# not run, and is UNKNOWN.
-#
-# Two inputs are a negative control's alone:
-#
-#   --serve-digest <sha256:…>  the stack runs the image of that digest in place of the tag's,
-#                              and the digest wanted stays the tag's: the run fails the digest step.
-#   --no-earlier-page          with --earlier, Dispatch B runs the earlier build's server with no
-#                              DISPATCH_E2E_WEB_DIST_B, so it serves Dispatch A's page: B's entry
-#                              chunk reading differs, and each row is UNKNOWN. It can fail only
-#                              where the tag's page differs from the earlier build's.
-#
-# It prints one JSON record on stdout, and everything else on stderr: tag and commit (the tag's);
-# rows_commit and rows_dirty (the checkout the row specs come from, and whether its tracked files
-# differ from that commit); image; digest_wanted, digest_wanted_from (the reference that gave it),
-# version_tag_digest and commit_tag_digest (each a digest, absent or UNKNOWN); digest_served and
-# digest_served_detail; served and image_files (Dispatch A's readings and the image's values);
-# earlier_commit, earlier_served, earlier_files and earlier_detail (Dispatch B's, null without
-# --earlier); rows (each with its result, PASS, FAIL or UNKNOWN, and a detail); and result. A read
-# that returned nothing prints UNKNOWN.
-#
-# Exit statuses: 0 every reading matches, the digest served is the tag's, and every requested row
-# passed with no skip; 1 the stack served another image, or a row failed or skipped; 2 nothing is
-# proved: a usage error, a read that returned nothing, a reading that does not match, a stack that
-# did not come up, a failed precondition, or a row that matched no test or has no result.
-#
-# Needs git, crane, jq, curl, sha256sum, cmp, tar, bun, Playwright's Chromium and the harness's own
-# input, DATABASE_URL or DISPATCH_E2E_PG_BIN (e2e/acceptance/with-harness.sh). Everything it
-# writes goes under one mktemp directory, which it removes.
 set -uo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -105,9 +33,6 @@ refuse() {
   exit 2
 }
 
-# tag_digest <reference> <file>: what `crane digest` reads for <reference>: its digest, `absent`
-# where the registry answers MANIFEST_UNKNOWN, or UNKNOWN where it answers neither. crane's stderr
-# goes to <file>, and then to this script's stderr.
 tag_digest() {
   local answer status
   answer=$(crane digest "$1" 2>"$2")
@@ -122,9 +47,6 @@ tag_digest() {
   fi
 }
 
-# verdict <report> <exit status>: a row's result and detail, as one JSON object, from Playwright's
-# JSON report and its exit status. Every test the run matched must be expected, and Playwright must
-# exit 0.
 verdict() {
   local report=$1 status=$2
   if [[ ! -s $report ]]; then
@@ -144,12 +66,6 @@ verdict() {
     jq -n --arg detail "$report is no Playwright JSON report" '{result: "UNKNOWN", detail: $detail}'
 }
 
-# readings <port> <host> <build directory>: one JSON object. `served` holds what the Dispatch
-# process serving <port> runs and serves: its pid, the SHA-256 of its executable, its /healthz
-# commit, and the entry chunk its page names with the SHA-256 of that chunk as it serves it. Each
-# is taken whatever the others gave, and is UNKNOWN where it could not be. `files` holds the same
-# values of <build directory>: its envoy-dispatch, its COMMIT and its web app. `matches` is true
-# only where every pair was read and is equal, and `detail` says what differed.
 readings() {
   local port=$1 host=$2 build=$3 pids answer page
   local pid=UNKNOWN exe=UNKNOWN commit=UNKNOWN entry=UNKNOWN entry_sum=UNKNOWN
@@ -203,8 +119,6 @@ readings() {
         else "on port \($port): \($differences | join("; "))" end'
 }
 
-# precondition <work> <row number> <earlier>: whether build B's page sends no capability and loads
-# build B's entry chunk. Where it does not, the row's result is written as UNKNOWN.
 precondition() {
   local work=$1 number=$2 earlier=$3 status said
   local report=$work/precondition-$number.json
@@ -220,7 +134,6 @@ precondition() {
   return 1
 }
 
-# play <work> <row number> <row>: the row's Playwright run against the stack, and its result.
 play() {
   local work=$1 number=$2 row=$3 status args
   local report=$work/row-$number.json
@@ -233,9 +146,6 @@ play() {
   verdict "$report" "$status" >"$work/rows.d/$number"
 }
 
-# in_stack <work>: the part that runs inside the stack, with its variables exported: the readings
-# of Dispatch A against the image (a.json) and of Dispatch B against the earlier build (b.json),
-# and each row, once both match and the image is the one wanted.
 in_stack() {
   local work=$1 earlier digest_wanted host number=0 row
   earlier=$(<"$work/earlier")
@@ -345,7 +255,6 @@ else
     stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
     ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
   fi
-  # A caller's deployed-run or two-process settings would point the rows elsewhere.
   (cd "$dispatch_dir" &&
     env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
       -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
@@ -392,7 +301,6 @@ else
   unrun="not run: the stack ended before this row"
 fi
 
-# One entry for each requested row, whatever its file holds.
 results=()
 for ((number = 1; number <= ${#rows[@]}; number++)); do
   file=$work/rows.d/$number

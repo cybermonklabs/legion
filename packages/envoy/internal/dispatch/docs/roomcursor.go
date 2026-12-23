@@ -13,35 +13,20 @@ import (
 )
 
 type roomInstance struct {
-	hold     roomHold
-	cursor   roomCursor
-	catchUp  sync.Mutex
-	resident *residentLoad
-	retired  map[crdt.ClientID]struct{}
-	// refused is, by client, the first clock of the suffix the document refused of that client
-	// (doc_refused_clients): the room's load reads it (readRefusedSuffixes), each refusal this
-	// process stores adds what the table holds for its clients, won here or by another process
-	// (refuseGuardedLater), and each append whose cut took a refused suffix adds that suffix
-	// (storeParkedEntry), the one way this process learns a refusal another process committed. A
-	// page's update that carries a struct of a refused suffix is refused at once, with the refusal
-	// message (refuseRefusedSuffixes), as a resent refused part is: such a struct can never
-	// integrate, and its frame must get no 1.
+	hold      roomHold
+	cursor    roomCursor
+	catchUp   sync.Mutex
+	resident  *residentLoad
+	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
 	refused   map[crdt.ClientID]uint64
 
-	// refusedAppendClose holds which refusal started this instance's close. The first
-	// refusal retires the instance; later refusals need not start another close.
 	refusedAppendClose atomic.Uint32
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
-	// delivery is the store hold's state of this instance: what it has stored, the repairs and
-	// document messages that wait for the store, its failure and its sockets (send_hold.go).
-	// unstoredMu guards it, but for its commit position.
-	delivery roomDelivery
-	// resyncs is the page frames whose apply runs and the senders owed a resync for a frame ygo
-	// answered 0 because part of it waits outside the store (parked_resync.go).
-	resyncs parkedResyncs
+	delivery   roomDelivery
+	resyncs    parkedResyncs
 }
 
 type roomLoad struct {

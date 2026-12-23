@@ -100,7 +100,6 @@ func TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing(t *
 	ops := []model.EditOp{{Op: "replace", Find: "Bravo", With: "Charlie"}}
 	agent := model.Actor{Kind: "session", ID: "agent"}
 	err := joinedWrite(service, func(ctx context.Context) error {
-		// Made at the document's count after its delete and restore.
 		if _, err := service.ApplyOps(ctx, artifactID, ops, agent, madeAt(1)); err != nil {
 			return err
 		}

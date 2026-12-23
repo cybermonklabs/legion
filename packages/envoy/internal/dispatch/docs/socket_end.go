@@ -21,20 +21,15 @@ type socketEnd struct {
 	frames          int
 	framesBeforeEnd int
 	parts           [][]byte
-	// closing is set while the frame in hand is a close frame: the write that carries its last byte
-	// finishes the socket.
-	closing bool
-	// finished is closed once the socket sends the page nothing more (finish): a close frame went
-	// out whole, the connection closed, or the socket's ServeHTTP returned.
-	finished   chan struct{}
-	finishOnce sync.Once
+	closing         bool
+	finished        chan struct{}
+	finishOnce      sync.Once
 }
 
 func newSocketEnd(own, request context.Context) *socketEnd {
 	return &socketEnd{own: own, request: request, finished: make(chan struct{})}
 }
 
-// finish records that the socket sends the page nothing more.
 func (e *socketEnd) finish() {
 	e.finishOnce.Do(func() { close(e.finished) })
 }
@@ -60,8 +55,6 @@ func (e *socketEnd) refusesMessage() bool {
 	return e.ended
 }
 
-// decide can return parts starting with header bytes an earlier write left waiting. It reports
-// closes when p carries the last byte of a close frame that goes out.
 func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -158,11 +151,6 @@ func (c *socketEndConn) Close() error {
 // CloseWrite shuts the connection's write side alone (closeWrite).
 func (c *socketEndConn) CloseWrite() error { return closeWrite(c.Conn) }
 
-// closeWrite shuts conn's write side alone where conn can (a *net.TCPConn can), and answers
-// errors.ErrUnsupported where it cannot. ygo ends a socket it sent a close frame by shutting the
-// write side and reading on until the page closes, so the frame is not lost to a reset, and closes
-// the connection at once where the shut fails (the pinned fork's provider/websocket/peer.go,
-// lingerClose); each connection Dispatch puts under a document socket forwards it.
 func closeWrite(conn net.Conn) error {
 	if half, ok := conn.(interface{ CloseWrite() error }); ok {
 		return half.CloseWrite()

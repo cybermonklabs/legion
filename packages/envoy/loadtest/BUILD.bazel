@@ -281,9 +281,6 @@ go_test(
     ],
 )
 
-# The load tool's Postgres tests, on a server of their own with track_commit_timestamp on (the
-# postgres_commit_ts service, which gives LEGION_TEST_PG_DSN). LOADTEST_PG_TESTS=required makes a
-# test that cannot run fail rather than skip: no server, or one without commit timestamps.
 # keep
 go_test_part(
     name = "loadtest_postgres_test",

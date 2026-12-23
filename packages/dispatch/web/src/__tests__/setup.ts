@@ -122,8 +122,6 @@ afterEach(resetWriteStorage);
 afterEach(resetPinState);
 afterEach(resetReachability);
 afterEach(resetPageGoing);
-// So is the unsaved input the page shows (`@legion/proof-editor/editing-session`): a person's
-// Reload holds while any shows (`reloadUnlessUnsaved`), so one row's would hold the next row's.
 afterEach(resetUnsavedInput);
 afterEach(resetOpenedHits);
 afterEach(() => setDispatchOrigins([]));

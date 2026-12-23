@@ -23,16 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// the token and an upload answer in place of all that, tokenErr once the next tokenErrAfter reads
-// have answered as usual. filedAs, where set, is the slug an upload answers in place of
-// close-wait.md's, as Dispatch answers a document it filed under another. onUpload, where set,
-// runs after each version the board writes, as a change of the record made while that upload
-// ran. deletes is the document's count of deletes, as a delete and a restore
-// leave it: a token read answers it, and an upload that names a lower count, or none, which
-// Dispatch reads as 0, is refused 409 DOCUMENT_DELETED_SINCE_READ, as Dispatch refuses a write made
-// at a count a delete moved past. deletesAfterRead is how many of the next token reads are each
-// followed by a delete and a restore of the document, which raise its count of deletes past the
-// count that read gave.
 type closeWaitBoard struct {
 	*outboxDispatch
 	mu               sync.Mutex
@@ -49,8 +39,6 @@ type closeWaitBoard struct {
 	deletes          int64
 }
 
-// closeWaitUpload is one upload of close-wait.md: the token it named, "" for none, the count of
-// deletes it named, "" for none, and the markdown it carried.
 type closeWaitUpload struct {
 	token, deleteCount, content string
 }
@@ -188,8 +176,6 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		t.Fatalf("uploads = %+v, want the first wait written once, naming no token", board.uploads)
 	}
 
-	// when it runs. The document was deleted and restored in between, which raised its count of
-	// deletes to 1.
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, second))
 	queued := mustOutboxRow(t, "LEGION-208", record.CloseWaitPublish{Generation: 3}, time.Now())
 	queued.ID = 72
@@ -218,7 +204,6 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		t.Fatalf("the document's versions = %q, want the daemon's wait standing over the person's edit", board.versions)
 	}
 
-	// A delete and a restore between the row's read and its write raise the count to 2.
 	board.deletesAfterRead = 1
 	if err := run(); err != nil {
 		t.Fatalf("the write after a delete since its read: %v", err)
@@ -231,8 +216,6 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		t.Fatalf("the document's versions = %q, want the daemon's wait written once more after the delete", board.versions)
 	}
 
-	// The read again after a delete since the read meets an outage: the run fails, so the row runs
-	// again and reads afresh, rather than finishing on the refusal that read was to answer.
 	board.deletesAfterRead = 1
 	board.tokenErr, board.tokenErrAfter = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}, 1
 	if err := run(); err == nil || permanentRefusal(queued, err) {

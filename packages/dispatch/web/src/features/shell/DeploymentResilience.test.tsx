@@ -187,8 +187,6 @@ test("a reload the reader cancels at the leave prompt spends nothing of the tab'
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     expect(reload).toHaveBeenCalledTimes(1);
 
-    // The reload raises the prompt (`beforeunload`), and it is answered "stay": no `pagehide`,
-    // and the reader goes on using the page.
     window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
     window.dispatchEvent(new Event("pagehide"));
@@ -497,8 +495,6 @@ test("an unknown event offers Reload without a build check or automatic reload",
   }
 });
 
-// A chunk that failed to download reloads the page from the tab's budget, and that reload waits
-// for the open document's save too.
 test("a chunk failure's reload waits for the open document's save", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -518,11 +514,6 @@ test("a chunk failure's reload waits for the open document's save", async () => 
   }
 });
 
-// A reload the recovery takes counts against the tab's budget, whatever the reader does while it
-// waits for the save. A key press during that wait says the page is still theirs, and it stops no
-// reload: the page's assets failed, so it reloads once the save is done. Only a reload the reader
-// turned down at a leave prompt - after `beforeunload`, which is what raises the prompt - leaves
-// the budget as it was.
 test("a key press while a chunk failure's reload waits for the save spends the reload all the same", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -546,8 +537,6 @@ test("a key press while a chunk failure's reload waits for the save spends the r
   }
 });
 
-// One wait, one reload: a second chunk failure while the first reload waits for the save asks for
-// no second reload, so the page reloads once and spends one of the tab's three.
 test("a second chunk failure while the reload waits for the save asks for no second reload", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -574,9 +563,6 @@ test("a second chunk failure while the reload waits for the save asks for no sec
   }
 });
 
-// A reader who follows a link while the reload waits for the save is leaving the page, and the
-// reload must not replace their navigation: nothing reloads, and the tab's budget is as it was, so
-// the page they come back to can still recover from the same failure.
 test("a link followed while the reload waits for the save is not replaced by the reload", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -585,7 +571,6 @@ test("a link followed while the reload waits for the save is not replaced by the
   try {
     window.__dispatchChunkFailed?.();
     expect(save.asked()).toBe(1);
-    // The reader follows a link: the browser asks the page to go.
     window.dispatchEvent(new Event("beforeunload"));
 
     save.answer({ unsaved: [] });
@@ -600,9 +585,6 @@ test("a link followed while the reload waits for the save is not replaced by the
   }
 });
 
-// The same reader's page can go before the save settles: a navigation that commits faster than a
-// slow store answers. Its `pagehide` is the reader's navigation, not the reload, which was never
-// taken, so the tab's budget is as it was then too, and the save settling after it reloads nothing.
 test("a page left before the reload's wait for the save settles spends none of the tab's budget", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -611,7 +593,6 @@ test("a page left before the reload's wait for the save settles spends none of t
   try {
     window.__dispatchChunkFailed?.();
     expect(save.asked()).toBe(1);
-    // The reader follows a link, and the page goes while the store has not answered yet.
     window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
@@ -627,9 +608,6 @@ test("a page left before the reload's wait for the save settles spends none of t
   }
 });
 
-// The notice's Reload waits until the open document's input is a saved row, or the store refused
-// it, and reloads only then: a reload taken at once would drop a keystroke the editor had not read
-// and a write IndexedDB had not committed.
 test("the notice's Reload reloads only once the open document's save has settled", async () => {
   const user = userEvent.setup();
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
@@ -650,10 +628,6 @@ test("the notice's Reload reloads only once the open document's save has settled
   }
 });
 
-// A press whose save reports input the store refused does not reload: a reload ends the page, and
-// with it the only place that input shows. The input stays shown with Copy text, the notice says it
-// is not saved, and a second press reloads. The reload here ends the page as a browser's does: what
-// the page drew goes, and its `pagehide` runs.
 test("the notice's Reload keeps a page whose save reports input not saved, and a second press reloads", async () => {
   const user = userEvent.setup();
   const artifactId = "artifact-notice-refused";
@@ -701,9 +675,6 @@ test("the notice's Reload keeps a page whose save reports input not saved, and a
   }
 });
 
-// Input a closed connection left - a 4409 or 4410 close, or the switch to the deleted page, while
-// the store refused its write - shows as not saved, and no open session holds it. The notice's
-// Reload holds for it as for an open one's: the first press reloads nothing, and a second reloads.
 test("the notice's Reload holds while a closed connection's input shows as not saved", async () => {
   const user = userEvent.setup();
   const artifactId = "artifact-closed-refused";
@@ -747,7 +718,6 @@ test("the notice's Reload holds while a closed connection's input shows as not s
   }
 });
 
-// A retired build's own reload of a hidden page waits for the same save.
 test("a retired build's reload of a hidden page waits for the open document's save", async () => {
   const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
   const save = heldSession("artifact-retired-reload");
@@ -939,10 +909,6 @@ test("a hidden retired page whose storage refuses the write offers Reload and re
   }
 });
 
-// The chunk recovery keeps the same rule as `web/index.html`'s inline script: a reload it could
-// not record is one nothing bounds, so where the storage refuses the record, a chunk that fails -
-// one the inline script hands over (`__dispatchChunkFailed`), or Vite's own - reloads nothing,
-// however often it fails.
 test("a chunk failure in a tab whose storage refuses the write reloads nothing, however often it fails", () => {
   const real = window.sessionStorage;
   real.clear();
@@ -1344,9 +1310,6 @@ test("shows no update notice on a page that names no entry chunk, as Vite's dev 
   }
 });
 
-// The check names the page's build and nothing else: no answer of the builds route depends on what
-// the page's code can do. So a page with neither an entry chunk nor a build id - bun's test runner
-// defines none - sends its check with no header at all.
 test("the check of a page with no build names no build and no capability", async () => {
   jest.useFakeTimers();
   const fetch = spyOn(globalThis, "fetch").mockImplementation(
@@ -1486,9 +1449,6 @@ test("a deployment check Dispatch does not answer is given up at the read deadli
   }
 });
 
-// A reader who begins a navigation while the reload waits for the save, and then presses a key
-// before the save settles, is a reader whose navigation stopped or is still loading: the page is
-// still theirs. The recovery reloads it, and that reload is spent, as every reload it takes is.
 test("a reload taken after a navigation began and a key was pressed during the wait is spent", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();
@@ -1512,10 +1472,6 @@ test("a reload taken after a navigation began and a key was pressed during the w
   }
 });
 
-// A navigation that does not happen after all - a link the server answers with a download, a
-// navigation the reader stopped - leaves the page with its failed asset and no reload: the
-// recovery gave that reload up for the navigation. Once the page is plainly still the reader's,
-// the reload is owed, so it is asked again, taken once, and spent.
 test("a reload given up for a navigation that did not happen is asked again once the page is still the reader's", async () => {
   window.sessionStorage.clear();
   installChunkFailureRecoveryForTest();

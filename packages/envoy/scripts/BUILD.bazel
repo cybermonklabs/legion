@@ -618,7 +618,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# The release smoke fixture links this script into its miniature checkout.
 filegroup(
     name = "reads_dispatch",
     srcs = ["extract-envoy-image.sh"],

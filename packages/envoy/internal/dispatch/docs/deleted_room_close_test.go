@@ -159,8 +159,6 @@ func TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen(t *testing.T) {
 				if err := restoreDocument(context.Background(), database, issueKey, artifactID); err != nil {
 					t.Fatal(err)
 				}
-				// The browser that opens the restored document is a page of this build: it read the
-				// restored document's text and carries the count of deletes that read answered.
 				var after *gws.Conn
 				if !held {
 					after = admitSocketAt(t, currentPageURL(t, database, server.URL, artifactID), "the browser that opens the restored document")
@@ -254,8 +252,6 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
-	// A page of this build that opens the document while it is marked deleted reads no text of it,
-	// and its socket is refused 404 whatever count it carries: the mark is read before the count.
 	refused, response, err := documentDialer(t).Dial(countedSocketURL(server.URL, artifactID, "1"), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err == nil {
 		_ = refused.Close()

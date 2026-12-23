@@ -1,9 +1,5 @@
 /**
  *
- *  order happened from what the store holds and, while it holds a room's edit back, from that
- *  room's append waiting on the document's lock: no socket receives an edit the store lacks
- *  (INFRA-9179's R4), so no observer shows a room ahead of storage. Deletion-only steps are
- *  included, and a failed precondition is an unexercised schedule, never no loss.
  *
  *
  */
@@ -239,12 +235,6 @@ async function releaseInOrder(driving: Driving): Promise<void> {
   }
 }
 
-/** `both-local`: under the document's lock, both outgoing queues released, each process's room
- *  must take its own writer's updates while storage stays at the seed: two room appends of the
- *  document wait on the lock, one a process. No socket receives an update the store lacks
- *  (INFRA-9179's R4), so neither observer may hold either writer's updates until the lock goes,
- *  and an edit crosses processes only as a stored row, so neither room takes the other's
- *  meanwhile. */
 async function bothLocal(driving: Driving): Promise<void> {
   const seed = driving.seed;
   if (seed === undefined) throw new Error("no seed was stored before the lock");
@@ -320,12 +310,6 @@ function apiEffect(step: WitnessStep, tree: DocumentJSON): "present" | "absent" 
   return shown ? "present" : "absent";
 }
 
-/** `page-before-api`: with the API's write parked after its first append on its process, holding
- *  the document's lock, the page's outgoing frames must reach its room, whose append then waits
- *  on that lock, and the room must not show the API's step yet. No socket receives the page's
- *  updates while the store lacks them (INFRA-9179's R4), so its process's observer may show none
- *  of them until the pause goes and the store takes them. The pause goes on every path: a write
- *  left parked holds the lock, and the next row's reset would wait on it. */
 async function pageBeforeApi(driving: Driving): Promise<void> {
   const api = processOf(driving, "api");
   const prepared = stepOf(driving, "api");

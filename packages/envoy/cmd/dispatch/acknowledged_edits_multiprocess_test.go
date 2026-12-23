@@ -1,11 +1,5 @@
 //go:build multiprocess
 
-// the server drops is never answered 1. Neither the answer nor the edit reaches a socket before
-// Postgres stores the edit (INFRA-9179's R4): another editor of the room receives nothing of a
-// held or dropped edit. The bytes a frame parks are outside that answer: such a
-// frame is answered 0 (ygo's AnswerParkedNotApplied), and its page's rows go on the 1
-// to its state once those bytes land. The browser of every test here is a
-
 package main
 
 import (
@@ -344,8 +338,6 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 		drop   func(t *testing.T, r *droppedEditRoom) droppedEdit
 	}{
 		{name: "append-failed", failed: true, drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
-			// The commit of the room's append of D fails, which fails the room (failRoom) and ends
-			// Q's socket too, so no barrier of P's need reach Q first: the failure is D's own.
 			undo := failDocumentUpdateCommits(t, r.pair, r.artifactID, true)
 			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter)), undo: undo}
 		}},
@@ -365,8 +357,6 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			return droppedEdit{dropped: dropped, undo: undo}
 		}},
 		{name: "issue-closed-refuses-the-run-whole", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
-			// no room heard of it, so the append gate refuses D's run whole (ErrIssueClosed), and
-			// the room's close ends Q's socket too, so no barrier of P's need reach Q first.
 			closeIssueUnheard(t, r.pair, r.issue, closedLongAgo)
 			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter))}
 		}},
@@ -400,7 +390,6 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			if stored[dropped.marker] != 0 {
 				t.Errorf("the stored text holds the dropped edit %s %d times, want none", dropped.marker, stored[dropped.marker])
 			}
-			// The room's close ends Q's socket too; once its reader has stopped, Q's copy is final.
 			testwait.Receive(t, "Q's socket to end with the room's close", r.other.Ended)
 			if text := markdown(r.other); strings.Contains(text, dropped.marker) {
 				t.Errorf("Q received the dropped edit %s, which the store never held: its copy reads %q", dropped.marker, text)
@@ -439,7 +428,6 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	}
 }
 
-// A, Q, another editor of the room on A, which receives each of P's edits once the store holds it,
 type droppedEditRoom struct {
 	pair              *dispatchPair
 	issue, artifactID string
@@ -469,8 +457,6 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	return r
 }
 
-// sendApplied has P send an edit, and returns it once the room on A has applied it while Q
-// received nothing of it (requireUnrelayed). The row's hold keeps the store from it meanwhile.
 func (r *droppedEditRoom) sendApplied(t *testing.T) *keptEdit {
 	t.Helper()
 	edit := r.browser.send(t, r.ledger.marker(browserWriter))
@@ -482,17 +468,12 @@ type statusPeer struct {
 	login      string
 	artifactID string
 	doc        *crdt.Doc
-	// mu guards socket, edits, each edit's carried and resent, barriers, and each socket's fields
-	// below its writes.
-	mu     sync.Mutex
-	socket *statusSocket
-	edits  []*keptEdit
-	// barriers counts the barriers the peer announced (announceBarrier), each one's awareness
-	// clock.
-	barriers uint64
+	mu         sync.Mutex
+	socket     *statusSocket
+	edits      []*keptEdit
+	barriers   uint64
 }
 
-// statusPeerAwarenessClient is the awareness client a statusPeer announces its barriers as.
 const statusPeerAwarenessClient uint64 = 4004
 
 type keptEdit struct {
@@ -756,12 +737,6 @@ func (p *statusPeer) barrier(t *testing.T) {
 	}
 }
 
-// announceBarrier sends the room an awareness update of the peer's client whose state is
-// {"barrier": n}, the peer's nth, as y-protocols encodes one (docspeer.SetAwareness), and returns
-// that client and state. The room reads it after every frame the peer sent before it, and relays
-// it to its other peers at once: it holds a document's messages for a store, never its awareness
-// (INFRA-9179's R4, docs/send_hold.go). So a peer that holds the state has read every relay of
-// those frames that the room did not hold back.
 func (p *statusPeer) announceBarrier(t *testing.T) (uint64, map[string]any) {
 	t.Helper()
 	p.mu.Lock()
@@ -787,11 +762,6 @@ func (p *statusPeer) announceBarrier(t *testing.T) (uint64, map[string]any) {
 	return statusPeerAwarenessClient, state
 }
 
-// requireUnrelayed fails the test unless the room browser is on applied edit, which the store
-// does not hold yet, and other, another editor of that room, received nothing of it: the browser
-// announces a barrier after edit (announceBarrier), and once other holds it, other's copy must not
-// hold edit's marker. Where the room relayed edit before its store, other reads that relay before
-// the barrier, which the room's one writer to other sends after it.
 func requireUnrelayed(t *testing.T, browser *statusPeer, other *docstest.Peer, edit *keptEdit) {
 	t.Helper()
 	client, state := browser.announceBarrier(t)

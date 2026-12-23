@@ -34,14 +34,8 @@ type documentTestHooks interface {
 	SchemaRechecks() (docs.SchemaRecheckCounts, error)
 }
 
-// pauseParkedWait is how long a GET of a pause (.../_test/live-write-pauses/{point},
-// .../_test/socket-pauses/{point}, .../_test/write-pauses/{point}) waits for a caller to park when
-// the request names no ?wait.
 const pauseParkedWait = 10 * time.Second
 
-// pauseWait is how long a GET of a pause waits for a caller to park: ?wait, a positive Go
-// duration, or pauseParkedWait where the request names none. Any other ?wait is answered 400
-// WAIT_INPUT, and ok is false.
 func pauseWait(w http.ResponseWriter, r *http.Request) (wait time.Duration, ok bool) {
 	raw := r.URL.Query().Get("wait")
 	if raw == "" {
@@ -134,14 +128,10 @@ func (s *server) getRoomCounters(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, counters)
 }
 
-// holdVerdicts is the body GET /api/v1/artifacts/{id}/_test/hold-verdicts answers.
 type holdVerdicts struct {
 	Verdicts []docs.HoldVerdict `json:"verdicts"`
 }
 
-// getHoldVerdicts answers {"verdicts": [{"socket": n, "offer": n, "verdict": "held" | "released" |
-// "dropped by close"}, ...]}: what the store hold of this process decided for each SyncStatus it
-// was offered for a socket of the document, in the order offered (docs.Service.HoldVerdicts).
 func (s *server) getHoldVerdicts(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -212,13 +202,6 @@ func (s *server) holdRoomPersistence(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// The three handlers of a kind of pause - a live write's, a document socket's token step's
-// (safe_delete_test_hooks.go), a write of caller content's (write_pause_test_hooks.go) - differ
-// only in the point type they read {point} as, the hooks' method they call and the body they
-// answer, so each kind's are the three below with its own.
-
-// armPauseHook arms a pause of the document {id} at {point} through arm: 204 once armed; 409
-// PAUSE_ARMED when one already is.
 func armPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, arm func(documentTestHooks, string, P) error) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -231,8 +214,6 @@ func armPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// awaitPauseHook waits up to ?wait (pauseWait) for a caller to park at the pause armed for {id}
-// and {point} through await, and answers state(true), or state(false) when none did in that time.
 func awaitPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, await func(documentTestHooks, context.Context, string, P) error, state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -255,8 +236,6 @@ func awaitPauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request
 	}
 }
 
-// releasePauseHook disarms the pause armed for {id} and {point} through release, lets the caller
-// parked there go on, and answers state(parked): whether one had parked.
 func releasePauseHook[P ~string](s *server, w http.ResponseWriter, r *http.Request, release func(documentTestHooks, string, P) (bool, error), state func(parked bool) any) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {
@@ -276,8 +255,6 @@ func (s *server) armLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	armPauseHook(s, w, r, documentTestHooks.ArmLiveWritePause)
 }
 
-// awaitLiveWriteParked waits up to ?wait (pauseWait) for a write to park at the armed pause and
-// answers {"parked": true}, or {"parked": false} when none did in that time.
 func (s *server) awaitLiveWriteParked(w http.ResponseWriter, r *http.Request) {
 	awaitPauseHook(s, w, r, documentTestHooks.AwaitLiveWriteParked, liveWritePauseBody)
 }

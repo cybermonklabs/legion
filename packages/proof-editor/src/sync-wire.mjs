@@ -28,10 +28,6 @@ export function derivesAttribute(nodeName, key) {
 }
 
 /**
- * The attribute the editor stamps on any block that has none (`BLOCK_ID_ATTR`,
- * `./editor/schema/block-ids.ts`, named again here so this module imports no editor schema): an
- * identity, which no person's change writes. Unlike `DERIVED_ATTRIBUTES`, a page stores a change
- * of it, so `changesOnlyDerived` does not read it.
  */
 const STAMPED_ATTRIBUTE = "blockId";
 

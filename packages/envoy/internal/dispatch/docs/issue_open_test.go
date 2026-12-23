@@ -84,10 +84,6 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 	return requireScopeAndText(t, connectPeer(t, serverURL, artifactID, login), login, scope, text)
 }
 
-// connectCurrentPage connects login's browser as a page of this build opens artifactID once it has
-// read the document's text (currentPageURL), and requires scope and text as connectWithScope does.
-// connectWithScope's socket carries no capability and no count: it is an earlier page's, which a
-// document deleted at least once refuses 409 EARLIER_PAGE_REFUSED at its upgrade.
 func connectCurrentPage(t *testing.T, database *store.Store, serverURL, artifactID, login, scope, text string) *docstest.Peer {
 	t.Helper()
 	peer := docstest.Dial(t, currentPageURL(t, database, serverURL, artifactID),
@@ -95,9 +91,6 @@ func connectCurrentPage(t *testing.T, database *store.Store, serverURL, artifact
 	return requireScopeAndText(t, peer, login, scope, text)
 }
 
-// currentPageURL is artifactID's document socket as a page of this build opens it once it has read
-// the document's text: with the document-delete capability and the count of deletes that read
-// answers, the document's count as it stands (countedSocketURL, readDeletes).
 func currentPageURL(t *testing.T, database *store.Store, serverURL, artifactID string) string {
 	t.Helper()
 	deletes, _, err := readDeletes(context.Background(), database.Pool, artifactID)

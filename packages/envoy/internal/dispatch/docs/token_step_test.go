@@ -429,8 +429,6 @@ func TestATokenIsAnsweredFromItsAdmissionAfterTheDocumentIsRemoved(t *testing.T)
 	}
 }
 
-// tokenStepDocument's document, served by a service with its test hooks on, so a row can park a
-// socket's token step (ArmSocketPause).
 func tokenStepDocumentWithHooks(t *testing.T) (*store.Store, *Service, string, string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -596,12 +594,6 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 			seeded := seedOtherClientsRow(t)
 			sendToken(t, socket, artifactID, strconv.Itoa(pmdoc.SchemaVersion()))
 			requireAdmissionsAnswerKeepingTheRow(t, readTokenAnswer(t, socket), seeded, "in a room that dropped a refused update")
-			// The gate refuses the seeded row too. The socket reads no 0 for it before the close:
-			// the room still holds the relay of the writer's refused keystroke for this socket,
-			// which never goes, and ygo keeps every message but awareness, Pongs and Auth answers
-			// behind it (the store hold, send_hold.go). So the row is waited for in the room's own
-			// document, and whether the store took any of it is read once the close has flushed
-			// the room's persistence, below.
 			sendUpdate(t, socket, artifactID, seeded.update)
 			testwait.Until(t, "the room to take the seeded row (its document's clock of the row's client)", func() (uint64, bool) {
 				live := service.srv.GetDoc(artifactID)
@@ -621,11 +613,6 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 
 			release()
 			writerAnswers.requireClosedWithNoReceipt(t, "the writer's socket", documentAdmissionRevokedCloseCode)
-			// Every frame the socket reads until the close is read, and none may be a SyncStatus 1.
-			// The socket reads no answer for the seeded row at all here: its SyncStatus waits in ygo
-			// behind the held relay of the writer's refused keystroke, which never goes, and the
-			// close drops both. So the store check below, not this read, is what shows the gate
-			// refused the row; this read catches a 1 only for an update the socket sent earlier.
 			if positive := readSyncStatusesUntilClose(t, socket); positive > 0 {
 				t.Fatalf("the room answered %d of the socket's updates with SyncStatus 1 before the refusal's close, the seeded row the gate refused among them", positive)
 			}
@@ -637,10 +624,6 @@ func TestATokenIsAnsweredFromItsAdmissionInARoomThatDroppedARefusedUpdate(t *tes
 	}
 }
 
-// readSyncStatusesUntilClose reads the room's messages on connection until the server ends it,
-// requires that end to be a close with 4412 (the close of the failed instance's room,
-// closeSocketsForStore), and answers how many of the messages were a SyncStatus (Hocuspocus
-// message type 8) of 1.
 func readSyncStatusesUntilClose(t *testing.T, connection *gws.Conn) (positive int) {
 	t.Helper()
 	_ = connection.SetReadDeadline(socketDeadline(t))

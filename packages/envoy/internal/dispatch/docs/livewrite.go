@@ -175,12 +175,6 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
-	// Every operation of a live write takes its fork here, so this is where a write of a caller's
-	// content made at a count of deletes other than the document's is refused, before it changes
-	// anything. The count is the one the transaction's read made under the document's advisory
-	// lock (readFork, headUnderDocumentLock), which the transaction holds to its end, so it also
-	// judges an operation that takes the fork an earlier one left, or rebuilds it, and reads no
-	// count.
 	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
 		return nil, err
 	}

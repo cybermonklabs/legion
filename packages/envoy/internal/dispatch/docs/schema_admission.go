@@ -100,13 +100,8 @@ type schemaAdmission struct {
 	writable      bool
 	revoked       bool
 	canWrite      SocketWriteCheck
-	// earlierPage is whether the socket's page holds no document-delete capability
-	// (webcaps.DocumentSocketIsEarlierPage), which a delete closes with 4412 rather than 4410
-	// (earlierPageClose).
-	earlierPage bool
-	// deletes is the document's count of deletes the admission held the socket to
-	// (admitDeleteFence), which its token step reads the document's against again (countClose).
-	deletes int64
+	earlierPage   bool
+	deletes       int64
 	// cancel ends the socket's own context. Cancelling it with errSchemaRevoked makes ygo send
 	// the peer that cause's close frame and close the connection (sjawhar/ygo
 	// provider/websocket/server.go, ServeHTTP's context watcher).
@@ -115,23 +110,11 @@ type schemaAdmission struct {
 	// writer/reader filter; tests read framesWrittenBeforeEnd after the revoke.
 	// revokeUnless does not read it: cancelling the socket's own context ends the connection,
 	// and socketEnd observes it at each decision.
-	end *socketEnd
-	// joining is whether the socket is past its room's recovery (awaitRoomRecovery), from where
-	// it reserves a room and joins the room's instance: a close of the room waits for a socket
-	// that has joined no instance only from here (closing), since one before it holds no room.
-	joining atomic.Bool
-	// instance is the room instance the socket joined (bindSocketLocked), whose failure closes it;
-	// nil until it joins one.
+	end      *socketEnd
+	joining  atomic.Bool
 	instance atomic.Pointer[roomInstance]
 }
 
-// schemaAdmissions is the admission of every document socket this process serves, from before
-// ServeHTTP's first read of the document's delete mark until ServeHTTP returns, so a room's close
-// waits for a socket that can still join it (closing). Its zero value is ready to use. A token's
-// answer never looks in here - it reads the admission its own socket's context carries - so this is
-// the set a re-check walks (revokeUnless), and the lock is what orders a re-check's revoke against
-// that answer. An admission's key, page and writable state are written under the lock (decide),
-// since the socket is in the set before ygo authorizes it.
 type schemaAdmissions struct {
 	mu      sync.Mutex
 	sockets map[*schemaAdmission]struct{}
@@ -146,16 +129,12 @@ func (a *schemaAdmissions) admit(admission *schemaAdmission) {
 	a.sockets[admission] = struct{}{}
 }
 
-// decide records what ygo's authorize decided of admission's socket: the room and token it was
-// admitted with, the page it presented, and whether it is writable.
 func (a *schemaAdmissions) decide(admission *schemaAdmission, key schemaAdmissionKey, page schemaPage, writable bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	admission.key, admission.page, admission.writable = key, page, writable
 }
 
-// remove forgets admission's socket, which has ended: its ServeHTTP has returned, so it sends the
-// page nothing more (socketEnd.finish), and its instance forgets it.
 func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	a.mu.Lock()
 	delete(a.sockets, admission)
@@ -168,9 +147,6 @@ func (a *schemaAdmissions) remove(admission *schemaAdmission) {
 	}
 }
 
-// closing is the end of every socket of room this process serves that joined instance, or, where
-// unjoined says so, is past the room's recovery (joining) and joined no instance yet: the sockets
-// a close of instance's room ends (awaitCloseFrames).
 func (a *schemaAdmissions) closing(room string, instance *roomInstance, unjoined bool) []*socketEnd {
 	a.mu.Lock()
 	defer a.mu.Unlock()

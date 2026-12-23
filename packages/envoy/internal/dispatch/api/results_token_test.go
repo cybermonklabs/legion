@@ -72,11 +72,6 @@ func resultsLimitedToken() limitedToken {
 	}
 }
 
-// GET /ws/live and GET /ws/doc/{room} are walked the same way through their own chains
-// (liveSocketHandler, documentSocketHandler), with the socket replaced. A row is counted once its
-// assertions have run, and the count is held to the rows the registered server mounts in both
-// versions (its two route indexes, one entry a row), so a walk that skipped a row, or walked none,
-// or walked no /api/v2 row, fails.
 func walkEveryChainWith(t *testing.T, token limitedToken) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})

@@ -140,7 +140,6 @@ func pair(s stat, a, b func(stat) float64, d int) string {
 	return num(a(s), d) + " / " + num(b(s), d)
 }
 
-// triplet renders "a / b / c" of a stat, or "-" when it holds no values.
 func triplet(s stat, a, b, c func(stat) float64, d int) string {
 	if s.N == 0 {
 		return "-"

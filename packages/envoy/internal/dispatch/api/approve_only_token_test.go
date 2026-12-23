@@ -176,8 +176,6 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 	if !refusedAsApproveOnly(live) {
 		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", liveSocketPattern, live.Code, live.Body.String(), contracts.DispatchApproveOnlyToken)
 	}
-	// The token acts for its person, whose page the document socket would open writable: the gate
-	// refuses it before the person is read.
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
 	if document := rig.send(t, rig.approveOnly, http.MethodGet, room, nil); !refusedAsApproveOnly(document) {
 		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", room, document.Code, document.Body.String(), contracts.DispatchApproveOnlyToken)

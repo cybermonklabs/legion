@@ -523,7 +523,6 @@ function readUrl<P extends PathsOf<"get">>(pattern: P, params: PathParams<Op<P, 
   return routeUrl(pattern, params);
 }
 
-
 export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}", "patch">) {
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
 }
@@ -702,7 +701,6 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
   );
 
 /**
- *  `precondition`, which the form sends as the object's JSON text, and its count of deletes as
  *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
@@ -1040,10 +1038,6 @@ export class DispatchApiClient {
     quiet?: () => void,
     trees = true
   ): Promise<Response> {
-    // says it draws none; no other client sends it. It names the page's build for the request
-    // log when the build is known. It always sends the document-delete capability: Dispatch
-    // refuses stale writes to a restored document as `DOCUMENT_DELETED_SINCE_READ` for this
-    // page and as `EARLIER_PAGE_REFUSED` for a page that names its build without the capability.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
@@ -1915,9 +1909,6 @@ export class DispatchApiClient {
     );
   }
 
-  /** `POST /api/v1/artifacts/{id}/rebuild`: the document rebuilt from `source`, markdown the
-   *  caller supplies with the document's count of deletes it was made at, or, with none, from its
-   *  latest saved version, which stores no caller's text and so names no count. */
   rebuildArtifact(
     id: string,
     source: { readonly markdown: string; readonly deleteCount: number | undefined } | undefined,

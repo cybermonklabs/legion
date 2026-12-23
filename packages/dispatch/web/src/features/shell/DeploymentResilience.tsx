@@ -95,19 +95,12 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 }
 
 function markPageStaying(): void {
-  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent. Such
-  // a prompt follows `beforeunload`, so the page that was leaving is the one whose reload was
-  // refused. A page that was not leaving has a recovery reload still waiting for the open
-  // documents' save (`reloadAfterSave`), which the reader cannot stop and which will happen, so
-  // that reload's record stays and `pagehide` spends it: a reader typing through the wait is the
-  // case that wait exists for, and the reload it takes counts against the budget like any other.
   if (leavingPage) {
     chunkReloadAskedAt = undefined;
     chunkReloadTaken = false;
   }
   leavingPage = false;
   lastDownloadUrl = undefined;
-  // A reload given up for a navigation that did not happen after all is still owed.
   if (chunkReloadOwed) {
     chunkReloadOwed = false;
     reloadForChunkFailure();
@@ -151,14 +144,8 @@ export function spendChunkReload(now: number): boolean {
 
 let chunkReloadAskedAt: number | undefined;
 
-// Whether a chunk failure's reload was given up for a navigation the reader began during the wait
-// for the save: asked again once the page is plainly still theirs (`markPageStaying`).
 let chunkReloadOwed = false;
 
-// Whether the reload asked for (`chunkReloadAskedAt`) has been taken: its wait for the open
-// documents' save settled and it called `window.location.reload()`. A page that goes before that -
-// the reader followed a link while the save was still settling - goes for the reader's navigation,
-// not for the reload, so its `pagehide` spends nothing.
 let chunkReloadTaken = false;
 
 function spendAskedChunkReload(): void {
@@ -168,18 +155,10 @@ function spendAskedChunkReload(): void {
   }
   chunkReloadAskedAt = undefined;
   chunkReloadTaken = false;
-  // The ask wrote this record once already (`chunkReloadRecordable`). A storage that refuses it
-  // now, between the ask and the page's going, keeps no record of this one reload; the reload
-  // still happens, and the next load's ask finds the storage refusing and reloads nothing.
   spendChunkReload(askedAt);
 }
 
 /**
- * Whether the tab's record of recovery reloads takes one more at `now`: it writes the record with
- * `now` added, as the reload's spend at `pagehide` will, and then puts the record back as it was,
- * so nothing is spent before the page goes. A write the browser refuses (a full quota, a storage
- * it denies the page) answers false: a reload no record would count is one nothing bounds, so it
- * is not asked for, as `web/index.html`'s inline script reloads nothing it cannot record.
  */
 function chunkReloadRecordable(now: number): boolean {
   try {
@@ -196,9 +175,6 @@ function chunkReloadRecordable(now: number): boolean {
   }
 }
 
-// Reloads the page for a chunk that failed to download while online, from the tab's budget, once
-// the open documents' input is saved (`reloadAfterSave`), and never where the tab could not record
-// the reload (`chunkReloadRecordable`).
 function reloadForChunkFailure(): void {
   if (leavingPage) {
     return;
@@ -215,16 +191,11 @@ function reloadForChunkFailure(): void {
   }
   chunkReloadAskedAt = now;
   void reloadAfterSave(() => {
-    // The reader began leaving the page while the save settled - a link followed, a form sent, an
-    // address typed. Their navigation stands: this reload would replace it, and the page they come
-    // back to meets the same failure with the tab's budget as it was.
     if (leavingPage) {
       chunkReloadAskedAt = undefined;
       chunkReloadOwed = true;
       return false;
     }
-    // A key press during the wait may have ended the ask (`markPageStaying`): the reload taken
-    // now is spent all the same.
     chunkReloadAskedAt ??= now;
     chunkReloadTaken = true;
     return true;
@@ -233,16 +204,10 @@ function reloadForChunkFailure(): void {
 
 declare global {
   interface Window {
-    /** Set while this bundle's chunk recovery runs: `web/index.html`'s inline script calls it for
-     *  a script, module preload or stylesheet of this build that failed to download, in place of
-     *  its own reload at once, so a reload waits for the open documents' save. */
     __dispatchChunkFailed?: () => void;
   }
 }
 
-// `<link>` is seen first by `web/index.html`'s inline script, which hands it to this recovery
-// (`window.__dispatchChunkFailed`) while it runs; whichever of the two asks first, the reload is
-// asked for once (`chunkReloadAskedAt`) and waits for the save.
 export function installChunkFailureRecovery(): () => void {
   const navigation = window.navigation;
   window.addEventListener("beforeunload", markPageLeaving);
@@ -267,7 +232,6 @@ export function installChunkFailureRecovery(): () => void {
     if (window.__dispatchChunkFailed === reloadForChunkFailure) {
       delete window.__dispatchChunkFailed;
     }
-    // Nothing of this recovery is left to spend a reload it asked for, so its record ends here.
     chunkReloadAskedAt = undefined;
     chunkReloadTaken = false;
     chunkReloadOwed = false;
@@ -325,14 +289,9 @@ function holdsUnkeptInput(): boolean {
 }
 
 /**
- * chunk ahead of a deploy: a tab that needs a chunk the new build no longer serves reloads
- * (`installChunkFailureRecovery`). The reload paths wait for open documents' input to be saved
- * or shown as not saved (`reloadAfterSave`).
  */
 export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
-  // The Reload a person presses: a press whose save reported input the store refused leaves the
-  // page showing that input with Copy text (`UnsavedInput`), and the next press reloads.
   const reload = usePersonReload();
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);

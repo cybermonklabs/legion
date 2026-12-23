@@ -67,10 +67,6 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
 }
 
 /**
- *  `human` is what `/auth/whoami` says: a person is offered the field and the Remove, any other
- *  principal is not. `/auth/whoami` answers a person alone, as kind `user` (the person the cookie
- *  names, or the owner of a bearer that holds `person`), and any other caller 401, so the kind
- *  `agent` below is no answer the server sends: it holds the section to `isHuman`'s refusal of every
  *  kind but `user`, which the SPA's contract cannot type, hence the cast. */
 async function renderSection(
   server: LegionServer,

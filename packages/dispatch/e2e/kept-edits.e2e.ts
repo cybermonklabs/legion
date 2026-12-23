@@ -75,13 +75,10 @@ import { holdDocumentLock, type StoreGate } from "./witness/store-gate";
 
 const SHOWS = "Written before the edits.";
 
-/** The one Dispatch process of this one-stack run, which every safe-delete hook goes to. */
 const stack: DocumentApi = { process: "a" };
 
 const WATCH_MS = 3000;
 
-/** An issue's document holding `SHOWS`, made through the API, with its issue's key and the
- *  document as its upload answered it: what a restore's event carries (`restoreAnnounced`). */
 async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
   await createProject({ key: "KEPT", name: "Kept edits" });
   const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
@@ -386,11 +383,6 @@ test("a row that names no login shows on a live document only once the reader's 
       name: "Saved edits of a document this page could not read",
     });
 
-    // The read succeeds and the parked row applies to the live document, so the panel opens that
-    // document to apply it (`KeptEdits.tsx`'s `useCurrentDocument`). Its admission restores and
-    // sends bob's own rows, as every page of the document does, and once Dispatch stores them they
-    // are saved and the panel rightly shows them no more. This row reads the same rows across four
-    // reads, so its page sends nothing and every row stays stored to be read.
     await page.addInitScript(() => {
       Object.assign(window, { __dispatchHoldSocketSends: true });
     });
@@ -529,13 +521,6 @@ test("residual R-2: a writable restore drops a saved row whose text the document
   test.skip(dropped === 0, "no row was dropped: this pass read nothing of R-2");
 });
 
-// The safe delete's rows: a page holds a saved row whose edit Postgres does not hold, and keeps it
-// through each case. This build serves no delete of a written document, so each row deletes with
-// the test hook (`deleteDocument`, `restoreDocument` of e2e/safe-delete.ts), which writes the mark
-// and closes the room as a delete does.
-
-/** A tab of `alice` types `text` into `document` offline and closes: the rows it saved, whose edit
- *  Postgres does not hold. */
 async function savedOffline(
   alice: BrowserContext,
   document: SavedEditDocument,
@@ -547,13 +532,10 @@ async function savedOffline(
   return rows;
 }
 
-/** Reads what Postgres holds of document `id` for WATCH_MS - its stored updates and its newest
- *  version - and fails the moment either holds `text`. */
 async function neverStored(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {
     expect(await storedTree(id), `${why}: doc_updates`).not.toContain(text);
     expect(await newestVersionMarkdown(id), `${why}: the newest version`).not.toContain(text);
-    // Nothing on the page says a row reached the store, so it is read again and again for
     await sleep(250);
   }
 }
@@ -618,7 +600,6 @@ test("safe delete: rows: the deleted-document page keeps the row", async ({ brow
 });
 
 // SLOW(>=2s): a tab types offline, the document is deleted and restored, and a second tab is
-// admitted writable at the new count and watched for the store's window.
 test("safe delete: rows: a row below the delete count is kept and never sent", async ({
   browser,
 }) => {
@@ -639,9 +620,6 @@ test("safe delete: rows: a row below the delete count is kept and never sent", a
   }
 });
 
-/** A row another tab saved for alice in this build's form, whose one update types `text` into a
- *  paragraph an earlier update of its own client made, which no store holds: a page that applies
- *  it parks it, as a row typed against a history the document no longer holds parks. */
 function rowOnALostHistory(id: string, text: string): StoredEditRow {
   const doc = new Y.Doc();
   doc.clientID = 4_000_000_011;
@@ -687,7 +665,6 @@ test("safe delete: rows: a row that parks is kept and never sent", async ({ brow
 });
 
 // SLOW(>=2s): a tab types offline, the issue closes, and a second tab's read-only admission is
-// watched for the store's window.
 test("safe delete: rows: a read-only admission keeps the row and sends none", async ({
   browser,
 }) => {
@@ -697,7 +674,6 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
   const alice = await asUser(browser, "alice");
   try {
     const rows = await savedOffline(alice, document, typed);
-    // A closed issue's document admits its socket read-only.
     await patchIssue(document.path.split("/")[2] ?? "", { status: "done" });
     const page = await alice.newPage();
     await page.goto(document.path);
@@ -711,7 +687,6 @@ test("safe delete: rows: a read-only admission keeps the row and sends none", as
 });
 
 // SLOW(>=2s): tab Y types offline, tab X's replay of its rows pauses after one row, the document
-// is deleted, and the replay resumes on a page whose connection the delete closed.
 test("safe delete: rows: an interrupted replay leaves each edit in a saved row or in doc_updates", async ({
   browser,
 }) => {
@@ -748,8 +723,6 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
         await clocksNotKept(x, document.id, rows),
         "each edit of Y is in a saved row or in doc_updates"
       ).toEqual([]);
-      // The rows and the store change with nothing on the page to say so, so both are read again
-      // and again for WATCH_MS; a tenth of a second between reads catches a loss early.
       await sleep(100);
     }
   } finally {
@@ -757,16 +730,10 @@ test("safe delete: rows: an interrupted replay leaves each edit in a saved row o
   }
 });
 
-/** How long a row of "Adds nothing" may take to hold the store: the store gate's wait for the
- *  document's lock. */
 const STORE_GATE_WAIT_MS = 30_000;
 
-/** How long the failed-store row holds the room's own appends (`holdPersistence`), from before
- *  tab Y opens: longer than two tabs take to open and type under load, so the room's first append
- *  asks whether to fail only after tab X has resent Y's rows and the row has armed the failure. */
 const FAILED_STORE_HOLD_MS = 20_000;
 
-/** Of `rows`, the ones whose bytes tab X's first document socket has not sent. */
 async function unsentRows(
   sockets: DocumentSocketReader,
   rows: readonly StoredEditRow[]
@@ -775,24 +742,6 @@ async function unsentRows(
   return rows.filter((row) => !sent.includes(Buffer.from(row.update).toString("hex")));
 }
 
-/**
- * The start both rows of "Adds nothing" share: the hold of
- * the document's messages is off while each SyncStatus still waits for the store
- * (`hold_off_artifact`), and the store is held: the document's lock, which every append of its
- * history takes, a settlement's included, is held on a session of the row's own
- * (`holdDocumentLock`). `hold-persistence` alone cannot hold the store here: it holds only the
- * room's own append (`StoreUpdateStored`), and a settlement, 250 ms after the edit in this harness
- * (`run-server.sh`'s settle delay), flushes the room's queue to `doc_updates` past it.
- * `appendHoldMs`, where given, also holds the room's own appends that long (`holdPersistence`),
- * armed before tab Y opens: a page's admission can send an update of its own, and the room's
- * appends run one at a time, so an append that asked before the failure was armed and then waited
- * for the lock the gate holds would keep every later append of the room, the held one included,
- * from asking until the gate goes. Tab Y types `text` online, tab X opens and
- * receives Y's edit from the room before Postgres holds it, and Y's socket is cut so that no
- * receipt reaches Y. X's admission then replays Y's rows, which add nothing to X's copy, and
- * resends their bytes. Answers the gate, which the caller commits or closes, X, a hold of X's
- * next document sockets, Y's rows, and the reader of X's document sockets.
- */
 async function addsNothing(
   alice: BrowserContext,
   document: SavedEditDocument,
@@ -824,8 +773,6 @@ async function addsNothing(
     ).not.toEqual([]);
     yTransport.hold();
     await yTransport.sever();
-    // X's admission has resent each of Y's rows, or let it go unsent: each row then asserts the
-    // resend itself, after what it reads of a row that went.
     await expect
       .poll(
         async () => {
@@ -843,7 +790,6 @@ async function addsNothing(
 }
 
 // SLOW(>=2s): the store is held until tab X has resent Y's rows, and the rows are read until each
-// has gone.
 test("safe delete: rows: adds nothing: a replayed row goes only on its frame's receipt, once doc_updates holds its edit", async ({
   browser,
 }) => {
@@ -858,8 +804,6 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
     const unstored = await rowsNotStored(document.id, rows);
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     const held = gate;
-    // The store stays held for WATCH_MS while the rows are watched, then is let go: a row that goes
-    // while it is held goes with its edit outside doc_updates, which the watch below refuses.
     const letGo = sleep(WATCH_MS)
       .then(() => held.commit())
       .catch((error: unknown) => error);
@@ -875,8 +819,6 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
           "the edit is in doc_updates when the row goes"
         ).toEqual([]);
       }
-      // A row goes with nothing on the page to say so, so the store is read again and again; a
-      // twentieth of a second between reads finds a row soon after it went.
       await sleep(50);
     }
     expect(await unsentRows(sockets, rows), "tab X sent the bytes of each of Y's rows").toEqual([]);
@@ -895,7 +837,6 @@ test("safe delete: rows: adds nothing: a replayed row goes only on its frame's r
 });
 
 // SLOW(>=2s): the room's own append is held for FAILED_STORE_HOLD_MS by design, and its failure is
-// waited for.
 test("safe delete: rows: adds nothing: a failed store closes the socket with 4412 before any receipt, and the row stays", async ({
   browser,
 }) => {
@@ -910,12 +851,7 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
     expect(await unsentRows(sockets, rows), "tab X sent the bytes of each of Y's rows").toEqual([]);
     const unstored = await rowsNotStored(document.id, rows);
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
-    // X's provider reconnects after a 4412, and its next admission records Y's rows again as its
-    // own once a room loaded from Postgres lacks them: held here, so the rows are read as the
-    // failure left them.
     holdReconnects();
-    // The room's held append asks once its hold ends, and fails; the room closes its sockets. The
-    // document's lock stays held, so no settlement stores the edit meanwhile.
     await setSafeDeleteSwitches(stack.process, {
       fail_next_append: document.id,
       hold_off_artifact: document.id,
@@ -938,14 +874,7 @@ test("safe delete: rows: adds nothing: a failed store closes the socket with 441
   }
 });
 
-// The replay writes no copy of another tab's rows: each row is
-// applied as the server's, sent as the bytes it was stored as, and goes only on the server's
-// receipt for a frame that carried it (`pending-sync.ts`, `restoredRows`). So IndexedDB refusing
-// every new row this tab writes loses nothing: no row of Y goes before doc_updates holds its edit,
-// and no copy of them is stored.
 // SLOW(>=2s): tab Y types offline, and tab X's replay of its rows meets a store that refuses
-// every new row while Postgres's store is held for WATCH_MS, and the rows are read until each has
-// gone.
 test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each source row until doc_updates holds its edit", async ({
   browser,
 }) => {
@@ -960,7 +889,6 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     expect(unstored.length, "rows of Y whose edit Postgres does not hold").toBeGreaterThan(0);
     gate = await holdDocumentLock(document.id, Date.now() + STORE_GATE_WAIT_MS);
     const x = await alice.newPage();
-    // IndexedDB refuses each new row this tab writes: the transaction that adds it aborts.
     await x.addInitScript(() => {
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
@@ -972,8 +900,6 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
     await openWritable(x, document);
     await expect(documentEditor(x), "tab X's replay applied Y's rows").toContainText(typed);
     const held = gate;
-    // The store stays held for WATCH_MS while the rows are watched, then is let go: a row that goes
-    // while it is held goes with its edit outside doc_updates, which the watch below refuses.
     const letGo = sleep(WATCH_MS)
       .then(() => held.commit())
       .catch((error: unknown) => error);
@@ -991,8 +917,6 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
           "the edit is in doc_updates when the row goes"
         ).toEqual([]);
       }
-      // A row goes with nothing on the page to say so, so the store is read again and again; a
-      // twentieth of a second between reads finds a row soon after it went.
       await sleep(50);
     }
     const committed = await letGo;
@@ -1008,14 +932,12 @@ test("safe delete: rows: a replay that IndexedDB refuses new rows to keeps each 
   }
 });
 
-/** What the rows of "a replay whose send the server refuses" insert. */
 const REFUSED_SEND = {
   built: " Typed after the refused list.",
   listed: "A listed line the document refuses.",
   taken: " Taken by the store.",
 } as const;
 
-/** The paragraph of `doc` whose text starts with `SHOWS`. */
 function shownParagraph(doc: Y.Doc): Y.XmlElement {
   for (const node of doc.getXmlFragment("prosemirror").toArray()) {
     const text = node instanceof Y.XmlElement ? node.get(0) : undefined;
@@ -1026,17 +948,6 @@ function shownParagraph(doc: Y.Doc): Y.XmlElement {
   throw new Error(`the stored document holds no paragraph that reads "${SHOWS}"`);
 }
 
-/**
- * Three rows earlier tabs saved for alice in this build's form, over `base`, the document `id`
- * as Postgres holds it. `taken`, one tab's, types into the document's paragraph. `refused`,
- * another tab's, puts a bullet list in that paragraph, which the Proof schema never admits, so
- * the server refuses its frame at once with the refused-update close. `built`, that tab's next
- * row, types into the paragraph after it, so it is of the suffix the refusal names. The clients
- * put `refused` and `built` before `taken` in the store's key order, the order the restore sends
- * rows in: the server writes a refusal's close after the SyncStatus it holds for an earlier frame
- * of the socket, which waits for the store, so a refused frame behind `taken` would be closed
- * only once the held store is let go.
- */
 function refusedSendRows(
   id: string,
   base: Y.Doc
@@ -1080,12 +991,7 @@ function refusedSendRows(
   };
 }
 
-// A replay sends each row it restores as the bytes it was stored as. The server refuses a row's
-// frame with its refusal message, SyncStatus 0 and the refused-update close: the page then keeps
-// the refused row and the rows built on it as work it cannot send, and every other row still goes
-// only on a receipt for a frame that carried it.
 // SLOW(>=2s): tab X restores the rows of earlier tabs while Postgres's store is held for WATCH_MS,
-// the server refuses one row's frame, and the rows are read until the row it takes has gone.
 test("safe delete: rows: a replay whose send the server refuses keeps the refused row and the row built on it, kept and never sent, and drops the other row only once doc_updates holds its edit", async ({
   browser,
 }) => {
@@ -1124,8 +1030,6 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
       "Postgres does not hold the other row's edit while the store is held"
     ).not.toEqual([]);
     const held = gate;
-    // The store stays held for WATCH_MS while the rows are watched, then is let go: the row the
-    // server takes may go only once doc_updates holds its edit, which the watch below checks.
     const letGo = sleep(WATCH_MS)
       .then(() => held.commit())
       .catch((error: unknown) => error);
@@ -1142,8 +1046,6 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
         break;
       }
       expect(Date.now(), "the other row went once the store held its edit").toBeLessThan(deadline);
-      // A row goes with nothing on the page to say so, so the store is read again and again; a
-      // twentieth of a second between reads finds the row soon after it went.
       await sleep(50);
     }
     const committed = await letGo;
@@ -1174,12 +1076,7 @@ test("safe delete: rows: a replay whose send the server refuses keeps the refuse
   }
 });
 
-// The fresh copy a page of this build opens after 4410. The test hook's mark and clear stand in for
-// a delete and a restore, since this build serves no delete that marks, and the restore appends its
-// artifact.restored, as a real one does (`restoreAnnounced`). The page's own socket sends nothing
-// while `window.__dispatchHoldSocketSends` holds it, so text F is a saved row and not stored.
 // SLOW(>=2s): the page types F, the document is deleted and restored while the page's read of the
-// text is held, and what Postgres holds is watched, then read again from a room it loads.
 test("safe delete: fresh copy after 4410: the page opens a fresh copy at the new count, keeps F as kept work, and Postgres never holds F", async ({
   browser,
 }) => {

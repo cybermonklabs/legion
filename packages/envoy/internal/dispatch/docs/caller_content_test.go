@@ -18,20 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// pageActor writes every document text of this file, as a person at a browser does.
 var pageActor = model.Actor{Kind: "user", ID: "alice"}
 
-// earlierPageContext is ctx as a request of an earlier page carries it: a page that names its
-// build and not the document-delete capability, which the API records on every route's context
-// (webcaps.WithRequest, api's routeContext).
 func earlierPageContext(ctx context.Context) context.Context {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
 	request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-earlier.js")
 	return webcaps.WithRequest(ctx, request)
 }
 
-// capabilityPageContext is ctx as a request of a page that names the document-delete capability
-// carries it: the page a release of this build serves.
 func capabilityPageContext(ctx context.Context) context.Context {
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/artifacts/document/edits", nil)
 	request.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-current.js")
@@ -39,30 +33,22 @@ func capabilityPageContext(ctx context.Context) context.Context {
 	return webcaps.WithRequest(ctx, request)
 }
 
-// contentCaller is one kind of caller that writes document content, and the refusal its write
-// made at a count other than the document's gets.
 type contentCaller struct {
 	name    string
 	context func(context.Context) context.Context
 	refusal error
 }
 
-// contentCallers are a page that names the document-delete capability, a caller that names no
-// build (an agent, the command line) and an earlier page.
 var contentCallers = []contentCaller{
 	{name: "a page with the capability", context: capabilityPageContext, refusal: ErrDocumentDeletedSinceRead},
 	{name: "a caller that names no build", context: func(ctx context.Context) context.Context { return ctx }, refusal: ErrDocumentDeletedSinceRead},
 	{name: "an earlier page", context: earlierPageContext, refusal: ErrEarlierPageRefused},
 }
 
-// madeAt is the precondition of a write made at the document's count of deletes deletes, and
-// nothing else.
 func madeAt(deletes int64) *model.EditPrecondition {
 	return &model.EditPrecondition{DeleteCount: &deletes}
 }
 
-// madeAtCurrent is the precondition of a write made at the count of deletes the document
-// artifactID holds now: a write made after its delete and restore, which the comparison takes.
 func madeAtCurrent(t *testing.T, database *store.Store, artifactID string) *model.EditPrecondition {
 	t.Helper()
 	var deletes int64
@@ -74,25 +60,13 @@ func madeAtCurrent(t *testing.T, database *store.Store, artifactID string) *mode
 	return madeAt(deletes)
 }
 
-// contentWrite is one of the four methods that store content a caller sent: how a document is
-// readied for it, and the call the caller's request makes.
 type contentWrite struct {
-	name string
-	// seed makes the document of issue DOC-number the write is made to, readied for it, and
-	// answers its id.
-	seed func(t *testing.T, database *store.Store, service *Service, number int) string
-	// write is the document service's call, on ctx, the request's own context joined to a
-	// transaction (Service.Join), with precondition the one the request carries.
-	write func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error
-	// liveFork is whether the write forks the document's open room when one is resident
-	// (readFork, warmFork), as a write to a document someone has open does. A rebuild refuses
-	// an open room (ErrDocumentLive), so it has no such row.
+	name     string
+	seed     func(t *testing.T, database *store.Store, service *Service, number int) string
+	write    func(ctx context.Context, service *Service, artifactID string, precondition *model.EditPrecondition) error
 	liveFork bool
 }
 
-// contentWrites are the four methods that store content a caller sent: an upload (ReplaceText),
-// an edit batch (ApplyOps), a rebuild from markdown the caller supplied (RebuildDocument) and a
-// decision block's reword (SetAskBlockText).
 func contentWrites() []contentWrite {
 	return []contentWrite{
 		{
@@ -121,7 +95,6 @@ func contentWrites() []contentWrite {
 			name: "RebuildDocument",
 			seed: func(t *testing.T, database *store.Store, service *Service, number int) string {
 				artifactID := pageDocument(t, database, service, number, "Notes.\n")
-				// A rebuild replaces a history ygo cannot load, and nothing else.
 				corruptStoredHistory(t, database, artifactID)
 				return artifactID
 			},
@@ -145,8 +118,6 @@ func contentWrites() []contentWrite {
 	}
 }
 
-// pageDocument is a document of issue DOC-number holding markdown, with no room of it resident,
-// so a write of it reads the stored document as a write of an idle document does.
 func pageDocument(t *testing.T, database *store.Store, service *Service, number int, markdown string) string {
 	t.Helper()
 	artifactID := createIssueDocument(t, database, number, "# Notes\n")
@@ -157,8 +128,6 @@ func pageDocument(t *testing.T, database *store.Store, service *Service, number 
 	return artifactID
 }
 
-// deleteAndRestore deletes and restores the document of issueKey, which leaves it live at one
-// delete.
 func deleteAndRestore(t *testing.T, database *store.Store, issueKey, artifactID string) {
 	t.Helper()
 	markDocumentDeleted(t, database, issueKey, artifactID)
@@ -167,9 +136,6 @@ func deleteAndRestore(t *testing.T, database *store.Store, issueKey, artifactID 
 	}
 }
 
-// contentTransaction runs write in a transaction joined as every route's write is
-// (Service.Join), on ctx, the request's own context, and commits it when the write succeeds. It
-// answers the write's own error, which the rows read.
 func contentTransaction(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
@@ -184,9 +150,6 @@ func contentTransaction(ctx context.Context, service *Service, write func(ctx co
 	return ledger.Commit(ctx)
 }
 
-// storedDocumentState is what a document's stored history and versions hold: the version its
-// updates stand at, how many updates it holds and the number of its latest version. Every write
-// of document text moves it, so two reads of it tell whether a write landed.
 type storedDocumentState struct {
 	head    int64
 	updates int

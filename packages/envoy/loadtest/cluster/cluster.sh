@@ -1594,9 +1594,6 @@ reset_copy() {
   if [ "$template" = "$REPLAY_TEMPLATE" ]; then
     checksum=$(replay_checksum dispatch) || die "loadgen replay-checksum of database dispatch failed"
   fi
-  # The copy carries commit-trigger.sql's triggers even when its template predates one of them (a
-  # seed made before the doc_updates trigger, or the replay's template, which seed-finish never
-  # ran on): the editors' durable probe refuses without it. The file is idempotent.
   psql_write dispatch "$(<"$here/../commit-trigger.sql")" >/dev/null || die "could not install commit-trigger.sql on database dispatch"
   NATS_BOX_POD=$(find_pod nats-box 2>/dev/null || true)
   nats_purge

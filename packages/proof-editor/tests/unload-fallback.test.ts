@@ -1,10 +1,3 @@
-/**
- * The input a page keeps in `localStorage` as it goes, where its own write to IndexedDB, started
- * in `pagehide`, may never commit: each edit under a key of its own, which only the tab that went
- * writes, and which the next load of the page moves into the store of saved rows before a
- * document opens, removing only the keys it read and recorded. A browser with no IndexedDB keeps
- * each such edit in the page's memory instead, and its key until the server answers it.
- */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { IDBObjectStore } from "fake-indexeddb";
 import { Window } from "happy-dom";
@@ -43,7 +36,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** The `localStorage` every tab of one browser profile shares, as happy-dom keeps it. */
 function profileStorage(): Storage {
   const window = new Window();
   cleanups.push(() => void window.happyDOM.close());
@@ -52,8 +44,6 @@ function profileStorage(): Storage {
 
 const WRITER = { issue: "CORE-1", name: "spec.md", slug: "spec" };
 
-/** The rows a tab of Yjs client `clientId` keeps for `artifact` as it goes: one edit each of
- *  `texts`, typed in turn over a document holding "Seed". */
 function rowsTyped(artifact: string, clientId: number, ...texts: string[]): UnloadRow[] {
   const browser = new Y.Doc();
   browser.clientID = clientId;
@@ -74,7 +64,6 @@ function rowsTyped(artifact: string, clientId: number, ...texts: string[]): Unlo
   return rows;
 }
 
-/** The keys whose value `write` changed in `storage`: what it wrote, and what it rewrote. */
 function changedBy(storage: Storage, write: () => void): string[] {
   const before = new Map(Object.entries(snapshot(storage)));
   write();
@@ -92,8 +81,6 @@ function snapshot(storage: Storage): Record<string, string> {
   return items;
 }
 
-/** `storage` as a second tab listed it before the first tab's move removed its keys: reads answer
- *  `listed`, and every write goes to `storage`, as both tabs' writes go to one `localStorage`. */
 function asListedBefore(listed: Record<string, string>, storage: Storage): Storage {
   const keys = Object.keys(listed);
   return {
@@ -108,14 +95,11 @@ function asListedBefore(listed: Record<string, string>, storage: Storage): Stora
   } as Storage;
 }
 
-/** Whether the store holds `row` as a saved row of its document, for its login. */
 async function recorded(row: UnloadRow): Promise<boolean> {
   const rows = await readKeptRows(row.artifactId, row.login);
   return rows.some((kept) => Buffer.from(kept.update).equals(Buffer.from(row.update)));
 }
 
-// Each edit is a key of its own, under the tab's id, written at once: two edits of one document
-// in the same millisecond take two keys, and a later write rewrites no key an earlier one wrote.
 test("each kept edit is a key of its own under the tab's id, and no write rewrites an earlier key", () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -138,8 +122,6 @@ test("each kept edit is a key of its own under the tab's id, and no write rewrit
   for (const key of firstKeys) expect(storage.getItem(key)).toBe(before[key] ?? null);
 });
 
-/** `storage` as a browser at its quota answers it: the writes `refuses` names by their place in
- *  turn, from 1, throw `QuotaExceededError`, and every other read and write goes to `storage`. */
 function storageRefusing(storage: Storage, refuses: (write: number) => boolean): Storage {
   let writes = 0;
   return {
@@ -160,10 +142,6 @@ function storageRefusing(storage: Storage, refuses: (write: number) => boolean):
   };
 }
 
-// A storage that refuses one edit's write - a full quota, say - keeps nothing more of that edit's
-// run, since each later row of it builds on the one refused, and still keeps every row of every
-// other run: another document's, written after the refusal, among them. The write never throws,
-// and the next load moves what it kept.
 test("a write the storage refuses keeps no later row of its run and every row of the others", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -188,9 +166,6 @@ test("a write the storage refuses keeps no later row of its run and every row of
   }).toEqual({ after: false, elsewhere: true, first: true, refused: false });
 });
 
-// The next load moves every kept edit into the store as a saved row of its document, with what
-// the going page would have stored - its client, count of deletes, login, document and time - in
-// the order the page made them, and removes those keys alone: a key of anything else stays.
 test("moveUnloadFallback records each kept edit as a saved row, in order, and removes only its keys", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -223,9 +198,6 @@ test("moveUnloadFallback records each kept edit as a saved row, in order, and re
   expect(Object.keys(snapshot(storage))).toEqual(["dispatch.chunk-reloads"]);
 });
 
-// A kept edit whose record the store refuses - the browser's quota, say - stays in
-// `localStorage` for the next load, and the move answers it as unrecorded, for the page to show as
-// not saved; the one beside it the store took goes.
 test("a kept edit whose record the store refuses keeps its key for the next load", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -259,18 +231,12 @@ test("a kept edit whose record the store refuses keeps its key for the next load
   expect(refusedKeys.map((key) => storage.getItem(key))).toEqual([null]);
 });
 
-// Another tab that loaded at the same time is moving the same kept input under the same client,
-// and takes every key this store reaches for. The store's own tries are bounded (`record`), so the
-// move meets the refusal itself: it opens the store afresh, which reads the client's last row
-// again, and records the edit there. The edit is one of the person's, and no page may drop it.
 test("a kept edit whose keys are taken through the store's own tries is recorded on a store opened afresh", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
   const [kept] = rowsTyped(artifact, 17, " typed as the page went");
   if (kept === undefined) throw new Error("rows");
   const keys = changedBy(storage, () => writeUnloadFallback([kept], storage, "tab-a"));
-  // Every write of the first store is answered as a key another tab holds: its first try and the
-  // five after it. The store the move opens afresh writes.
   let taken = 0;
   const add = IDBObjectStore.prototype.add;
   const adding = spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (
@@ -294,10 +260,6 @@ test("a kept edit whose keys are taken through the store's own tries is recorded
   expect(keys.map((key) => storage.getItem(key))).toEqual([null]);
 });
 
-// Two tabs of one profile load at the same time and both move the same kept input. The second
-// listed the keys before the first removed them, and opens its store after the first tab's rows
-// are written, so no key of its own is taken and nothing refuses its writes. Every edit the going
-// page kept is one edit: the store must hold it once, whichever tab records it.
 test("a kept edit two tabs both move is stored once", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -320,8 +282,6 @@ test("a kept edit two tabs both move is stored once", async () => {
   expect(Object.keys(snapshot(storage)), "no key is left behind").toEqual([]);
 });
 
-/** Gives this process the Web Locks API, as a browser gives it to every tab of one profile: each
- *  name's holders run one after another. */
 function withWebLocks(): void {
   const chains = new Map<string, Promise<unknown>>();
   const locks = {
@@ -342,9 +302,6 @@ function withWebLocks(): void {
   cleanups.push(() => Reflect.deleteProperty(globalThis.navigator, "locks"));
 }
 
-// The Web Locks API, where the browser has it: one tab of a browser moves kept input at a time,
-// so two tabs that load together never record one edit twice, in any order of their lists, opens
-// and writes. The second tab's move waits, and lists nothing once the first has removed the keys.
 test("one tab moves kept input at a time where the browser has Web Locks", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -369,8 +326,6 @@ test("one tab moves kept input at a time where the browser has Web Locks", async
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 
-// A page environment whose `navigator.locks` is null rather than absent - happy-dom's is - moves
-// as a browser without Web Locks does, and the byte check keeps a second copy out.
 test("a page whose navigator answers no Web Locks still moves the kept input", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -385,9 +340,6 @@ test("a page whose navigator answers no Web Locks still moves the kept input", a
   expect(await recorded(sample)).toBe(true);
 });
 
-// A run whose store fails to open - a browser that refuses the read of its client's last row -
-// keeps its keys for the next load and is answered as unrecorded, for the page to show as not
-// saved, and the move goes on: every other run is moved and its keys go.
 test("a run whose store fails to open keeps its keys, and every other run is still moved", async () => {
   const storage = profileStorage();
   const [refused] = rowsTyped(artifactId(), 41, " refused");
@@ -421,7 +373,6 @@ test("a run whose store fails to open keeps its keys, and every other run is sti
   expect(refusedKeys.every((key) => storage.getItem(key) !== null)).toBe(true);
 });
 
-/** Has the rest of the row run as a browser with no IndexedDB. */
 function withoutIndexedDB(): void {
   const real = Object.getOwnPropertyDescriptor(globalThis, "indexedDB");
   Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: undefined });
@@ -430,9 +381,6 @@ function withoutIndexedDB(): void {
   });
 }
 
-/** A page of `artifact`, signed in as alice at the rows' count of deletes, whose browser has no
- *  IndexedDB, over a document that holds what `server` holds: admitted writable, its socket
- *  opened, and each update its admission sends in `sent`. */
 async function pageWithNoStore(artifact: string, server: Y.Doc) {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
@@ -454,10 +402,6 @@ async function pageWithNoStore(artifact: string, server: Y.Doc) {
   return { sent, sync };
 }
 
-// A browser with no IndexedDB keeps each kept edit in the page's memory, as it keeps the edits it
-// types, and answers none as unrecorded, so none shows as not saved or holds a Reload. Its key
-// stays: the document's admission sends the edit again, and the key goes only once the server
-// answers 1 to a frame that carried it - not at the send, and not at an answer 0.
 test("with no IndexedDB a kept edit is sent again from memory, and its key goes only at the answer 1 to a frame that carried it", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -486,9 +430,6 @@ test("with no IndexedDB a kept edit is sent again from memory, and its key goes 
   expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
 
-// With no IndexedDB, a kept edit the document's admission cannot apply - typed over a history the
-// document no longer holds - parks in memory and is never sent. It is listed with the page's kept
-// rows, whose panel offers its text to copy and Discard, and its key stays until that Discard.
 test("with no IndexedDB a kept edit the admission cannot apply parks, keeps its key, and goes with it at Discard", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -515,9 +456,6 @@ test("with no IndexedDB a kept edit the admission cannot apply parks, keeps its 
   expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
 
-// Two tabs go while a third loads: the first tab's edit is kept before the third lists the keys,
-// and the second tab's lands after that list and before the third removes what it recorded. No
-// edit is lost: each is a saved row or still a key, and the second's is moved by the next load.
 test("two tabs going while a third moves the kept edits lose none of them", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -546,10 +484,6 @@ test("two tabs going while a third moves the kept edits lose none of them", asyn
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 
-// Two tabs load at once, as a browser restoring its session opens them, and each moves the same
-// kept edits under the going tab's client: one tab's record meets the key the other's took. No
-// edit is lost, and neither tab answers as unrecorded - so shows as not saved, and holds a Reload
-// for - an edit the other stored. Every key goes, each once the edit it holds is stored.
 test("two tabs moving the same kept edits at once answer none unrecorded, and lose none", async () => {
   const storage = profileStorage();
   const artifact = artifactId();
@@ -563,18 +497,10 @@ test("two tabs moving the same kept edits at once answer none unrecorded, and lo
 
   expect({ first: first.unrecorded, second: second.unrecorded }).toEqual({ first: [], second: [] });
   expect(await Promise.all(rows.map(recorded))).toEqual([true, true, true]);
-  // One row of each edit, not two: a record that meets a key the other tab took answers that
-  // row's number where it holds the same bytes, rather than writing the edit again above it
-  // (`openPendingEdits`, `heldSeq`).
   expect(await storedRowsOf(artifact)).toHaveLength(3);
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 
-// A page the back-forward cache brings back (`pageshow`) keeps the keys its `pagehide` wrote: the
-// page lives on, and nothing removes them. Its next `pagehide` keeps an edit no store has
-// confirmed yet a second time, under a key of its own. The next load records both copies, each a
-// saved row, and removes both keys; the document's admission applies the edit once and sends each
-// copy, and each row goes only at the answer 1 to a frame that carried it.
 test("an edit kept twice across a back-forward cache return is applied once, and each copy goes at its own answer", async () => {
   const storage = profileStorage();
   const artifact = artifactId();

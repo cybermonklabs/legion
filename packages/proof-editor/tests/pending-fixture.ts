@@ -1,4 +1,3 @@
-
 import * as Y from "yjs";
 
 import { openPendingEdits } from "../src/pending-edits";
@@ -103,9 +102,6 @@ export function destroySyncs(): void {
 export interface Scripted {
   artifact: string;
   doc: Y.Doc;
-  /** Every update the sync asked its socket to send as an Update frame (`PendingSyncOptions.send`),
-   *  in order: the bytes of each restored row, a row the restore sends again. The row drives the
-   *  frames themselves. */
   sent: Uint8Array[];
   states: PendingState[];
   sync: PendingSync;

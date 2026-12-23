@@ -231,10 +231,6 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
       : [
           `Block guard: this edit rewrote in place ${guardedBlockList(unguarded, "typed block")}; compare ${unguarded.length === 1 ? "its token with the one" : "their tokens with the ones"} you read.`,
         ];
-  // The token of the document this edit produced, rendered as dispatch_doc_read renders it, and
-  // the count of deletes the edit was made at: the next guarded edit passes both with no read in
-  // between. A Dispatch server predating the token returns none, and an older one answers no
-  // count, and the result reads as it always did.
   const tokenTrailer = documentTrailer(edited.token, deleteCount);
   return withWriteRecipients(
     {
@@ -546,16 +542,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   const stored = await check?.();
   if (stored?.kind === "refused") throw stored.refusal;
   if (stored?.kind === "failed") throw storedTextCheckFailed(stored);
-  // Without --force the command refuses to replace a document the owner holds. A forced Markdown
-  // upload names the count of deletes of the document it replaces. A forced file or picture upload
-  // does not write document text, so it needs no count.
   const held =
     (path !== undefined || !blank) &&
     (!force || (given === undefined && uploadIsDocument(args, input.cwd)))
       ? artifactUnderName(
           artifactOwner.kind === "project"
             ? // unlinked, as every other read of a project's own documents is: without it the
-              // answer would also carry issue-attached documents.
               await client.listProjectArtifacts(artifactOwner.project, true)
             : await client.listIssueArtifacts(issue()),
           name
@@ -573,10 +565,6 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
       ),
     ]);
   }
-  // A count the caller names is the one of the read its content was made at, and is sent as it
-  // is. Else only a document's text is judged by its count: a file or a picture the name holds,
-  // which a Markdown upload makes a document seeded from its text, is not, and neither is a name
-  // the owner holds nothing under, whose upload makes a new document.
   const deleteCount =
     given ?? (held?.kind === "doc" ? await deleteCountOf(client.docRead(held.id)) : undefined);
   const carried = deleteCount === undefined ? options : { ...options, delete_count: deleteCount };

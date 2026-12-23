@@ -26,10 +26,6 @@ type connectionState struct {
 
 type connectionContextKey struct{}
 
-// socketAdmissionOf is the schema admission of the socket whose request context ctx is, or which
-// ygo hands a hook beside it (connectionState.admission): nil for a nil ctx, which only a direct
-// call from outside ygo passes, and for a context that carries no connection or a connection with
-// no admission.
 func socketAdmissionOf(ctx context.Context) *schemaAdmission {
 	if ctx == nil {
 		return nil
@@ -162,8 +158,6 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	if found {
 		defer a.service.finishUpdateClass(room, counted, class)
 	}
-	// A class that leaves its instance's list unstored fails the instance, and the room with it
-	// where no refusal or failure closes the room already (failInstance).
 	defer func() {
 		if class.instance.unlistUnstored(class) {
 			a.service.failInstance(room, class.instance, errStoreDropped)
@@ -410,8 +404,6 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	if err != nil {
 		return err
 	}
-	// The suffixes of clients the document refused, which the room refuses a page's update of at
-	// once (refuseRefusedSuffixes).
 	refused, err := readRefusedSuffixes(ctx, rooms, room)
 	if err != nil {
 		return err
@@ -533,14 +525,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
-	// The socket is named by the origin its updates apply with before the apply, so a guarded
-	// entry the apply queues names it whichever drain classifies the commit (classifyDrained).
-	// Only a direct call from outside ygo passes no context, and names no socket.
 	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
 	instance.notePeer(info.Origin, admission)
-	// The listing ends however the apply ends, a panic of its apply check included, which ygo
-	// raises again once the commit is done.
 	instance.beginFrame(info.Origin, admission, info.Update)
 	stood := false
 	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
@@ -613,9 +600,6 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission})
 		}
 		if len(logged.Guarded) > 0 {
-			// The sender goes with the guarded bytes, by its origin and its socket: where a refusal
-			// that committed meanwhile cuts them, all or part, the appender refuses that sender
-			// (storeParkedEntry), whose frame must get no 1.
 			seq, admission := instance.queueParked(logged.Origin)
 			entries = append(entries, parkedBytes{update: logged.Guarded, instance: instance, guarded: true, origin: logged.Origin, admission: admission, seq: seq})
 		}
@@ -642,8 +626,6 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		}
 	}
 	if repair, identityRepair := logged.Origin.(*identityClosureOrigin); identityRepair {
-		// A repair can reach the room's send hook before its transaction commits. The instance
-		// lists it as an open repair so the hook waits before sending it (send_hold.go).
 		s.queueUpdateClass(room, logged.Update, class, true)
 		s.listRepair(instance, seq, repair.slot)
 		return false, false, false

@@ -71,7 +71,6 @@ func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
 	}
 }
 
-// (docs.WithDecidedSocketCaller), and the refusal of a room whose project that caller does not read.
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 	RefuseHiddenDocument(http.ResponseWriter)

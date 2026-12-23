@@ -34,13 +34,7 @@ type Client interface {
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
-	// ArtifactToken reads the whole-document token, the version and the count of deletes of the
-	// issue's document at slug, which an upload names to replace exactly what it read
-	// (UploadArtifactOver). A document the issue does not hold is ErrDocumentNotFound.
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)
-	// token over names, at the count of deletes over names, and answers the slug Dispatch filed it
-	// under. An empty token names none, as the first write of a document does. A token the
-	// document moved past is refused with the token that stands (StaleDocument).
 	UploadArtifactOver(ctx context.Context, key, name, content string, over DocumentToken) (slug string, err error)
 	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)

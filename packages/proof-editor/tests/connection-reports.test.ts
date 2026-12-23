@@ -1,10 +1,3 @@
-/**
- * What a document's connection tells its editing session: each change of what the store holds of
- * its edits (`DocumentConnection.onUnsavedChanged`), which the session reads `saved` again at, so
- * the input a page shows as not saved follows those changes. The rows drive a real
- * `createDocumentConnection` over a socket that never opens: no frame is needed, since a write the
- * store refuses and an acknowledgement both change what the store holds.
- */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
@@ -19,7 +12,6 @@ const open: DocumentConnection[] = [];
 let sockets: WebSocket[] = [];
 let realWebSocket: typeof WebSocket | undefined;
 
-/** A socket that opens nothing and sends nothing: the rows need the connection, not a server. */
 class SilentSocket extends EventTarget {
   static readonly CLOSED = 3;
   static readonly CLOSING = 2;
@@ -54,7 +46,6 @@ afterEach(() => {
   closeStores();
 });
 
-/** A connection of a document of its own, with the callbacks a host gives it. */
 function connectionOf(artifact: string): DocumentConnection {
   const connection = createDocumentConnection({
     artifactId: artifact,
@@ -71,7 +62,6 @@ function connectionOf(artifact: string): DocumentConnection {
       schemaVersion: 1,
       writer: { document: undefined, login: "alice" },
     },
-    // The socket never opens: the rows read what the store answers, which no server takes part in.
     reconnectDelayMs: () => 60_000,
     url: "ws://127.0.0.1:1/ws/doc",
   });
@@ -79,15 +69,12 @@ function connectionOf(artifact: string): DocumentConnection {
   return connection;
 }
 
-/** Types `text` into `connection`'s document, as its editor does. */
 function type(connection: DocumentConnection, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   connection.doc.getXmlFragment("default").insert(0, [paragraph]);
 }
 
-// The connection tells each listener of every change of what the store holds: a write the store
-// takes, and a write it refuses. A listener that unsubscribes is told no more.
 test("a connection tells its listeners of each change of what the store holds", async () => {
   const connection = connectionOf(artifactId());
   let told = 0;
@@ -107,8 +94,6 @@ test("a connection tells its listeners of each change of what the store holds", 
   expect(told, "a listener that stopped is told no more").toBe(afterStored);
 });
 
-// A write the store refuses adds no row, so no count of the document changes; the connection
-// reports it all the same, since what no store holds is what the page shows as not saved.
 test("a connection reports a write its store refused, which changes no count", async () => {
   const connection = connectionOf(artifactId());
   await connection.saved();

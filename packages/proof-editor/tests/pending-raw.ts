@@ -1,4 +1,3 @@
-
 import { newFormKey } from "../src/pending-rows";
 
 const DATABASE = "dispatch-pending-edits";
@@ -49,9 +48,6 @@ export async function putOldFormRow(row: OldFormRow): Promise<void> {
   await inTransaction("readwrite", (store) => store.add(row));
 }
 
-/** Stores a row of this build's form straight in the store, as another tab of this build does,
- *  under `artifactId`'s client `clientId` at `seq`: a store this tab holds open knows nothing of
- *  it. */
 export async function putNewFormRow(row: {
   artifactId: string;
   at: number;

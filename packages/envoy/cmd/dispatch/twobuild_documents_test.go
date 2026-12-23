@@ -1615,9 +1615,6 @@ func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, re
 	}
 }
 
-// pageDeleteHeader is the header a page's delete carries: its build, which makes the request a
-// page's, and its capabilities, of which document-delete alone tells a page that deletes
-// documents from an earlier page (webcaps.RequestIsEarlierPage).
 func pageDeleteHeader(capabilities ...string) http.Header {
 	header := asUser(dispatchTestLogin)
 	header.Set(contracts.DispatchWebBuildHeader, "/assets/index-twobuild-page.js")

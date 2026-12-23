@@ -1,10 +1,3 @@
-// The earlier-page precondition of a row that release-smoke.sh runs against an earlier build: the
-// page of Dispatch B is that build's own, so it loads the entry chunk of the build directory
-// RELEASE_SMOKE_EARLIER_WEB names, and it sends no Dispatch-Web-Capabilities header and opens no
-// socket that names web_capabilities. release-smoke.sh runs it inside its two-process stack, with
-// the stack's variables exported, before each row:
-//   RELEASE_SMOKE_EARLIER_WEB=<build>/web bunx playwright test \
-//     e2e/acceptance/release-smoke-precondition.spec.ts --workers=1
 import { expect, test } from "@playwright/test";
 
 import { baseUrl, devSignInPath } from "../api";
@@ -22,7 +15,6 @@ test("the page of Dispatch B is the earlier build's, and sends no capability", a
   });
   expect(signedIn.status(), "the dev sign-in on Dispatch B").toBe(302);
 
-  // Every request the page sends to the stack, with the headers Chromium sent it with.
   const sent: Promise<{ readonly url: string; readonly capability: string | undefined }>[] = [];
   context.on("request", (request) => {
     if (new URL(request.url()).origin !== new URL(baseUrl).origin) return;
@@ -48,7 +40,6 @@ test("the page of Dispatch B is the earlier build's, and sends no capability", a
   await context.close();
 
   expect(entry, "the entry chunk the page of Dispatch B loads").toBe(entryChunkOf(earlierWeb));
-  // An instrument that saw no API request has shown nothing about the header.
   expect(
     requests.filter(({ url }) => new URL(url).pathname.startsWith("/api/")).length,
     "the API requests the page sent"

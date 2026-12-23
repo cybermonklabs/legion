@@ -40,12 +40,6 @@ function DraftHarness(): ReactNode {
   );
 }
 
-// and `delete_count` fields included (`bodyDigest` in the server's `api/request_keys.go`). An
-// attempt that read the base again would send other bytes and be answered `422 KEY_REUSED`
-// instead of what the first attempt did - and where the first attempt wrote the version, its
-// answer would be lost. So the base is read once for the press: here the first attempt is
-// answered `409 KEY_IN_FLIGHT`, and the one after it carries the same base and is answered with
-// the first's landing.
 test("a second attempt under one key sends the base the first did and takes the first's answer", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -96,11 +90,6 @@ test("a second attempt under one key sends the base the first did and takes the 
   }
 });
 
-// Pressing Upload again after Dispatch's refusal is a press of its own: it reads the token and
-// the count of deletes again, so it names what the document says now rather than the base that
-// was refused, and goes under a key of its own - Dispatch would answer the old key with that
-// refusal for a day. A press holding the base read at the choice for ever would be refused for
-// ever.
 test("pressing Upload again after a refusal reads the base again, under a key of its own", async () => {
   const user = userEvent.setup();
   const ownerArtifactText = spyOn(api, "ownerArtifactText")

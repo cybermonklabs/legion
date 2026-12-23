@@ -140,9 +140,6 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 	return stands
 }
 
-// requireRemovalLockTimeoutRefusal checks that the queued statement was the artifact DELETE, not
-// a preflight read. Its transaction must have set the bound before attempting the DELETE. Either
-// Postgres or the request's own deadline can end the wait.
 func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent, pid uint32) {
 	t.Helper()
 	const bound = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`

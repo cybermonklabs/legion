@@ -106,9 +106,6 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
   return undefined;
 }
 
-// The read `dispatch doc-edit` makes of the live text of the document it edits, for the count of
-// deletes the edit names, answered as a Dispatch older than the count answers it, with none. A
-// test of what the edit sends and prints answers it so. Undefined for every other request.
 function editTextRead(url: RequestInfo | URL): Response | undefined {
   const { pathname } = new URL(String(url));
   return /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(pathname)
@@ -22728,8 +22725,6 @@ test("editing a document ask reports the document it lives on without claiming a
     },
   });
   expect(requests).toEqual([
-    // The ask is read first, for whether a document's block holds it; this one is on the document
-    // and in no block, so the edit reads no text.
     "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",

@@ -25,18 +25,6 @@ const (
 
 const closeWaitStaleAttempts = 5
 
-// Each write names the document's whole-document token and count of deletes, read just before
-// (ArtifactToken), so it replaces exactly the version it read and Dispatch judges it at the count
-// that read gave. The first write names none, since no document stands. A token the document moved
-// past since the read, a person's edit say, is refused with the token that stands
-// (dispatch.StaleDocument). The row then writes once more over that token, at the same count, so
-// the daemon's version replaces the edit, and logs that it did. A delete and a restore since the
-// read are refused with DOCUMENT_DELETED_SINCE_READ: the row reads the token and the count again
-// and writes once more over what that read gave, and logs that it did; a read again that fails
-// answers the row in that refusal's place. A refusal Dispatch makes the same way on every attempt
-// (dispatch.PermanentRefusal), a closed issue's ISSUE_CLOSED and a document deleted now among
-// them, is logged and finishes the row: the record keeps the wait, and `legion state` shows it.
-// Every other failure fails the run, and the row runs again on its backoff.
 func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, payload record.CloseWaitPublish) error {
 	if r.dispatch == nil {
 		return errors.New("close-wait.md executor has no Dispatch client")
@@ -79,9 +67,6 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	}
 	var refusal *dispatch.Error
 	if errors.As(err, &refusal) && refusal.Code == dispatch.DocumentDeletedSinceRead {
-		// A read that fails here answers the row in place of the refusal, whose error it leaves
-		// out: an outage then fails the run, and the next run reads afresh, where the refusal, a
-		// permanent one (dispatch.PermanentRefusal), would finish the row for good.
 		again, readErr := r.dispatch.ArtifactToken(ctx, row.Issue, record.CloseWaitDocumentSlug)
 		if readErr != nil {
 			err = fmt.Errorf("read the token of %s of %s again after a delete since its read: %w", record.CloseWaitDocumentName, row.Issue, readErr)
@@ -109,9 +94,6 @@ func (r *outbox) closeWaitPublish(ctx context.Context, row record.OutboxRow, pay
 	return nil
 }
 
-// uploadCloseWait writes content as close-wait.md of the row's issue over the version over names
-// (no token for none). An upload Dispatch filed under another slug than close-wait.md's is an
-// error (closeWaitUnfiled), since every later write reads the token by that slug.
 func (r *outbox) uploadCloseWait(ctx context.Context, row record.OutboxRow, content string, over dispatch.DocumentToken) error {
 	slug, err := r.dispatch.UploadArtifactOver(ctx, row.Issue, record.CloseWaitDocumentName, content, over)
 	if err != nil {

@@ -1,8 +1,5 @@
 package main
 
-// The editors' durable probe (README "Editors"): it times each marker an editor sends from its send
-// to the commit of the doc_updates row that holds it.
-
 import (
 	"context"
 	"fmt"
@@ -14,32 +11,17 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// durableProbeQuery finds a marker's row and the commit time of the transaction that stored it:
-// $1 the document, $2 the version floor, $3 the marker. The time is pg_xact_commit_timestamp
-// (track_commit_timestamp on) of the row's copy in public.loadtest_doc_update_commits, which
-// commit-trigger.sql's trigger inserts in the storing transaction and nothing rewrites. The
-// doc_updates row's own xmin is no store time: Dispatch rewrites the row in place when a guarded
-// landing moves parked bytes out of it (landedGuardRewrites) or a refusal cuts bytes out of it
-// (RefuseGuarded), which gives it the rewrite's xmin, and compaction folds it after compactTail.
-// A marker row with no copy matches nothing, so its marker stays pending and is counted not found.
 const durableProbeQuery = `select d.version, pg_xact_commit_timestamp(c.xmin) from doc_updates d join public.loadtest_doc_update_commits c on c.artifact_id = d.artifact_id and c.version = d.version where d.artifact_id = $1::text::uuid and d.version > $2 and position($3 in d.update) > 0`
 
-// durableGiveUp is how long the probe looks for a marker before it counts it not found.
 const durableGiveUp = 60 * time.Second
 
-// durableProbe finds each marker's row in doc_updates, every 10 ms, over its own direct
-// connection, on the documents that have a marker pending only. A marker's store time is its row's
-// commit time, not the time the look that found it answers, which can come long after the commit.
-// A marker's floor is the highest version the probe has seen on its document before the marker
-// was sent: a row that committed before the send cannot hold it.
 type durableProbe struct {
 	conn *pgx.Conn
 
-	mu      sync.Mutex
-	floors  map[string]int64
-	pending []pendingMarker
-	found   []float64
-	// foundByMarker is each in-window marker's send-to-commit time, by the marker's number.
+	mu            sync.Mutex
+	floors        map[string]int64
+	pending       []pendingMarker
+	found         []float64
 	foundByMarker map[int64]float64
 }
 
@@ -52,9 +34,6 @@ type pendingMarker struct {
 	floor    int64
 }
 
-// newDurableProbe connects over url, the direct Postgres URL, checks that the server keeps commit
-// times (track_commit_timestamp on) and that commit-trigger.sql's doc_updates trigger is installed,
-// and reads each document's highest version, before any editor sends.
 func newDurableProbe(ctx context.Context, url string, docs []string) (*durableProbe, error) {
 	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -62,7 +41,6 @@ func newDurableProbe(ctx context.Context, url string, docs []string) (*durablePr
 	if err != nil {
 		return nil, err
 	}
-	// fail closes the connection and answers err: the probe keeps it only once every check passes.
 	fail := func(err error) (*durableProbe, error) {
 		conn.Close(context.Background())
 		return nil, err
@@ -101,15 +79,12 @@ func newDurableProbe(ctx context.Context, url string, docs []string) (*durablePr
 	return p, nil
 }
 
-// add registers marker, the marker number, sent at sent on doc.
 func (p *durableProbe) add(doc, marker string, number int64, sent time.Time, inWindow bool) {
 	p.mu.Lock()
 	p.pending = append(p.pending, pendingMarker{doc: doc, marker: []byte(marker), number: number, sent: sent, inWindow: inWindow, floor: p.floors[doc]})
 	p.mu.Unlock()
 }
 
-// loop looks for the pending markers every 10 ms, one pipelined batch of durableProbeQuery per
-// look, until ctx ends.
 func (p *durableProbe) loop(ctx context.Context) {
 	defer p.conn.Close(context.Background())
 	t := time.NewTicker(10 * time.Millisecond)
@@ -145,20 +120,14 @@ func (p *durableProbe) loop(ctx context.Context) {
 	}
 }
 
-// probeAnswer is one look's answer for one pending marker: the version of the row that holds it,
-// -1 when no row does yet, and that row's commit time.
 type probeAnswer struct {
 	version   int64
 	committed time.Time
 }
 
-// settle takes one look's answers, which answer p.pending's first len(answers) markers in order,
-// at now: a marker found records its store wait, from its send to its row's commit, and leaves
-// pending, as does a marker sent more than durableGiveUp before now.
 func (p *durableProbe) settle(answers []probeAnswer, now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// p.pending may have grown since the look was taken; its first len(answers) entries are the look.
 	kept := p.pending[:0]
 	for i, m := range p.pending {
 		if i < len(answers) && answers[i].version >= 0 {

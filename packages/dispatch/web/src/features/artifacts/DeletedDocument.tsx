@@ -19,8 +19,6 @@ const RESTORE_HELD = "This Dispatch does not restore documents yet.";
 
 /**
  *
- * of them and shows them (`KeptEditsPanel`), and only the person's Discard removes one. Edits the
- * browser could not keep in a row are shown as not saved, with their text (`UnsavedInput`).
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);

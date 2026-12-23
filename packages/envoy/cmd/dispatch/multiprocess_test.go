@@ -5399,9 +5399,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		}
 		return artifactID, bob, bobsOtherTab
 	}
-	// deleteP deletes P in bob's tab and returns once B's room has applied the delete: bob's tab
-	// then announces a barrier, which the room reads after the delete and relays to his other tab
-	// at once, as it holds no awareness for a store.
 	deleteP := func(t *testing.T, artifactID string, bob, bobsOtherTab *docstest.Peer) {
 		t.Helper()
 		deleteParagraph(t, bob, "pear")
@@ -5413,8 +5410,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			t.Fatalf("B's room never relayed bob's barrier after his delete of P to his other tab: %v; %s", err, pair.roomCloses(t, artifactID))
 		}
 	}
-	// deleteShown waits for B's room to show his other tab the delete, leaving want, once the
-	// store holds it.
 	deleteShown := func(t *testing.T, artifactID string, bobsOtherTab *docstest.Peer, want string) {
 		t.Helper()
 		if err := bobsOtherTab.WaitForText(markdown, want, liveWithin); err != nil {
@@ -5424,8 +5419,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		// B applies bob's delete at once. A's flush sees it before it is stored and ends
-		// the hold; B sends it to bob's other tab only after the store.
 		pair.b.holdPersistenceUntilFlush(t, artifactID)
 		deleted := time.Now()
 		deleteP(t, artifactID, bob, bobsOtherTab)
@@ -5448,7 +5441,6 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		head := storedHead(t, pair, artifactID)
 		pair.a.armLiveWritePause(t, artifactID, docs.PauseAfterFirstAppend)
 		released := false
-		// A write left parked holds the document's lock until A stops: let it go if the row fails.
 		t.Cleanup(func() {
 			if !released {
 				_, _ = pair.a.tryCall(http.MethodDelete, liveWritePausePath(artifactID, docs.PauseAfterFirstAppend), "", http.StatusOK)

@@ -2567,10 +2567,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // A document's delete that the bound of one server transaction stopped before its commit is
-  // answered 503 TRANSACTION_TIMEOUT: Dispatch's verdict, after which it wrote nothing, so the
-  // delete, which carries no key, is refused with it as it came: sent once, with no wait, and no
-  // write whose outcome is unknown, unlike the 503 DATABASE_BUSY above.
   test("a DELETE answered 503 TRANSACTION_TIMEOUT is not sent again and ends as Dispatch's refusal", async () => {
     const { fetchImpl, requests } = fakeFetch([refusal(503, TRANSACTION_TIMEOUT)]);
     const { state, writeRetry } = fakeClock();
@@ -2589,12 +2585,6 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
-  // What a write whose last answer was a Dispatch 5xx says of its outcome. A 503 TRANSACTION_TIMEOUT
-  // to a keyed write, which Dispatch keeps under no key, is asked again under the key like any
-  // 5xx; at the end it says that the attempt wrote nothing and that sending the write again is
-  // safe. A 503 TRANSACTION_OUTCOME_UNKNOWN, keyed or not, says that the outcome is unknown and
-  // that sending it again is safe, under the key where it carried one. Any other 5xx keeps the
-  // words that it may or may not have taken effect.
   test.each([
     {
       code: TRANSACTION_TIMEOUT,
@@ -2631,10 +2621,6 @@ describe("DispatchClient waits out Retry-After", () => {
     }
   );
 
-  // A delete answered 503 TRANSACTION_OUTCOME_UNKNOWN may have been applied, and carries no key:
-  // it is sent once and ends as a write whose outcome is unknown, saying so and that sending it
-  // again is safe, since a second delete makes no second change. Its 503 DATABASE_BUSY keeps the
-  // words that it may or may not have taken effect.
   test.each([
     {
       code: TRANSACTION_OUTCOME_UNKNOWN,

@@ -1,11 +1,5 @@
 //go:build multiprocess
 
-// on a predecessor the room lacks, answered 0 and refused when the predecessor arrives, whichever
-// page, process or restart supplies it, with no page closed. Every case reads the room on each
-// process through a page opened after it, the real stored load, the stored rows, the frames of the
-// other pages and the API. Ordinary edits that break a count rule when they merge, and attributes
-// the read carries, apply without refusal. The comparisons against an earlier build live in
-
 package main
 
 import (
@@ -167,15 +161,12 @@ func checkedPageUpdatesRead(p *statusPeer) int {
 	return count
 }
 
-// checkedPageTraceLength is how many frames p's open socket has sent and read.
 func checkedPageTraceLength(p *statusPeer) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.socket.trace)
 }
 
-// checkedPageSyncStep1sRead is how many SyncStep1 frames p's open socket read from the room past
-// its first from frames: the room's asks for p's state (Server.ResyncPeer) after them.
 func checkedPageSyncStep1sRead(p *statusPeer, from int) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -439,15 +430,6 @@ func (m checkedPageParkMode) restartsBeforeP() bool {
 	return m == parkThenRestart || m == mixedRestartBeforeP
 }
 
-// parks on P. The update is answered 0, since its parked part waits unjudged (ygo's
-// AnswerParkedNotApplied, docs/parked_resync.go), closes nothing and is stored, and the rooms, the
-// stored load and the API hold only its valid part. P then arrives from a page that stays open, the
-// list is refused when it would land: no room, page or stored load holds it, no stored row holds a
-// struct of its client, one line names the room, its client and the cause, and the page that sent P
-// keeps writing. A sender still on the socket the room answered 0 is asked for its state again once
-// the landing refused the part (refusedSuffix): it reads the room's SyncStep1, and its SyncStep2,
-// which lacks the refused struct, closes nothing. After a restart of both processes every read is
-// the same.
 func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode) {
 	t.Helper()
 	id, _ := s.document(t, checkedPageSeed)
@@ -513,8 +495,6 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 		requireCheckedPageOpen(t, page, page.login)
 	}
 	if mode != mixedSenderGone && !mode.restartsBeforeP() {
-		// The socket the room answered 0 is still open on the room that parked its frame: the
-		// landing's refusal asks it for its state again.
 		testwait.Until(t, "the room to ask the sender it answered 0 for its state again", func() (int, bool) {
 			asked := checkedPageSyncStep1sRead(sender, parkedAt)
 			return asked, asked > 0

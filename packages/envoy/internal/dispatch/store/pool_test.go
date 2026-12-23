@@ -701,11 +701,9 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 	}
 	errStep := errors.New("the commit step failed")
 	for _, row := range []struct {
-		name    string
-		step    BeforeCommit
-		timeout time.Duration
-		// stepFailed is whether Commit must answer a *BeforeCommitError, and want the error it must
-		// reach either way.
+		name       string
+		step       BeforeCommit
+		timeout    time.Duration
 		stepFailed bool
 		want       func(error) bool
 	}{
@@ -750,8 +748,6 @@ func TestAFailedCommitStepIsToldFromACommitThatRan(t *testing.T) {
 			if _, err := tx.Exec(ctx, `insert into commit_step_probe values (1)`); err != nil {
 				t.Fatalf("write the probe row: %v", err)
 			}
-			// The deadline bounds the commit alone, whose step it is to end: a begin and an
-			// insert slowed by a busy database must not spend it.
 			commit := ctx
 			if row.timeout > 0 {
 				var cancel context.CancelFunc

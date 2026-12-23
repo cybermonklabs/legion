@@ -58,8 +58,6 @@ func TestADocumentSocketKeepsItsSaveGateAcrossCallerHandoff(t *testing.T) {
 	testDocumentSocketProjectLoss(t, true, true)
 }
 
-// A downstream handler that changes the caller value must not remove the selected
-// credential's save gate. This wrapper leaves the admitted authority writable.
 type reissuedDocumentCaller struct{ *docs.Service }
 
 func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {

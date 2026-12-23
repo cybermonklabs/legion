@@ -239,7 +239,6 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	}
 }
 
-// (socketProjectAccessSQL), under an ACCESS EXCLUSIVE lock until the test ends, so each read started from
 func lockArtifacts(t *testing.T, database *store.Store) {
 	t.Helper()
 	lock, err := database.Pool.Begin(context.Background())

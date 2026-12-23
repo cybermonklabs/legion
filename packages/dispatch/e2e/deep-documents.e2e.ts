@@ -278,12 +278,6 @@ function recordFirstScreen(): void {
 
 /**
  *
- * the page. `/auth/whoami` answers a person alone (`authWhoami` under
- * packages/envoy/internal/dispatch/routes): the one the session cookie names, or the owner of a
- * bearer that holds the `person` scope. A page under any other bearer is answered 401 and draws the
- * sign-in page, and every answer it gives names the kind `user`. An agent reads Dispatch through
- * `dispatch proxy`, which sends GETs under `/api/` and of `/metrics` and no page
- * (packages/envoy-client/src/dispatch-proxy.ts).
  *
  */
 async function readerWithoutWrite(context: BrowserContext): Promise<() => number> {

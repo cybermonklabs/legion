@@ -1,19 +1,7 @@
 /**
- * that client's edits in the order it made them. A store writes its rows one after another, each
- * under a number above the last it wrote (`inOrder`), so a write that goes above a key another
- * tab took moves every row after it up rather than standing above one of them. `pending-sync.ts`
- * decides what is recorded and when a row is cleared.
  *
  *
- * cannot send: the person's Discard (`discardPendingEdits`), the person's Apply
- * (`applyKeptRows`), which deletes a row in the transaction that stores its new copy, and a row
- * the server acknowledged (`clear` and `clearThrough` for the tab's own rows, `drop` for a row a
- * restore sent) are the only deletes.
  *
- * stores the recovery row (`pending-sync.ts`, `refused`). The rows' shape and the rules both
- * stores read them by are `./pending-rows.ts`'s; the rows this tab keeps in memory are
- * `./pending-memory.ts`'s, which this store reads beside its own, and which the person's Discard
- * and Apply change with IndexedDB's.
  */
 
 import { committed, settled } from "./indexed-db";
@@ -61,17 +49,12 @@ function documentRanges(artifactId: string): IDBKeyRange[] {
 
 declare global {
   interface Window {
-    /** A browser check sets this to learn whether the browser commits an IndexedDB write started
-     *  in `pagehide` (`./unload-fallback.ts`): each write a store starts while the page is being
-     *  left aborts. The page never sets it. */
     __dispatchAbortPagehideWrite?: boolean;
   }
 }
 
-/** Whether the page is being left: from its `pagehide` until a `pageshow` shows it again. */
 let pageHiding = false;
 
-/** Marks the page as being left (`pagehide`), or shown again (`pageshow`). */
 export function setPageHiding(hiding: boolean): void {
   pageHiding = hiding;
 }
@@ -165,12 +148,10 @@ export async function openPendingEdits(
     return undefined;
   }
   const storedId = NEW_FORM + artifactId;
-  /** The range of this client's rows of the document, in this build's form. */
   const ownRows = IDBKeyRange.bound(
     [storedId, clientId, 0],
     [storedId, clientId, Number.MAX_VALUE]
   );
-  /** The highest number this client's rows of the document hold now, or 0 where it holds none. */
   const lastSeq = async (): Promise<number> => {
     const last = await settled(
       database.transaction(STORE, "readonly").objectStore(STORE).openKeyCursor(ownRows, "prev")
@@ -178,14 +159,9 @@ export async function openPendingEdits(
     return last === null ? 0 : (last.primaryKey as PendingKey)[2];
   };
   let seq = await lastSeq();
-  /** The highest number this store has written a row under. A record takes a number above it, so
-   *  the rows this store writes are numbered in the order it wrote them. */
   let lastWritten = seq;
-  /** The write asked for before this one, and how many are out: this store's writes go in one
-   *  after another, in the order they were asked for (`inOrder`). */
   let queuedWrite: Promise<void> = Promise.resolve();
   let writesOut = 0;
-  /** The number of a row of this client that holds `update` byte for byte, if one does. */
   const heldSeq = async (update: Uint8Array): Promise<number | undefined> => {
     const rows = (await settled(
       database.transaction(STORE, "readonly").objectStore(STORE).getAll(ownRows)
@@ -209,13 +185,6 @@ export async function openPendingEdits(
     return done;
   };
   /**
-   * Runs `run` after every write this store was asked for before it, and before every one asked
-   * for after it. IndexedDB runs the transactions of one database in the order they were created,
-   * which held while every write was created in its own call; a record's write is created again
-   * where another tab took its key, which would put that row after one asked for later
-   * (`record`). With no write out, `run` is made here and now, in the caller's own task: a page
-   * that is going, and a host that tears its editor down in the task it records in, give the
-   * store no later task to write in.
    */
   const inOrder = <T>(run: () => Promise<T>): Promise<T> => {
     const started = writesOut === 0 || pageHiding ? run() : queuedWrite.then(run, run);
@@ -236,14 +205,6 @@ export async function openPendingEdits(
   const readable = async (): Promise<PendingRow[]> =>
     (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
 
-  // in memory among them (`PendingCount`), and changed by this store's own records as each
-  // commits, and by its clears as each is asked for, the order IndexedDB runs their transactions
-  // in. A row is counted only once its write commits: until then, and after a refusal, no store
-  // holds it, and the count must not say one does. Undefined where the next tally reads the
-  // document again: before the first, and once something this store does not follow changed the
-  // rows - a drop or a park, a clear the store refused, another writer's change (`announce`), or an
-  // admission (`refresh`) - and for as long as the last read held a row of v36.7.0's form, whose
-  // tabs announce nothing.
   let count: PendingCount | undefined;
   let reading: Promise<PendingCount> | undefined;
   let readStale = false;
@@ -266,8 +227,6 @@ export async function openPendingEdits(
     },
   };
   const stopListening = listen(artifactId, follower);
-  // write fails, since the count may hold a change the store never made. A record's write changes
-  // the count only once it commits, so its refusal leaves the count as it was (`record`).
   const written = <T>(done: Promise<T>, { forgetsOnRefusal = true } = {}): Promise<T> => {
     announce(
       artifactId,
@@ -314,18 +273,7 @@ export async function openPendingEdits(
     record(update, at = Date.now()) {
       const row = nextRow(update, undefined, at);
       const stored = inOrder(async (): Promise<number> => {
-        // One store writes its records one after another, each under the number it takes as its
-        // own write begins. A write that retries above a key another tab took holds a number
-        // above the one this row asked for, and every record typed after it then takes a number
-        // above that: this client's rows keep the order the person typed them in, which is the
-        // order a restore replays them in (`./pending-sync.ts`).
         let writing = row.seq > lastWritten ? row : nextRow(update, undefined, at);
-        // A number another tab took is no reason to drop the person's typing: the store reads the
-        // client's last number again and writes the row above it. A tab the back-forward cache
-        // brings back holds its store open with the number it read when it opened, and a move of
-        // the input a going page kept writes rows under that client (`./unload-fallback.ts`). The
-        // tries are bounded: each reads the store again, so a store whose keys keep being taken
-        // answers the refusal rather than writing for ever.
         for (let tries = 0; ; tries += 1) {
           try {
             await write((store) => store.add(writing));
@@ -334,8 +282,6 @@ export async function openPendingEdits(
             if (tries >= 5 || !keyTaken(error)) {
               throw error;
             }
-            // The key may hold this very edit: another tab moved the input a going page kept under
-            // this client at the same time (`./unload-fallback.ts`). The edit is then stored, once.
             const held = await heldSeq(update);
             if (held !== undefined) return held;
             seq = Math.max(seq, await lastSeq());
@@ -442,9 +388,6 @@ export async function openPendingEdits(
     },
     close() {
       stopListening();
-      // After every write asked before it (`inOrder`): a write still queued behind one that is
-      // out makes its transaction only once that one is done, and a closed connection refuses it.
-      // A host that tears its editor down records the editor's last input in the same task.
       void queuedWrite.then(() => database.close());
     },
   };
@@ -485,12 +428,6 @@ export async function readKeptRows(
 }
 
 /**
- *  it, in either form, with the copy a going page kept of it in `localStorage`: the person's
- *  Discard. A park moves a row of the old form to the new form, maybe after the key was read, so
- *  an old-form key that holds no row deletes the new-form row of its edit. A copy a refusal kept
- *  of an edit IndexedDB may hold (`copiesOfStored`, `./pending-memory.ts`) goes only once
- *  IndexedDB has deleted the rows: while its stored row may stay, the copy is what keeps the next
- *  admission of this tab from sending it, so a Discard of such an edit whose delete or open the
  *  browser refuses removes nothing and rejects. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
@@ -520,30 +457,13 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
 }
 
 /**
- * The person's Apply to this document: saves the rows `keys` names again, in that order, as the
- * rows of one new client of this build's form, at `deleteCount` of the document's deletes (none
- * where it is undefined) and for `login`, each of its kind, and deletes them in the same
- * transaction. A page of the document at that count restores and sends the new rows
- * (`restoreRows`), a recovery row first, as it does the rows they copy. A row goes only as its
- * new copy is stored: where the store refuses a copy, the transaction aborts and no row changes.
- * A key no row holds is passed over. Rows this tab keeps in memory (`memoryPendingEdits`) are
- * copied and removed the same way, in memory, and a row's copy a going page kept in
- * `localStorage` stays, now the new row's, until the new row goes (`keepUnloadRowInMemory`). A
- * copy a refusal kept in memory of an edit IndexedDB may hold (`copiesOfStored`,
- * `./pending-memory.ts`) is no row of its own: the edit's new copy is stored in IndexedDB, from
- * the stored row where IndexedDB holds one and from the memory copy where it does not, and the
- * memory copy goes only once that transaction commits. Where IndexedDB does not open, such a copy
- * stays and the Apply rejects.
  */
 export function applyKeptRows(
   keys: readonly PendingKey[],
   { deleteCount, login }: { deleteCount: number | undefined; login: string | undefined }
 ): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
-  // A client id of no tab's document, drawn as Yjs draws one.
   const [clientId = 0] = crypto.getRandomValues(new Uint32Array(1));
-  // The new row of the key at `index` of `keys` takes seq `index + 1`, whatever order the reads
-  // answer in, so the new rows keep the order `keys` gives.
   const copyOf = (row: PendingRow, index: number): PendingRow => ({
     artifactId: NEW_FORM + documentOf(row.artifactId),
     at: row.at,
@@ -563,13 +483,10 @@ export function applyKeptRows(
       const [storedId, keyClient, keySeq] = key;
       const take = (row: PendingRow | undefined, at: PendingKey): boolean => {
         if (row === undefined) return false;
-        // `add`, never `put`: a key already taken aborts the transaction, which keeps the source.
         store.add(copyOf(row, index));
         store.delete(at);
         return true;
       };
-      // An edit IndexedDB holds no row of, which a refusal kept in this tab's memory, its write
-      // having failed: its new copy is stored here, where a page's restore reads it.
       const fromCopy = (): void => {
         const copy = refusalCopies.get(editText(key));
         if (copy !== undefined) store.add(copyOf(copy, index));
@@ -581,8 +498,6 @@ export function applyKeptRows(
           fromCopy();
           return;
         }
-        // A park moves a row of the old form to the new form, maybe after the key was read, as
-        // Discard reads it (`discardPendingEdits`).
         const movedKey = newFormKey(storedId, keyClient, keySeq);
         const moved = store.get(movedKey);
         moved.onsuccess = () => {

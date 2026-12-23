@@ -164,7 +164,6 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 			}()
 			testwait.Quiet(t, pause.name+" holding the named document", passed, 50*time.Millisecond,
 				"a pause that lets the document pass ends its await, which closes passed at once; no later state shows a pass that has not happened")
-			// A setting that still names the document keeps it held.
 			again := pause.naming(named)
 			again.StoreDelayMS = 1
 			switches.Set(again)
@@ -184,7 +183,6 @@ func TestEachPauseHoldsTheNamedDocumentUntilASettingLetsItGo(t *testing.T) {
 			testwait.Receive(t, "a document "+pause.name+" held ending with its context", ended)
 		})
 	}
-	// Each pause names its own step: naming a document in one lets the other pass.
 	switches := &Switches{}
 	switches.Set(Settings{SettlementCommitPause: named})
 	switches.AwaitParkedAppend(context.Background(), named)

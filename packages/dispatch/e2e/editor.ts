@@ -483,7 +483,6 @@ export interface DocumentSocketClose {
 export interface DocumentTransport {
   hold(): void;
   holdServerFrames(): void;
-  /** Connects what is held and answers how many held connections it connected. */
   release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
@@ -507,10 +506,6 @@ export interface DocumentTransport {
 }
 
 /**
- * `sever()` waits. `release()` connects what is held and anything that arrives afterwards, and
- * answers how many held connections it connected: Playwright opens a held socket to the page
- * before any server answers it, so the page meets that socket's refusal as an open socket that
- * closes, never as a failed handshake.
  */
 export async function documentTransport(
   page: Page,

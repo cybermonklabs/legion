@@ -53,8 +53,6 @@ type editorDoc struct {
 
 	mu      sync.Mutex
 	members []*editorConn
-	// markers are the delivery records of the in-window marker updates its editors sent
-	// (markerTrack), in send order.
 	markers []*markerTrack
 }
 
@@ -71,10 +69,7 @@ type editorStats struct {
 	closes          map[string]int
 	relayMs         []float64
 	markers         int
-	// markerRelayMs is each in-window marker edit's delivery delay to each other editor of its
-	// document that received it, by the marker's number: the relay latency of that very edit,
-	// which the summary pairs with the same marker's store wait (durableProbe.foundByMarker).
-	markerRelayMs map[int64][]float64
+	markerRelayMs   map[int64][]float64
 }
 
 func newEditorStats() *editorStats {
@@ -129,11 +124,8 @@ type editorConn struct {
 	closing  atomic.Bool
 	readOnly atomic.Bool
 
-	sent    []sentUpdate
-	cursors map[*editorConn]int
-	// uncleanEnd is set by the reader before the connection leaves its document when it ended
-	// without the room's close frame (a read error, no close frame, an unreadable frame): a frame
-	// the room sent it may not have been read, so a receipt it lacks cannot be told.
+	sent       []sentUpdate
+	cursors    map[*editorConn]int
 	uncleanEnd bool
 }
 
@@ -319,10 +311,6 @@ func (c *editorConn) join() {
 	d.members = append(d.members, c)
 }
 
-// leave takes the editor out of its document's relaying editors. The others keep their cursors on
-// its updates, so one of them that receives such an update after it left still counts the receipt.
-// When the connection ended without the room's close frame (uncleanEnd), each marker update it had
-// not received is left with a receiver whose receipt cannot be told (markerTrack.missing).
 func (c *editorConn) leave() {
 	d := c.doc
 	d.mu.Lock()
@@ -382,8 +370,6 @@ func (c *editorConn) received(at time.Time) {
 
 var errNoParagraph = errors.New("no paragraph to edit")
 
-// send takes a marker number, or 0 for no marker. beforeSend, if set, runs once the update is
-// made and before it is sent, with the send time.
 func (c *editorConn) send(r *rand.Rand, text string, marker int64, inWindow bool, beforeSend func(at time.Time)) error {
 	update := editParagraph(c.ydoc, r, text, c.doc.anyParagraph)
 	if update == nil {
@@ -463,30 +449,19 @@ func editParagraph(doc *crdt.Doc, r *rand.Rand, text string, anyParagraph bool) 
 }
 
 type editorWorkload struct {
-	cfg      editorConfig
-	docs     []*editorDoc
-	stats    *editorStats
-	probe    *durableProbe
-	probeErr error
-	markers  atomic.Int64
-	// current is each editor's open connection, nil while it has none.
+	cfg       editorConfig
+	docs      []*editorDoc
+	stats     *editorStats
+	probe     *durableProbe
+	probeErr  error
+	markers   atomic.Int64
 	current   []*atomic.Pointer[editorConn]
 	schedules sync.WaitGroup
 	all       sync.WaitGroup
 }
 
-// editorConnectWait bounds how long startEditors waits for every editor to be synced before the
-// step's load starts.
 const editorConnectWait = 2 * time.Minute
 
-// startEditors connects the browser editors (nil in a step without editors) and returns once each
-// has synced, or editorConnectWait has passed: it connects cfg.editors editors, editor i to the
-// (i mod D)-th of the first D seeded specs in key order, as person-<i>, and keeps each connected
-// (a dial editorReconnectDelay after a failed one or a close). The editors connect before the
-// step's events and requests start: dialled under a load that saturates the server, an editor's
-// upgrade can wait past its handshake timeout again and again, and an editor that is not synced
-// sends nothing, so the step would measure a fraction of the editors' rate. The durable probe reads
-// its floors before the first editor connects. startTyping runs their schedules.
 func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	cfg := st.cfg.editors
 	if cfg.editors == 0 {
@@ -558,8 +533,6 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	return w
 }
 
-// startTyping runs each editor's schedule from the step's start to the end of its open window
-// (openWindow). An update for a disconnected editor or one that has not synced counts as not sent.
 func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 	for i, current := range w.current {
 		d := w.docs[i%w.cfg.docs]
@@ -599,57 +572,41 @@ func (w *editorWorkload) startTyping(ctx context.Context, st *step) {
 }
 
 type editorsSummary struct {
-	Editors             int            `json:"editors"`
-	RatePerEditor       float64        `json:"rate_per_editor"`
-	Docs                int            `json:"docs"`
-	SingleEditorDocs    []string       `json:"single_editor_docs"`
-	TargetPerS          float64        `json:"target_per_s"`
-	Sent                int            `json:"sent"`
-	SentPerS            float64        `json:"sent_per_s"`
-	Acknowledged        int            `json:"acknowledged"`
-	Refused             int            `json:"refused"`
-	NotSent             map[string]int `json:"not_sent"`
-	Connects            int            `json:"connects"`
-	ConnectFailures     map[string]int `json:"connect_failures"`
-	ReadOnlyConnections int            `json:"readonly_connections"`
-	AuthDenied          int            `json:"auth_denied"`
-	Closes              map[string]int `json:"closes"`
-	RelayMs             stat           `json:"relay_ms"`
-	// MarkersFound counts markers the probe found in doc_updates. DurableMs measures from send
-	// to the row's commit.
-	Markers      int    `json:"markers"`
-	MarkersFound int    `json:"markers_found"`
-	DurableMs    stat   `json:"durable_ms"`
-	DurableNote  string `json:"durable_note,omitempty"`
-	// PairedMarkers are the in-window marker edits with both a store wait (found by the durable
-	// probe) and a delivery to another editor; DeliveryOverStoreMs each such delivery's delay minus
-	// the same marker's store wait: the delivery delay one edit sees beyond its own store.
-	// MarkerPairs keeps both values for each paired marker, by marker number.
-	PairedMarkers       int          `json:"paired_markers"`
-	DeliveryOverStoreMs stat         `json:"delivery_over_store_ms"`
-	MarkerPairs         []markerPair `json:"marker_pairs,omitempty"`
-	// MarkerDeliveries is every in-window marker update's delivery record, by marker number (see
-	// markerDelivery). Of the markers the probe never found, MarkersDeliveredNotFound were
-	// delivered to another editor, MarkersDeliveryUnknownNotFound have a delivery that cannot be
-	// told, and MarkersNeitherStoredNorDelivered were neither stored nor delivered.
+	Editors                          int              `json:"editors"`
+	RatePerEditor                    float64          `json:"rate_per_editor"`
+	Docs                             int              `json:"docs"`
+	SingleEditorDocs                 []string         `json:"single_editor_docs"`
+	TargetPerS                       float64          `json:"target_per_s"`
+	Sent                             int              `json:"sent"`
+	SentPerS                         float64          `json:"sent_per_s"`
+	Acknowledged                     int              `json:"acknowledged"`
+	Refused                          int              `json:"refused"`
+	NotSent                          map[string]int   `json:"not_sent"`
+	Connects                         int              `json:"connects"`
+	ConnectFailures                  map[string]int   `json:"connect_failures"`
+	ReadOnlyConnections              int              `json:"readonly_connections"`
+	AuthDenied                       int              `json:"auth_denied"`
+	Closes                           map[string]int   `json:"closes"`
+	RelayMs                          stat             `json:"relay_ms"`
+	Markers                          int              `json:"markers"`
+	MarkersFound                     int              `json:"markers_found"`
+	DurableMs                        stat             `json:"durable_ms"`
+	DurableNote                      string           `json:"durable_note,omitempty"`
+	PairedMarkers                    int              `json:"paired_markers"`
+	DeliveryOverStoreMs              stat             `json:"delivery_over_store_ms"`
+	MarkerPairs                      []markerPair     `json:"marker_pairs,omitempty"`
 	MarkerDeliveries                 []markerDelivery `json:"marker_deliveries,omitempty"`
 	MarkersDeliveredNotFound         int              `json:"markers_delivered_not_found"`
 	MarkersDeliveryUnknownNotFound   int              `json:"markers_delivery_unknown_not_found"`
 	MarkersNeitherStoredNorDelivered int              `json:"markers_neither_stored_nor_delivered"`
 }
 
-// markerPair is one marker edit's store wait and its delivery delay to each editor that received
-// it, in ms.
 type markerPair struct {
 	Marker     int64     `json:"marker"`
 	StoreMs    float64   `json:"store_ms"`
 	DeliveryMs []float64 `json:"delivery_ms"`
 }
 
-// markerDelivery is one in-window marker update's delivery record: whether the durable probe found
-// its row; how many other editors of its document were relaying when it was sent (receivers) and
-// how many of them received it by the step's end; the first receipt's delay from the send, in ms;
-// and its delivery (markerDeliveryOutcome).
 type markerDelivery struct {
 	Marker          int64                 `json:"marker"`
 	Found           bool                  `json:"found"`
@@ -659,25 +616,14 @@ type markerDelivery struct {
 	Delivery        markerDeliveryOutcome `json:"delivery"`
 }
 
-// markerDeliveryOutcome is a marker update's delivery by the step's end (markerTrack.delivery),
-// which the summary counts each marker the probe never found by.
 type markerDeliveryOutcome string
 
 const (
-	// markerDelivered: an editor received it.
-	markerDelivered markerDeliveryOutcome = "delivered"
-	// markerNotDelivered: it had a receiver, and every receiver's connection lasted to the step's
-	// end or ended on the room's close frame without receiving it.
-	markerNotDelivered markerDeliveryOutcome = "not delivered"
-	// markerDeliveryUnknown: it had no receiver, or a receiver's connection ended without the
-	// room's close frame before receiving it.
+	markerDelivered       markerDeliveryOutcome = "delivered"
+	markerNotDelivered    markerDeliveryOutcome = "not delivered"
 	markerDeliveryUnknown markerDeliveryOutcome = "unknown"
 )
 
-// markerTrack is one in-window marker update's delivery record while the step runs, under its
-// document's mu: its number, the other editors relaying when it was sent (receivers), how many of
-// them received it (got) and the first receipt's delay (firstMs), how many ended without the
-// room's close frame before receiving it (missing), and unsent when its frame could not be written.
 type markerTrack struct {
 	number    int64
 	receivers int
@@ -687,10 +633,6 @@ type markerTrack struct {
 	unsent    bool
 }
 
-// recordSent records, under the document's lock, an update the editor is about to send, and for
-// an in-window marker update its delivery record, whose receivers are the document's other
-// relaying editors now: each holds a cursor on this editor's updates. It returns that record, nil
-// for any other update.
 func (c *editorConn) recordSent(clock uint64, at time.Time, inWindow bool, marker int64) *markerTrack {
 	d := c.doc
 	d.mu.Lock()
@@ -709,7 +651,6 @@ func (c *editorConn) recordSent(clock uint64, at time.Time, inWindow bool, marke
 	return u.track
 }
 
-// delivery is the record's delivery (markerDelivery.Delivery).
 func (t *markerTrack) delivery() markerDeliveryOutcome {
 	switch {
 	case t.got > 0:

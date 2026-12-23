@@ -6,7 +6,6 @@ import type { ServerWebSocket, WebSocketHandler } from "bun";
 type Message = ArrayBuffer | string | Uint8Array;
 
 /**
- *  before the upstream opened, the upstream once it exists, and the upstream a proxy opened
  *  before it upgraded the browser's side (`openUpstream`), which `relayWebSocket` takes over. */
 export interface RelaySocket {
   readonly headers: Record<string, string>;
@@ -103,9 +102,6 @@ export async function relayHttp(
   });
 }
 
-/** An upstream socket a proxy opened before it upgraded the browser's side. `adopt` hands what the
- *  upstream sent and how it ended, from its open on, to the browser's side, in order: the
- *  upstream can speak first, and nothing it says before the browser's side exists may be lost. */
 export interface OpenedUpstream {
   readonly socket: WebSocket;
   adopt(handlers: {
@@ -115,8 +111,6 @@ export interface OpenedUpstream {
   }): void;
 }
 
-/** The upstream's own answer to an upgrade it refused: its status, its `Content-Type`, and its
- *  body, which a load balancer hands the browser as its failed handshake. */
 export interface RefusedUpgrade {
   readonly status: number;
   readonly contentType: string | undefined;
@@ -128,12 +122,6 @@ type UpstreamEvent =
   | { readonly kind: "closed"; readonly code: number; readonly reason: string }
   | { readonly kind: "failed" };
 
-/** Opens `url` upstream before the browser's upgrade is answered, as a load balancer does: the
- *  open socket, or, where the upstream refuses the handshake, its refusal. Bun's client reports a
- *  refused handshake with no status or body, so the refusal is read by sending the same upgrade
- *  again over `node:http`, which hands a refused upgrade back as an ordinary response; an upgrade
- *  the upstream refuses before it admits the socket costs it nothing a second time. An upstream
- *  that accepts that second upgrade, or answers neither, is reported as an error. */
 export function openUpstream(
   url: string,
   headers: Record<string, string>
@@ -183,7 +171,6 @@ export function openUpstream(
   return promise;
 }
 
-/** The upstream's answer to the upgrade of `url` with `headers`, sent over `node:http`. */
 function refusalOf(url: string, headers: Record<string, string>): Promise<RefusedUpgrade> {
   const { promise, resolve, reject } = Promise.withResolvers<RefusedUpgrade>();
   const target = new URL(url);
@@ -242,8 +229,6 @@ function sendUpstream(socket: RelaySocket, message: Message): void {
 
 export interface RelaySocketHooks<T extends RelaySocket> {
   readonly opened?: (ws: ServerWebSocket<T>) => void;
-  /** The upstream closed with `code` and `reason`, or failed (1006), before the browser's side
-   *  did; the browser's side is closed with it. */
   readonly upstreamClosed?: (ws: ServerWebSocket<T>, code: number, reason: string) => void;
   readonly closed?: (ws: ServerWebSocket<T>) => void;
 }

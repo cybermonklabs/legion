@@ -628,8 +628,6 @@ test("a restore the server already holds fires no update, sends the row's own by
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
-// An answer of 0 to the resent row's frame is no receipt, and a socket that closes before any
-// answer leaves the next socket's answers to that socket's frames: neither deletes the row.
 test("a resent row stays on a 0, and on a close before its answer", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -656,11 +654,6 @@ test("a resent row stays on a 0, and on a close before its answer", async () => 
   expect(await rowsOf(artifact)).toEqual([row]);
 });
 
-// The SyncStatus messages a read-only document socket of envoy-dispatch received for an Update it
-// sent while the room held an unstored edit and then for a SyncStep2 (the Go row "a read-only
-// socket receives the 0 for its Update before the 1 for its SyncStep2" in
-// packages/envoy/internal/dispatch/docs/receipt_test.go writes them). The page pairs each answer
-// with its own frame, so the 1 for the SyncStep2 deletes nothing the 0 kept: the resent row stays.
 test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the Update's row", async () => {
   const fixture = (await Bun.file(
     new URL("./fixtures/receipt-pairing.json", import.meta.url)
@@ -679,8 +672,6 @@ test("the answers envoy-dispatch sends an Update and then a SyncStep2 keep the U
   await admit(sync, false);
   expect(sent).toEqual([saved]);
 
-  // The socket the fixture was captured on was admitted read-only: its admission reaches the page
-  // before it writes either frame.
   sync.authenticated(true);
   sync.frameWritten(updateFrame(saved));
   sync.frameWritten(syncStep2Frame(new Uint8Array([0, 0])));
@@ -869,8 +860,6 @@ test("a first sync parks every row that parks in one IndexedDB write and keeps e
   expect(byClient(await rowsOf(artifact))).toEqual(byClient([stale?.key, one?.key, two?.key]));
 });
 
-/** Sets the page's pause between replayed rows (`window.__dispatchReplayPause`), which a browser
- *  check sets before the page loads, for the rest of the row. */
 function pauseReplays(pause: (rowsApplied: number) => Promise<void>): void {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", {
@@ -884,11 +873,6 @@ function pauseReplays(pause: (rowsApplied: number) => Promise<void>): void {
   });
 }
 
-// A browser check holds a replay between two of its rows (`window.__dispatchReplayPause`), and
-// deletes the document or closes the page meanwhile. A page torn down during the pause, and one
-// admitted read-only during it, apply no further row, and every edit stays saved: a restored row
-// stays in the store until the server answers a frame that carried it, so the row applied before
-// the pause and the row after it both stay as they were.
 test.each([
   ["torn down", (sync: PendingSync) => sync.destroy()],
   ["admitted read-only", (sync: PendingSync) => sync.authenticated(true)],
@@ -923,9 +907,6 @@ test.each([
   }
 );
 
-// A replay held between its rows, after a row that parks, and torn down meanwhile: the page's
-// store is closed, so the replay marks nothing, logs nothing, and every row stays as it was for
-// the next admission to judge.
 test("a replay torn down during its pause after a row that parks marks none and logs nothing", async () => {
   const artifact = artifactId();
   const lost = serverWith("shared", 100);
@@ -961,14 +942,9 @@ test("a replay torn down during its pause after a row that parks marks none and 
   expect(byClient(await rowsOf(artifact))).toEqual(byClient([one?.key, two?.key]));
 });
 
-// A document takes updates from its socket while a replay is held. The row after the pause is
-// judged against the document as it then stands: a row typed after an update the document took
-// meanwhile applies, rather than parking as a row typed against a history the document lacks.
-// The update is another tab's, typed after the first row, and the second row is typed after it.
 test("a replay held between its rows judges the next row against what the document took meanwhile", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  // The other tab's update, which the second row's browser took before it typed.
   const meanwhile: Uint8Array[] = [];
   await savedChanges(
     artifact,
@@ -1105,16 +1081,10 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
   }
 });
 
-// The store writes a row above a number another tab took under this client
-// (`PendingEdits.record`), so the row of a covered edit can hold a number no frame named, with
-// that tab's row below it. A SyncStep2 acknowledgement clears the rows it answered - the covered
-// edit's and the other tab's - and leaves the later edit's row, which it did not answer, to that
-// edit's own acknowledgement.
 test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, beside rows written above a taken number", async () => {
   const logged = quietConsoleError();
   const { artifact, doc, sync, type } = await scripted();
   try {
-    // Another tab takes this client's next number, which the store this sync opened does not know.
     await putNewFormRow({
       artifactId: artifact,
       at: 1,
@@ -1127,8 +1097,6 @@ test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, b
     sync.frameWritten(syncStep2Frame(Y.encodeStateAsUpdate(doc)));
     const second = type(" second");
     await sync.saved();
-    // The first edit met the taken number, so its row and the second's stand above that tab's,
-    // in the order they were typed (`PendingEdits.record`).
     expect(await rowsOf(artifact)).toEqual(
       [1, 3, 4].map((seq) => newFormKey(artifact, doc.clientID, seq))
     );
@@ -1145,12 +1113,8 @@ test("a SyncStep2 acknowledgement leaves the row of an edit it did not answer, b
   }
 });
 
-// A host that cannot wait for `saved`, as one whose page is unmounted, only starts the save and
-// tears the connection down in the same task (Dispatch's `ProofDocument`). The edit the editor
-// took then is still stored: its write is asked of the store before the teardown closes it.
 test("an edit recorded in the task that tears the sync down is stored", async () => {
   const { artifact, doc, states, sync, type } = await scripted();
-  // The store is open and the first count given, as it is long before a page tears down.
   await eventually("the first report", () => expect(states).toHaveLength(1));
 
   type("typed as the page closes");
@@ -1159,10 +1123,6 @@ test("an edit recorded in the task that tears the sync down is stored", async ()
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
-// The same with a write already out: the store runs its writes one after another (`inOrder`), so
-// the last edit's transaction is made only once the one before it is done, and the store's close
-// that `destroy` queues must wait for it too, or the closed connection refuses the person's last
-// input.
 test("two edits recorded in the task that tears the sync down are both stored", async () => {
   const logged = quietConsoleError();
   try {
@@ -1182,11 +1142,7 @@ test("two edits recorded in the task that tears the sync down are both stored", 
   }
 });
 
-// A page about to tear its editor down waits until what the editor last took is a saved row
-// (Dispatch's `ProofDocument`, `saveInputBeforeTeardown`): `saved` settles once the store has
-// answered the write of each edit recorded before it, and of each recorded while it waits.
 test("saved settles once the write of each edit recorded before it or while it waits is answered", async () => {
-  // Each recorded edit's write, answered once the row calls its resolver.
   const writes: (() => void)[] = [];
   const wrapStore = (edits: PendingEdits): PendingEdits => ({
     ...edits,
@@ -1215,8 +1171,6 @@ test("saved settles once the write of each edit recorded before it or while it w
   type(" second");
   await eventually("both writes are asked for", () => expect(writes).toHaveLength(2));
   writes[0]?.();
-  // The acknowledgement clears the first row only once its write is answered, so once it has
-  // cleared it, a `saved` that waited for the first edit alone would have settled.
   sync.frameWritten(updateFrame(first));
   await sync.frameReceived(syncStatusFrame(true));
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 2)]);
@@ -1225,8 +1179,6 @@ test("saved settles once the write of each edit recorded before it or while it w
   await saving;
 });
 
-/** A store that refuses the write of each row recorded while `refusing()` holds, as a browser over
- *  its quota does, and answers every other write as `edits` does. */
 function refusingStore(
   refusing: () => boolean,
   quota: unknown
@@ -1242,9 +1194,6 @@ function refusingStore(
   });
 }
 
-// `saved` answers whether the store holds each edit it waited for. An edit whose write the store
-// refused - the browser's quota, say - is held by nothing but this page, so `saved` names it as
-// unsaved, with the text it inserts; an edit the store holds it does not name.
 test("saved names each edit whose write the store refused as unsaved, with the text it inserts", async () => {
   const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
   let refusing = false;
@@ -1272,8 +1221,6 @@ test("saved names each edit whose write the store refused as unsaved, with the t
   }
 });
 
-// An edit the store refused that the server then acknowledges is held by Postgres: `saved` no
-// longer names it.
 test("saved no longer names a refused edit once the server acknowledges it", async () => {
   const logged = quietConsoleError();
   try {
@@ -1295,14 +1242,8 @@ test("saved no longer names a refused edit once the server acknowledges it", asy
   }
 });
 
-// The store writes a row above a key another tab took under this client, and answers the number
-// the row holds (`PendingEdits.record`). An Update frame's acknowledgement clears that edit's row
-// by the number the write answered: the number the edit first asked for is the other tab's row,
-// which this page never sent and must keep.
 test("an acknowledgement clears the row the store moved, and keeps the row whose key it was moved off", async () => {
   const { artifact, doc, sync, type } = await scripted();
-  // The other tab's row, written straight to the store under this client, as a move of the input
-  // a going page kept writes one (`./unload-fallback.ts`).
   await putNewFormRow({
     artifactId: artifact,
     at: 1,
@@ -1323,9 +1264,6 @@ test("an acknowledgement clears the row the store moved, and keeps the row whose
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
-// The server refuses the update that carried the moved row's edit. The row the store moved is the
-// one that parks, under the number it holds: the key the edit first asked for is the other tab's
-// row, which this page never sent.
 test("a refusal parks the row the store moved, and leaves the row whose key it was moved off", async () => {
   const { artifact, doc, sync, type } = await scripted();
   await putNewFormRow({
@@ -1344,7 +1282,6 @@ test("a refusal parks the row the store moved, and leaves the row whose key it w
   await sync.frameReceived(syncStatusFrame(false));
   await sync.refused();
 
-  // The refusal also writes its recovery row, which holds the refused content.
   const stored = await storedRowsOf(artifact);
   expect(
     stored.filter((row) => row.parked === true).map((row) => row.seq),
@@ -1356,11 +1293,6 @@ test("a refusal parks the row the store moved, and leaves the row whose key it w
   ).toEqual(expect.not.objectContaining({ parked: true }));
 });
 
-// What a page shows as not saved is the edits no store holds, which it reads again at each report
-// (Dispatch's `UnsavedInput`, through `editing-session.ts`). One refused edit leaving that list as
-// another joins it changes no count: the rows stored stay 0 and the edits no store holds stay 1.
-// The report is owed all the same, or the page keeps showing the text of an edit the server has
-// since taken in place of the one it is still holding.
 test("a report is given where one refused edit leaves the unsaved list as another joins it", async () => {
   const held = Promise.withResolvers<void>();
   const reached = Promise.withResolvers<void>();
@@ -1370,9 +1302,6 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
   const wrapStore = (edits: PendingEdits): PendingEdits => ({
     ...edits,
     record() {
-      // The store takes nothing, as a browser over its quota takes nothing: no row is written, so
-      // no count of the document's rows changes as the edits no store holds change. The row counts
-      // each refusal before the sync reads it: the sync's own handler runs on the turn after.
       refusals += 1;
       return { seq: 0, written: Promise.reject(quota) };
     },
@@ -1381,8 +1310,6 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
       if (!holdNextCount) {
         return taken;
       }
-      // The report the acknowledgement asks for, held open while the second edit is refused: both
-      // changes are then in one report, which is where a count tells them apart from no change.
       holdNextCount = false;
       reached.resolve();
       await held.promise;
@@ -1405,7 +1332,6 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
     await reached.promise;
     const refusalsBefore = refusals;
     type(" second");
-    // No `saved` here: it waits for the report this row is holding open.
     await eventually("the second edit's write is refused", () =>
       expect(refusals).toBeGreaterThan(refusalsBefore)
     );
@@ -1424,9 +1350,6 @@ test("a report is given where one refused edit leaves the unsaved list as anothe
   }
 });
 
-// A browser that keeps no store - a private window, a storage policy - holds each edit in this
-// page's memory alone until the server acknowledges it, which a reload loses, so `saved` names
-// each edit no acknowledgement has cleared, whichever frame carried it.
 test("with no store, saved names each edit the server has not acknowledged as unsaved", async () => {
   const doc = new Y.Doc();
   const sync = startPendingSync({
@@ -1454,9 +1377,6 @@ test("with no store, saved names each edit the server has not acknowledged as un
   expect((await sync.saved()).unsaved).toEqual([]);
 });
 
-// The toolbar draws each report (`PendingState`). An edit whose write to the store is still in
-// flight, or that the store then refuses - the browser's quota, say - is held by no store, so no
-// report counts it: the page never shows it as saved, while its write is out or after.
 test("no report counts an edit whose write is in flight or that the store refuses", async () => {
   let refused: Uint8Array | undefined;
   const held = holdWrite((row) => refused !== undefined && row.update === refused);
@@ -1470,8 +1390,6 @@ test("no report counts an edit whose write is in flight or that the store refuse
 
   type("stored");
   refused = type(" refused");
-  // The refused edit's write runs only once the stored edit's has committed and that commit's
-  // report has been given or dropped.
   await held.running;
   expect(
     states.map((state) => state.count),
@@ -2418,8 +2336,6 @@ test("an update answered 0 with no close keeps its row, and a reload sends its v
   expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
 });
 
-// A server that does not judge a parked Update answers it 1; Dispatch answers it 0, which the next
-// test plays.
 test("an early Update that parks on the room is retired by its answer 1 without dropping the predecessor the reconnect will send", async () => {
   const { artifact, doc, sync, type } = await scripted();
   await admit(sync, false);
@@ -2435,11 +2351,6 @@ test("an early Update that parks on the room is retired by its answer 1 without 
   expect(await rowsOf(artifact)).toEqual([]);
 });
 
-// Dispatch answers 0 a frame part of which waits outside its store - a guarded
-// part not yet judged, or a parked deletion - so the page keeps the frame's row. Once that part
-// lands, the room asks the page for its state again (Server.ResyncPeer), the provider answers
-// with a SyncStep2 on the same socket, and that SyncStep2's 1 retires the row (envoy's
-// docs/parked_resync_test.go plays the server's side).
 test("an Update answered 0 keeps its row until the SyncStep2 that answers the room's resync is answered 1, with no reconnect", async () => {
   const { artifact, doc, sync, type } = await scripted();
   await admit(sync, false);

@@ -142,9 +142,6 @@ test("a POST answered with no route is sent again with the same body", async () 
   expect(second?.init?.body).toBe(first?.init?.body);
 });
 
-// A rebuild from markdown the caller supplies stores that text, so it names the document's count
-// of deletes the markdown was made at, as an upload does. A rebuild from the latest saved version
-// stores no caller's text, which no count judges, so it names none.
 test("a rebuild of supplied markdown carries its count of deletes, and one from the latest version none", async () => {
   const stub = scriptedFetch([() => Response.json({}), () => Response.json({})]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
@@ -366,10 +363,6 @@ test("aborting a read stops forwarding slices already buffered by the browser", 
   await expect(reader.read()).rejects.toBe(reason);
 });
 
-// a tab of one build from another's, and names what its code can do, so Dispatch tells this page
-// from an earlier one, which it keeps from a deleted document: a read, a write, a write answered
-// with no route and sent again, and an upload, which goes through the upload transport rather
-// than fetch.
 test("every request names the page's entry chunk in Dispatch-Web-Build and document-delete in Dispatch-Web-Capabilities", async () => {
   const script = runningPage("/assets/index-current.js");
   const stub = scriptedFetch([
@@ -410,8 +403,6 @@ test("every request names the page's entry chunk in Dispatch-Web-Build and docum
   }
 });
 
-// build, rather than an empty one. What its code can do does not depend on its build, so it still
-// names that.
 test("a page with no build names none, and still names its capabilities", async () => {
   const stub = scriptedFetch([
     () => Response.json({ event_head: "0", kind: "user", login: "alice" }),

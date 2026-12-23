@@ -272,9 +272,7 @@ type AppContextOptions struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
-	// SafeDeleteHooks are the safe delete's test switches main hands the document service too. See
-	// api.Deps.SafeDeleteHooks.
-	SafeDeleteHooks *safedeletehooks.Switches
+	SafeDeleteHooks  *safedeletehooks.Switches
 	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
 	// DISPATCH_TEST_DELIVERY_COMMIT); see api.Deps.BeforeDeliveryCommit.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
@@ -595,8 +593,6 @@ type router struct {
 	// eventHead is what GET /auth/whoami answers as event_head: the context's own (AppContext's
 	// eventHead) when it names one, else the registered API server's (api.Background's EventHead).
 	eventHead func(context.Context) (int64, error)
-	// pageLogin is the registered API server's admission of a page's credential (api.Background's
-	// PageLogin), which GET /auth/whoami answers.
 	pageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
 	// pagePolicies keeps the report-only policy of each page servePage served, by the page's
 	// pageTag.
@@ -919,12 +915,6 @@ type whoamiAnswer struct {
 	PrincipalKey string `json:"principal_key,omitempty"`
 }
 
-// authWhoami answers the person the page's credential signs in (api.Background's PageLogin) and
-// event_head, the decimal id at or below which every event is final (api.Background's EventHead),
-// read after the sign-in check and before the answer is written. A bearer is answered by the person
-// it acts for, a cookie beside it deciding nothing, and no answer sets a cookie, so a bearer stays
-// an agent's page's only credential. Only the browser's sign-in names a principal, whose key
-// partitions what the browser keeps (principalOf). The page starts every read
 // the event feed keeps current only once whoami has answered, and resumes its first events
 // subscription from event_head, so a change committed while it loads is replayed rather than
 // missed. A head it cannot answer is a 503, never a whoami without it: a page that took a missing
@@ -1547,17 +1537,6 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // adds a valid assertion. An Authorization header usually means an agent called the route. At a
 // former address's host, at any port, every such request is refused, whatever its Origin and
 // Sec-Fetch-Site say (hostOrigins.atFormer): the server no longer serves that address, and a page
-// there writes as no one. A document socket (opensDocumentSocket) that carries such a credential is
-// such a write there too, though its upgrade is a GET, whatever Authorization header rides beside
-// it: no page is served there, an agent's page included. Everywhere else it is left to the socket's
-// own upgrade, which holds it to the page's origin. The RUM forward, the GitHub link start
-// (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only person
-// identity, so an Authorization header there never skips this guard, and a link start or
-// completion another site's page, or a page at another of the server's addresses, posts is
-// refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
-// carries, at a former address's host too: a browser sends a page's CSP report with or without
-// the reader's cookie and with an Origin of its own choice, and the route reads no credential and
-// writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
@@ -1604,9 +1583,6 @@ func unsafeMethod(method string) bool {
 	}
 }
 
-// opensDocumentSocket reports whether req opens a document room's socket (api's GET /ws/doc/{room}),
-// which writes a document as the person whose credential opened it: a session cookie, or the
-// bearer of an agent's page.
 func opensDocumentSocket(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/ws/doc/")
 }

@@ -223,8 +223,6 @@ export class DispatchServiceError extends Error {
   readonly issues: DispatchServiceErrorShape["issues"] | undefined;
   readonly changed: DispatchServiceErrorShape["changed"] | undefined;
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
-  /** A `409 DOC_SCHEMA` text read's count of the document's deletes (`delete_count`), which a
-   *  Dispatch older than the count does not answer. */
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
@@ -310,9 +308,6 @@ export class DispatchCredentialEchoError extends DispatchServiceError {
   }
 }
 
-// A server error can follow a committed write. The two replies at the transaction bound
-// distinguish a rollback from an unknown outcome (`boundEnding`). This is not a
-// `DispatchServiceError`, which a caller reads as a refusal Dispatch decided.
 export class DispatchWriteUnsettledError extends Error {
   override readonly name = "DispatchWriteUnsettledError";
   readonly answer: string;
@@ -369,12 +364,6 @@ export class DispatchWriteUnsettledError extends Error {
   }
 }
 
-// What a write says of its outcome where Dispatch's last answer to it was one of the two 503s of
-// the bound of one server transaction, and undefined for any other code. `TRANSACTION_TIMEOUT`
-// stopped that attempt before its commit, so it wrote nothing; `TRANSACTION_OUTCOME_UNKNOWN` ended
-// while its commit ran, so it may have been applied. Either way sending the write again is safe:
-// Dispatch answers a keyed write's key from what the key holds, and every route that answers either
-// code makes no second change when the same write is sent again.
 function boundEnding(code: string, attempts: number, key: string | undefined): string | undefined {
   const again =
     key === undefined
@@ -988,12 +977,6 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
-/** Whether an answer of Dispatch's own of this status and code is its verdict that the write
- *  stored nothing: one its keyed layer keeps (`isStoredKeyAnswer`), and `503 TRANSACTION_TIMEOUT`,
- *  which the bound of one server transaction answered before the write's commit and which the
- *  keyed layer keeps under no key, so a keyed write asks again under its key after it. `#send`
- *  throws such an answer as the refusal it is, and `writeOutcomeUnknown` reads it as a write whose
- *  outcome is known. */
 function storedNothing(status: number, code: string | undefined): boolean {
   return isStoredKeyAnswer(status, code) || (status === 503 && code === TRANSACTION_TIMEOUT);
 }
@@ -3165,9 +3148,6 @@ export class DispatchClient {
     };
   }
 
-  // `tokenNotChecked` means the write did nothing. `storedNothing` is also a final refusal:
-  // `503 CHECK_STATES_UNSETTLED` records nothing, and `503 TRANSACTION_TIMEOUT` stops before commit.
-  // If the request went out but no answer came back, the write may have taken effect.
   async #send(
     method: string,
     url: string,

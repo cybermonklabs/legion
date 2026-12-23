@@ -33,17 +33,13 @@ type BrowserUpdate struct {
 	instance       *roomInstance
 	guarded        []guardedRange
 	landed         []guardedRange
-	// refusedCut, where set, is where the append's cut of refused suffixes reports the ones the
-	// guarded update held a struct of (cutRefusedGuards, AppendGuardedUpdate).
-	refusedCut *[][2]uint64
+	refusedCut     *[][2]uint64
 }
 
 var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
 
 type parkedWriteAdmissionKey struct{}
 
-// checkSocketProjectAccess runs inside the append transaction under the document lock.
-// Refuse the entire batch: even another peer's update can depend on the refused bytes.
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
 	var scratch [4]*schemaAdmission
 	checked := scratch[:0]
@@ -402,10 +398,6 @@ func (a *servicePersistenceAdapter) dropUpdate(room string, update []byte) {
 	class.credit.landed()
 }
 
-// awaitStoreDelay waits out the delay the safe-delete switches give each batch of a room's edits
-// before it is stored (safedeletehooks.Switches.StoreDelay), or until ctx ends: a test measures
-// what a slow store costs the delivery of a room's edits with it. Production holds no switches and
-// waits for nothing.
 func (s *Service) awaitStoreDelay(ctx context.Context) {
 	delay := s.safeDeleteHooks.StoreDelay()
 	if delay <= 0 {

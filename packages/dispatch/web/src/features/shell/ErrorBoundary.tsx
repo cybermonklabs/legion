@@ -20,16 +20,11 @@ interface ErrorBoundaryState {
   message: string | undefined;
 }
 
-/** Each document's input not saved, with Copy text (`UnsavedInput`): the region that failed may
- *  be the document's page, the one place it showed. */
 function EveryUnsavedInput(): ReactNode {
   const documents = useSyncExternalStore(onUnsavedInput, documentsWithUnsavedInput);
   return documents.map((artifactId) => <UnsavedInput artifactId={artifactId} key={artifactId} />);
 }
 
-/** The boundary's Reload, a Reload a person presses (`usePersonReload`): it reloads once the open
- *  documents' input is saved, and holds, saying so and showing that input, while the page shows
- *  input not saved. */
 function ReloadDispatch(): ReactNode {
   const reload = usePersonReload();
   return (

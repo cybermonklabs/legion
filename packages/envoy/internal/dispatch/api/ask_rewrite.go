@@ -687,9 +687,6 @@ func sameAskWording(ask model.Ask, read reviewer.Text) bool {
 	return true
 }
 
-// under it; it publishes the event once its Commit has run the write phase. The rewrite is
-// Dispatch's write, made from the block as it stands, so it is made at the document's count of
-// deletes as tx reads it under the owner's lock, the lock a delete takes before it raises the count.
 func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, scope string, rewrite reviewer.Text, record model.AskRewriteEdit) (model.Ask, *model.Event, error) {
 	if ask.BlockID == nil {
 		return model.Ask{}, nil, fmt.Errorf("ask %q is no decision block", ask.ID)

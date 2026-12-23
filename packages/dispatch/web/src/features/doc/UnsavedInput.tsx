@@ -14,10 +14,6 @@ import {
 } from "../../theme/shell-classes";
 import { exactTimeLabel } from "../refs/Timestamp";
 
-/** One entry: when it was typed, its text, and Copy text where it inserted any. A copy the
- *  browser refuses says so and leaves the text on the page to select by hand: this panel is the
- *  one that asks a person to copy their input before they reload, so a press that copied nothing
- *  must not read as one that did. */
 function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNode {
   const { text } = entry;
   const { copy, status } = useCopyFeedback();
@@ -57,13 +53,6 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
   );
 }
 
-/**
- * The input of document `artifactId` that this page holds and no store holds: edits whose write
- * this browser refused, or that a browser with no store kept only in the page, and that Dispatch
- * has not acknowledged (`@legion/proof-editor/editing-session`). It stays after the editor and its
- * connection close, until the page itself goes, and is never shown as saved. Nothing while there
- * is none.
- */
 export function UnsavedInput({ artifactId }: { readonly artifactId: string }): ReactNode {
   const entries = useSyncExternalStore(
     onUnsavedInput,

@@ -159,9 +159,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			}
 		})
-		// One set of the safe delete's switches, under the test hooks alone, which the document
-		// service and the API both hold: a PUT of the switches through the router sets the very
-		// switches documentDeps hands the service.
 		t.Run("safe delete switches", func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
 				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")

@@ -25,48 +25,23 @@ type Switches struct {
 	settlementPause     atomic.Pointer[string]
 	parkedAppendPause   atomic.Pointer[string]
 	earlierPage4410     atomic.Bool
-	// pauseMu guards pauseMoved, which Set closes and drops each time it runs, so a settlement or
-	// an appender paused on a switch (awaitUnnamed) reads it again.
-	pauseMu    sync.Mutex
-	pauseMoved chan struct{}
+	pauseMu             sync.Mutex
+	pauseMoved          chan struct{}
 }
 
 // Settings is every switch at once, with the names PUT /api/v1/artifacts/_test/safe-delete takes.
 // Its zero value is production's: every check on, no delay and no failure.
 type Settings struct {
-	// CapabilityCheckOff stops the refusal of an earlier page's document socket to a document
-	// whose count of deletes is above 0.
-	CapabilityCheckOff bool `json:"capability_check_off"`
-	// DeleteCountFenceOff stops the close of a document socket whose count of deletes is below the
-	// document's.
-	DeleteCountFenceOff bool `json:"delete_count_fence_off"`
-	// GenerationCheckOff stops the refusal of a write of caller content that names a count of
-	// deletes other than the document's.
-	GenerationCheckOff bool `json:"generation_check_off"`
-	// FailNextAppend is the id of the one document whose next append of its room's edits to the
-	// store fails, once; empty fails none.
-	FailNextAppend string `json:"fail_next_append"`
-	// StoreDelayMS is how long, in milliseconds, each store of a room's edits waits before it
-	// runs.
-	StoreDelayMS int64 `json:"store_delay_ms" minimum:"0"`
-	// ObserverDelayMS is how long, in milliseconds, a room's persistence observer waits after the
-	// room applies an update.
-	ObserverDelayMS int64 `json:"observer_delay_ms" minimum:"0"`
-	// HoldOffArtifact is the id of the one document whose sockets receive each document message
-	// without waiting for its edits to be stored; empty holds every document.
-	HoldOffArtifact string `json:"hold_off_artifact"`
-	// SettlementCommitPause is the id of the one document whose settlements, and block-id
-	// backfills, wait once the repair they write is in the room and sent to its sockets, before
-	// their transaction commits, until the switch no longer names it; empty pauses none.
+	CapabilityCheckOff    bool   `json:"capability_check_off"`
+	DeleteCountFenceOff   bool   `json:"delete_count_fence_off"`
+	GenerationCheckOff    bool   `json:"generation_check_off"`
+	FailNextAppend        string `json:"fail_next_append"`
+	StoreDelayMS          int64  `json:"store_delay_ms" minimum:"0"`
+	ObserverDelayMS       int64  `json:"observer_delay_ms" minimum:"0"`
+	HoldOffArtifact       string `json:"hold_off_artifact"`
 	SettlementCommitPause string `json:"settlement_commit_pause"`
-	// ParkedAppendPause is the id of the one document whose room's appender of parked bytes waits
-	// once it has taken its batch, before it appends, until the switch no longer names it; empty
-	// pauses none.
-	ParkedAppendPause string `json:"parked_append_pause"`
-	// EarlierPageClose4410 closes an earlier page's document socket with 4410, the code a page
-	// with the document-delete capability is closed with, where a delete closes the document's
-	// room, in place of the 4412 that keeps an earlier page's editor.
-	EarlierPageClose4410 bool `json:"earlier_page_close_4410"`
+	ParkedAppendPause     string `json:"parked_append_pause"`
+	EarlierPageClose4410  bool   `json:"earlier_page_close_4410"`
 }
 
 // Set replaces every switch with settings, so a member settings leaves out turns its check back on.
@@ -170,8 +145,6 @@ func (s *Switches) AwaitParkedAppend(ctx context.Context, artifactID string) {
 	s.awaitUnnamed(ctx, &s.parkedAppendPause, artifactID)
 }
 
-// awaitUnnamed waits while paused, one of the pauses, names the document artifactID, or until ctx
-// ends, reading it again each time Set runs.
 func (s *Switches) awaitUnnamed(ctx context.Context, paused *atomic.Pointer[string], artifactID string) {
 	for {
 		s.pauseMu.Lock()

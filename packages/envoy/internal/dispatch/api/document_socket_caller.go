@@ -14,30 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// pageCaller is the credential of a request a page sends - a person's browser, or an agent's page
-// that presents a person's own token as its bearer - resolved once, as every route resolves its
-// caller (optionalActor): the sign-in, or the credential the Authorization header presents, which
-// a sign-in cookie beside it never replaces. It is the one admission of a page: the identity read
-// (pageLogin), the document socket's upgrade (seenDocumentSocket) and credential check
 // (documentSocketStillResolves) and the login check of a page's write (refuseChangedLogin) each
-// read it, so a cookie and a bearer get the same answer on each, and every route whose path names
 // a document holds it to the projects that credential reads (withinSeenDocument).
 type pageCaller struct {
-	// caller is the credential as optionalActor resolved it, with its own list of projects, which
-	// callerReads reads: a personal token reads what its list lets it read, never everything its
-	// person reads at a browser.
 	caller model.Actor
 	human  bool
 }
 
-// errNoPagePerson refuses a credential that acts for no person: a page signs in a person and
-// nobody else.
 var errNoPagePerson = errorf(apicode.Unauthorized,
 	"this request's credential does not hold the "+model.ScopePerson+" scope, so it signs no person in to the page")
 
-// pageCallerOf is r's credential as the page's admission reads it. A credential that does not
-// resolve is optionalActor's refusal, and one that resolves but acts for no person is
-// errNoPagePerson, with the caller it resolved.
 func (s *server) pageCallerOf(r *http.Request) (pageCaller, error) {
 	caller, human, err := s.optionalActor(r)
 	if err != nil {
@@ -50,20 +36,11 @@ func (s *server) pageCallerOf(r *http.Request) (pageCaller, error) {
 	return page, nil
 }
 
-// person is the person page signs in, as actingPerson builds a person's actor. Its credential
-// holds the person scope (pageCallerOf).
 func (page pageCaller) person() model.Actor {
 	return personActor(page.caller, page.caller.Credential.Session)
 }
 
-// pageLogin is the person GET /auth/whoami answers (Background.PageLogin), and whether r's
-// credential is the browser's sign-in, whose verified principal the routes package reads. A
-// refusal is written: a sign-in that does not resolve as the /auth routes refuse it
-// (identity.WriteError), and a bearer as every route refuses its credential; one that acts for no
-// person 401. The answer's event_head is the present, so it refuses what the limited-token gate
 // refuses on a read of the present (refuseLimitedToken): an approve-only token 403
-// APPROVE_ONLY_TOKEN, and a token that reads Dispatch as of a cut 403 AS_OF_TOKEN_NOT_SERVED. The
-// identity read names no document, so no project is read.
 func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string, signIn, ok bool) {
 	page, err := s.pageCallerOf(r)
 	switch {
@@ -81,14 +58,8 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request) (login string
 	return "", false, false
 }
 
-// authWhoamiRoute is the page's identity read as a refusal names it: the routes package mounts it,
-// and pageLogin answers it.
 const authWhoamiRoute = http.MethodGet + " /auth/whoami"
 
-// documentSocketStillResolves is what the socket's credential check asks (whileCallerResolves):
-// whether the selected credential still admits the socket. Personal bearers are resolved again
-// and compared with the admission's scopes and read-only flag. The broker checks liveness without
-// spending the proof again. No other credential can keep the socket open.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
 	var held *admittedCredential
 	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
@@ -110,8 +81,6 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 		_, err := s.signInLogin(r)
 		return err
 	} else {
-		// The limited-token gate resolved the upgrade's bearer once. A later check must
-		// use the process cache (which revocation invalidates), not that request's answer.
 		check := r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, nil))
 		resolved, err := s.pageCallerOf(check)
 		if err != nil {
@@ -127,15 +96,10 @@ func (s *server) documentSocketStillResolves(r *http.Request) error {
 	return nil
 }
 
-// errSocketCredentialChanged is a credential check finding that the token which
-// admitted it no longer holds what admitted it (documentSocketStillResolves).
 var errSocketCredentialChanged = errors.New("the token this document socket was admitted with has changed its scopes since")
 
-// errSocketNotAdmitted means the document socket has no recorded admission.
 var errSocketNotAdmitted = errors.New("the document socket has no recorded admission")
 
-// admittedCredential is a credential's scopes, sorted and joined, and whether it reads only: a
-// comparable value, so the credential check compares two with !=.
 type admittedCredential struct {
 	scopes   string
 	readOnly bool
@@ -149,18 +113,11 @@ func admissionOf(page pageCaller) admittedCredential {
 
 type socketAdmissionKey struct{}
 
-// socketAdmissionRecord is where a document socket's admission records what admitted it
-// (seenDocumentSocket): admitted, written once, and then recorded closed. The credential check
-// starts only once recorded is closed (whileCallerResolves), so it never judges a socket whose
-// admission is still being decided, and it reads admitted only after the write.
 type socketAdmissionRecord struct {
 	admitted admittedCredential
 	recorded chan struct{}
 }
 
-// recordSocketAdmission gives a document socket's request the place its admission records what
-// admitted it (socketAdmissionRecord), outside whileCallerResolves, so the credential check
-// reads it too and waits for it before it starts (socketAdmissionRecorded).
 func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record := &socketAdmissionRecord{recorded: make(chan struct{})}
@@ -168,9 +125,6 @@ func recordSocketAdmission(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// socketAdmissionRecorded is the document socket's credential-check start (whileCallerResolves):
-// channel r's admission closes once it has recorded what admitted it, nil for a request
-// recordSocketAdmission did not give a record.
 func socketAdmissionRecorded(r *http.Request) <-chan struct{} {
 	if record, ok := r.Context().Value(socketAdmissionKey{}).(*socketAdmissionRecord); ok {
 		return record.recorded
@@ -178,8 +132,6 @@ func socketAdmissionRecorded(r *http.Request) <-chan struct{} {
 	return nil
 }
 
-// presentsAuthorization reports whether r presents a credential in its Authorization header, which
-// optionalActor resolves in place of the sign-in: every kind credentialOf names but credentialSignIn.
 func presentsAuthorization(r *http.Request) bool {
 	_, present := auth.BearerToken(r)
 	return present

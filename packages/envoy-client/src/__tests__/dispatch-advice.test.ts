@@ -54,10 +54,6 @@ interface ChainIssue {
   parent: string | null;
 }
 
-/** The read a document's write makes of its live text first, for the count of deletes it names
- *  (doc-edit's, and artifact --force's of the document the name holds), by the document's id.
- *  Answered as a Dispatch older than the count answers it, with none, since no row here is about
- *  the count. */
 function textRead(target: URL, method: string): Response | undefined {
   return method === "GET" && /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(target.pathname)
     ? response({ markdown: "", version: 1, token: "sha256:live" })

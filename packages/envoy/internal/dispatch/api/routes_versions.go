@@ -214,16 +214,10 @@ type routeRow struct {
 	CreatesCredential       bool
 	CreatesCredentialStates []string
 	Scope                   writeScope
-	// WritesContent is a route whose write stores content its caller sent into a document: an
-	// upload, an edit batch, a rebuild from markdown, a decision block's reword. Its body names
-	// delete_count, the document's count of deletes the caller made the content at, which the
-	// storing transaction holds to the document's (model.EditPrecondition.DeleteCount).
-	// TestEveryContentWriteRouteTakesTheDeleteCount holds each such route to the field, and
-	// TestOnlyDeclaredRoutesWriteContent holds the declaration to what the route's handler writes.
-	WritesContent       bool
-	ProjectOf           projectPath
-	AdminsReach         bool
-	AccessAccountsReach bool
+	WritesContent           bool
+	ProjectOf               projectPath
+	AdminsReach             bool
+	AccessAccountsReach     bool
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	SessionPath string
 	IDs         *idRoute

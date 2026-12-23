@@ -193,10 +193,6 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 }
 
-// logins counts the API's identity lookups at socket upgrade and during credential checks
-// (documentSocketStillResolves), as well as the API's other requests. The project read
-// (documentSocketStillReadsRoom) uses the selected credential and does not ask Identity.
-// The mounted socket never asks the document service's own identity.
 type documentSocketRig struct {
 	database   *store.Store
 	pool       *oidctest.Issuer

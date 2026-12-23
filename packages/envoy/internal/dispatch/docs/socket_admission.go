@@ -175,18 +175,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
 	admission := &schemaAdmission{key: schemaAdmissionKey{room: room}, canWrite: checkWrite, cancel: cancel, end: newSocketEnd(ctx, r.Context())}
-	// The socket is among the room's admissions before its first read of the document's delete
-	// mark (refuseEarlierPage, readIssue), so a delete's close, which reads them once the mark has
-	// committed (awaitClosedSockets), waits for every socket that can still join the room's
-	// instance: one whose read came before the mark joins it, and is closed with its own code as it
-	// joins (bindSocketLocked), and the close waits for that frame before the room's eviction ends
-	// its connection. One whose read saw the mark is refused here, and its end releases the wait.
-	// Its token, page and writable state are decided once ygo authorizes it (authorize).
 	s.schemaAdmissions.admit(admission)
 	defer s.schemaAdmissions.remove(admission)
-	// An earlier page is refused for a document deleted at least once whatever its mark reads now,
-	// so the refusal comes before the issue's read, which answers a marked document as not found:
-	// the page keeps its editor on a 409 and stays offline, as it does on a 404.
 	query := r.URL.Query()
 	earlier := webcaps.DocumentSocketIsEarlierPage(query)
 	var earlierDeletes int64
@@ -201,10 +191,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		documentNotFound(w)
 		return
 	}
-	// A page that read the document at a lower count of deletes than the document's is closed with
-	// documentDeletedCloseCode, and a room instance that is behind the document's count or holds an
-	// update the store never will is closed and kept from the socket (admitDeleteFence), before
-	// anything else is taken for it.
 	deletes, refused := s.admitDeleteFence(w, r, query, room, earlier, earlierDeletes)
 	if refused {
 		return
@@ -216,10 +202,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	// From here the socket reserves a room and joins the room's instance, so a close of the room
-	// waits for it (closing). Before it the socket holds no room and joins none, and a close that
-	// waited for it would wait out its whole bound (closeFrameWait) for a socket that cannot
-	// reach the instance.
 	admission.joining.Store(true)
 	if !s.reserveConnection() {
 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
@@ -452,8 +434,6 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	s.registerConnectionLocked(state, connection.id, connection.caller.Actor, writable)
 	s.unlockState(room, state)
 	s.schemaAdmissions.decide(admission, key, page, writable)
-	// A failure that precedes this check refuses the upgrade. A later one finds the registered
-	// admission and closes the socket as it joins.
 	if s.liveInstance(room).deliveryFailure() != nil {
 		return websocket.ConnectionConfig{}, false
 	}

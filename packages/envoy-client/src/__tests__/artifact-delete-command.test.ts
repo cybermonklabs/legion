@@ -26,7 +26,6 @@ let documents: Document[] = [];
 let requests: string[] = [];
 let stateDir = "";
 let refuseDeletedList = false;
-/** The answer the stand-in gives a delete in place of its own, where set. */
 let deleteAnswer: (() => Response) | undefined;
 
 beforeEach(() => {
@@ -328,9 +327,6 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain("ARTIFACT_NOT_UNTOUCHED: artifact spec (spec.md) is not untouched");
   });
 
-  // A delete the bound of one server transaction stopped before its commit is Dispatch's verdict
-  // that nothing was written: the command prints Dispatch's refusal as it prints any other, and
-  // says nothing of a write that may have taken effect.
   test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
     const stopped =
       "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
@@ -353,9 +349,6 @@ describe("dispatch artifact-delete", () => {
     ]);
   });
 
-  // A delete whose bound ended while its commit ran may have been applied: the command says that
-  // the outcome is unknown and that sending the delete again is safe, since a second delete makes
-  // no second change.
   test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
     deleteAnswer = () =>
       Response.json(

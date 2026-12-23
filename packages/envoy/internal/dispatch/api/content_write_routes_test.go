@@ -20,27 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// contentWriteRecorder is the document service a test server's routes write through
-// (buildTestServer): the service itself, counting each call of an entry point a write of caller
-// content reaches, by the route the request came in on (routeName) and the document it writes:
-// ReplaceText (an upload over a document reaches it through docs.WriteDocumentText), ApplyOps,
-// RebuildDocument and SetAskBlockText. SeedText, which makes a new document no delete has
-// counted, is no content write; it is counted too, under its own name, so a run that only made
-// documents still shows the recorder saw its calls. A call with no route - a detached run, a test's
-// direct call - is seen but counted under no route.
 type contentWriteRecorder struct {
 	*docs.Service
 }
 
-// contentWrite is what a counted call is counted under: the route ("<method> <pattern>"), the
-// document and the entry point.
 type contentWrite struct{ route, document, entry string }
 
-// seedEntry is the entry point SeedText is counted under: a document's making, no content write.
 const seedEntry = "SeedText"
 
-// recordedContentWrites is every counted call of the package's run, and how many calls the
-// recorder saw in all, with a route or without.
 var recordedContentWrites = struct {
 	sync.Mutex
 	calls map[contentWrite]int
@@ -83,7 +70,6 @@ func (recorder contentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// contentWritesUnder is how many content writes the route made to document.
 func contentWritesUnder(route, document string) int {
 	recordedContentWrites.Lock()
 	defer recordedContentWrites.Unlock()
@@ -96,7 +82,6 @@ func contentWritesUnder(route, document string) int {
 	return total
 }
 
-// declaredContentWriteRoutes is every route of the table declared WritesContent, by name.
 func declaredContentWriteRoutes() map[string]bool {
 	declared := map[string]bool{}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
@@ -107,9 +92,6 @@ func declaredContentWriteRoutes() map[string]bool {
 	return declared
 }
 
-// undeclaredContentWrites names, sorted, each route the table does not declare WritesContent
-// under which a request of the package's run wrote caller content, with the entry points it
-// reached. TestMain fails the run on any.
 func undeclaredContentWrites() []string {
 	declared := declaredContentWriteRoutes()
 	recordedContentWrites.Lock()
@@ -131,11 +113,6 @@ func undeclaredContentWrites() []string {
 	return undeclared
 }
 
-// contentWriteCensus is what the package's run gave the recorder: how many requests reached
-// routes declared WritesContent and how many of them those routes answered with a 2xx, how many
-// content writes the recorder counted under them and from how many of those routes, how many
-// routes the table declares, and how many calls the recorder saw in all and named a route for, a
-// document's making among them.
 type contentWriteCensus struct {
 	requested, answered, recorded, writing, declared, seen, routed int
 }
@@ -162,14 +139,11 @@ func takeContentWriteCensus() contentWriteCensus {
 	return census
 }
 
-// routedDocuments is the document service served's routes write through, under the recorder a
-// test server wraps it in (buildTestServer).
 func routedDocuments(t testing.TB, served *server) *docs.Service {
 	t.Helper()
 	return documentServiceIn(t, served.deps.Docs)
 }
 
-// documentServiceIn is documentServiceOf for a test that cannot go on without the service.
 func documentServiceIn(t testing.TB, documents docs.API) *docs.Service {
 	t.Helper()
 	service, ok := documentServiceOf(documents)
@@ -179,9 +153,6 @@ func documentServiceIn(t testing.TB, documents docs.API) *docs.Service {
 	return service
 }
 
-// documentServiceOf is the document service documents is, or that the recorder a test server's
-// routes write through wraps (contentWriteRecorder): a server's own Deps hold the recorder, and
-// the Deps buildTestServer answers hold the service itself.
 func documentServiceOf(documents docs.API) (*docs.Service, bool) {
 	switch documents := documents.(type) {
 	case *docs.Service:
@@ -192,8 +163,6 @@ func documentServiceOf(documents docs.API) (*docs.Service, bool) {
 	return nil, false
 }
 
-// contentWriteOperation is as much of an operation of the committed document as the content-write
-// tests read: the schema of each media type its request body takes.
 type contentWriteOperation struct {
 	RequestBody struct {
 		Content map[string]struct {
@@ -202,7 +171,6 @@ type contentWriteOperation struct {
 	} `json:"requestBody"`
 }
 
-// contentWriteDocument is the committed document of one version as the content-write tests read it.
 type contentWriteDocument struct {
 	Paths      map[string]map[string]contentWriteOperation `json:"paths"`
 	Components struct {
@@ -210,8 +178,6 @@ type contentWriteDocument struct {
 	} `json:"components"`
 }
 
-// requestProperties is the properties of schema, a body's schema in document: the component its
-// $ref names, or the object it states itself (the multipart form's).
 func (document contentWriteDocument) requestProperties(t *testing.T, schema json.RawMessage) map[string]json.RawMessage {
 	t.Helper()
 	var object struct {
@@ -291,20 +257,12 @@ func TestEveryContentWriteRouteTakesTheDeleteCount(t *testing.T) {
 	t.Logf("%d routes declared WritesContent, each read in the committed documents, and %d request bodies of the other routes", declared, bodies)
 }
 
-// contentWriteProbe is one request TestOnlyDeclaredRoutesWriteContent sends: the route it names,
-// the document it acts on, the status a valid request is answered in this build, and the request
-// itself.
 type contentWriteProbe struct {
 	route, document string
 	status          int
 	send            func(t *testing.T) *httptest.ResponseRecorder
 }
 
-// undeclaredDocumentRoutes is every route a deployment serves (a server without
-// Deps.TestHooksEnabled mounts no test hook) that is mutating, is not declared WritesContent, and
-// names in its pattern a document, by its {id} or its {slug}, or an ask or a comment, whose states
-// and suggestions a document holds: each a route TestOnlyDeclaredRoutesWriteContent sends a
-// request that must reach no content write.
 func undeclaredDocumentRoutes() map[string]bool {
 	routes := map[string]bool{}
 	for _, route := range (&server{}).routes() {
@@ -392,7 +350,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}
 		return decodeBody[model.Comment](t, created).ID
 	}
-	// comment is alice's comment on the passage of threads.md, input its body and what it adds.
 	comment := func(t *testing.T, input map[string]any) string {
 		t.Helper()
 		input["anchor"] = map[string]any{"artifact": threads.Slug, "quote": "A passage the comments quote."}
@@ -403,8 +360,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		return decodeBody[model.Comment](t, created).ID
 	}
 	remark := func(t *testing.T) string { return comment(t, map[string]any{"body": "A remark on the passage."}) }
-	// mentioned is a comment mentioning the session the tour's listener delivers to, once its
-	// first attempt has settled, so a retry and a reply have an attempt to follow.
 	mentioned := func(t *testing.T) string {
 		t.Helper()
 		id := comment(t, map[string]any{
@@ -487,8 +442,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
 		{"POST /api/v2/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v2/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-		// This Dispatch restores no document: every restore, a live document's included, is 409
-		// RESTORE_NOT_AVAILABLE and changes nothing.
 		{"POST /api/v1/artifacts/{id}/restores", notes.ID, http.StatusConflict,
 			request(http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/restores", nil)},
 		{"POST /api/v2/artifacts/{id}/restores", notes.ID, http.StatusConflict,
@@ -507,8 +460,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 
 		{"POST /api/v1/asks/{id}/answer", questions.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/asks/"+question("answered")+"/answer", map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		// Agree marks the caller's agreement with the answer the probe above stored, in
-		// answer_agreements alone: it writes no document's text.
 		{"PUT /api/v1/asks/{id}/agreement", questions.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			answered := question("answered")
 			events := answerEventIDsOf(t, tour.database, answered)
@@ -658,37 +609,24 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		reached, len(declared), len(undeclared))
 }
 
-// reachedRoutes counts, by route ("<method> <pattern>"), the requests of the package's run that
-// reached a route of a test server (buildTestServer), as routeCounting counts them, and of those
-// the ones answered with a 2xx status.
 var reachedRoutes = struct {
 	sync.Mutex
 	requests map[string]int
 	answered map[string]int
 }{requests: map[string]int{}, answered: map[string]int{}}
 
-// requestsTo is how many requests of the package's run reached route.
 func requestsTo(route string) int {
 	reachedRoutes.Lock()
 	defer reachedRoutes.Unlock()
 	return reachedRoutes.requests[route]
 }
 
-// answeredTo is how many requests of the package's run route answered with a 2xx status: a
-// request a route declared WritesContent answered so wrote through the document service, where a
-// refused one may have written nothing.
 func answeredTo(route string) int {
 	reachedRoutes.Lock()
 	defer reachedRoutes.Unlock()
 	return reachedRoutes.answered[route]
 }
 
-// routeCounting is what a test server mounts its routes on (buildTestServer): the *http.ServeMux
-// the server answers through, each route's handler first counting the request in reachedRoutes
-// under the pattern the route is mounted at, which register writes as the route's name, and once
-// the handler returns counting it again where its status was a 2xx. The server's handler stays
-// that *http.ServeMux, which a test reads a request's route from (as_of_equality_test.go,
-// mux.Handler).
 type routeCounting struct{ *http.ServeMux }
 
 func (mux routeCounting) Handle(pattern string, handler http.Handler) {
@@ -710,10 +648,6 @@ func (mux routeCounting) HandleFunc(pattern string, handler func(http.ResponseWr
 	mux.Handle(pattern, http.HandlerFunc(handler))
 }
 
-// statusSeen keeps the status a handler wrote, 200 for a body written with none, and passes every
-// call on: Unwrap lets http.ResponseController reach the writer's Flush and Hijack, and Hijack
-// itself serves an upgrade that asks the writer for http.Hijacker. A hijacked connection keeps
-// code 0, so it counts as no 2xx answer.
 type statusSeen struct {
 	http.ResponseWriter
 	code int
@@ -741,11 +675,6 @@ func (s *statusSeen) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(s.ResponseWriter).Hijack()
 }
 
-// unreachedUndeclaredWrites names, sorted, each mutating route a deployment serves (a server
-// without Deps.TestHooksEnabled mounts no test hook) that is not declared WritesContent and that
-// no request to a test server of the package's run reached, beside how many such routes the table
-// holds and how many routes the run reached in all. TestMain prints them: what such a route writes
-// is held to its declaration by no request of the run.
 func unreachedUndeclaredWrites() (unreached []string, undeclared, reached int) {
 	reachedRoutes.Lock()
 	defer reachedRoutes.Unlock()

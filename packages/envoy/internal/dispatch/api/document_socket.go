@@ -1,10 +1,5 @@
 package api
 
-// refused, and who the connection is. The document service takes the caller and save-time check
-// the API decided (docs.WithDecidedSocketCaller) and reads no credential of its own, since proof
-// of a broker-issued token is spent once it has been read. The service can make a sign-in or an
-// eligible personal bearer writable. Broker-token sessions always join read-only.
-
 import (
 	"context"
 	"net/http"
@@ -22,8 +17,6 @@ const documentSocketPattern = "/ws/doc/{room}"
 
 const docSocketCredentialRefusal = "the document socket takes a sign-in, a personal token with person, or a broker-issued DPoP token: nothing ran"
 
-//   - the admitted caller (decideDocumentSocketCaller), which resolves the selected credential
-//     before validating the room parameters;
 func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	process := ""
 	if named, ok := socket.(interface{ ProcessName() string }); ok {
@@ -56,8 +49,6 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}), nil
 }
 
-// documentSocketStillReadsRoom checks the admitted caller's current viewer independently of
-// credential checks. The copy of the request has no viewer from the upgrade's sight gate.
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 	if !judged || s.deps.Store == nil {
@@ -93,8 +84,6 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 }
 
 // refuseDocumentSocketCredential applies the limited-token gate for the credential the upgrade
-// presented. A broker token uses the live socket's refusal table. A personal token is held to a
-// read of the present, so it can join read-only but cannot carry a cut.
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
 	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, next)
 	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
@@ -115,8 +104,6 @@ func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.Hand
 	}
 }
 
-// decideDocumentSocketCaller resolves the upgrade as the API does, without falling back to
-// a cookie for any nonblank Authorization header.
 func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var socket docs.SocketCaller
@@ -156,8 +143,6 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 	}
 }
 
-// socketProjectCredential is the selected credential's facts, encoded once during upgrade.
-// Both the periodic read and the append transaction resolve current access from these facts.
 type socketProjectCredential []byte
 
 func (credential socketProjectCredential) canReadRoom(ctx context.Context, q store.Queryer, room string) (bool, error) {
@@ -166,8 +151,6 @@ func (credential socketProjectCredential) canReadRoom(ctx context.Context, q sto
 	return allowed, err
 }
 
-// Read the artifact's project and the selected credential's current visibility in one
-// statement, including the upgrade's refusal of restricted members.
 var socketProjectAccessSQL = `
 	with current_viewer as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
 	select ` + access.ViewerFlag("current_viewer.arg", "open") + ` and

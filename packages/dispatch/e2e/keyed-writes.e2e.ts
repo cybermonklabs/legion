@@ -45,11 +45,6 @@ import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scrol
 import { expect, type Locator, type Page, test } from "./test";
 import { asPlainHttpUser, asUser } from "./users";
 
-// A read from the row's side (`watchRoutedAnswers`) whose own fetch of the answer fails gives the
-// request no second life: the page is told it failed, as on a dropped connection, the failure is
-// listed as its answer, and the server meets the request once. Handed back to the browser instead,
-// it would reach the server a second time. The server is this row's own, which drops every POST
-// once it has read it, so the fetch fails after the request arrived.
 test("a routed answer whose fetch fails reaches the server once and is listed as failed", async ({
   browser,
 }) => {
@@ -86,7 +81,6 @@ test("a routed answer whose fetch fails reaches the server once and is listed as
     server.close();
   }
 });
-
 
 const agent = {
   actor: { kind: "session" as const, id: "e2e-keyed-writes" },

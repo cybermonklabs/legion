@@ -236,10 +236,6 @@ function preconditionArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .optional();
 }
 
-/** The count of deletes a write of a document's content names as the one its content was made
- *  at, its own `delete_count`: no precondition carries one. Dispatch refuses a write made at
- *  another count than the document's own (409 DOCUMENT_DELETED_SINCE_READ), so it is the count of
- *  the read the content came from. */
 function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
   return z
     .number({ int: true, min: 0 })

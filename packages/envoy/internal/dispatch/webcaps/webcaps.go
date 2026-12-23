@@ -34,8 +34,6 @@ func DocumentSocketIsEarlierPage(query url.Values) bool {
 	return !holdsDocumentDelete(query[contracts.WebCapabilitiesParam])
 }
 
-// holdsDocumentDelete reports whether a value of values, a list of tokens separated by commas, holds
-// contracts.WebCapabilityDocumentDelete as one token, trimmed of spaces and tabs.
 func holdsDocumentDelete(values []string) bool {
 	for _, value := range values {
 		for value != "" {

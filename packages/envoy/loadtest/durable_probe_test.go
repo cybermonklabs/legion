@@ -89,7 +89,6 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	// The two tables commit-trigger.sql puts its triggers on, with the columns it and the probe read.
 	exec(`create table doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`)
 	exec(`create table events (id bigserial primary key, type text not null, payload jsonb not null)`)
 	const doc = "0b6a2c8e-7f4d-4c1a-9e7b-3d2f1a0c9b8e"
@@ -118,7 +117,6 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 		t.Skipf("track_commit_timestamp is %s on this server: only the probe's refusal ran, and the store-wait cases need it on", commitTimes)
 	}
 	refused("public.loadtest_doc_update_commits")
-	// Twice, as stack.sh installs it on a seed that may hold it already: the file is idempotent.
 	exec(commitTriggerSQL)
 	exec(commitTriggerSQL)
 	p, err := newDurableProbe(ctx, dsn, []string{doc})
@@ -133,8 +131,6 @@ func TestTheDurableProbeReadsTheRowsCommitFromPostgres(t *testing.T) {
 		before := time.Now()
 		exec(`insert into doc_updates (artifact_id, version, update) values ($1::uuid, $2, $3)`, doc, version, []byte(" "+editorMarker(marker)))
 		after := time.Now()
-		// The commit time is Postgres's clock and the bounds loadgen's; on one box they agree to
-		// well under the 2 ms of slack.
 		return float64(before.Sub(sent))/1e6 - 2, float64(after.Sub(sent))/1e6 + 2
 	}
 	low1, high1 := insert(2, 1)

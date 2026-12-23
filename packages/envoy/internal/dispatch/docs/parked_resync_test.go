@@ -15,24 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A page's frame whose apply leaves
-// part of it past the document's store - a guarded insert whose predecessor the room lacks, or a
-// deletion of a struct the room lacks, parked in the ordinary pending queue - is answered 0
-// (Server.AnswerParkedNotApplied), so the page keeps its row: a landing can still refuse the
-// guarded part, and a 1 would delete a row whose edit the room has not applied. Once the part
-// lands, the room asks the page for its state again (Server.ResyncPeer) with no reconnect, and
-// answers the page's SyncStep2 1 once the store holds it all: that 1 is the receipt the page
-// deletes its rows on (pending-sync.ts, clearThrough). A refused part gets the refusal instead, and
-// a part never judged leaves the frame answered 0 while the socket goes on. Each page here is a
-// statusFramePage, which holds its own edits in its copy of the document and answers the room's
-// SyncStep1 with a SyncStep2 at once, as a browser's provider does.
-
-// resyncWait bounds a row's wait for the room's resync, so a room that never asks the page again
-// fails the row rather than hold it until the binary's deadline.
 const resyncWait = 20 * time.Second
 
-// readUntilWithin reads the room's messages as readOne does until done holds or the socket ends,
-// and reports whether done held within limit.
 func (s *statusFramePage) readUntilWithin(limit time.Duration, done func() bool) bool {
 	s.t.Helper()
 	end := time.Now().Add(limit)
@@ -44,8 +28,6 @@ func (s *statusFramePage) readUntilWithin(limit time.Duration, done func() bool)
 	return true
 }
 
-// sendOwnEdit applies update to the page's copy of the document, as the page holds its own edits,
-// and sends it to the room.
 func (s *statusFramePage) sendOwnEdit(update []byte) {
 	s.t.Helper()
 	if err := crdt.ApplyUpdateV1(s.doc, update, nil); err != nil {
@@ -54,8 +36,6 @@ func (s *statusFramePage) sendOwnEdit(update []byte) {
 	s.sendSync(ygsync.EncodeUpdate(update))
 }
 
-// awaitAnsweredZero reads until the page holds the SyncStatus of its frame sent as the index-th
-// answered one (from 0), and fails the test unless the room answered it 0.
 func (s *statusFramePage) awaitAnsweredZero(index int, frame string) {
 	s.t.Helper()
 	s.readUntil(frame+"'s answer", func() bool { return len(s.statuses) > index })
@@ -64,9 +44,6 @@ func (s *statusFramePage) awaitAnsweredZero(index int, frame string) {
 	}
 }
 
-// requireResyncedTo1 reads until the room has asked the page for its state again after the
-// answer of its index-th frame, and the page's SyncStep2 in answer is answered, and fails the test
-// unless that SyncStep2 was answered 1 with the socket open throughout: no reconnect.
 func (s *statusFramePage) requireResyncedTo1(index int, why string) {
 	s.t.Helper()
 	resynced := func() bool { return len(s.step1At) > 1 && len(s.statuses) > index+1 }
@@ -104,7 +81,6 @@ func TestAGuardedInsertLaterAppliedIsAnsweredZeroThenTheResyncsOne(t *testing.T)
 			}
 			resynced, frame := a, 1
 			if source == "page after a reconnect" {
-				// The page's next connection holds U, which its SyncStep2 carries again.
 				next := dialStatusFramePage(t, a.serverURL, room, writableStatusFramePage())
 				if err := crdt.ApplyUpdateV1(next.doc, f.update, nil); err != nil {
 					t.Fatal(err)
@@ -129,8 +105,6 @@ func TestAGuardedInsertLaterAppliedIsAnsweredZeroThenTheResyncsOne(t *testing.T)
 				}
 			}
 			resynced.requireResyncedTo1(frame, "P's landing of U")
-			// The 1 deletes the page's row of U, so doc_updates holds U as landed by then: the
-			// landing's append moved U out of its guarded row and deleted its marker.
 			if markers := guardedMarkerCount(t, s.store, room); markers != 0 {
 				t.Fatalf("the page's state was answered 1 while doc_updates still marks %d guarded ranges: U's landing was not stored", markers)
 			}
@@ -159,8 +133,6 @@ func TestAGuardedInsertLaterRefusedGetsTheRefusalAndNoOne(t *testing.T) {
 	if err := testwait.Receive(t, "the landing's durable refusal of U", refused); err != nil {
 		t.Fatal(err)
 	}
-	// The room asks the page for its state, which carries U again, and refuses it at once with
-	// the refusal message: the page keeps U's row as work it cannot send, and no 1 deletes it.
 	if !a.readUntilEndWithin(resyncWait) {
 		t.Fatalf("the page's socket was still open %s after the refusal (statuses %v, SyncStep1 after %v answers)", resyncWait, a.statuses, a.step1At)
 	}
@@ -193,10 +165,6 @@ func TestAGuardedInsertNeverJudgedIsAnsweredZeroAndItsSocketGoesOn(t *testing.T)
 	if failure := s.liveInstance(room).deliveryFailure(); failure != nil {
 		t.Fatalf("the room instance failed while U waits unjudged: %v", failure)
 	}
-	// The page's later frame is answered at once, and its 1 deletes only its own row
-	// (pending-sync.ts, clearUpdate), so U's row stays. Nothing lands U, so the room asks the page
-	// for nothing: a resync the other page's commit started would come before that answer, and the
-	// page would answer it with a SyncStep2 carrying U, answered 0.
 	requirePageStillOpen(t, a)
 	if !slices.Equal(a.statuses, []uint64{1, 0, 1}) || len(a.step1At) != 1 {
 		t.Fatalf("the page read the SyncStatus flags %v and the room's SyncStep1 after %v answers, want [1 0 1] and only the handshake's", a.statuses, a.step1At)
@@ -209,9 +177,6 @@ func TestAParkedDeletionWhoseStructArrivesIsAnsweredZeroThenTheResyncsOne(t *tes
 	fragment := a.doc.GetXmlFragment(fragmentName)
 	inserted := docspeer.Transact(a.doc, typeParagraph(a.doc, "A paragraph the room receives late."))
 	deletion := docspeer.Transact(a.doc, func(txn *crdt.Transaction) { fragment.Delete(txn, 0, 1) })
-	// The page's deletion reaches the room before the paragraph it deletes, which reaches it from
-	// another socket: a judged apply guards inserts only, so the deletion waits in the ordinary
-	// pending queue.
 	a.sendSync(ygsync.EncodeUpdate(deletion))
 	a.awaitAnsweredZero(1, "the deletion of a paragraph the room lacks")
 	if pending := s.srv.GetDoc(room).PendingStats(); pending.DeleteRanges == 0 || pending.Guarded != 0 {

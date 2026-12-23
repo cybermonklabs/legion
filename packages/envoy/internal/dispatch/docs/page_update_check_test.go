@@ -1086,8 +1086,6 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		}
 		releaseJudgement()
 		b.readToTheEnd("the refusal of page b's list")
-		// The deletion can put a message on b's hold before the refusal. In that case the refusal
-		// passes the hold, but its 0 stays behind it and is dropped at the close.
 		b.requireRefusal(true)
 		for {
 			flag, status := pageFrameStatus(t, a.doc, testwait.Receive(t, "the room's answer to page a's deletion", frames))
@@ -1127,7 +1125,6 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 	})
 }
 
-// pageCheckRoomHeld is pageCheckRoom with a store gate and a delivery limit longer than the hold.
 func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statusFramePage, *gatedAppends) {
 	t.Helper()
 	_, logger := testLogger(slog.LevelWarn)
@@ -1151,7 +1148,6 @@ func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statu
 	s := New(deps)
 	s.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
-		// An append may already be inside the gate, so release it before shutdown waits for it.
 		gate.release()
 		if err := s.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -1188,7 +1184,6 @@ func TestARefusedPageIsToldWhatWasRefusedWhileTheStoreHolds(t *testing.T) {
 	if !pageHolds(t, live, held) {
 		t.Fatal("the room does not hold page a's paragraph")
 	}
-	// Page b sends a list inside a requirement, which the page check refuses.
 	list := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(a.doc, nil), 816))
 	b.refusing(list)
 	b.sendSync(ygsync.EncodeUpdate(list))
@@ -1375,8 +1370,6 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
 	answered := len(parkedPage.statuses)
 	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
-	// A frame whose part waits unjudged is answered 0, so the page keeps its row until the part
-	// lands.
 	parkedPage.readUntil("the parked value's answer", func() bool { return len(parkedPage.statuses) == answered+1 })
 	if parkedPage.statuses[answered] != 0 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
 		t.Fatal("the value set on a check the room lacks was not answered 0 and parked")

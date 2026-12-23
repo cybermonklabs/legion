@@ -998,9 +998,6 @@ test("a document's first connect opens at once, and each reconnect after a serve
   }
 });
 
-// answered none sends none, rather than the word "undefined", which the server would refuse. The
-// capability goes with each of them: a socket without it is an earlier page's, which the server
-// refuses at a count above 0.
 test.each([
   [0, "0"],
   [3, "3"],
@@ -1279,10 +1276,6 @@ test("a refused update stops the connection, which parks the refused row, its pa
   });
 });
 
-// The editor can hold input it has not read yet when the server refuses an update and closes
-// the socket. The connection has the host read that input before the pending sync stops
-// recording local edits, so the input is a row the refusal judges - kept, or parked as work the
-// page cannot send - and never an update the page ignores.
 test("a refused update has the host read the editor's unread input first, so that input is a row the refusal judges", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -1299,16 +1292,11 @@ test("a refused update has the host read the editor's unread input first, so tha
         (await rowsOf(artifact)).filter(([, client]) => client === connection.doc.clientID),
         "the page holds no row of its own before the refusal"
       ).toEqual([]);
-      // The server closes the socket for a refused update with no refusal message: the pending
-      // sync then keeps apart nothing and writes no recovery row, so a row of this page can only
-      // hold the input the host read.
       first.receive(syncStatusFrame(false, artifact));
       first.closeWith(DOCUMENT_TOO_LARGE_CLOSE_CODE, DOCUMENT_UPDATE_REFUSED_CLOSE_REASON);
       expect(refused).toHaveLength(1);
       await refused[0];
       expect(reads, "the host read the editor's unread input once").toBe(1);
-      // The page typed nothing else, so a row of its own client holds the input it read. The
-      // refusal may park that row, since it follows the refused update, but the store keeps it.
       const clientId = connection.doc.clientID;
       await waitFor(async () =>
         expect(
@@ -1420,12 +1408,6 @@ test("a page that restores another tab's refused row sends it once, parks it at 
   });
 });
 
-// A refusal that commits while a
-// frame's append waits for the document's lock cuts the frame's guarded bytes to nothing. The
-// server then closes the sender with the refused-update close and drops the SyncStatus it held
-// for the frame (`storeParkedEntry`, ygo's `ClosePeer`), so the page gets no 1 and no refusal
-// message. The page keeps the row to send again; the host reads the document again, and the
-// next connection's resend of the row is refused at once with the message, which parks it.
 test("a refused-update close with no message and no answer keeps the frame's row to send again, and the next connection's refusal parks it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
@@ -1467,7 +1449,6 @@ test("a refused-update close with no message and no answer keeps the frame's row
     expect(refused).toEqual([]);
   });
 });
-
 
 function serverWithRequirement(): Y.Doc {
   const server = new Y.Doc();

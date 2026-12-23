@@ -30,15 +30,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// safeDeleteHookRequest is one request to a hook of the safe delete's tests.
 type safeDeleteHookRequest struct {
 	method, path string
 	body         any
 }
 
-// safeDeleteHookRequests is a request to each hook of the safe delete's tests, at its /api/v1 path
-// and at its /api/v2/_test path (testHookV2Pattern), for the document document of the issue issue:
-// the switches, the delete mark's write, each method of a socket pause and the events hook.
 func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 	var requests []safeDeleteHookRequest
 	for _, hook := range []safeDeleteHookRequest{
@@ -59,16 +55,12 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 	return requests
 }
 
-// storedDeleteMark is what artifact_deletions holds of one document: whether its row stands, the
-// mark's time as text and its actor's id, each "" where the row holds none, and the count of
-// deletes. It holds values alone, so two reads of one row compare equal.
 type storedDeleteMark struct {
 	held                 bool
 	deletedAt, deletedBy string
 	count                int64
 }
 
-// readDeleteMark is what database holds in artifact_deletions of the document whose id is document.
 func readDeleteMark(t *testing.T, database *store.Store, document string) storedDeleteMark {
 	t.Helper()
 	mark := storedDeleteMark{held: true}
@@ -85,8 +77,6 @@ func readDeleteMark(t *testing.T, database *store.Store, document string) stored
 	return mark
 }
 
-// safeDeleteHookEventCount counts all events on the issue, including any unexpected event a hook
-// wrongly appended.
 func safeDeleteHookEventCount(t *testing.T, database *store.Store, issue string) int {
 	t.Helper()
 	var count int
@@ -154,8 +144,6 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 					path, cleared.Code, cleared.Body.String(), switches.CapabilityCheckOn(), switches.GenerationCheckOn(), switches.StoreDelay())
 			}
 		}
-		// A member the body does not declare is a mistake in the test that sent it: it is refused by
-		// name and changes no switch, rather than answering 204 with every check back on.
 		if set := dispatchRequest(t, handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
 			map[string]any{"capability_check_off": true}, "alice"); set.Code != http.StatusNoContent {
 			t.Fatalf("PUT of the capability check off answered %d %s, want 204", set.Code, set.Body.String())
@@ -215,8 +203,6 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 		"settlement_commit_pause": document, "parked_append_pause": document,
 	}
 	switches := deps.SafeDeleteHooks
-	// pausedAt is whether the switches hold the document at await, one of their pauses: one that
-	// waits a moment ends with its context still waiting.
 	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
 		return func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -469,11 +455,6 @@ func TestADeleteMarkClosesTheDocumentsRoomOnEveryProcess(t *testing.T) {
 		t.Fatalf("once the mark answered, the marking process still holds the room of %s: %v", own.ID, rooms)
 	}
 	mark(announced.ID)
-	// The service counts its close (afterClose) just after ygo has dropped the room, so the wait
-	// takes both: the room gone and a close the service made. The close comes within about two
-	// seconds of the mark, so the wait ends at Eventually's one minute rather than the test
-	// binary's deadline: a mark whose announcement reaches nobody fails here in a minute. The last
-	// reading is logged when the wait fails, since Eventually prints none.
 	var last struct {
 		Rooms      []string
 		RoomCloses int64

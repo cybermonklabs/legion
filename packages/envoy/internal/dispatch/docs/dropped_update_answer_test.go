@@ -74,9 +74,6 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 			if through, _, _ := r.service.roomBatchThrough(r.artifactID, queued[0], false); through != queued[1].seq {
 				t.Fatalf("the batch of the first keystroke runs through position %d, not the second keystroke's %d: the two are not one run the close cuts", through, queued[1].seq)
 			}
-			// The room took both before the first one's store, so the first one's SyncStatus waits
-			// for the second one's store too, which the gate refuses: neither is answered 1
-			// (requireTheClose). The refusal's close starts once the first one's batch committed.
 			testwait.Receive(t, "the close for the room's closed issue to start", r.refusing)
 			if !historyCarries(storedHistory(t, r.service.store, r.artifactID), inTime) {
 				t.Fatal("no stored update carries the keystroke the room took in time")
@@ -98,11 +95,10 @@ func TestADroppedUpdateGetsNoReceiptAndItsSocketIsClosedWith4412(t *testing.T) {
 }
 
 type droppedAnswerRoom struct {
-	service    *Service
-	database   *store.Store
-	artifactID string
-	page       *gws.Conn
-	// answers is what the page's socket received after its probe's answer.
+	service            *Service
+	database           *store.Store
+	artifactID         string
+	page               *gws.Conn
 	answers            *answerWatch
 	evicting, refusing chan struct{}
 	release            func()
@@ -150,8 +146,6 @@ func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 	return r
 }
 
-// requireDropped sends the page's edit typing text and fails the test where the room answers it 1
-// before it answers the page's Ping, or a stored update carries it.
 func (r *droppedAnswerRoom) requireDropped(t *testing.T, text string) {
 	t.Helper()
 	sendUpdate(t, r.page, r.artifactID, typedParagraph(t, text))

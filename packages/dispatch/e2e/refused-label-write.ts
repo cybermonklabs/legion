@@ -13,9 +13,6 @@ export async function refuseLabelSave(
   const path = `/api/v1/issues/${issue.key}`;
   const label = "kept-through-retire";
   const saves = watchWrites(page, "PATCH", path);
-  // The page-side reader (`watchAnswers`), not the route's: the held save, released by the hold
-  // below with `fallback`, reached the route reader in Chromium, but in WebKit it listed no answer
-  // in 15 s (live-socket.e2e.ts's retired-build row, @webkit).
   const answers = watchAnswers(page, "PATCH", path);
   const { held } = await holdFirstRequest(page, new RegExp(`${path}$`), { method: "PATCH" });
   await navigateInApp(page, `/issues/${issue.key}`);

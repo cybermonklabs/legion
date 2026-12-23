@@ -1105,9 +1105,6 @@ test("API client sends inline artifacts as JSON", async () => {
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
   ]);
-  // for the reading it made of each stored text in its answer (`api/display_trees.go`), and
-  // `Dispatch-Web-Capabilities: document-delete`, also with no build to name; the headers reach
-  // `fetch` as the pairs `answered` builds.
   expect(stub.requests[0]?.init?.headers).toEqual([
     ["Idempotency-Key", "upload-1"],
     ["Content-Type", "application/json"],

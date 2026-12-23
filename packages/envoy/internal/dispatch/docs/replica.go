@@ -26,8 +26,6 @@ type roomRendering struct {
 	delivered uint64
 	classify  drainClassifier
 	cursor    *roomCursor
-	// instance is that same room instance, whose commit position the note records and whose
-	// classified position each drain moves (send_hold.go); nil where cursor is.
 	instance  *roomInstance
 	sizeHolds *heldSizes
 

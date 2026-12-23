@@ -44,24 +44,15 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 	return service, room, a, b, f, logs
 }
 
-// inflightGuardedRefusal is the rig of the in-flight refusal tests, at the moment a landing's
-// refusal has committed while the sender's guarded append still waits for the document's lock.
 type inflightGuardedRefusal struct {
 	database                *store.Store
 	room                    string
 	service                 *Service
 	server                  *httptest.Server
 	sender, predecessorPage *statusFramePage
-	// release gives the document's lock back, so the sender's append continues.
-	release func()
+	release                 func()
 }
 
-// holdInflightGuardedRefusal stores f's base and opens two writable pages. The sender sends
-// frame, whose guarded part waits for P, and its append is already waiting inside appendRoomTx on
-// the document's advisory lock when the other page supplies P. The refusal uses a one-connection
-// pool whose session holds that lock, so its transaction can reacquire it and commit while the
-// append remains blocked. Reading refused clients before acquiring the advisory lock would miss
-// that committed refusal and store U after the lock is released.
 func holdInflightGuardedRefusal(t *testing.T, f guardedHistory, frame []byte) inflightGuardedRefusal {
 	t.Helper()
 	ctx := context.Background()
@@ -160,13 +151,6 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	database, room, service, server := rig.database, rig.room, rig.service, rig.server
 	sender, predecessorPage := rig.sender, rig.predecessorPage
 	rig.release()
-	// U's append waited behind the lock while P's landing refused U's client, so the append cut U
-	// to nothing and stored nothing. The page deletes a row on a 1, so U's frame gets no 1: the
-	// appender closes U's sender with the refused-update close, which drops the SyncStatus the
-	// hold held for it, and the page keeps U's row as unsent. ClosePeer sends no refusal message,
-	// so the page parks the row one reconnect later, when the room refuses its resend at once with
-	// the message (below): no typing is lost. Nothing is stored and nothing reaches another page
-	// either way.
 	sender.readToTheEnd("U's sender after its cut append")
 	requireRefusedUpdateClose(t, sender, 1)
 	predecessorPage.readUntil("P's answer after its append may continue", func() bool { return len(predecessorPage.statuses) == 2 })
@@ -468,8 +452,6 @@ func TestTheRefusedClientsLaterUpdateIsRefusedAtOnce(t *testing.T) {
 	}
 }
 
-// requireRefusedUpdateClose fails unless page's socket ended with the refused-update close and
-// got no SyncStatus 1 past the first answered it had before the refused frame.
 func requireRefusedUpdateClose(t *testing.T, page *statusFramePage, answered int) {
 	t.Helper()
 	var closed *gws.CloseError
@@ -481,8 +463,6 @@ func requireRefusedUpdateClose(t *testing.T, page *statusFramePage, answered int
 	}
 }
 
-// requireRefusalMessage fails unless page read the refusal message naming client's suffix from
-// clock on.
 func requireRefusalMessage(t *testing.T, page *statusFramePage, client crdt.ClientID, clock uint64) {
 	t.Helper()
 	want := fmt.Sprintf("%s[[%d,%d]]", contracts.DocumentUpdateRefusedMessagePrefix, uint64(client), clock)

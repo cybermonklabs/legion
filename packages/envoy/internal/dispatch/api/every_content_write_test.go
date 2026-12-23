@@ -17,16 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// earlierPageBuild is the build an earlier page names, one of a release before the
-// document-delete capability (contracts.DispatchWebBuildHeader).
 const earlierPageBuild = "/assets/index-earlier.js"
 
-// currentPageBuild is the build a page of this release names, beside the capability.
 const currentPageBuild = "/assets/index-current.js"
 
-// newPageRequest is newDispatchRequest from a page: build is the build it names, "" for a caller
-// that names none, as an agent and the command line do, and capable is whether it names the
-// document-delete capability.
 func newPageRequest(t *testing.T, method, target string, body any, build string, capable bool) *http.Request {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice")
@@ -39,7 +33,6 @@ func newPageRequest(t *testing.T, method, target string, body any, build string,
 	return request
 }
 
-// pageRequest sends newPageRequest's request to handler and answers the response.
 func pageRequest(t *testing.T, handler http.Handler, method, target string, body any, build string, capable bool) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -47,26 +40,18 @@ func pageRequest(t *testing.T, handler http.Handler, method, target string, body
 	return response
 }
 
-// staleContentCaller is one kind of caller of a content write, and the 409 its write gets when it
-// was made at a count of deletes other than the document's.
 type staleContentCaller struct {
 	name, build string
 	capable     bool
 	code, words string
 }
 
-// staleContentCallers are a page that names the capability, a caller that names no build (an
-// agent, the command line) and an earlier page.
 var staleContentCallers = []staleContentCaller{
 	{name: "a page with the capability", build: currentPageBuild, capable: true, code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
 	{name: "a caller that names no build", code: "DOCUMENT_DELETED_SINCE_READ", words: docs.DocumentDeletedSinceReadMessage},
 	{name: "an earlier page", build: earlierPageBuild, code: "EARLIER_PAGE_REFUSED", words: docs.EarlierPageRefusedMessage},
 }
 
-// pageWriteState is what a document's stored history holds: the version its updates stand at and
-// how many updates it holds. Every write of document text appends an update, so two reads of it
-// tell whether a write landed. A version is left out: the settlement a write leaves owed writes
-// one of its own, at any time after that write, and would read as the next write's.
 type pageWriteState struct {
 	head    int64
 	updates int
@@ -83,8 +68,6 @@ func readPageWriteState(t *testing.T, database *store.Store, artifactID string) 
 	return state
 }
 
-// markDeletedAndRestored deletes and restores the document through the safe delete's hook, which
-// leaves it live at want deletes.
 func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.Store, artifactID string, want int64) {
 	t.Helper()
 	for _, action := range []string{"mark", "clear"} {
@@ -95,8 +78,6 @@ func markDeletedAndRestored(t *testing.T, handler http.Handler, database *store.
 	}
 }
 
-// writeDeleteMark sends the safe delete's hook action, "mark" (the delete, which raises the count
-// by one) or "clear" (the restore), for the document.
 func writeDeleteMark(t *testing.T, handler http.Handler, artifactID, action string) {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifactID + "/_test/delete-mark"
@@ -105,12 +86,6 @@ func writeDeleteMark(t *testing.T, handler http.Handler, artifactID, action stri
 	}
 }
 
-// newBrokenTestHookServer is newBrokenTestServer with the test hooks mounted, the safe delete's
-// and the document service's own, so a test marks and clears a document's delete
-// (POST /api/v1/artifacts/{id}/_test/delete-mark), pauses a write of caller content, and rebuilds a
-// history that does not load. Its documents settle only after an hour, so no settlement takes the
-// failed load a rebuild is armed with; it answers the server's dependencies too, whose document
-// service a test evicts a document's rooms through.
 func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, Deps, *invalidLoadOnceStore) {
 	t.Helper()
 	var broken *invalidLoadOnceStore
@@ -126,9 +101,6 @@ func newBrokenTestHookServer(t *testing.T) (http.Handler, *store.Store, Deps, *i
 	return handler, database, deps, broken
 }
 
-// seedBlockAskNow is seedBlockAsk on a server whose documents settle only after an hour
-// (newBrokenTestHookServer), whose settlement would index the ask only then: it settles
-// the spec at once (docs.Service.SettleNow), and answers the issue, its spec and the ask's id.
 func seedBlockAskNow(t *testing.T, handler http.Handler, deps Deps, title, blockID, markdown, question string) (issueKey, spec, askID string) {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, "TEST", title, "Context\n")
@@ -148,10 +120,6 @@ func seedBlockAskNow(t *testing.T, handler http.Handler, deps Deps, title, block
 	return issue.Key, issue.PrimaryArtifactID, blockAskID(t, handler, issue.Key, blockID)
 }
 
-// contentWriteFixture is a server with the safe delete's test hooks, whose document store fails
-// the load a rebuild needs to fail (invalidLoadOnceStore), and the documents of every route of
-// caller content: an issue's spec holding a decision block's ask, an issue's notes and a project's
-// notes, each with the count of deletes it stands at.
 type contentWriteFixture struct {
 	t                   *testing.T
 	handler             http.Handler
@@ -184,15 +152,11 @@ func newContentWriteFixture(t *testing.T) *contentWriteFixture {
 	return f
 }
 
-// words is a phrase no other write of the test sends, which a stored write leaves in the text.
 func (f *contentWriteFixture) words() string {
 	f.written++
 	return fmt.Sprintf("Wrote w%03d", f.written)
 }
 
-// contentWriteRoute is one route of caller content: the document it writes, the status a stored
-// write answers, its /api/v2 operation whose x-refusal-codes name both 409s ("" at /api/v1), and its
-// request for a write of words made at count (nil names no count).
 type contentWriteRoute struct {
 	name, operation, method string
 	document                string
@@ -242,8 +206,6 @@ func (f *contentWriteFixture) routes() []contentWriteRoute {
 	}
 }
 
-// request is route's write of words from caller, made at count (nil names none). A rebuild's
-// request arms the one failed load that makes its document need one.
 func (f *contentWriteFixture) request(route contentWriteRoute, caller staleContentCaller, words string, count *int64) *http.Request {
 	f.t.Helper()
 	body := route.body(words)
@@ -263,8 +225,6 @@ func (f *contentWriteFixture) send(route contentWriteRoute, caller staleContentC
 	return response
 }
 
-// text is the document's text as a room loaded from Postgres holds it: the document's rooms are
-// evicted first, so the read cannot answer a room that holds what the store does not.
 func (f *contentWriteFixture) text(document string) string {
 	f.t.Helper()
 	if err := f.deps.Docs.Evict(context.Background(), document); err != nil {
@@ -277,13 +237,11 @@ func (f *contentWriteFixture) text(document string) string {
 	return decodeBody[artifactText](f.t, read).Markdown
 }
 
-// newestVersion is the markdown of the document's newest version.
 func (f *contentWriteFixture) newestVersion(document string) string {
 	f.t.Helper()
 	return newestVersionMarkdown(f.t, f.database, document)
 }
 
-// newestVersionMarkdown is the markdown of the newest version database holds of document.
 func newestVersionMarkdown(t *testing.T, database *store.Store, document string) string {
 	t.Helper()
 	var markdown string
@@ -295,8 +253,6 @@ func newestVersionMarkdown(t *testing.T, database *store.Store, document string)
 	return markdown
 }
 
-// requireStored fails unless response stored route's write of words: its success status, an
-// update the document's history did not hold before, and the words in the text.
 func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute, before pageWriteState, response *httptest.ResponseRecorder, words string) {
 	f.t.Helper()
 	if response.Code != route.stored {
@@ -310,9 +266,6 @@ func (f *contentWriteFixture) requireStored(what string, route contentWriteRoute
 	}
 }
 
-// requireRefused fails unless nothing of route's write of words from caller is in doc_updates, in
-// a room loaded from Postgres, or in the newest version, and response refused it with the 409 that
-// caller is told. What was stored is read first, so a write a check let through fails on it.
 func (f *contentWriteFixture) requireRefused(what string, route contentWriteRoute, caller staleContentCaller, before pageWriteState, response *httptest.ResponseRecorder, words string) {
 	f.t.Helper()
 	if after := readPageWriteState(f.t, f.database, route.document); after != before {
@@ -331,7 +284,6 @@ func (f *contentWriteFixture) requireRefused(what string, route contentWriteRout
 	}
 }
 
-// restore marks every document deleted and restores it, raising each count by one.
 func (f *contentWriteFixture) restore(documents ...string) {
 	f.t.Helper()
 	for _, document := range documents {
@@ -357,8 +309,6 @@ func TestEveryContentWriteNamesItsDeleteCount(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)
 	count := func(n int64) *int64 { return &n }
-	// Lines of the spec each caller's accepted suggestion replaces, written at count 0 with the
-	// suggestions themselves.
 	clauses := []string{"Alpha clause", "Beta clause", "Gamma clause"}
 	for _, clause := range clauses {
 		if written := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.spec+"/edits", map[string]any{
@@ -548,8 +498,6 @@ func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
 	if parked := dispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !decodeBody[writePauseState](t, parked).Parked {
 		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
 	}
-	// The first edit is released only after the second answers, so a second edit that waited on the
-	// first's conditional-edit turn would never answer.
 	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {
 		t.Fatalf("the second guarded edit answered %d %s, want 200", second.Code, second.Body.String())
 	}
@@ -593,8 +541,6 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 		t.Fatalf("a file's upload naming a count and no token answered %d %s, want 201: the count is no token of the file", replaced.Code, replaced.Body.String())
 	}
 
-	// The edit naming the document's own count comes first: the count alone cannot refuse it, so
-	// only the refusal of a precondition naming neither token stands between it and the document.
 	before := readPageWriteState(t, database, document.ID)
 	for _, body := range []map[string]any{
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, with the count."}}, "precondition": map[string]any{}, "delete_count": 1},
@@ -626,8 +572,6 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if broken := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"); broken.Code != http.StatusNoContent {
 		t.Fatalf("put the document outside the schema: %d %s", broken.Code, broken.Body.String())
 	}
-	// The hook's write reaches doc_updates after its answer, so the refused repair is measured
-	// against the history that holds it.
 	pollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
 		return readPageWriteState(t, database, document.ID).updates > seeded.updates
 	})

@@ -48,9 +48,6 @@ func PersonCaller(login string) SocketCaller {
 	return SocketCaller{Actor: model.Actor{Kind: "user", ID: login, Proven: true}}
 }
 
-// resolveSocketCaller takes the API's decision when present. A socket served outside the API
-// takes the caller its context names or the person its identity service reads from the sign-in
-// cookie, and has no API project gate.
 func (s *Service) resolveSocketCaller(r *http.Request) (SocketCaller, SocketWriteCheck, error) {
 	if decided, ok := r.Context().Value(decidedSocketCallerKey{}).(decidedSocketCaller); ok {
 		return decided.caller, decided.canWrite, nil

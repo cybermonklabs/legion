@@ -550,9 +550,6 @@ function ShellReads(): null {
   return null;
 }
 
-/** The connection pill once reconnecting has gone on for two minutes, with its Reload: a Reload a
- *  person presses (`usePersonReload`), which reloads once the open documents' input is saved and
- *  holds, saying so, while the page shows input not saved. */
 function LiveUpdatesStopped(): ReactNode {
   const reload = usePersonReload();
   return (

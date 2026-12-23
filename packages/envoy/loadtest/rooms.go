@@ -62,13 +62,11 @@ func connectAs(ctx context.Context, url, name string) (*pgx.Conn, error) {
 }
 
 type dispatchRooms struct {
-	AppendBatches    uint64            `json:"append_batches"`
-	AppendedUpdates  uint64            `json:"appended_updates"`
-	AppendRoundTrips uint64            `json:"append_round_trips"`
-	BatchSizes       map[string]uint64 `json:"batch_sizes"`
-	// HoldMs is the store wait's parts on a build that serves them (docs.RoomFigures.HoldMs):
-	// each part's histogram, by bucket upper bound in milliseconds ("inf" past the last).
-	HoldMs map[string]map[string]uint64 `json:"hold_ms,omitempty"`
+	AppendBatches    uint64                       `json:"append_batches"`
+	AppendedUpdates  uint64                       `json:"appended_updates"`
+	AppendRoundTrips uint64                       `json:"append_round_trips"`
+	BatchSizes       map[string]uint64            `json:"batch_sizes"`
+	HoldMs           map[string]map[string]uint64 `json:"hold_ms,omitempty"`
 }
 
 type windowReading struct {

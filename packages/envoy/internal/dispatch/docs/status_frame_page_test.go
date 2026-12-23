@@ -219,10 +219,6 @@ func (s *statusFramePage) readOneBefore(deadline time.Time) bool {
 	return true
 }
 
-// requireRefusal checks the refusal's client and clock and the 4413 close. On an unheld socket the
-// one refusal message is followed by SyncStatus 0. If allowHeld is true, a socket with messages
-// already held may instead close immediately after the refusal: the 0 stays behind those messages
-// so it cannot be paired with an earlier frame, and the close drops it.
 func (s *statusFramePage) requireRefusal(allowHeld bool) {
 	s.t.Helper()
 	if len(s.stateless) != 1 {
@@ -244,7 +240,6 @@ func (s *statusFramePage) requireRefusal(allowHeld bool) {
 	}
 }
 
-// refusalEnding checks the message order and that no extra status answered a refused frame 1.
 func (s *statusFramePage) refusalEnding(allowHeld bool) bool {
 	last := len(s.reads) - 1
 	zeroFollows := last >= 1 && s.reads[last-1] == hocuspocusStatelessType &&

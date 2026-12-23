@@ -1,6 +1,3 @@
-// Apply over the rows a tab keeps in memory, where the browser cannot open IndexedDB
-// (`memoryPendingEdits`): `applyKeptRows` copies them, as it copies stored rows, at the document's
-// current count of deletes, and removes the sources.
 import { expect, test } from "bun:test";
 import * as Y from "yjs";
 
@@ -28,7 +25,6 @@ test("Apply copies rows a tab keeps in memory at the current count, in order, un
   typeInto(browser, " b");
   const before = memoryPendingEdits(artifact, browser.clientID, 0, alice);
   for (const update of updates) await before.record(update).written;
-  // A store at count 1 restores none of the rows kept at count 0.
   const atCount = memoryPendingEdits(artifact, 9, 1, alice);
   expect(await atCount.restoreRows()).toEqual([]);
   const [listed] = (await listKeptDocuments("alice")).filter(

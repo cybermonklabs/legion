@@ -70,9 +70,6 @@ test("the sidebar Inbox navigation clears a failed page boundary for the next ro
   }
 });
 
-// "Reload Dispatch" is a Reload a person presses: it waits until the open document's input is a
-// saved row, as the update notice's Reload does, and reloads only then. A reload taken at once
-// would drop a keystroke the editor had not read and a write IndexedDB had not committed.
 test("Reload Dispatch reloads only once the open document's save has settled", async () => {
   const user = userEvent.setup();
   const logged = quietConsoleError();
@@ -98,9 +95,6 @@ test("Reload Dispatch reloads only once the open document's save has settled", a
   }
 });
 
-// Where that save reports input the store refused, the press reloads nothing and says why: the
-// reload would end the only place the input shows. A second press reloads, and the page's
-// `pagehide` keeps the input in `localStorage` as it goes.
 test("Reload Dispatch holds while the page shows unsaved input, and a second press reloads", async () => {
   const user = userEvent.setup();
   const logged = quietConsoleError();
@@ -133,9 +127,6 @@ test("Reload Dispatch holds while the page shows unsaved input, and a second pre
   }
 });
 
-// The region that failed may be the one that showed that input - the document's page - so while
-// the press holds, the boundary shows each document's input not saved itself, with Copy text:
-// the words ask the person to copy it, and it is there to copy.
 test("while Reload Dispatch holds, the boundary shows the input not saved, with Copy text", async () => {
   const user = userEvent.setup();
   const logged = quietConsoleError();

@@ -734,7 +734,6 @@ test("an upload's file survives a reload and the upload resumes with it", async 
   });
 });
 
-/** The `delete_count` a write's body carries: its form's field, or its JSON body's member. */
 function sentDeleteCount(body: unknown): unknown {
   if (body instanceof FormData) return body.get("delete_count");
   return typeof body === "object" && body !== null && "delete_count" in body
@@ -742,11 +741,6 @@ function sentDeleteCount(body: unknown): unknown {
     : undefined;
 }
 
-// A reload makes a kept write again as the request it last went out as, so a write of a
-// document's content goes with the count of deletes it was made at (`delete_count`), whatever
-// count the page has read since: Dispatch refuses content made before a delete, and content sent
-// at a count read afresh would pass for content made after it. Each press reads the document's
-// text first and writes at the count that read answered, as the page's upload does.
 test.each([
   {
     what: "an upload",
@@ -811,7 +805,6 @@ test.each([
         await settle();
         expect(send).toHaveBeenCalledTimes(1);
         expect(sentDeleteCount(send.mock.calls[0]?.[0].body)).toBe(sent);
-        // The page reads the document again, at the count of a delete since.
         expect((await api.ownerArtifactText({ issue: "CORE-1" }, "spec.md")).delete_count).toBe(2);
 
         send.mockResolvedValue({});

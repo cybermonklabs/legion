@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A frame whose guarded part a refusal cuts, all of it or part, gets no 1. The page deletes a row
-// on a 1 to a frame that carried it,
-// and the cut part is one Postgres never holds. Dispatch runs ygo with Server.AnswerOnceStored, so
-// the cut frame's own answer can still wait in ygo for the stores of the page's earlier frames when
-// the appender returns: the room's batch of commits lingers (roomAppendLinger), while a guarded
-// append starts at once. ClosePeer queues the refused-update close behind that answer, so the
-// appender marks the sender refused before it counts the cut entry stored, and the hold keeps every
-// SyncStatus the sender is offered from then on (holdAnswerLocked), which the close drops.
-
-// readUntilEndWithin reads the room's messages as readOne does until the socket ends, and reports
-// whether it ended within limit. A socket still open at the limit is left open.
 func (s *statusFramePage) readUntilEndWithin(limit time.Duration) bool {
 	s.t.Helper()
 	end := time.Now().Add(limit)
@@ -43,8 +32,6 @@ func (s *statusFramePage) readUntilEndWithin(limit time.Duration) bool {
 	return true
 }
 
-// requireNoOneFor fails the test where the frame whose SyncStatus is the page's index-th (from 0)
-// was answered 1, and unless the socket ended with the refused-update close.
 func requireNoOneFor(t *testing.T, page *statusFramePage, index int, ended bool, frame string) {
 	t.Helper()
 	if len(page.statuses) > index && page.statuses[index] == 1 {
@@ -59,8 +46,6 @@ func requireNoOneFor(t *testing.T, page *statusFramePage, index int, ended bool,
 	}
 }
 
-// holdTheDocumentLock takes room's document lock on a session of its own, as a slow writer holds
-// it, and answers the session's backend and the release, which the test's end makes too.
 func holdTheDocumentLock(t *testing.T, lockStore *store.Store, room string) (pid int, release func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -83,12 +68,6 @@ func holdTheDocumentLock(t *testing.T, lockStore *store.Store, room string) (pid
 	return pid, release
 }
 
-// parkedAnswerModes are the two answers ygo can give a frame that leaves part of it past the
-// store: 0, as Dispatch runs it (Server.AnswerParkedNotApplied), and 1, ygo's answer with the
-// option off. Each layer keeps a cut frame's 1 back alone: with ygo's 0 the frame gets no 1
-// whatever the appender does, so the cut-frame rows run a second time with ygo answering 1, where
-// only the appender's refusal of the sender (refuseCutSender, refuseSender) keeps the 1 back, and
-// a change that drops either layer fails a row.
 var parkedAnswerModes = []struct {
 	name  string
 	serve func(*websocket.Server)
@@ -143,7 +122,6 @@ func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T
 			testwait.Until(t, "U in the room's guarded queue", func() (string, bool) {
 				return "", service.srv.GetDoc(room).PendingStats().Guarded > 0
 			})
-			// x's first two frames, row one and P, may each be answered 1: their edits are stored.
 			cut := len(x.statuses) + 2
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(x.doc, nil), 80)
 			text := firstPageText(t, elementOfType(t, writer.GetXmlFragment(fragmentName), "paragraph"))
@@ -164,12 +142,6 @@ func TestACutFrameWhoseAnswerWaitsForItsPagesEarlierFramesGetsNoOne(t *testing.T
 	}
 }
 
-// openRoomRefusedElsewhere opens a service on a document that holds f's base, with a page keeping
-// its room resident, and records a refusal of f.client's suffix as another process's landing
-// records it: PgVersioned.RefuseGuarded on the shared database, which tells no other process.
-// With before, the refusal commits before the room loads, which reads it; without, the room's
-// instance loaded before the refusal, so it does not know it. serve, where not nil, sets the
-// service's ygo server before it serves.
 func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve func(*websocket.Server)) (database *store.Store, room string, service *Service, url string) {
 	t.Helper()
 	_, logger := testLogger(slog.LevelWarn)

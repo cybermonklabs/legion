@@ -328,7 +328,6 @@ const SCOPED_BODY = [
     fields: exclusions(["github_user_id person repository", "test-only control input"]),
   },
   {
-    // The safe-delete test hook's switches: each string names the one document a switch acts on.
     match: routes([
       ["PUT", "/api/v1/artifacts/_test/safe-delete"],
       ["PUT", "/api/v2/_test/artifacts/safe-delete"],

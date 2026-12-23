@@ -212,8 +212,6 @@ psql_db() {
 
 sql() { psql_db "$1" -At -c "$2"; }
 
-# install_commit_trigger DB: installs commit-trigger.sql (loadgen trigger-sql) on DB. A loadgen that
-# fails or prints nothing stops the script, since an empty file installs nothing and looks done.
 install_commit_trigger() {
   local text
   text=$(loadgen trigger-sql) || die "loadgen trigger-sql failed, so commit-trigger.sql cannot go on $1"
@@ -965,8 +963,6 @@ cmd_seed() {
         die "existing seed at $SEED_META was created without --polls; reseed with stack.sh seed --force --polls"
       fi
     fi
-    # A seed made before commit-trigger.sql held its doc_updates trigger lacks it, and the editors'
-    # durable probe refuses to start without it. The file is idempotent, so the seed takes it here.
     install_commit_trigger dispatch_seed
     local have
     have=$(sql dispatch_seed 'select count(*) from events')
@@ -1067,8 +1063,6 @@ cmd_reset() {
   stop_one listener
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
-  # Each step's copy carries commit-trigger.sql's triggers even when its template predates one of
-  # them (the editors' durable probe refuses without the doc_updates trigger); the file is idempotent.
   install_commit_trigger dispatch
   stop_one nats
   start_nats

@@ -1171,9 +1171,6 @@ func TestARevokedPagesReconnectIsAdmittedBesideItsLateToken(t *testing.T) {
 	}
 }
 
-// tokenAnswerService is a service on a database of its own and a document of it never deleted,
-// for a row that asks the token step directly: the step reads the document's count of deletes
-// before it answers (authorizeSchemaVersion).
 func tokenAnswerService(t *testing.T) (*Service, string) {
 	t.Helper()
 	database := storetest.Open(t)

@@ -1,10 +1,5 @@
 package docs
 
-// The hold's verdicts: under the test hooks, the store hold records each SyncStatus it decided for
-// a document's sockets (holdAnswerLocked), so a test reads on the server whether a SyncStatus went
-// or was dropped unsent by its socket's close, which no client tells apart from one still on its
-// way when the socket closed.
-
 // The verdicts a HoldVerdict names.
 const (
 	// HoldVerdictHeld is a SyncStatus the hold still holds.
@@ -25,23 +20,18 @@ type HoldVerdict struct {
 	Verdict string `json:"verdict" enum:"held,released,dropped by close"`
 }
 
-// answerLog is the verdicts of one document's SyncStatus messages, the number of each socket still
-// open that has had one, and how many sockets have been numbered.
 type answerLog struct {
 	sockets  map[*schemaAdmission]int
 	numbered int
 	verdicts []*answerVerdict
 }
 
-// answerVerdict is one record of answerLog, guarded by its test hooks' mu.
 type answerVerdict struct {
 	hooks     *testHooks
 	admission *schemaAdmission
 	record    HoldVerdict
 }
 
-// offerAnswer records a SyncStatus offered for admission's socket of room as held, and answers the
-// record, nil where the test hooks are off.
 func (h *testHooks) offerAnswer(room string, admission *schemaAdmission) *answerVerdict {
 	if h == nil {
 		return nil
@@ -64,7 +54,6 @@ func (h *testHooks) offerAnswer(room string, admission *schemaAdmission) *answer
 	return verdict
 }
 
-// release records that the hold let the SyncStatus go, unless its socket's close dropped it first.
 func (v *answerVerdict) release() {
 	if v == nil {
 		return
@@ -76,8 +65,6 @@ func (v *answerVerdict) release() {
 	}
 }
 
-// endAnswers records every SyncStatus the hold still held for admission's socket of room, which has
-// ended, as dropped by its close.
 func (h *testHooks) endAnswers(room string, admission *schemaAdmission) {
 	if h == nil {
 		return

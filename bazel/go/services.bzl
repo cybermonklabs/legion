@@ -52,8 +52,6 @@ SERVICES = {
         },
         data = [],
     ),
-    # The postgres service's server with track_commit_timestamp on (//bazel/postgres:server_commit_ts),
-    # for the load tool's Postgres tests, as LEGION_TEST_PG_DSN, the variable they read.
     "postgres_commit_ts": struct(
         label = "//bazel/postgres:server_commit_ts",
         env = {

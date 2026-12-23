@@ -98,19 +98,6 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 
 // 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
-// Its transaction runs under the bound of one server transaction (boundedTransaction), and
-// Postgres's own limits hold from its first statement, before the owner's lock: Postgres's
-// transaction_timeout ends the transaction at the bound on the server, whichever lock wait or
-// statement it is in, a wait for the room that starts late among them, whether or not pgx's
-// cancel request arrives (limitToTransactionBound). A removal that waits past the bound, behind a
-// writer that holds either lock, rolls back and answers 503 TRANSACTION_TIMEOUT, rather than
-// waiting on with every later writer of the issue queued behind it; sent again once the holder
-// lets go, it removes the document. A removal whose bound ends while its COMMIT runs answers 503
-// TRANSACTION_OUTCOME_UNKNOWN (commitUnderBound): it may stand, and a read of the document shows
-// whether it does. Within the bound it waits on purpose for a room's own writer - a batch of
-// browser updates, a compaction, a snapshot - to let the room's lock go, so that it reads what that
-// writer stored and refuses (artifactIsUntouched). Each check of a foreign key to artifacts (id)
-// that the delete of the artifact row runs probes an index led by its key's column.
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

@@ -445,8 +445,6 @@ func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []cr
 	return won, refused, nil
 }
 
-// storedRefusals is, for each client of from, the refusal doc_refused_clients holds for it, read
-// on q: the client with the first clock of its refused suffix, sorted by client.
 func storedRefusals(ctx context.Context, q store.Queryer, room string, from map[crdt.ClientID]uint64) ([]crdt.ID, error) {
 	clients := make([]int64, 0, len(from))
 	for _, client := range slices.Sorted(maps.Keys(from)) {

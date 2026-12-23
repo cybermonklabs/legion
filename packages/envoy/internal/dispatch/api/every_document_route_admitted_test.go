@@ -121,14 +121,8 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 		len(routes), reached, compared)
 }
 
-// documentPathShape is a path that names a document by an id, by a slug among a document's
-// issue's or project's documents, or as the target of a mark: what namesADocument must take. A file
-// of an agent's conversation (/api/v1/agents/{session_id}/artifacts) belongs to no project, so the
-// conversation's own rule holds it and the walk leaves it out.
 var documentPathShape = regexp.MustCompile(`/(artifacts|documents)/\{|/marks/\{kind\}/\{id\}`)
 
-// designDocumentRoutes are the routes the design lists as naming a document, as the route table
-// held them before the document admission was added.
 var designDocumentRoutes = func() []string {
 	var routes []string
 	add := func(method, base string, subs ...string) {
@@ -160,9 +154,6 @@ var designDocumentRoutes = func() []string {
 	return routes
 }()
 
-// admittedDocumentRig is the private-document rig on a server whose people sign in with a session
-// cookie, which the admission's rows present, while the rig's own setup names its person in
-// X-Dispatch-User (sessionOrHeader).
 type admittedDocumentRig struct {
 	*privateDocumentRig
 	sessions *peoplestore.PgSessionStore
@@ -182,8 +173,6 @@ func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 	}
 }
 
-// sessionOrHeader resolves a request that carries a session cookie by that cookie, as production
-// does, and any other by its X-Dispatch-User header.
 type sessionOrHeader struct {
 	cookie identity.CookieIdentity
 	header identity.HeaderIdentity
@@ -196,7 +185,6 @@ func (signIn sessionOrHeader) Login(r *http.Request) (string, error) {
 	return signIn.header.Login(r)
 }
 
-// sessionCookie signs login in, as the sign-in callback does, and answers the session cookie.
 func (rig *admittedDocumentRig) sessionCookie(t *testing.T, login string) *http.Cookie {
 	t.Helper()
 	generation, err := rig.sessions.EnsureSession(context.Background(), login)
@@ -210,14 +198,11 @@ func (rig *admittedDocumentRig) sessionCookie(t *testing.T, login string) *http.
 	return cookie
 }
 
-// admissionCaller is one of the four credentials each route is sent, the document place its
-// requests name, and whether the API admits it there.
 type admissionCaller struct {
 	name    string
 	allowed bool
 	place   documentPlace
-	// header is the credential as a request carries it.
-	header http.Header
+	header  http.Header
 }
 
 func (caller admissionCaller) present(r *http.Request) {
@@ -243,9 +228,6 @@ func (rig *admittedDocumentRig) admissionCallers(t *testing.T) []admissionCaller
 	}
 }
 
-// chainOutcome is what one request did in a route's chain with its handler replaced: whether it
-// reached the handler, the value of the path's target wildcard there, what the handler's read of the
-// document by that id found, and the chain's answer where it did not reach the handler.
 type chainOutcome struct {
 	ran        int
 	seen, read string
@@ -253,10 +235,6 @@ type chainOutcome struct {
 	refusal    string
 }
 
-// admissionFaults sends each caller's request of route through route's own chain (routeHandler),
-// its handler replaced by a counter, for the caller's place and for missingPlace, and names each
-// way an answer breaks the admission. reached counts, by caller, the routes whose handler the
-// caller's request reached.
 func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route apiRoute, callers []admissionCaller, reached map[string]int) []string {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -319,10 +297,6 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route apiRoute, ca
 	return faults
 }
 
-// deniedAnswerFault sends caller's request of route through the whole server for the private
-// project's document and for a document that does not exist, under keys of their own, and names
-// how the first answer differs from the second (hiddenAnswerFault, with the route's refusal of a
-// missing target read under allowed) or what it wrote (documentWrites); "" for neither.
 func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route apiRoute, caller, allowed admissionCaller, index int) string {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -363,11 +337,6 @@ func (rig *admittedDocumentRig) deniedAnswerFault(t *testing.T, route apiRoute, 
 	return ""
 }
 
-// documentWrites is what a write to the private project's document, its issue or its project
-// leaves: each row that names the document in a table with an artifact_id column, every document
-// of the project, and the count and last id of the events of the document, its issue and its
-// project. An event's delivery columns change after it is written, so events are counted rather
-// than read whole.
 func (rig *admittedDocumentRig) documentWrites(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
@@ -411,10 +380,6 @@ func (rig *admittedDocumentRig) documentWrites(t *testing.T) string {
 	return written
 }
 
-// socketAdmissionFaults opens the document socket at serverURL with each caller's credential, for
-// the caller's place and for a room no document has, and names each way an answer breaks the
-// admission: an allowed credential's socket opens, and a denied one is answered as the room no
-// document has, status, process header, content type and body, writing nothing.
 func (rig *admittedDocumentRig) socketAdmissionFaults(t *testing.T, serverURL string, callers []admissionCaller) []string {
 	t.Helper()
 	socket := "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/"

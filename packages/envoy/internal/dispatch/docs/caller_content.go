@@ -14,20 +14,11 @@ import (
 
 type callerContentKey struct{}
 
-// callerContent is what a write of content its caller sent carries on its context: the count of
-// deletes the caller made it at, and the switches a test turns the count's check off with, which
-// the service that took the write holds.
 type callerContent struct {
 	deletes  int64
 	switches *safedeletehooks.Switches
 }
 
-// withCallerContent marks ctx as a write of content its caller sent, made at the count of deletes
-// precondition names (model.EditPrecondition.DeleteCount), 0 where it names none: an upload, an
-// edit batch, a rebuild from the caller's markdown and a decision block's reword. A caller can
-// hold that content from before a delete and a restore, whatever page or client it is. A write of
-// text the server already holds - an accepted suggestion, a settlement's version, a new
-// document's seed, the close's ask states - is never marked, and nothing of this file refuses it.
 func withCallerContent(ctx context.Context, switches *safedeletehooks.Switches, precondition *model.EditPrecondition) context.Context {
 	content := callerContent{switches: switches}
 	if precondition != nil && precondition.DeleteCount != nil {
@@ -36,14 +27,6 @@ func withCallerContent(ctx context.Context, switches *safedeletehooks.Switches, 
 	return context.WithValue(ctx, callerContentKey{}, content)
 }
 
-// refuseStaleContentAt refuses a write of content its caller sent (withCallerContent) made at a
-// count of deletes other than deletes, the document's: ErrEarlierPageRefused for an earlier page
-// (webcaps.EarlierPage), whose code cannot name a count, and ErrDocumentDeletedSinceRead for any
-// other caller. Its callers are the two places such a write is judged: every live write's fork
-// (forkLive), by the count its transaction read under the document's advisory lock, and the
-// rebuild (refuseStaleContent), by the count read under the owner's lock. The delete takes both
-// locks before it raises the count, so the count stands until the caller's transaction ends, and
-// no delete lands between this check and the write it lets through.
 func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 	content, sent := ctx.Value(callerContentKey{}).(callerContent)
 	if !sent || content.deletes == deletes || !content.switches.GenerationCheckOn() {
@@ -55,10 +38,6 @@ func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 	return ErrDocumentDeletedSinceRead
 }
 
-// refuseStaleContent is refuseStaleContentAt for a write that has not read the document's count
-// of deletes, the rebuild from a caller's markdown (RebuildDocument): it reads the count in tx,
-// which holds the document owner's lock, the lock a delete takes before it raises the count. It
-// reads nothing for a write of no caller's content (withCallerContent).
 func refuseStaleContent(ctx context.Context, tx pgx.Tx, room string) error {
 	if _, sent := ctx.Value(callerContentKey{}).(callerContent); !sent {
 		return nil

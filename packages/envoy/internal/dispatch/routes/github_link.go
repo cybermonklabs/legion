@@ -382,7 +382,6 @@ func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bo
 	return email, principal, found, nil
 }
 
-// principalOf reads the verified principal for a login the request already resolved.
 func (r *router) principalOf(req *http.Request, email string) (auth.Principal, bool, error) {
 	principals, ok := r.ctx.Identity.(identity.PrincipalIdentity)
 	if !ok {

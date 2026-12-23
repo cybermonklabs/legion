@@ -160,8 +160,6 @@ export function formatZodIssues(
         const where = path === "" ? "" : ` in ${path}`;
         const topLevel = shapeOf(schema) ?? {};
         return issue.keys.map((key) =>
-          // A key the command takes as its own flag, put inside a JSON flag (a write's
-          // delete_count inside --precondition-json), is named by that flag.
           cliTool !== undefined && Object.hasOwn(topLevel, key)
             ? `unknown field "${key}"${where}; name it with its own flag, ${fieldFlag(cliTool, key)}`
             : `unknown field "${key}"${where}; allowed: ${here}`

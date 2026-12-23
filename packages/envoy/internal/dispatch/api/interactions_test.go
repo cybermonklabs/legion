@@ -1517,8 +1517,6 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 		t.Fatalf("replace the document with the upload: %v", err)
 	}
 	peer.appendParagraph(t, "Third, alice.")
-	// The room holds the peer's edit: its answer to a sync would wait for the store to hold the
-	// edit (the store hold), and the store waits for this transaction.
 	waitForLiveText(t, documentService, issue.PrimaryArtifactID, "Third, alice.")
 	var nextNumber int
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {

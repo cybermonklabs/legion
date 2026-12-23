@@ -102,7 +102,6 @@ test("an upload over a document the issue already holds names the base it replac
     expect(ownerArtifactText.mock.calls[0]).toEqual([{ issue: "CORE-1" }, "notes.md"]);
     const [, input] = uploadArtifact.mock.calls[0] ?? [];
     expect(input?.precondition).toEqual({ document: "sha256:live-notes" });
-    // The document's count of deletes, from the read that gave the token.
     expect(input?.delete_count).toBe(2);
   } finally {
     view.unmount();
@@ -111,7 +110,6 @@ test("an upload over a document the issue already holds names the base it replac
   }
 });
 
-// A server of the build before the count answers a text read with none, and is sent none.
 test("a base read that answers no count of deletes names none", async () => {
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockResolvedValue({
     markdown: "# Notes\n",
@@ -223,11 +221,6 @@ test("a markdown file whose declared type carries a charset names its base", asy
   }
 });
 
-// that name, and the document's tree is outside the Proof schema, which an upload repairs. That
-// refusal answers the document's count of deletes, which the repair names; a server of the build
-// before the count answers none. A read that failed any other way is carried back, because an
-// upload naming no base replaces the document, and "the page could not read it" is no reason to
-// do that.
 test("only a missing document and a tree outside the Proof schema mean no base to name", async () => {
   const file = new File(["content"], "notes.md", { type: "text/markdown" });
   const owner = { issue: "CORE-1" };
@@ -276,9 +269,6 @@ test("only a missing document and a tree outside the Proof schema mean no base t
   }
 });
 
-// The repair of a document outside the Proof schema names no token, which the document has none
-// of, and the count of deletes its refusal answered, so a document deleted and restored before it
-// is repaired is not refused as content made before the delete.
 test("a repair of a document outside the Proof schema sends the count its refusal answered", async () => {
   const refusal = {
     code: "DOC_SCHEMA",

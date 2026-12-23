@@ -268,8 +268,6 @@ test("a tab that reloaded three times in the last five minutes does not reload f
   }
 });
 
-/** Has each load of `page` fail a script of this build the server never had, once the app runs:
- *  a page whose assets keep failing, whichever recovery answers it. */
 async function failBuildScriptOnEveryLoad(page: Page): Promise<void> {
   await page.addInitScript(() => {
     window.addEventListener("load", () => {
@@ -280,11 +278,7 @@ async function failBuildScriptOnEveryLoad(page: Page): Promise<void> {
   });
 }
 
-// A tab whose `sessionStorage` refuses writes keeps no record of a recovery reload, so nothing
-// would bound them: the page reloads for none of its failures, as `web/index.html`'s inline
-// script does before the app runs, and shows the failure instead of reloading for ever.
 // SLOW(>=2s): the row watches the page for 8 s, long enough for an unbounded recovery to reload
-// it several times over.
 test("a tab whose sessionStorage refuses writes does not reload for an asset that keeps failing", async ({
   browser,
 }) => {
@@ -303,8 +297,6 @@ test("a tab whose sessionStorage refuses writes does not reload for an asset tha
   await failBuildScriptOnEveryLoad(page);
   try {
     await page.goto("/");
-    // No reload may come: an unbounded recovery reloads within a second of each failed load, so
-    // 8 s would show several reloads, where the bounded one shows none.
     await sleep(8_000);
     expect(counts.documents, "the page loaded once and reloaded never").toBe(1);
     await expect(page.getByText("Signed in as alice")).toBeVisible();
@@ -313,8 +305,6 @@ test("a tab whose sessionStorage refuses writes does not reload for an asset tha
   }
 });
 
-// The control of the row above: the same failing asset in a tab whose storage keeps its record
-// reloads the page, three times in five minutes and then no more.
 // SLOW(>=2s): the page reloads three times, then is watched for 3 s more.
 test("a tab whose assets keep failing reloads three times and then stops", async ({ browser }) => {
   const context = await asUser(browser, "alice");
@@ -324,8 +314,6 @@ test("a tab whose assets keep failing reloads three times and then stops", async
   try {
     await page.goto("/");
     await expect.poll(() => counts.documents, { timeout: 30_000 }).toBe(4);
-    // No fourth reload may come: the recovery reloads within a second of a failed load, so 3 s
-    // after the third reload's failure would show a fourth one.
     await sleep(3_000);
     expect(counts.documents, "no fourth reload").toBe(4);
     expect(await tabReloads(page)).toHaveLength(3);

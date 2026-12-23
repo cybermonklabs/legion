@@ -161,7 +161,6 @@ export async function runStackControl(
       if (page === undefined) throw new Error(`no page stands for ${writer}`);
       await placeCaret(page.page, "after", after);
       await page.page.keyboard.type(word);
-      // Under the lock no observer receives the word (below), so only the observer control waits.
       if (gate !== undefined) continue;
       const ownProbe = probes.find((probe) => probe.process === page.process);
       if (ownProbe === undefined) throw new Error(`no observer stands on ${page.process}`);
@@ -173,8 +172,6 @@ export async function runStackControl(
         .toEqual([]);
     }
     if (gate !== undefined) {
-      // Each process a page typed on holds a room append of the document waiting on the lock: the
-      // room took the word and cannot store it. No observer may receive a word meanwhile.
       const typed = control.typed.map((entry) => entry.word);
       const rooms = new Set(control.typed.map(({ writer }) => pages.get(writer)?.process)).size;
       const received = await receivedWhileHeld(

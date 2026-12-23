@@ -250,7 +250,6 @@ var (
 		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
 
-	// uploadPrimaryField is the `primary` member of an upload's JSON body (rawFieldSchemas).
 	uploadPrimaryField = rawField{Fragment: map[string]any{
 		"type": "boolean",
 		"description": "refused whenever present, JSON or multipart (400 ARTIFACT_INPUT): " +
@@ -258,18 +257,12 @@ var (
 	}}
 )
 
-// openAPIMultipartSchema is the form of the v1 and v2 upload routes. The file is the only
-// required part. Multipart uploads refuse primary and content, so neither is here, and only a
-// route declared WritesContent takes delete_count (openAPIMultipartSchemaFor): an agent's
-// conversation holds no document a count could judge.
 var openAPIMultipartSchema = map[string]any{
 	"type":       "object",
 	"properties": openAPIMultipartProperties,
 	"required":   []any{"file"},
 }
 
-// openAPIMultipartProperties is openAPIMultipartSchema's parts, held in a variable of its own so
-// openAPIMultipartSchemaFor clones them as the map they are, with no type assertion.
 var openAPIMultipartProperties = map[string]any{
 	"file": map[string]any{
 		"type": "string", "format": "binary",
@@ -299,8 +292,6 @@ var openAPIMultipartProperties = map[string]any{
 	},
 }
 
-// openAPIMultipartSchemaFor is the upload form of a route: openAPIMultipartSchema, with
-// delete_count where the route stores the file's content into a document (WritesContent).
 func openAPIMultipartSchemaFor(writesContent bool) map[string]any {
 	if !writesContent {
 		return openAPIMultipartSchema

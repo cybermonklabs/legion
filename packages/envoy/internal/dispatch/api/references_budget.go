@@ -22,13 +22,6 @@ func (s *server) referencesClosureAllowance() time.Duration {
 	return cmp.Or(s.referencesBound, referencesClosureBound)
 }
 
-// context's deadline with none past the bound, and at that deadline pgx closes the connection (its
-// default BuildContextWatcherHandler, as outbox/lease.go records) with only a cancel request,
-// which may not arrive, to stop the server's statement. The context, a second past the bound,
-// stays as the last guard, for a wait no statement_timeout covers, such as the begin's. The read's
-// start, what is left of the bound, and the context's bound are all read on the server's clock
-// (s.clock()), so a test whose server runs on a fake that stands still (clocktest.New) names each
-// statement's budget exactly and knows that only a statement_timeout can end the read.
 func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
 	bound := s.referencesClosureAllowance()
 	started := s.clock().Now()

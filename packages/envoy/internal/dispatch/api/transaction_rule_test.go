@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// transactionRuleRows is what a delete or a restore of the document could have written, read
-// from the database: the document's row, its row of artifact_deletions, its stored appends
-// (doc_updates), the events of its issue and of the document, and among those the artifact.removed
-// events that carry the document.
 type transactionRuleRows struct {
 	Artifacts, Deletions, Updates, Events, Removals int
 }
@@ -49,8 +45,6 @@ func readTransactionRuleRows(t *testing.T, database *store.Store, issueKey, arti
 	return rows
 }
 
-// transactionRuleWrites are the calls the server transaction bound covers, each sent for the
-// document artifactID through handler.
 var transactionRuleWrites = []struct {
 	name string
 	send func(t *testing.T, handler http.Handler, artifactID string) *httptest.ResponseRecorder
@@ -79,7 +73,6 @@ var transactionRuleWrites = []struct {
 // no second change: one change and one event of the two calls.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	// Not parallel: it holds each answer to a wall-clock bound, serverTransactionBound plus half a
-	// second, which the package's parallel tests can make a loaded machine miss.
 	limit := serverTransactionBound + 500*time.Millisecond
 	for _, write := range transactionRuleWrites {
 		t.Run(write.name+": lock", func(t *testing.T) {
@@ -221,8 +214,6 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s whose COMMIT reached Postgres and whose answer was lost: status=%d body=%s, want 503 TRANSACTION_OUTCOME_UNKNOWN: "+
 					"the answer says that the outcome is unknown", write.name, response.Code, response.Body.String())
 			}
-			// Postgres ran the COMMIT whose answer was lost, so the one removal stands: the document's
-			// row and its stored appends gone, and one artifact.removed event of it.
 			removed := before
 			removed.Artifacts, removed.Updates = 0, 0
 			removed.Events++
@@ -253,7 +244,6 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 // as they were, and the delete sent again under the same key removes the document.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
 	// Not parallel: it holds the answer to a wall-clock bound, serverTransactionBound plus half a
-	// second, which the package's parallel tests can make a loaded machine miss.
 	limit := serverTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
 	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -300,14 +290,8 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	}
 }
 
-// lateLockWaitStart is how far into the bound the late-lock-wait case lets the issue's owner lock
-// go, so that the call's wait for the document's room lock starts there.
 const lateLockWaitStart = 3 * time.Second
 
-// requireBackendGoneBy fails t unless, by by, Postgres holds no session of the call's backend
-// pid, read from pg_stat_activity and pg_locks: Postgres ended the call's transaction on the
-// server, which the test's proxy, refusing every cancel request, leaves to Postgres's own limits.
-// A read that began after by and still found the backend fails at once.
 func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by time.Time) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("Postgres to hold no session or lock of the call's backend %d", pid), func() (string, bool) {
@@ -327,8 +311,6 @@ func requireBackendGoneBy(t *testing.T, database *store.Store, pid uint32, by ti
 	})
 }
 
-// requireOwnerLockFree fails t unless a later writer of the issue takes its owner lock within
-// 200 ms, as a comment or an upload of the issue would.
 func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) {
 	t.Helper()
 	ctx := context.Background()
@@ -345,8 +327,6 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) 
 	}
 }
 
-// answerWithin is the answer on answered, which must come within limit of started: "the answer
-// comes before the bound".
 func answerWithin(t *testing.T, what string, started time.Time, limit time.Duration, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
 	t.Helper()
 	deadline := time.NewTimer(time.Until(started.Add(limit)))
@@ -361,8 +341,6 @@ func answerWithin(t *testing.T, what string, started time.Time, limit time.Durat
 	}
 }
 
-// proxiedConnectionHandler is oneConnectionHandler with its one connection, and every connection
-// its store opens, reaching Postgres through proxy rather than directly.
 func proxiedConnectionHandler(t *testing.T, deps Deps, proxy *postgresProxy) (http.Handler, uint32) {
 	t.Helper()
 	config := deps.Store.Pool.Config()
@@ -372,33 +350,16 @@ func proxiedConnectionHandler(t *testing.T, deps Deps, proxy *postgresProxy) (ht
 	return oneConnectionHandlerOn(t, deps, config)
 }
 
-// Codes of the startup packets the proxy reads (PostgreSQL's protocol, "Message Formats").
 const (
 	postgresCancelRequestCode = 80877102
 	postgresProtocolMajor3    = 3
 )
 
-// postgresProxy is a TCP proxy between a test's pool and Postgres. It passes every message both
-// ways, with the faults of a network a test cannot otherwise make: it refuses every cancel request
-// (the separate connection pgx opens to stop a statement when its context ends), so only Postgres's
-// own limits end a statement on the server; armed for a backend (dropNextCommitAnswerOf), it
-// passes that backend's next COMMIT to Postgres and drops everything Postgres sends on that
-// connection after it, as a link that loses the answer would; and armed for a backend and a text
-// (dropAnswersFromStatementOf), it does the same from that backend's next statement holding the
-// text. It reads each connection's backend from the key data Postgres sends at its start, so a
-// fault reaches the call's backend and no other connection of the store.
 type postgresProxy struct {
-	listener         net.Listener
-	network, address string
-	// armed is the backend whose next COMMIT's answer is dropped, 0 for none.
-	armed atomic.Uint32
-	// commitAnswerDropped is closed once an armed COMMIT has gone to Postgres with its answer to be
-	// dropped.
-	commitAnswerDropped chan struct{}
-	// statementArmed is the backend whose next statement holding statementText has everything after
-	// it dropped, 0 for none; statementText is set before statementArmed and read only once it
-	// names the backend. statementAnswerDropped is closed once such a statement has gone to
-	// Postgres.
+	listener               net.Listener
+	network, address       string
+	armed                  atomic.Uint32
+	commitAnswerDropped    chan struct{}
 	statementArmed         atomic.Uint32
 	statementText          []byte
 	statementAnswerDropped chan struct{}
@@ -407,8 +368,6 @@ type postgresProxy struct {
 	served                 sync.WaitGroup
 }
 
-// newPostgresProxy listens on a loopback port of its own and passes each connection to the
-// database deps' pool reaches, until the test ends.
 func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 	t.Helper()
 	config := deps.Store.Pool.Config().ConnConfig
@@ -431,19 +390,13 @@ func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 	return proxy
 }
 
-// dial is the pool's DialFunc: whatever address pgx names, Postgres's or a cancel request's, it
-// reaches the proxy.
 func (p *postgresProxy) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, "tcp", p.listener.Addr().String())
 }
 
-// dropNextCommitAnswerOf arms the proxy for the backend pid.
 func (p *postgresProxy) dropNextCommitAnswerOf(pid uint32) { p.armed.Store(pid) }
 
-// dropAnswersFromStatementOf arms the proxy for the backend pid and text: the backend's next
-// statement whose SQL holds text, sent as a simple query or parsed as an extended one, goes to
-// Postgres, and everything Postgres sends on that connection after it is dropped.
 func (p *postgresProxy) dropAnswersFromStatementOf(pid uint32, text string) {
 	p.statementText = []byte(text)
 	p.statementArmed.Store(pid)
@@ -466,8 +419,6 @@ func (p *postgresProxy) track(conn net.Conn) {
 	p.open = append(p.open, conn)
 }
 
-// serve passes one client connection: a cancel request is refused, and any other startup goes to
-// Postgres with the connection's messages after it.
 func (p *postgresProxy) serve(client net.Conn) {
 	defer func() { _ = client.Close() }()
 	reader := bufio.NewReader(client)
@@ -517,8 +468,6 @@ func (p *postgresProxy) serve(client net.Conn) {
 	}
 }
 
-// answer passes what Postgres sends to the client: message by message until the backend key data
-// names the connection's backend, then as it comes, dropping all of it once dropping holds.
 func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dropping *atomic.Bool) {
 	reader := bufio.NewReader(upstream)
 	for pid.Load() == 0 {
@@ -547,8 +496,6 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 	}
 }
 
-// readStartupPacket reads a packet that has no type byte: its length, itself included, then its
-// body.
 func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
 	var length [4]byte
 	if _, err := io.ReadFull(reader, length[:]); err != nil {
@@ -564,8 +511,6 @@ func readStartupPacket(reader *bufio.Reader) ([]byte, error) {
 	return packet, err
 }
 
-// readTypedMessage reads one message after the startup: its type byte, its length, itself
-// included, and its body, whole.
 func readTypedMessage(reader *bufio.Reader) ([]byte, error) {
 	var header [5]byte
 	if _, err := io.ReadFull(reader, header[:]); err != nil {
@@ -581,7 +526,6 @@ func readTypedMessage(reader *bufio.Reader) ([]byte, error) {
 	return message, err
 }
 
-// isCommitQuery says whether body, a simple query's, is the COMMIT pgx sends (pgx.Tx.Commit).
 func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
@@ -664,13 +608,10 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	}
 }
 
-// committerFunc is a COMMIT that answers what the function answers.
 type committerFunc func(context.Context) error
 
 func (commit committerFunc) Commit(ctx context.Context) error { return commit(ctx) }
 
-// unsentStatement is a failure pgx reports for a statement it never sent, as it reports a context
-// already done (pgconn.SafeToRetry).
 type unsentStatement struct{ err error }
 
 func (e unsentStatement) Error() string     { return "not sent: " + e.err.Error() }

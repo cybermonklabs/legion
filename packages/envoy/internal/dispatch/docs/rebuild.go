@@ -28,9 +28,6 @@ type RebuildReport struct {
 // replaces a history no reader can load, which no token describes.
 func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error) {
 	if markdown != nil {
-		// Supplied markdown is the caller's content, which it can have held from before a
-		// delete; a rebuild from the latest saved version writes the server's own text, which
-		// no caller holds (withCallerContent).
 		ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	}
 	tx, joined := txFromContext(ctx)
@@ -76,10 +73,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if owner.Removed {
 		return RebuildReport{}, VersionResult{}, fmt.Errorf("%w: document %s", ErrDocumentDeleted, artifactID)
 	}
-	// The rebuild replaces the whole history rather than forking the document, so it reaches no
-	// fork that judges the count supplied markdown was made at (forkLive): the count of deletes
-	// is read here instead, under the owner's lock above, which a delete takes before it raises
-	// the count, and before this transaction has written anything.
 	if err := refuseStaleContent(ctx, tx, artifactID); err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}

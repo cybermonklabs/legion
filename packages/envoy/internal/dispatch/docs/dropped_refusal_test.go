@@ -57,9 +57,6 @@ func TestARoomThatDroppedARefusedUpdateStoresNoLaterOne(t *testing.T) {
 			parked.lift(t)
 
 			typeOver(t, parked.alice, refusedKeystrokeText, laterKeystrokeText)
-			// The room holds alice's keystroke. Its answer to a request for its document would not
-			// say so: the refused instance has failed, so it sends no document message again (the
-			// store hold, send_hold.go).
 			testwait.Until(t, "the room to hold alice's keystroke once the refusal was lifted (the room's text)", func() (string, bool) {
 				markdown := residentRoomMarkdown(t, parked.service, parked.artifactID)
 				return markdown, strings.Contains(markdown, laterKeystrokeText)
@@ -84,7 +81,6 @@ func TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal(t *testing.T
 	})
 
 	restorer := model.Actor{Kind: "user", ID: "alice"}
-	// The restore keeps the count the delete raised, and its write is made at that count.
 	precondition := madeAtCurrent(t, parked.database, artifactID)
 	if err := joinedWrite(service, func(ctx context.Context) error {
 		tx, _ := txFromContext(ctx)

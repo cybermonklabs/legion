@@ -1354,9 +1354,6 @@ test("the connection pill follows the live socket: none while it connects, Recon
   }
 });
 
-// The pill's Reload is a Reload a person presses, as the update notice's is: it waits until the
-// open document's input is a saved row, reloads nothing while the page shows input the store
-// refused, and says so, and a second press reloads.
 test("the connection pill's Reload waits for the open document's save, holds while unsaved input shows, and a second press reloads", async () => {
   const sockets = installFakeLiveSockets();
   const teardown = await renderSignedIn(async () => ({
@@ -1378,7 +1375,6 @@ test("the connection pill's Reload waits for the open document's save, holds whi
   try {
     act(() => sockets.latest().open());
     act(() => sockets.latest().drop(1006));
-    // Every reconnect fails for two minutes, and the pill offers its Reload.
     act(() => {
       for (let ran = 0; ran < 120_000; ran += 500) {
         jest.advanceTimersByTime(500);

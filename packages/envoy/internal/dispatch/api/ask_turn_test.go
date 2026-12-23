@@ -300,8 +300,6 @@ func oneConnectionHandler(t *testing.T, deps Deps) (http.Handler, uint32) {
 	return oneConnectionHandlerOn(t, deps, deps.Store.Pool.Config())
 }
 
-// oneConnectionHandlerOn is oneConnectionHandler over a store of config (oneConnectionStoreOn), a
-// copy of deps' pool configuration that the caller may have changed.
 func oneConnectionHandlerOn(t *testing.T, deps Deps, config *pgxpool.Config) (http.Handler, uint32) {
 	t.Helper()
 	callStore, pid := oneConnectionStoreOn(t, config)

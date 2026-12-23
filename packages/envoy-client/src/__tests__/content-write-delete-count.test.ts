@@ -11,17 +11,11 @@ import { DispatchGatewayError } from "../dispatch-http";
 import { ToolInputError } from "../tool-input-errors";
 import { executeDispatchTool } from "./whoami-stand-in";
 
-/** The file reads a parse of the command line makes: none here. */
 const NO_FILES = {
   readText: (path: string): string => {
     throw new Error(`unexpected read ${path}`);
   },
 };
-
-// Dispatch refuses a write of caller content made at another count of the document's deletes than
-// the document holds (409 DOCUMENT_DELETED_SINCE_READ), and reads a write that names no count as
-// one made at 0. Each command that writes content reads the document's text itself, since no
-// command holds a read of it from an earlier call, and names the count that read answered.
 
 const workspace = temporaryDirectory("content-write-delete-count");
 
@@ -42,7 +36,6 @@ const exec: ExecFn = async (file, args) => {
 const BLOCK_ASK = "b10c0a5c-0000-4000-8000-000000000001";
 const ROW_ASK = "a5c00000-0000-4000-8000-000000000002";
 
-/** An open ask of DSP-42: the one held in spec.md's block `pick`, or one of no block. */
 function ask(id: string) {
   return {
     id,
@@ -63,15 +56,12 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** The text reads, by id, of the documents the commands below write: DSP-42's spec.md and plan.md,
- *  and project CORE's guide.md. */
 const TEXT_READS: Readonly<Record<string, true>> = {
   "GET /api/v1/artifacts/doc-spec/text": true,
   "GET /api/v1/artifacts/doc-plan/text": true,
   "GET /api/v1/artifacts/doc-guide/text": true,
 };
 
-/** An artifact of an owner's documents list. */
 const listed = (id: string, slug: string, name: string, kind: "doc" | "file") => ({
   id,
   slug,
@@ -80,7 +70,6 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
   versions: [{ number: 1 }],
 });
 
-/** The JSON writes of a document's content the commands below make. */
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
   "POST /api/v1/artifacts/doc-spec/edits": true,
   "POST /api/v1/issues/DSP-42/artifacts": true,
@@ -92,13 +81,6 @@ interface Sent {
   readonly init: RequestInit;
 }
 
-/**
- * A Dispatch holding issue DSP-42 with its spec.md, plan.md, verification.md (a file) and the two
- * asks above, and project CORE with guide.md. Each text read answers `count` as `delete_count`, or
- * no count where it is undefined, as a Dispatch older than the count answers. `text` answers a
- * text read in its place where it gives an answer. It records each request as `METHOD /path`, with
- * what it sent.
- */
 function dispatch(
   count: number | undefined,
   text: (request: string) => Response | undefined = () => undefined,
@@ -121,8 +103,6 @@ function dispatch(
         })
       );
     }
-    // A fenced document holds each JSON write of its content to its count, a write naming none
-    // read as made at 0, as Dispatch does.
     if (fenced && CONTENT_WRITES[request] === true) {
       const body: unknown = JSON.parse(String(init.body));
       const named =
@@ -213,7 +193,6 @@ function run(
   });
 }
 
-/** The JSON body of the one request `request` names among `sent`. */
 function bodyOf(sent: readonly Sent[], request: string): Record<string, unknown> {
   const found = sent.filter((one) => one.request === request);
   expect(found).toHaveLength(1);
@@ -229,8 +208,6 @@ interface ContentWrite {
   readonly write: string;
 }
 
-/** Each command that writes the content of a document it reads first, with the requests before
- *  its read, the read and the write. */
 const WRITES: ContentWrite[] = [
   {
     command: "doc-edit",
@@ -332,8 +309,6 @@ describe("a command that writes a document's content names the count of deletes 
     expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
-  // A Markdown upload over an issue's Verification document held as a file makes that file the
-  // document, seeded from the upload's text, which no count judges.
   test("artifact --force of Markdown over a file the name holds reads no text and sends none", async () => {
     const { sent, fetchImpl } = dispatch(3);
 
@@ -351,8 +326,6 @@ describe("a command that writes a document's content names the count of deletes 
     expect(bodyOf(sent, "POST /api/v1/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
   });
 
-  // An upload repairs a document whose stored tree is outside the Proof schema, whose text read
-  // Dispatch refuses 409 DOC_SCHEMA, naming the document's count of deletes beside the refusal.
   test("artifact --force over a document outside the Proof schema sends the count its refusal names", async () => {
     const { sent, fetchImpl } = dispatch(3, () =>
       json(
@@ -426,8 +399,6 @@ describe("a command that writes a document's content names the count of deletes 
     expect(sent.map((one) => one.request)).toEqual([...DOC_EDIT.before, DOC_EDIT.read]);
   });
 
-  // Without --force the command refuses a name the owner holds, so an upload it sends makes a new
-  // document, whose count is 0: the list it read already shows nothing under the name.
   test("artifact without --force reads no text and sends none", async () => {
     const { sent, fetchImpl } = dispatch(3);
 
@@ -475,9 +446,6 @@ describe("a command that writes a document's content names the count of deletes 
   });
 });
 
-// The token a write names comes from the caller's own earlier read, and so must the count: a read
-// made just before the write answers a later count, and a write made before a delete and a restore
-// would pass both checks.
 describe("a command that names the count its content was made at", () => {
   const EARLIER = { document: "sha256:earlier" };
   const refusal = (promise: Promise<unknown>) =>
@@ -488,7 +456,6 @@ describe("a command that names the count its content was made at", () => {
   const STALE = { code: "DOCUMENT_DELETED_SINCE_READ", status: 409 };
 
   test("doc-edit with the earlier token and count sends that count, reads no text, and reports the refusal", async () => {
-    // Deleted and restored since the caller read it at count 0: its text read answers 1 now.
     const { sent, fetchImpl } = dispatch(1, undefined, { fenced: true });
 
     const refused = await refusal(
@@ -504,8 +471,6 @@ describe("a command that names the count its content was made at", () => {
     expect(bodyOf(sent, DOC_EDIT.write)).toMatchObject({ precondition: EARLIER, delete_count: 0 });
   });
 
-  // A write's count travels in one place, its own delete_count (--delete-count): the precondition
-  // object carries no count, on the wire or in a tool's input.
   test.each([
     {
       tool: "dispatch_doc_edit",
@@ -533,7 +498,6 @@ describe("a command that names the count its content was made at", () => {
       const refused = await refusal(run(row.tool, row.args, fetchImpl));
 
       expect(refused).toBeInstanceOf(ToolInputError);
-      // The problem itself names the flag, not only the help's list of every flag.
       expect((refused as ToolInputError).problems).toEqual([
         'unknown field "delete_count" in --precondition-json; name it with its own flag, --delete-count',
       ]);
@@ -591,8 +555,6 @@ describe("a command that names the count its content was made at", () => {
     expect(sent).toEqual([]);
   });
 
-  // The parse takes any number; the tool's schema refuses one that is no count of 0 or more before
-  // any request (the row above).
   test("--delete-count is the count, and text that is no number is refused", () => {
     const edit = ["doc-edit", "--issue", "DSP-42", "--artifact", "spec", "--ops-json", "[]"];
     expect(parseCommand([...edit, "--delete-count", "0"], NO_FILES)).toMatchObject({

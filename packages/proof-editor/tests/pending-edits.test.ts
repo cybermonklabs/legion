@@ -460,9 +460,6 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
   ]);
 });
 
-// Apply to this document saves an entry's rows again as new rows at the document's current count,
-// which a page of the document at that count restores and sends, and deletes the source rows in
-// the transaction that stores the new ones: a source goes only once its new row is stored.
 test("applying kept rows saves them again, in order, as one new client's rows at the current count for the reader, and deletes them", async () => {
   const artifact = artifactId();
   const before = await open(artifact, 111, 0, alice);
@@ -497,9 +494,6 @@ test("applying kept rows saves them again, in order, as one new client's rows at
   expect((await reader.restoreRows()).map((row) => row.update)).toEqual([...typed, oldUpdate]);
 });
 
-// A recovery row - the document a page held when the server refused one of its updates, less the
-// refused content - stays one through Apply, as an ordinary row stays ordinary: a restore applies
-// the new copy first, under its own origin, and sends the change it makes, as it does the source.
 test("applying kept rows keeps each row's kind, a recovery row's among them", async () => {
   const artifact = artifactId();
   const before = await open(artifact, 113, 0, alice);
@@ -525,13 +519,8 @@ test("applying kept rows deletes no row where the store refuses one of the new r
   const artifact = artifactId();
   const writer = await open(artifact, 121, 0, alice);
   await writer.record(edit(121, "a")).written;
-  // A row already holds the first key the new client would write, so its add fails and the
-  // transaction, the source's delete with it, aborts.
   const taken = await open(artifact, 4242, 1, alice);
   await taken.record(edit(4242, "t")).written;
-  // Replaced through its descriptor and put back the same way, as tests/uuid.test.ts does: bun's
-  // spyOn leaves crypto.getRandomValues unconfigurable once restored, so a later file of the same
-  // run could not replace it again.
   const own = Object.getOwnPropertyDescriptor(crypto, "getRandomValues");
   Object.defineProperty(crypto, "getRandomValues", {
     configurable: true,
@@ -559,11 +548,6 @@ test("applying kept rows deletes no row where the store refuses one of the new r
   );
 });
 
-// A refusal on a store it could not read keeps each refused edit in this tab's memory, parked, and
-// IndexedDB may still hold the edit's row (`keepInMemory`): the kept rows list it once, and Apply
-// is offered on it as on any parked row. Apply copies the stored row, as it copies any, and once
-// IndexedDB holds the copy the memory copy goes too: the edit is then one new row, not a new row
-// beside a parked copy that lists it again, and no copy of it is left in memory.
 test("applying a refused edit this tab keeps in memory and IndexedDB holds leaves one new row and no memory copy", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 131, 0, alice);
@@ -582,9 +566,6 @@ test("applying a refused edit this tab keeps in memory and IndexedDB holds leave
   expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
 });
 
-// A refused edit whose own write the store refused is in no row: the refusal keeps it only in this
-// tab's memory (`keepInMemory`). Apply on a page whose browser opens IndexedDB stores its new copy
-// there, where the page's restore reads it, and the memory copy goes once that copy is stored.
 test("applying a refused edit this tab keeps only in memory stores its copy in IndexedDB and drops the memory copy", async () => {
   const artifact = artifactId();
   const update = edit(132, "never stored");
@@ -602,9 +583,6 @@ test("applying a refused edit this tab keeps only in memory stores its copy in I
   expect((await reader.restoreRows()).map((row) => [...row.update])).toEqual([[...update]]);
 });
 
-/** A v36.7.0 row a refusal of this tab could not park, so it keeps a parked copy in memory under
- *  the row's old-form key; another tab's refusal then parks the stored row, which moves it to the
- *  new form under the same client and seq. */
 async function refusalCopyWhoseRowAnotherTabParked(): Promise<{
   artifact: string;
   oldKey: PendingKey;
@@ -621,9 +599,6 @@ async function refusalCopyWhoseRowAnotherTabParked(): Promise<{
   return { artifact, oldKey, update };
 }
 
-// Apply, like Discard, reads both key forms: a park moves a row of the old form to the new form,
-// maybe after the key was read, so the old key that holds no row applies the new-form row of its
-// edit, and the memory copy goes with it. The edit is then one new row, listed once.
 test("applying a refused edit whose stored row another tab parked since leaves it listed once", async () => {
   const { artifact, oldKey, update } = await refusalCopyWhoseRowAnotherTabParked();
   expect((await readKeptRows(artifact, "alice")).length, "listed once before the Apply").toBe(1);
@@ -636,26 +611,16 @@ test("applying a refused edit whose stored row another tab parked since leaves i
   ]);
 });
 
-// The control of the row above: Discard of the same key, which reads both key forms, leaves
-// nothing.
 test("discarding a refused edit whose stored row another tab parked since leaves nothing", async () => {
   const { artifact, oldKey } = await refusalCopyWhoseRowAnotherTabParked();
   await discardPendingEdits([oldKey]);
   expect(await readKeptRows(artifact, "alice")).toEqual([]);
 });
 
-// A tab the back-forward cache brings back holds its store open, with the last row number it read
-// when it opened. Another tab wrote rows of the same client while it was away - a move of the
-// input a going page kept (`./unload-fallback.ts`) writes them under the going tab's client - so
-// the number this store takes next is a key that tab already took. The row is the person's
-// typing: the store reads the client's last number again and writes the row above it, and the
-// number its write answers is the number the row holds.
 test("a record whose key another tab took is written above it, never dropped", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 211, 0, alice);
   await writer.record(edit(211, "a")).written;
-  // The other tab's rows, written straight to the store under the same client: this store knows
-  // nothing of them, and its next number is one of theirs.
   await putNewFormRow({
     artifactId: artifact,
     at: 2,
@@ -684,15 +649,9 @@ test("a record whose key another tab took is written above it, never dropped", a
   ]);
 });
 
-// A person types two edits, and the first's key is one another tab took. The store writes that
-// row above the key, and the second edit's row must still come after it: a restore replays this
-// client's rows in the order their numbers give, and an edit replayed before the one it was typed
-// after parks and is never sent (`./pending-sync.ts`).
 test("a retried write cannot put a later edit's row below the row of an earlier one", async () => {
   const artifact = artifactId();
   const writer = await open(artifact, 311, 0, alice);
-  // The other tab holds the key this store takes first, as a tab back from the back-forward cache
-  // does: the first record below retries above it.
   await putNewFormRow({
     artifactId: artifact,
     at: 1,
@@ -703,7 +662,6 @@ test("a retried write cannot put a later edit's row below the row of an earlier 
   const first = edit(311, "typed first");
   const second = edit(311, "typed second");
 
-  // Typed one after the other, with no wait between them, as a person types them.
   const firstWrite = writer.record(first).written;
   const secondWrite = writer.record(second).written;
   const [firstSeq, secondSeq] = await Promise.all([firstWrite, secondWrite]);
@@ -742,9 +700,6 @@ test("a store reads the document's rows for its first tally and for none after i
   }
 });
 
-// A row whose write is still in flight is held by no store, so the tally counts it only once its
-// write commits. A write the store refuses - the browser's quota, say - leaves the count as it was,
-// kept in memory with no read of the rows.
 test("the tally counts a row once its write commits, and a refused write leaves the count as it was", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 102);
@@ -824,9 +779,6 @@ test("a store counts a row another tab announces, and tells its listener", async
   }
 });
 
-// A row whose write the store refuses is not counted: here the browser refuses the add itself - a
-// quota it will not grow - which no number of tries can place. A key another tab took is not such
-// a refusal: the store writes the row above it (see "a record whose key another tab took").
 test("a store does not count a row whose write failed", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 131);
@@ -894,8 +846,6 @@ test("a clearThrough after one whose delete failed drops every row it deletes fr
   expect((await store.tally()).count).toBe(1);
 });
 
-// for after its transaction was created: this store's own clear is made on its answer, its own
-// record once the record's write commits, and another store's write makes it read again.
 test("a record asked for while a tally reads is counted once its write commits, and once only", async () => {
   const artifact = artifactId();
   const store = await open(artifact, 151);

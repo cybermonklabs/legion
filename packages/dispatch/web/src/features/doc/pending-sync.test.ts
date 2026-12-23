@@ -1,4 +1,3 @@
-
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import {
   artifactId,
@@ -59,9 +58,6 @@ class OpenSocket extends EventTarget {
   }
 }
 
-// version alone: any other token would make every socket of that server read-only. The query also
-// names what the page's code can do, with a count of deletes or without: a socket that names no
-// capability is an earlier page's, which the server refuses at a count above 0.
 test("a connection presents its schema version, its creatable version and its capabilities, and its version as its token", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;
@@ -97,10 +93,6 @@ test("a connection presents its schema version, its creatable version and its ca
   }
 });
 
-// A browser check holds the page's socket to keep an edit unsent (`window.__dispatchHoldSocketSends`,
-// the fresh copy after 4410): while the hold is set, a typed edit reaches no socket and is a saved
-// row, and once it is lifted the next edit goes out again. The held frame is not counted as sent,
-// so the server's acknowledgement of the next frame clears that frame's row, never the held one.
 test("while the send hold is set, a typed edit reaches no socket and is a saved row", async () => {
   const artifact = artifactId();
   const realSocket = globalThis.WebSocket;

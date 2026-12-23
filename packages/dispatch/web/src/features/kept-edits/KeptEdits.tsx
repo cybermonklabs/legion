@@ -109,15 +109,6 @@ function savedRange(entry: KeptEntry): string {
   return entry.to === entry.from ? from : `${from}–${exactTimeLabel(new Date(entry.to))}`;
 }
 
-/** One entry: when its edits were saved, what they change, their text as text whose place is
- *  unknown, and what a person may do with it: copy that text, where the entry inserted text;
- *  apply it to the document, where `onApply` is given; or discard it. Discard removes this entry's
- *  rows and no other row; where the browser's store refuses a Discard or an Apply, the entry says
- *  so and stays. A copy the browser refuses says so too, and leaves the text on the page to select
- *  by hand: this panel asks a person to copy text no store holds before they discard it, so a
- *  press that copied nothing must not read as one that did. Apply, whose press starts a write, is
- *  held while that write is out (`components/held-press.ts`), never disabled, which would drop the
- *  reader'"'"'s focus to the page'"'"'s body. */
 function KeptEditEntry({
   entry,
   login,
@@ -220,8 +211,6 @@ function KeptEditEntry({
   );
 }
 
-/** Whether Apply to this document may save the rows of each state again at the document's count
- *  of deletes: rows stamped below it, and rows that park, of a live document. */
 const APPLICABLE: Readonly<Record<KeptReason, boolean>> = {
   "before-delete": true,
   deleted: false,
@@ -232,15 +221,6 @@ const APPLICABLE: Readonly<Record<KeptReason, boolean>> = {
 };
 
 /**
- * The live document `artifactId` as this page holds it at count `deleteCount` of its deletes,
- * through a document connection of its own, open while `wanted` and while rows Apply saved again
- * wait to be sent: undefined until the connection's socket is admitted writable and its first sync
- * completes, and again once the server closes it. Its admission restores and sends the rows this
- * page can send at that count, as the document's page does (`restoreRows`), so it opens only once
- * the page's move of the input a page kept as it went is in the store (`keptInputSettled`), as
- * every document's admission does. `applied` opens it afresh, so that a new admission restores the
- * rows Apply saved again, and holds it open until none waits to be sent. A restore that parks a
- * row reads the panel's rows again.
  */
 function useCurrentDocument({
   artifactId,
@@ -265,18 +245,13 @@ function useCurrentDocument({
   const [sending, setSending] = useState(false);
   const [opened, setOpened] = useState(0);
   const [unopened, setUnopened] = useState(false);
-  // The rows' document is what each row the connection writes names, read as it stands when the
-  // connection opens: a new read of the rows opens no new connection.
   const writerDocument = useRef(document);
   writerDocument.current = document;
   const opens = login !== undefined && (wanted || sending);
-  // `opened` is no read of the effect's: each Apply raises it, to open the connection afresh.
   useEffect(() => {
     if (!opens) {
       return;
     }
-    // A connection this effect has stopped reports nothing more: a report it had in flight holds
-    // the rows as they were before an Apply.
     let stopped = false;
     let connection: DocumentConnection | undefined;
     let writable = false;
@@ -309,9 +284,6 @@ function useCurrentDocument({
             writable = false;
             show();
           },
-          // The server refused an update this connection sent, which Apply's rows can carry: the
-          // connection takes no more edits, and once the store has parked the refused rows the
-          // panel reads them again, as kept rows that park.
           onUpdateRefused(outcome) {
             if (stopped) return;
             writable = false;
@@ -345,9 +317,6 @@ function useCurrentDocument({
         if (stopped) {
           return;
         }
-        // The document stays unopened - the transport's chunk did not download, or the connection
-        // refused to start - so no entry offers Apply. The rows are the person's: they stay, with
-        // their text to copy and Discard, and the panel says what failed.
         console.error("Could not open the document to apply kept edits to it", error);
         setUnopened(true);
       });
@@ -368,9 +337,6 @@ function useCurrentDocument({
 }
 
 /**
- * where it shows no row. Where the document is live and holds rows stamped below its count or
- * rows that park, the panel holds the document as it is now (`useCurrentDocument`), and offers
- * Apply to this document for each such entry whose rows apply to it without parking.
  */
 export function KeptEditsPanel({
   answer,
@@ -412,8 +378,6 @@ export function KeptEditsPanel({
     queryFn: () => nameFromDispatch(artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
-  // groups and their entries are made again only when the rows, the answer, the transport or the
-  // current document change, the last also as other people's edits reach it (`watchDocument`).
   const answerKind = documentAnswer?.kind;
   const answerDeleteCount =
     documentAnswer?.kind === "live" ? documentAnswer.deleteCount : undefined;
@@ -434,15 +398,12 @@ export function KeptEditsPanel({
     login,
     wanted: groups.some(({ reason }) => APPLICABLE[reason]),
   });
-  // Each settled change of the current document reads the entries again: one that remote edits
-  // brought to hold an entry's edits then says so.
   const [documentRevision, setDocumentRevision] = useState(0);
   useEffect(() => {
     const transportModule = transport.data;
     if (current === undefined || transportModule === undefined) return;
     return transportModule.watchDocument(current, () => setDocumentRevision((count) => count + 1));
   }, [current, transport.data]);
-  // `documentRevision` is no read of the memo's: each settled change raises it, to read again.
   const grouped = useMemo(() => {
     const transportModule = transport.data;
     if (transportModule === undefined) {
@@ -511,9 +472,6 @@ export function KeptEditsLink({ artifactId }: { readonly artifactId: string }): 
 }
 
 /**
- * address (`documentShownAt`), the input of that document no store holds (`UnsavedInput`) and the
- * panel of the rows it keeps of that document, which the panel reads by id; and the Inbox's line,
- * while any document's kept rows wait (`KeptEditsLine`).
  */
 export function KeptEditsNotFound({
   owner,

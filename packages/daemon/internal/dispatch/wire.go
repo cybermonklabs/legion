@@ -311,8 +311,6 @@ type markedStatusWrite struct {
 	Actor            actor  `json:"actor"`
 }
 
-// where the upload replaces a version it read, the token of that version and the count of deletes
-// that read gave, all fields Dispatch's JSON upload reads.
 type artifactUpload struct {
 	Name         string              `json:"name"`
 	Content      string              `json:"content"`

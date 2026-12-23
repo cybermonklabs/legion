@@ -86,16 +86,13 @@ type artifactUploadInput struct {
 	name         string
 	content      []byte
 	precondition *model.EditPrecondition
-	// deleteCount is the document's count of deletes the upload's content was made at, as the body
-	// names it (delete_count), nil where it names none. Only the document write reads it
-	// (documentPrecondition); every check of the upload's token reads precondition alone.
-	deleteCount *int64
-	contentType string
-	summary     string
-	supplied    *model.Actor
-	blank       bool
-	file        bool
-	filePicker  bool
+	deleteCount  *int64
+	contentType  string
+	summary      string
+	supplied     *model.Actor
+	blank        bool
+	file         bool
+	filePicker   bool
 }
 
 type artifactTarget struct {
@@ -135,9 +132,6 @@ type jsonArtifactUpload struct {
 	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document at another count is refused 409 and stores nothing."`
 }
 
-// jsonAgentArtifactUpload is the body of an agent's upload, POST /api/v{1,2}/agents/{session_id}/artifacts:
-// an upload's body less delete_count. A conversation holds files and no document
-// (agentOwnsFilesOnly), so nothing an agent's upload stores is judged by a count of deletes.
 type jsonAgentArtifactUpload struct {
 	Name         string                  `json:"name" required:"true"`
 	Content      *string                 `json:"content"`
@@ -147,7 +141,6 @@ type jsonAgentArtifactUpload struct {
 	Precondition *model.EditPrecondition `json:"precondition"`
 }
 
-// upload is body as the body every owner's upload is stored from.
 func (body jsonAgentArtifactUpload) upload() jsonArtifactUpload {
 	return jsonArtifactUpload{
 		Name: body.Name, Content: body.Content, Primary: body.Primary, Summary: body.Summary,
@@ -673,9 +666,6 @@ func (s *server) storeArtifact(
 	}
 	personScoped := kind == "doc" && s.personScoped(r, actor)
 	if kind == "doc" && s.deps.TestHooksEnabled {
-		// A write pause names its document by id, which an upload finds only by its name once its
-		// transaction holds the owner's lock; this read, from the pool before that transaction,
-		// names it for the pause alone and runs only on a server built with the test hooks.
 		if found, err := lookupArtifactByNameOrSlug(r.Context(), s.deps.Store.Pool, target, input.name); err == nil {
 			s.pauseContentWrite(r.Context(), found.ID)
 		}
@@ -995,16 +985,14 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 type artifactText struct {
-	Asks []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
-	// none, whose socket the server holds to count 0 when its page holds the document-delete
-	// capability. The /api/v2 rows that include the text do not carry it.
-	DeleteCount  *int64                   `json:"delete_count,omitempty"`
-	Markdown     string                   `json:"markdown"`
-	MarkdownTree displaymodel.DisplayTree `json:"markdown_tree,omitempty"`
-	Token        string                   `json:"token"`
-	Unsettled    bool                     `json:"unsettled"`
-	Version      *int                     `json:"version"`
-	Blocks       *[]model.ArtifactBlock   `json:"blocks,omitempty"`
+	Asks         []displaymodel.TextAskWithTrees `json:"asks,omitzero"`
+	DeleteCount  *int64                          `json:"delete_count,omitempty"`
+	Markdown     string                          `json:"markdown"`
+	MarkdownTree displaymodel.DisplayTree        `json:"markdown_tree,omitempty"`
+	Token        string                          `json:"token"`
+	Unsettled    bool                            `json:"unsettled"`
+	Version      *int                            `json:"version"`
+	Blocks       *[]model.ArtifactBlock          `json:"blocks,omitempty"`
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
@@ -1015,12 +1003,6 @@ func (s *server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactText(w, r, textNotFound)
 }
 
-// outsideSchemaText is the 409 DOC_SCHEMA a text read answers for a document whose stored tree is
-// outside the Proof schema: the refusal every route gives such a document, beside the document's
-// count of deletes, which a text read answers for every document (artifactText.DeleteCount). The
-// one repair of such a document is an upload of its whole text, which names the count it was made
-// at as every write of a caller's content does, so a repair of a document deleted and restored
-// reads its count here.
 type outsideSchemaText struct {
 	Code        string `json:"code"`
 	DeleteCount *int64 `json:"delete_count"`
@@ -1067,9 +1049,6 @@ func (s *server) writeArtifactText(w http.ResponseWriter, r *http.Request, notFo
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// writeOutsideSchemaText answers the text read of a document whose stored tree is outside the
-// Proof schema (outsideSchemaText): 409 DOC_SCHEMA in the words every route gives it, with the
-// document's count of deletes, read after the refused read as the text read reads it.
 func (s *server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, artifactID string, outside *docs.OutsideSchemaError, notFound func(error) error) {
 	deletes, err := s.documentDeleteCount(r.Context(), artifactID)
 	if err != nil {
@@ -1796,8 +1775,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A delete marks the document under the same lock, so one committed since the first read is
-	// read here and answered 410 before the count's check, which would answer it 409.
 	if err := refuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1807,9 +1784,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if personScoped {
 		documentCtx = docs.WithPersonScope(documentCtx)
 	}
-	// A precondition naming neither token is refused before the count joins it, as the document
-	// service refuses it: beside the count it would read as the count alone, an edit no token
-	// guards, where its caller believes its edit conditional.
 	if input.Precondition != nil && input.Precondition.Document == "" && len(input.Precondition.Blocks) == 0 {
 		s.writeHandlerError(w, r, &docs.ErrInvalidPrecondition{Reason: "provide exactly one of document or blocks"})
 		return
@@ -2721,13 +2695,6 @@ func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.
 }
 
 // refuseDeletedUnderOwnerLock is the refusal of a write of new text to the document artifactID
-// where its row reads marked deleted in tx: 410 ARTIFACT_DELETED (artifactDeletedError), and nil
-// where it is live. tx holds the lock of the document's owner, which a delete takes before it
-// marks the document and raises its count of deletes, so a delete committed since the write's
-// first read (loadArtifactForRequest) is read here, and the write is told the document is deleted,
-// as a write sent after the delete is, before its count is judged: the count it names is below the
-// one that delete raised, and that check's 409 would tell it the document was deleted since its
-// read, as though it had been restored.
 func refuseDeletedUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	_, err := liveArtifact(loadArtifactRowByID(ctx, tx, artifactID))
 	return err

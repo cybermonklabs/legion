@@ -98,23 +98,18 @@ func TestTheHoldCheckJudgesEachLimitAndCallsAStarvedStepUnknown(t *testing.T) {
 		{name: "5x-no-store-pass", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 100, 200, 0, 0, stat{}), func(e *editorsSummary) { e.MarkersFound = 0 }),
 		}},
-		// Two markers the probe never found: their store waits are unknown, and may be the longest.
 		{name: "5x-s1-unfound", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 90, 332, 496, 703, stat{P95: 12, P99: 30}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 705, 703 }),
 		}},
 		{name: "5x-s1-unfound-fail", sum: summary{
 			Editors: unmeasured(editors(200, 199.6, 600, 2500, 496, 703, stat{P95: 12, P99: 30}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 705, 703 }),
 		}},
-		// Two 10x markers the probe never found: their deliveries beyond their stores are unknown,
-		// and may be the largest.
 		{name: "10x-s1-unfound", sum: summary{
 			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 1405, 1403 }),
 		}},
 		{name: "10x-s1-unfound-fail", sum: summary{
 			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 120, P99: 160}), func(e *editorsSummary) { e.Markers, e.MarkersFound = 1405, 1403 }),
 		}},
-		// Markers the probe never found, by their delivery: delivered (read but never stored),
-		// delivery that cannot be told, and neither stored nor delivered (no measurement, no floor).
 		{name: "10x-delivered-unfound", sum: summary{
 			Editors: unmeasured(editors(400, 398.5, 790, 1241, 1430, 1403, stat{P95: 32, P99: 61}), func(e *editorsSummary) {
 				e.Markers, e.MarkersFound, e.MarkersDeliveredNotFound = 1405, 1403, 2

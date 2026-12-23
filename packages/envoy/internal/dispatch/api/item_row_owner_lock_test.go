@@ -862,8 +862,6 @@ func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	return oneConnectionStoreOn(t, deps.Store.Pool.Config())
 }
 
-// oneConnectionStoreOn is oneConnectionStore over config, a copy of deps' pool configuration that
-// the caller may have changed, such as the dial of a test's proxy (proxiedConnectionHandler).
 func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
 	t.Helper()
 	config.MaxConns = 1

@@ -28,31 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The delete check of a document socket: the socket's count of deletes against the
-// document's, at its upgrade, at its token and in the room it joins. Each delete here is the mark
-// and the clear a delete and a restore of a written document write (markDocumentDeleted,
-// restoreDocument), with no close of the room, so the socket's own checks are the only ones that
-// meet it.
-
 const (
-	// pausedEdit is what a socket parked at its token step sends while a delete and a restore
-	// commit.
-	pausedEdit = "TYPED WHILE THE TOKEN STEP WAITED"
-	// refusedEdit is what a socket whose token step read the count before a delete types into
-	// the room that outlived the delete and its restore.
+	pausedEdit  = "TYPED WHILE THE TOKEN STEP WAITED"
 	refusedEdit = "TYPED INTO THE ROOM THAT OUTLIVED THE DELETE"
 )
 
-// capablePage is the query of the document socket of a page with the document-delete capability,
-// carrying count as delete_count, or no count where count is "".
 func capablePage(count string) url.Values {
 	query := earlierPage(count)
 	query.Set(contracts.WebCapabilitiesParam, contracts.WebCapabilityDocumentDelete)
 	return query
 }
 
-// earlierPage is the query of an earlier page's document socket: no capability, and count as
-// delete_count where count is not "", as one earlier build's page sends it; another sends none.
 func earlierPage(count string) url.Values {
 	query := page(pmdoc.SchemaVersion(), -1)
 	if count != "" {
@@ -61,8 +47,6 @@ func earlierPage(count string) url.Values {
 	return query
 }
 
-// requireEarlierPageRefused fails the test unless the upgrade of a socket presenting query is
-// refused 409 with EARLIER_PAGE_REFUSED, so no frame of the document reaches it.
 func requireEarlierPageRefused(t *testing.T, serverURL, artifactID string, query url.Values, when string) {
 	t.Helper()
 	connection, response, err := dialPage(t, serverURL, artifactID, query)
@@ -79,15 +63,11 @@ func requireEarlierPageRefused(t *testing.T, serverURL, artifactID string, query
 	}
 }
 
-// loggedFrame is one message a socket read: its Hocuspocus kind, and the update a SyncStep2 or an
-// Update carries.
 type loggedFrame struct {
 	kind   string
 	update []byte
 }
 
-// socketLog is every message one socket read until the server ended it, and the close code it
-// ended with, 0 for an end with no close frame.
 type socketLog struct {
 	frames    []loggedFrame
 	closeCode int
@@ -101,7 +81,6 @@ func (l socketLog) kinds() []string {
 	return kinds
 }
 
-// readSocketLog reads connection's messages until the server ends it.
 func readSocketLog(t *testing.T, connection *gws.Conn) socketLog {
 	t.Helper()
 	_ = connection.SetReadDeadline(socketDeadline(t))
@@ -123,7 +102,6 @@ func readSocketLog(t *testing.T, connection *gws.Conn) socketLog {
 	}
 }
 
-// logFrame names a message's Hocuspocus kind.
 func logFrame(message []byte) loggedFrame {
 	decoder := encoding.NewDecoder(message)
 	if _, err := decoder.ReadVarString(); err != nil {
@@ -161,12 +139,7 @@ func logFrame(message []byte) loggedFrame {
 
 func TestTheDeleteCheck(t *testing.T) {
 	// Not parallel: its first row holds a wall-clock bound, an answer within 100 ms, which misses
-	// under parallel load, so it runs before every other row of the binary; the rows after it run
-	// beside each other.
 
-	// At count 0 the token is answered as the admission decided while a writer holds the
-	// document's lock, which it holds until every answer is in, within 100 ms of the token: the step
-	// reads the count with no lock.
 	t.Run("at count 0 a token is answered from its admission within 100 ms while a writer holds the document's lock", func(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)
@@ -215,10 +188,6 @@ func TestTheDeleteCheck(t *testing.T) {
 		}
 	})
 
-	// An earlier page's socket is refused at its upgrade at a count above 0, before the read of
-	// the document's issue: so a marked document refuses it 409 too, where it refuses a page with
-	// the capability 404. At count 0 the same socket is admitted, and a page with the capability at
-	// the document's count is admitted after the restore.
 	t.Run("an earlier page's socket at count 1 is refused 409 at its upgrade and admitted at count 0", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -248,8 +217,6 @@ func TestTheDeleteCheck(t *testing.T) {
 		requireTokenWritable(t, socket, artifactID, "for a page with the capability at the restored document's count")
 	})
 
-	// A page with the capability whose count is below the document's is closed with 4410 before
-	// any sync, and one that sends no count is held to count 0.
 	t.Run("a page with the capability below the document's count is closed with 4410 at admission", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -272,13 +239,6 @@ func TestTheDeleteCheck(t *testing.T) {
 		}
 	})
 
-	// A delete and a restore commit while a socket's token step waits before it reads the count
-	// again: the step closes the socket before any answer to its token, 4410 for a page with the
-	// capability and 4412 for an earlier page. Until then the socket reads only the room's sync
-	// step 1, awareness and stored edits. A writer types an edit into the room while the test holds
-	// the store, and the socket asks for the room's state before its token step parks: the answer,
-	// and the edit the room relays, reach the socket only once the store is let go and holds the
-	// edit. What the socket sent while its step waited is in none of them and stored nowhere.
 	for _, row := range []struct {
 		name  string
 		query url.Values
@@ -290,15 +250,10 @@ func TestTheDeleteCheck(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })
-			// The writer's token is answered before the pause is armed: the pause parks the first
-			// token step of the room that reaches it.
 			writer := rig.writerSocket(t)
 			if err := rig.service.ArmSocketPause(rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("arm the before-token pause: %v", err)
 			}
-			// A row that fails while the token step is parked lets it go before the service's
-			// Shutdown, which would otherwise wait on that socket's read loop until the binary's
-			// deadline.
 			testcleanup.Add(t, func() { _, _ = rig.service.ReleaseSocketPause(rig.artifactID, SocketPauseBeforeToken) })
 			socket := mustDialPage(t, rig.serverURL, rig.artifactID, row.query)
 			paused := rig.watch("the paused socket", socket, anEdit(heldEdit), anEdit(pausedEdit))
@@ -311,9 +266,6 @@ func TestTheDeleteCheck(t *testing.T) {
 			if err := rig.service.AwaitSocketParked(testwait.Context(t), rig.artifactID, SocketPauseBeforeToken); err != nil {
 				t.Fatalf("wait for the token step to park: %v", err)
 			}
-			// The socket's read loop took its SyncStep1 before its token, so the answer and the
-			// relay of the writer's edit have been offered to it: the hold holds them, or they have
-			// reached the socket while the store is held, which the watch records as a fault.
 			testwait.Until(t, "the room to hold its messages to the paused socket, or the socket to receive the writer's edit", func() (string, bool) {
 				if paused.saw(heldEdit) {
 					return "the socket received it", true
@@ -355,16 +307,6 @@ func TestTheDeleteCheck(t *testing.T) {
 		})
 	}
 
-	// A delete and a restore commit once a socket's token step has read the count, before it
-	// judges it: the socket is answered as its admission decided and types into a room that
-	// outlived the delete. The append gate refuses that edit; no socket of the room ever receives
-	// it, since every socket's document messages wait for the store, which never takes it; the
-	// paused socket reads only stored state; and doc_updates never holds it. The refusal closes
-	// each socket of the room with the delete's own code, 4410 for a page with the capability and
-	// 4412 for an earlier page (refuseDeletedDocumentAppend). The page then does what it does on
-	// the close: a page with the capability reconnects with the count it holds, is closed with
-	// 4410, and opens a fresh copy at the document's count; an earlier page is refused its
-	// reconnect.
 	for _, row := range []struct {
 		name    string
 		capable bool
@@ -501,14 +443,6 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		})
 	}
 
-	// A page's edit reaches a room whose document a delete marked before the delete's own close
-	// of the room runs: the append gate refuses it (ErrDocumentDeleted), and the refusal closes the
-	// room's sockets itself (refuseDeletedDocumentAppend). It closes each with the delete's own
-	// code, as the delete's close does (closeSocketsForDelete): 4410 for a page with the
-	// capability, which then opens the fresh copy, and 4412 for an earlier page, or 4410 under
-	// earlier_page_close_4410. A socket's first close stands, so the store
-	// hold's 4412 here would leave a page with the capability on 4412: it reconnects to the deleted
-	// document, is refused, and never opens the fresh copy.
 	for _, row := range []struct {
 		name     string
 		settings safedeletehooks.Settings
@@ -543,16 +477,6 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		})
 	}
 
-	// A socket admitted before the mark can join the room's instance after the delete's close has
-	// closed the instance's sockets, while the close waits for their close frames: it is closed as
-	// it joins, with its own code, and the close returns once that frame is out (bindSocketLocked).
-	// Here the socket is held after its admission (afterSocketAdmitted) and let go once the close
-	// waits (awaitingCloseFrames). The listener holds every close frame until the socket has joined,
-	// so the room's other sockets are still its peers and ygo does not evict the room before the
-	// socket reaches it. Then the other sockets' close frames go out while the late socket's is still
-	// held, so a close that waits for the other sockets alone evicts the room and ends the late socket
-	// with no frame, 1006, every time. The wait runs to the test's give-up, so a socket left open
-	// holds the close up.
 	for _, row := range []struct {
 		name     string
 		query    url.Values
@@ -645,10 +569,6 @@ func TestADeleteClosesAnEarlierPagesSocketWith4412(t *testing.T) {
 		})
 	}
 
-	// A token step parked at its pause is on the socket's read loop, which ygo's close of the
-	// room waits for; the delete's close cancels the socket first, so the step goes on with no
-	// release and the close returns. The socket is closed with 4410 and reads no answer to its
-	// token.
 	t.Run("a token step parked at its pause holds up no delete's close", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoreHoldRigWith(t, func(deps *Deps) { deps.TestHooks = true })

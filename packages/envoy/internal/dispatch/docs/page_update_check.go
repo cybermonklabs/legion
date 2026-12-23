@@ -209,8 +209,6 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 				"room", room, "client", uint64(id.Client), "clock", id.Clock, "block", block, "type", typ,
 				"inserted", inserted, "rule", rule, "error", LoggedError(cause))
 		}
-		// The room refuses at once a page's later update of a suffix refused here or elsewhere
-		// (refuseRefusedSuffixes); a room loaded from now on reads it from the store.
 		if instance := s.liveInstance(room); instance != nil {
 			for _, id := range refused {
 				instance.refuseSuffix(id.Client, id.Clock)
@@ -222,8 +220,6 @@ func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) 
 	}()
 }
 
-// readRefusedSuffixes reads, by client, the first clock of each suffix the document refused
-// (doc_refused_clients), nil for a document that refused none.
 func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map[crdt.ClientID]uint64, error) {
 	rows, err := q.Query(ctx, `select client, from_clock from doc_refused_clients where artifact_id = $1`, room)
 	if err != nil {
@@ -250,9 +246,6 @@ func readRefusedSuffixes(ctx context.Context, q store.Queryer, room string) (map
 	return refused, nil
 }
 
-// refuseSuffix records that the document refused client's suffix from clock from on, and then
-// resyncs each sender answered 0 for a frame that carries part of it (refusedSuffix), whose state
-// the room then refuses at once with the refusal message.
 func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
 	instance.refusedMu.Lock()
 	if instance.refused == nil {
@@ -266,17 +259,12 @@ func (instance *roomInstance) refuseSuffix(client crdt.ClientID, from uint64) {
 	instance.refusedSuffix(client, from)
 }
 
-// refusedSuffixesOf is, of the suffixes the instance knows refused, those ranges holds a struct
-// of (refusedSuffixesIn).
 func (instance *roomInstance) refusedSuffixesOf(ranges []guardedRange) [][2]uint64 {
 	instance.refusedMu.Lock()
 	defer instance.refusedMu.Unlock()
 	return refusedSuffixesIn(instance.refused, ranges)
 }
 
-// refusedSuffixesIn is, of refused (by client, the first clock of each refused suffix), the
-// suffixes ranges holds a struct of: each client with the first clock of its refused suffix,
-// sorted by client; nil for none.
 func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
 	if len(refused) == 0 {
 		return nil
@@ -297,12 +285,6 @@ func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) 
 	return pairs
 }
 
-// refuseRefusedSuffixes refuses at once a page's update that carries a struct of a suffix the
-// document refused (roomInstance.refused), with the refusal message and the refused-update close,
-// as a resent refused part is refused (refusePageUpdate). Such a struct waits for a refused one
-// and can never integrate: guarded, it would be cut from its append, and its frame must get no 1,
-// since the page deletes a row on a 1 and keeps a refused one as work it cannot send. An update
-// ygo cannot decode is left to the apply, which refuses it.
 func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
 	instance := s.instanceOf(info.Doc)
 	if instance == nil {
@@ -325,9 +307,6 @@ func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
 	return s.refusedSuffixClose(info.Room, pairs)
 }
 
-// refusedSuffixClose is the close that refuses a page's frame for the refused suffixes pairs
-// names, each a client and the first clock of its refused suffix: the refusal message, then the
-// refused-update close.
 func (s *Service) refusedSuffixClose(room string, pairs [][2]uint64) *websocket.PeerClose {
 	payload, _ := json.Marshal(pairs)
 	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",

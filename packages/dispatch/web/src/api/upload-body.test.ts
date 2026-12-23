@@ -2,16 +2,6 @@ import { expect, test } from "bun:test";
 
 import { createApiClient, type DispatchApiClient, type FetchImplementation } from "./client";
 
-// An upload over a document the owner already holds names the token of the version it replaces,
-// and the document's count of deletes that version was read at. The client builds that upload as
-// JSON for text and as a multipart form for a file, and each shape must carry both as the server
-// reads them: the JSON body's `precondition` object and `delete_count` number, and the form's
-// `precondition` field holding that object's JSON and `delete_count` field holding the number's
-// text. A token dropped from either shape is refused by this server, and a server before it would
-// replace the document unchecked; a count dropped is read as 0, which a document deleted and
-// restored since refuses. These rows read the body the client handed to fetch, below every spy a
-// page test puts on `api.uploadArtifact`.
-
 const TOKEN = "sha256:the-version-this-upload-replaces";
 
 function recordingClient(): {
@@ -97,8 +87,6 @@ test("a file upload carries the count as the form's delete_count field, the numb
   expect((sent().body as FormData).get("delete_count")).toBe("3");
 });
 
-// and reads any other value as a token, refusing one that is not (`multipartJSONField` in the
-// server's `api/artifacts.go`). One naming no count sends no count: its read answered none.
 test("an upload that names no token and no count sends neither, in either shape", async () => {
   const text = recordingClient();
   await text.api.uploadArtifact(
