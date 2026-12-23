@@ -183,12 +183,13 @@ func TestAReviewersNewsOnlyTaskNamesTheRoundTheRecordHolds(t *testing.T) {
 	}
 }
 
-// reviewStepRole is the role of the review step these cases run: a role the deployment defines, of
+// reviewStepRole is the role of the review step these cases run: a role outside Legion's six, of
 // the type review (plan.TypeReview).
 const reviewStepRole claim.Role = "critic"
 
-// reviewStep gives the critic's named claim q an open review-type run of task a at entry 1.
-// Its reviewed head stays on that step's row; the task, entry and type belong to the stored run.
+// reviewStep gives the critic, a role the plan defines, a named claim q with an open review-type
+// run of task a at entry 1. Its reviewed head is q's own review in that step's row's review
+// history (record.PhaseRow.Reviews); the task, entry and type belong to the stored run.
 func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 	r.t.Helper()
 	issue := r.member(reconcileRoot, "", phase.Admitted)
@@ -203,6 +204,10 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 		step := record.PlanStep{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(reviewStepRole),
 			Type: planwords.TypeReview, Agent: "q"}
 		if err := r.records.PutPlan(r.ctx, tx, version, []record.PlanTask{task}, []record.PlanStep{step}); err != nil {
+			return err
+		}
+		if err := r.records.PutPlanRoles(r.ctx, tx, reconcileRoot, 1, 1, []record.PlanRole{{Issue: reconcileRoot, Generation: 1, PlanVersion: 1,
+			Role: string(reviewStepRole), Type: planwords.TypeReview, Prompt: "# Critic"}}); err != nil {
 			return err
 		}
 		taskID := storedTaskID(r.t, tx, r.records, reconcileRoot, 1, "a")
@@ -229,8 +234,11 @@ func (r *newsReconcileRig) reviewStep(reviewed string) claim.Token {
 			}}); err != nil {
 			return err
 		}
-		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: reviewStepRole, Claim: token, StepTask: "a",
-			StepPlace: 1, ReviewedHead: reviewed}); err != nil {
+		row := record.PhaseRow{Issue: reconcileRoot, Role: reviewStepRole, Claim: token, StepTask: "a", StepPlace: 1, ReviewedHead: reviewed}
+		if reviewed != "" {
+			row.Reviews = map[claim.Token]record.ReviewRead{token: {Head: reviewed, Entry: 1}}
+		}
+		if err := r.records.PutPhase(r.ctx, tx, row); err != nil {
 			return err
 		}
 		issue.OwnState = record.IssueStateNone
@@ -259,7 +267,7 @@ func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	}
 }
 
-// A task of a review step of a role the deployment defines ends with the daemon's one sentence of
+// A task of a review step of a role outside Legion's six ends with the daemon's one sentence of
 // the commit that step's newest run read (reviewround.CommitSentence), which the step reads as its
 // task's last. A phase start of such a step that carries news of the approved design, from a task
 // the queue named (record.SuperviseRequest.RoundNamed), is rendered with the news between the
@@ -297,7 +305,7 @@ func TestAReviewStepsStartThatCarriesNewsKeepsItsCommitSentenceLast(t *testing.T
 	wantCommitSentenceLast(t, "the review step's task sent again", resent, own, sentence)
 }
 
-// A start of a review step of a role the deployment defines queued for news alone carries no task,
+// A start of a review step of a role outside Legion's six queued for news alone carries no task,
 // so no queue named its sentence. The start executor names it from the record (workflow.RoundTask),
 // and the task is the news and then the commit the step's row holds, with nothing before the news,
 // so no line of it is that sentence standing alone; where the row holds no commit, the task is the

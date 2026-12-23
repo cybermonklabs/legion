@@ -5,10 +5,10 @@
 # no worktree, branch or checkout. The install, the contracts' Go codegen (the Go files the server
 # compiles) and the web app take the steps the commit's image build takes
 # (packages/envoy/docker/Dockerfile): `bun install --frozen-lockfile --ignore-scripts`, `bun run
-# gen:go` and `bun run build:web` (stamped with the commit, DISPATCH_BUILD=<sha>, so one commit
-# builds the same web app wherever it runs). The server is `go build -tags testhooks` of
-# ./cmd/dispatch with `-X main.buildCommit`: the testhooks build, which the image, a production
-# build, is not.
+# gen:go` and `bun --bun run build:web` (on Bun, as the image builds it, and stamped with the
+# commit, DISPATCH_BUILD=<sha>, so one commit builds the same web app wherever it runs). The server
+# is `go build -tags testhooks` of ./cmd/dispatch with `-X main.buildCommit`: the testhooks build,
+# which the image, a production build, is not.
 # The image does not build the `dispatch` command: the script builds the contracts bundle, then
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto` unless the
 # caller sets GOTOOLCHAIN, so a commit that needs another Go toolchain gets it.
@@ -298,7 +298,10 @@ fi
 # packages/dispatch/web/vite.config.ts, which reads DISPATCH_BUILD before GITHUB_SHA and the
 # clock), so a build of one commit has the same bytes wherever it runs, and no build of an earlier
 # commit carries the stamp of the run that builds it, which this tree's own dashboard carries too.
-(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun run build:web) || fail "the web build (bun run build:web) of $sha failed."
+# `--bun` runs it on Bun, as the image does, for a commit whose script does not say so: under the
+# host's Node, Vite writes other bytes, and Rollup's diagnostic report lists every network
+# interface of the host, which can take minutes while containers add and remove interfaces.
+(cd -- "$src/packages/dispatch" && DISPATCH_BUILD="$sha" bun --bun run build:web) || fail "the web build (bun --bun run build:web) of $sha failed."
 [[ -f "$src/packages/dispatch/web/dist/index.html" ]] || fail "the web build of $sha wrote no web/dist/index.html."
 cp -R -- "$src/packages/dispatch/web/dist" "$out/web"
 if [[ -z "$web_only" ]]; then

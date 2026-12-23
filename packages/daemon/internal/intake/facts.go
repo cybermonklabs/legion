@@ -2141,7 +2141,9 @@ type HandoffComplete struct {
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
 	// Session, before it applied the fact (api's writeHandoffRecord). Report is the completion's
 	// report, the record's body, and Session the session the claim registered, which the record was
-	// written for. Empty and zero for a phase that writes none.
+	// written for. Empty and zero for a phase that writes none. HandoffRecord, HandoffVersion and
+	// Session are also empty in the fact the route applies for the workflow core's judgment of the
+	// completion before it writes the record (workflowcore.Judge).
 	HandoffRecord  string
 	HandoffVersion int
 	Report         string
@@ -2837,12 +2839,8 @@ func NamedClaim(c supervise.Claim) claim.Token {
 // lost its memory looks like one that is merely slow; the controller gets no copy (#4065).
 //
 // Cause is why the claim forgot the session; empty reads as gone (supervise.SessionLossGone).
-// Two causes are told as forgotten and never as lost, since a store may still hold the session:
-// a launcher that could not look it up by its id (supervise.SessionLossNotResumedByID), and a kept
-// pod that cannot show its Oh My Pi takes --resume-in-cwd
-// (supervise.SessionLossResumeDirectoryUnknown). Session is the session the claim forgot
-// (supervise.AbandonedSession.Session), which the workflow names in the words of a cause whose
-// message does not quote Detail.
+// Session names the abandoned session so the architect can identify it even if its transcript
+// is still stored and the claim already registered a new session.
 type SessionLost struct {
 	Issue   string
 	Role    claim.Role
@@ -3889,7 +3887,8 @@ func LookIDLine(id string) string {
 // The handlers that read before the fact's transaction (Reader) read next, on the fact as the store
 // keeps it. They read before the fact takes its pool's gate, so a read that waits holds no gate,
 // no connection and no barrier. The context they answer carries what they read into the gate
-// and the transaction. A fact that joins a transaction already open on ctx is read by none.
+// and the transaction. A fact that joins a transaction already open on ctx is read by none, and a
+// fact applied on a context ReadFirst answered applies on the reads ReadFirst made.
 //
 // Right after the barrier, the fact takes the identity lock of each pull request it can keep a
 // fact of or record (pullRequestNumbers, legion_take_pull_request_keys), in ascending order and
@@ -3913,7 +3912,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 	}
 	joins := pg.CommitScoped(ctx)
-	if !joins {
+	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
 	// A recorder whose transaction finds a review kept after its reads rolls back and runs again,

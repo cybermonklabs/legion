@@ -19,7 +19,7 @@ const (
 	TriggerReviewApproved      TriggerKind = "review_approved"
 	TriggerReviewRejected      TriggerKind = "review_rejected"
 	// TriggerStepPassed and TriggerStepFailed are the report of a step that runs as step, a role
-	// the deployment or the issue's plan defines: its verdict pass moves the task on, and fail
+	// the issue's plan defines: its verdict pass moves the task on, and fail
 	// sends the work back.
 	TriggerStepPassed        TriggerKind = "step_passed"
 	TriggerStepFailed        TriggerKind = "step_failed"
@@ -124,7 +124,7 @@ var stepRows = []struct {
 // first step of the type implementation before it (Walk.returnTarget), or to the earlier step its
 // completion names (StoredTableOf), and a failed step with neither stops its task. Each row carries
 // the places of its two positions (placeAt), so a line that holds a phase at two places, two steps
-// of roles the deployment defines, has a row for each; the merge's row and verifying's close are
+// of roles the issue's plan defines, has a row for each; the merge's row and verifying's close are
 // each at the merge, where the merge leaves the task done. In verifying the task stays where it
 // stands, done: at its merge after a merge, or where the end of a next change with no pull request
 // left it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays

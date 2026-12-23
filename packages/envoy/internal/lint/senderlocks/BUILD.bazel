@@ -15,6 +15,7 @@ go_library(
 
 go_analysis_test(
     name = "senderlocks_test",
+    size = "small",
     srcs = ["senderlocks_test.go"],
     data = glob(["testdata/**"]),
     deps = [

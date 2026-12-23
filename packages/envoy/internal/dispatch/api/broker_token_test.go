@@ -913,9 +913,10 @@ func TestABrokerTokenProvedByAnotherKeyIsRefused(t *testing.T) {
 	}
 }
 
-// TestBrokerTokenRefusalsEachHaveTheirOwnCode: a token the broker does not hold as live, a proof
-// already spent, and a broker that answers nothing are three different things to a caller, and
-// only the last is a 503 — a caller told its token was refused would discard a live one.
+// TestBrokerTokenRefusalsEachHaveTheirOwnCode: a token the broker does not hold as live and a proof
+// already spent are each refused 401 with a code of its own, and a broker that answers nothing is
+// a 503 (TestABrokerTokenTheBrokerCouldNotCheckIsAnswered503WithItsRetryAfter) — a caller told its
+// token was refused would discard a live one.
 func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	t.Run("not live", func(t *testing.T) {
@@ -949,19 +950,6 @@ func TestBrokerTokenRefusalsEachHaveTheirOwnCode(t *testing.T) {
 		refusal := decodeBody[refusalAnswer](t, response)
 		if response.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_PROOF_INVALID" {
 			t.Fatalf("status=%d refusal=%+v, want 401 BROKER_TOKEN_PROOF_INVALID", response.Code, refusal)
-		}
-	})
-	t.Run("the broker unreachable", func(t *testing.T) {
-		// The verifier asks a broker at a port the test holds and nothing listens on.
-		refused := "http://" + testport.Refused(t)
-		rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.BrokerURL = refused })
-		caller := newBrokerCaller(t)
-		const token = "a-token-nobody-can-be-asked-about"
-
-		response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
-		refusal := decodeBody[refusalAnswer](t, response)
-		if response.Code != http.StatusServiceUnavailable || refusal.Code != "BROKER_UNAVAILABLE" {
-			t.Fatalf("status=%d refusal=%+v, want 503 BROKER_UNAVAILABLE", response.Code, refusal)
 		}
 	})
 }

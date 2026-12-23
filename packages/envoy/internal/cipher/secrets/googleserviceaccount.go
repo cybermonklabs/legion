@@ -244,9 +244,6 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 	if err != nil {
 		return Minted{}, err
 	}
-	// A secret that names no scopes mints at cloud-platform, as every token of this type did
-	// before the scopes tag existed: an empty scope list is not a token with no scope, it is a
-	// request Google refuses.
 	scopes := req.GoogleScopes
 	if len(scopes) == 0 {
 		scopes = []string{GoogleCloudPlatformScope}
@@ -265,19 +262,12 @@ func (m *GoogleServiceAccount) Mint(ctx context.Context, req MintRequest) (Minte
 // releases its token, and the userdata minter downscopes it.
 func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Client, base string, source oauth2.TokenSource, account string, scopes []string) (Minted, error) {
 	const what = "mint Google service account token"
-	// A token source's error can quote the credential it read, so only its class is reported.
 	own, err := source.Token()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: the broker's own Google credentials gave no token", ErrMintUpstream)
 	}
-	// Only the email is escaped, and the verb is appended after: url.PathEscape would be free to
-	// escape the colon of ":generateAccessToken", and Google reads a path whose verb arrived as
-	// %3AgenerateAccessToken as a resource name of its own and answers 404, never a token. The
-	// escaping is what keeps a stored value from reaching a different resource; the pattern
-	// account is held to already admits no slash, so the two agree.
 	endpoint := cmp.Or(base, GoogleIAMCredentialsURL) +
 		"/v1/projects/-/serviceAccounts/" + url.PathEscape(account) + ":generateAccessToken"
-	// Marshalling a struct of a string slice and a string cannot fail, so its error is dropped.
 	body, _ := json.Marshal(GenerateAccessTokenRequest{Scope: scopes, Lifetime: GoogleAccessTokenLifetime})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
@@ -297,8 +287,6 @@ func generateAccessToken(ctx context.Context, mint *mintRetry, client *http.Clie
 		return Minted{}, fmt.Errorf("%w: Google returned no access token", ErrMintUpstream)
 	}
 	minted := Minted{Value: token.AccessToken}
-	// An expireTime this cannot read is no reason to refuse a token Google answered: the value
-	// works, and a Minted with no expiry is one the proxy holds until a reread ends it.
 	if expires, err := time.Parse(time.RFC3339, token.ExpireTime); err == nil {
 		minted.Expires = expires
 	}
