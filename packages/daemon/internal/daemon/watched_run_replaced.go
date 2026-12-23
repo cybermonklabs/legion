@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
@@ -38,10 +39,12 @@ func (w *workflowRuntime) watchedRunReplaced(ctx context.Context, run intake.Wat
 		url.QueryEscape(run.Branch), watchedRunsPage)
 	for attempt := range 2 {
 		if attempt == 1 {
-			select {
-			case <-ctx.Done():
-				return false, ctx.Err()
-			case <-time.After(watchedRunRecheckDelay):
+			clock := w.watchedRunClock
+			if clock == nil {
+				clock = legionclock.Real()
+			}
+			if err := clock.Sleep(ctx, watchedRunRecheckDelay); err != nil {
+				return false, err
 			}
 		}
 		var page struct {
