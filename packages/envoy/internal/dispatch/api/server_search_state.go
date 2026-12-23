@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -31,6 +32,9 @@ type serverSearchState struct {
 	// searchRecordFailures counts the search records that could not be stored
 	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
 	searchRecordFailures *metrics.Counter
+	// searchDegraded counts the answers runSearch marked degraded, by reason and cause
+	// (storeSearchRecord); nil, which counts nothing, where Deps.Metrics is nil.
+	searchDegraded *metrics.Counter
 	// beforeSearchAskStates runs on a route search's request once runSearch has answered, just
 	// before the route reads its hits' ask states (attachAskStates, searchAnswer), and its error
 	// stands in for that read failing; nil, which every server the deployment builds leaves it,
@@ -45,31 +49,60 @@ type serverSearchState struct {
 	// stamped, decorated and has fields left out.
 	searchScanned func(displaymodel.SearchResponse)
 	// forceMeaningVectorWalk is a tests' seam, false on every server the deployment builds. It makes
-	// every vector arm of the vector forms walk each graph the database records as read into shared
-	// buffers, whatever the partition's size and whatever this process's pass has published
-	// (meaningVectorExact, meaningVectorWalkable), and prices the sorts a small partition would be
-	// read by off (beginMeaningRead's forcedWalkSettings), so a small fixture's walk runs through its
-	// graph under production's walk settings (hnsw.ef_search, hnsw.iterative_scan,
-	// hnsw.max_scan_tuples, searchMeaningScan).
+	// every arm walk each slice whose graph the database records warm, whatever the slice's size
+	// (meaningGraphKindOf), so a small fixture's walk runs through its graph under production's walk
+	// settings (hnsw.ef_search, hnsw.iterative_scan, hnsw.max_scan_tuples, searchMeaningScan, and
+	// the walk's own batch, meaningQueue.runItem).
 	forceMeaningVectorWalk bool
-	// meaningArmsInline, meaningArmsExport, beforeMeaningArmsOpen and keepMeaningArms are tests'
-	// seams in a search whose vector arms run beside its keyword read
-	// (search_meaning_vectors_parallel.go), zero on every server the deployment builds.
-	// meaningArmsInline runs the arms in the one meaning statement, as a search with no second
-	// connection does: a test's reference. meaningArmsExport, where not "", replaces the snapshot's
-	// export (meaningArmsExportSQL), so a test makes it fail. beforeMeaningArmsOpen is handed the
-	// statement that opens the arms' transaction once the arms hold their connection, and answers
-	// the one to send, so a test commits a write between the export and the import, or holds the
-	// arms running. keepMeaningArms leaves running the arms of a search that ended before they
-	// answered (meaningArms.stop), the control of the test that reads them cancelled.
-	// meaningArmsAcquire, where not 0, replaces meaningArmsAcquireWait: a test that must see the
-	// arms beside the keyword read waits long enough for their connection that the machine's load
-	// cannot send them inline, and the test of a missing connection keeps the deployment's wait.
+	// meaningArmsInline, meaningArmsExport, beforeMeaningArmsOpen and meaningArmsAcquire are tests'
+	// seams in a search's meaning queue (search_meaning_vectors_parallel.go), zero on every server
+	// the deployment builds. meaningArmsInline opens no helper, so conn 0 serves the queue alone, as
+	// a search whose helpers have no connection does: a test's reference. meaningArmsExport, where
+	// not "", replaces the snapshot's export (meaningArmsExportSQL), so a test makes it fail.
+	// beforeMeaningArmsOpen is handed the statement that opens a helper's transaction at the present
+	// once the helper holds its connection, and answers the one to send, so a test commits a write
+	// between the export and the import, or holds a helper. meaningArmsAcquire, where not 0, replaces
+	// meaningArmsAcquireWait: a test that must see the helpers serve waits long enough for their
+	// connections that the machine's load cannot keep them out.
 	meaningArmsInline     bool
 	meaningArmsExport     string
 	beforeMeaningArmsOpen func(open string) string
-	keepMeaningArms       bool
 	meaningArmsAcquire    time.Duration
+	// meaningQueueHelpers, where not 0, is how many helpers a search's meaning queue opens in place
+	// of meaningQueueHelpers or meaningQueueOneProjectHelpers, none where it is negative.
+	// meaningColdBudget, where not 0, replaces meaningColdBudget, and a negative one caps no cold
+	// walk, so a cold walk's share alone stops it. meaningGraphTuning, where not nil, answers each
+	// graph kind's bounds and depths as a test sets them (meaningGraphKindOf), and
+	// meaningWalkSettings are queued in every walk's batch right before its walk and set back to
+	// their restore values right after it, so a test's lowered settings reach the walk alone.
+	// meaningFirstHelperOffShared holds the first helper off the shared queue, so another connection
+	// takes each item and only an item sent to the first helper runs there. meaningConn0OffShared
+	// holds conn 0 off the shared queue while a helper holds a connection, so each item runs on a
+	// helper unless one is sent to conn 0. afterMeaningQueueLocks
+	// runs on the first helper once its lock batch has answered, so a test holds the search there.
+	// beforeMeaningItem runs on each connection once it has taken an item, before the item's cold
+	// bound is read and its batch sent, and answers statements to queue in that batch before the
+	// item's statement, inside its savepoint; it may block to hold that connection.
+	// meaningQueueLockLeaves names relations the first helper's lock batch leaves out.
+	// meaningItemRewrite, where not nil, rewrites each item's statement before its batch sends it,
+	// so a control plants its fault in the statements the queue runs. meaningTimeoutsToConn0 sends
+	// an item whose lock wait ran out on any helper to conn 0 and ends every helper;
+	// meaningColdUnderTimeLeft runs a cold walk under the time left in place of its share and the
+	// budget; meaningMissingLeftOut leaves out every slice whose graph is missing, as the document and
+	// comment arms do: each is the control of a test of the rule it breaks.
+	meaningQueueHelpers         int
+	meaningColdBudget           time.Duration
+	meaningGraphTuning          func(store.MeaningGraphKind) store.MeaningGraphKind
+	meaningWalkSettings         []meaningSetting
+	meaningFirstHelperOffShared bool
+	meaningConn0OffShared       bool
+	afterMeaningQueueLocks      func(ctx context.Context)
+	beforeMeaningItem           func(ctx context.Context, item meaningItemSeen) []string
+	meaningQueueLockLeaves      []string
+	meaningItemRewrite          func(sql string) string
+	meaningTimeoutsToConn0      bool
+	meaningColdUnderTimeLeft    bool
+	meaningMissingLeftOut       bool
 	// meaningSlots bounds the meaning work this process runs at once; the first call of
 	// meaningSearchSlots makes it.
 	meaningSlots     meaningSlots
@@ -85,12 +118,11 @@ type serverSearchState struct {
 	// holds that one leg of the related-item check past its grace, holding its slot as a read
 	// still running does, or makes it fail, while every other leg runs as it runs in production.
 	beforeCrossProjectRead func(ctx context.Context) error
-	// meaningStatementSettings are set in a meaning statement's transaction just before that
-	// statement runs, after every setting the transaction made of its own and after the bm25 read's
-	// reset; nil, which every server the deployment builds leaves it, sets nothing. Only a test sets
-	// it: it is how a case runs the meaning arms under walk settings lowered so far that a walk of a
-	// small fixture is approximate (hnsw.ef_search, hnsw.max_scan_tuples, and the plan settings that
-	// keep a graph walk on a table that small).
+	// meaningStatementSettings are set in a related-item check's meaning statement's transaction just
+	// before that statement runs (applyMeaningStatementSettings); nil, which every server the
+	// deployment builds leaves it, sets nothing. Only a test sets it: it is how a case runs the
+	// check's arms under walk settings lowered so far that a walk of a small fixture is approximate.
+	// A search's meaning queue takes meaningWalkSettings in its walks' batches instead.
 	meaningStatementSettings []string
 	// betweenPersonPageReads runs on a person page's read once it has decided the page is shown
 	// and before it lists the rows (readPersonNodes, which GET /api/v1/people/{login}/nodes and
@@ -117,11 +149,12 @@ type serverSearchState struct {
 	// test sets it, so a case about something else of a write's meaning half (the slots it shares)
 	// is not decided by its machine's speed against 200 ms.
 	writeSearchBudget time.Duration
-	// meaningVectorExactWindows overrides the most copies of a kind in one project that the vector
-	// arms read exactly rather than walk (meaningVectorExactBound); zero, which every server the
-	// deployment builds leaves it, means store.MeaningVectorExactWindows, and a negative bound reads
-	// none exactly, so a small fixture's project is a large one. Only a test sets it, so a fixture of
-	// tens of windows has partitions a search walks.
+	// meaningVectorExactWindows overrides the most copies of a kind in one project that the arms
+	// read exactly rather than walk (meaningVectorExactBound, and every graph kind's ExactBound in a
+	// search's meaning queue, meaningGraphKindOf); zero, which every server the deployment builds
+	// leaves it, keeps each kind's own, and a negative bound reads none exactly, so a small fixture's
+	// project is a large one. Only a test sets it, so a fixture of tens of windows has partitions a
+	// search walks.
 	meaningVectorExactWindows int64
 	// keepLosingKeywordRead leaves running the keyword read a hedged search started and its meaning
 	// answer then beat (runHedgedMeaningSearch), which every server the deployment builds cancels.
@@ -206,3 +239,7 @@ type serverSearchState struct {
 	// a done read is kept for the process's life, a not-done one for a second.
 	embeddingProjectKeysFill fillRecordRead
 }
+
+// meaningSetting is one setting a test lowers in every walk's batch (meaningWalkSettings): its
+// name, the value it takes for the walk, and the value it is set back to after it.
+type meaningSetting struct{ name, value, restore string }

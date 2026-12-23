@@ -8,10 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// BuildSettings are the memory and parallel workers a concurrent rebuild runs with. The index
-// upkeep gives every build of one cycle the same memory: a parallel HNSW build asks the host for one
-// shared-memory segment of nearly all of it whatever the index's size, so the cycle's first build
-// tells whether the host grants the segment the others will ask for.
+// BuildSettings are the memory and parallel workers a concurrent rebuild, or an HNSW IndexBuild,
+// runs with. The index upkeep gives every build of one cycle the same memory: a parallel HNSW build
+// asks the host for one shared-memory segment of nearly all of it whatever the index's size, so the
+// cycle's first build tells whether the host grants the segment the others will ask for. The
+// meaning graph builder gives each graph build the memory its row count needs (IndexBuild.Settings).
 type BuildSettings struct {
 	MaintenanceWorkMem string // a PostgreSQL size; "" keeps indexBuildSettings' rule
 	ParallelWorkers    int    // max_parallel_maintenance_workers, 0 to 8

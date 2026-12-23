@@ -24,6 +24,7 @@ import (
 var (
 	meaningVectorIssueArm = &meaningVectorArmKind{
 		name: "meaning_issue", kind: "issue", search: searchIssueKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		graph: meaningGraphKind("issue"), relations: []string{"issues"},
 		selection: `i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at`,
 		reads: `
     join lateral (select * from issues i where i.key = v.owner_id limit 1) i on true`,
@@ -38,6 +39,10 @@ var (
 	}
 	meaningVectorAskArm = &meaningVectorArmKind{
 		name: "meaning_ask", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		graph: meaningGraphKind("ask"), relations: []string{"asks", "issues", "artifacts", "projects", "document_blocks", "session_projects_filled"},
+		noneColumns: []meaningColumn{{"issue_key", "text"}, {"artifact_id", "uuid"}, {"block_artifact_id", "uuid"}, {"anchor", "jsonb"},
+			{"id", "uuid"}, {"block_id", "text"}, {"window_id", "text"}, {"covers", "text[]"}, {"issue_title", "text"},
+			{"issue_status", "text"}, {"owner_project", "text"}, {"owner_slug", "text"}, {"owner_name", "text"}, {"updated_at", "timestamptz"}},
 		selection: `k.issue_key, k.artifact_id, k.block_artifact_id, k.anchor, k.id, ` + askBlockNodeSQL + ` as block_id, e.id as window_id, e.covers,
          i.title as issue_title, i.status as issue_status,
          p.key as owner_project, a.slug as owner_slug, a.name as owner_name, coalesce(i.updated_at, k.created_at) as updated_at`,
@@ -60,6 +65,7 @@ var (
 	}
 	meaningVectorMessageArm = &meaningVectorArmKind{
 		name: "meaning_message", kind: "message_block", search: searchMessageKind, exactWhenUnwalkable: true, exactWhenShort: true,
+		graph: meaningGraphKind("message"), relations: []string{"messages", "issues"},
 		selection: `m.issue_key, m.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, i.updated_at`,
 		reads: `
     join lateral (select * from messages m where m.id = v.owner_id::uuid limit 1) m on true

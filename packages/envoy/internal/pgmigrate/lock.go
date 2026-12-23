@@ -122,8 +122,10 @@ const MigrationStatementTimeout = 5 * time.Minute
 const IndexBuildMaintenanceWorkMem = "1GB"
 
 // indexBuildSettings sets a concurrent build's session to IndexBuildMaintenanceWorkMem ($1) or its
-// own maintenance_work_mem, whichever is larger, to no parallel maintenance worker, to
-// statement_timeout and, when available, transaction_timeout 0, and to client_min_messages error.
+// own maintenance_work_mem, whichever is larger, or where $2 is not empty to $2 exactly, an
+// IndexBuild's own memory (BuildSettings); to $3 parallel maintenance workers, 0 but for an
+// IndexBuild's own; to statement_timeout and, when available, transaction_timeout 0, and to
+// client_min_messages error.
 //
 // A build of minutes outlasts a statement or transaction timeout a role or database default may
 // give the session, leaving the index INVALID. lock_timeout still bounds each wait of the build
@@ -158,9 +160,10 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 // (ExecNonTransactionalOutlivingCancel). No reader loses a message: pgx drops a notice no OnNotice
 // reads, and a WARNING still goes to the server's log as log_min_messages says.
 const indexBuildSettings = `select set_config('maintenance_work_mem',
-         case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
+         case when $2::text <> '' then $2::text
+              when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
-       set_config('max_parallel_maintenance_workers', '0', false),
+       set_config('max_parallel_maintenance_workers', $3::int::text, false),
        set_config('statement_timeout', '0', false),
        case when current_setting('transaction_timeout', true) is null then null
             else set_config('transaction_timeout', '0', false) end,

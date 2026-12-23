@@ -355,14 +355,14 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		}
 	})
 
-	// A server builds each project's meaning-vector graph on its own once the fill is done
+	// A server builds each project's meaning-vector graphs on its own once the fill is done
 	// (api.RunMeaningVectorIndexBuild); a graph that appears while a control runs adds an HNSW
-	// heap to the set the control compares, so Warm owes the graph like any other fill.
+	// heap to the set the control compares, so Warm owes the graphs like any other fill.
 	t.Run("missing_meaning_vector_graph", func(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 			t.Fatalf("build every partition's graph: %v", err)
 		}
 		var partition string
@@ -371,8 +371,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			where h.inhparent = 'public.meaning_vectors'::regclass order by c.relname limit 1`).Scan(&partition); err != nil {
 			t.Fatalf("find a project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.Pool.Exec(ctx, "drop index "+partition+"_hnsw"); err != nil {
-			t.Fatalf("drop the graph of %s: %v", partition, err)
+		graph := store.MeaningGraphName(partition, "issue")
+		if _, err := database.Pool.Exec(ctx, "drop index "+graph); err != nil {
+			t.Fatalf("drop the issue graph of %s: %v", partition, err)
 		}
 		probeCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -392,9 +393,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
 		}
-		built, err := database.BuildMeaningVectorIndexes(ctx)
-		if err != nil || len(built) != 1 || built[0] != partition+"_hnsw" {
-			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s_hnsw", built, err, partition)
+		built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})
+		if err != nil || len(built) != 1 || built[0] != graph {
+			t.Fatalf("BuildMeaningVectorIndexes built %q (%v), want only %s", built, err, graph)
 		}
 		h.Record = record
 		if _, err := h.Warm(ctx, p, "rebuilt-meaning-vector-graph"); err != nil {

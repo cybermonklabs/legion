@@ -78,37 +78,80 @@ func graphs(t *testing.T, database *store.Store) {
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the meaning vector graphs: %v", err)
 	}
 }
 
-// walkedVectorReach is how the vector forms' arms reach a search whose arms walk the graphs of
-// projects, and read none exactly and no comment of no project (meaningVectorReachIn), which a
-// vector form binds beside the other arms' reach (presentVectorFormArguments).
-func walkedVectorReach(projects ...string) meaningVectorReach {
-	return meaningVectorReach{walked: map[int][]string{searchDocumentKind: projects, searchCommentKind: projects}}
+// meaningItemOf is the statement of the item of kind that the world's server's meaning queue runs
+// for arm's slice of project in a search like parameters of the present, with the arguments it
+// binds, the query embedded to queryVector by the world's embedder (meaningQueue.statement,
+// itemArguments), and the settings its batch runs it under: the meaning scan's and, for a walk, its
+// graph's hnsw.ef_search and sorts off (meaningQueue.runItem).
+func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchParameters, arm *meaningVectorArmKind, kind meaningItemKind, project string) (explaintest.Statement, []string) {
+	t.Helper()
+	q := w.served.newMeaningQueue(parameters, []*meaningVectorArmKind{arm}, nil, false,
+		parameters.boundClock().Now().Add(searchStatementBound), w.embedder.Identity(), nil)
+	q.setVector(t.Context(), queryVector())
+	item := &meaningItem{kind: kind, arm: arm, project: project}
+	statement := q.statement(item)
+	settings := searchScanSettings(searchMeaningScan, searchStatementBound)
+	if kind == meaningWalkItem {
+		settings = append(settings, "set local hnsw.ef_search = "+q.walkSearch(arm), "set local enable_sort = off")
+	}
+	return explaintest.Statement{SQL: statement.sql, Args: q.itemArguments(statement, item)}, settings
 }
 
-// Warm is the projects whose partitions this process holds warm, sorted.
-func (r *MeaningVectorResidency) Warm() []string {
-	if r == nil {
-		return nil
+// runMeaningItem runs item under settings in a REPEATABLE READ transaction of its own, and answers
+// its flag and the rows it handed up.
+func runMeaningItem(t *testing.T, database *store.Store, item explaintest.Statement, settings []string) (bool, []meaningRow) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, presentSearchTx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	warm := r.warm.Load()
-	if warm == nil {
-		return nil
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
+		t.Fatalf("set the item's settings: %v", err)
 	}
-	return slices.Sorted(maps.Keys(warm.projects))
+	var flag bool
+	var answer string
+	if err := tx.QueryRow(ctx, item.SQL, item.Args...).Scan(&flag, &answer); err != nil {
+		t.Fatalf("run the meaning item: %v", err)
+	}
+	var rows []meaningRow
+	if err := json.Unmarshal([]byte(answer), &rows); err != nil {
+		t.Fatalf("read the meaning item's rows %s: %v", answer, err)
+	}
+	return flag, rows
 }
 
-// prewarm runs one prewarm pass of the world's residency and fails t unless want is what it then
-// holds warm.
+// residentProjects is the projects of which the database records a graph resident
+// (store.ReadMeaningVectorIndexes), sorted: the record a search reads its slices' states from.
+func residentProjects(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	indexes, err := store.ReadMeaningVectorIndexes(context.Background(), database.Pool, nil)
+	if err != nil {
+		t.Fatalf("read the meaning vector graphs: %v", err)
+	}
+	var projects []string
+	for _, index := range indexes {
+		if index.Resident {
+			projects = append(projects, index.Project)
+		}
+	}
+	slices.Sort(projects)
+	return slices.Compact(projects)
+}
+
+// prewarm runs one prewarm pass of the world's residency and fails t unless want is the projects
+// the database then records a graph of resident.
 func (w *vectorArmWorld) prewarm(t *testing.T, want ...string) {
 	t.Helper()
 	w.residency.Prewarm(context.Background(), w.database, time.Minute)
-	if got := w.residency.Warm(); !slices.Equal(got, want) {
-		t.Fatalf("the prewarm holds %v warm, want %v", got, want)
+	if got := residentProjects(t, w.database); !slices.Equal(got, want) {
+		t.Fatalf("the prewarm records %v resident, want %v", got, want)
 	}
 }
 
@@ -142,11 +185,11 @@ func (w *vectorArmWorld) markedAnswer(t *testing.T, target string, answer uninde
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
 // meaning_vectors to finding, by meaning alone, a comment and a document that share no word with
 // the query, in every shape of the present's meaning statement, and to naming the shape followed
-// by +vectors. The control is the same searches on the same corpus with the graph built but not
-// prewarmed, on a server that reads no project exactly (forceMeaningVectorWalk): the project is
-// skipped, so they find neither (searchOwnWindowLegs reads the windows of keyword candidates alone)
-// and are marked meaning_partial. A search of every project that ranks comments still runs the vector
-// forms there, for its exact read of the comments of no project, and names +vectors.
+// by +vectors. The control is the same searches on the same corpus with the graphs built but not
+// recorded resident, on a server that reads no slice exactly (forceMeaningVectorWalk): each
+// document and comment slice is cold and left out, so they find neither (searchOwnWindowLegs reads
+// the windows of keyword candidates alone) and are marked meaning_partial, and still name +vectors,
+// since the queue ran.
 func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	t.Parallel()
 	const project = "VARM"
@@ -156,25 +199,19 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
 	several := []string{project, "OTHER"}
-	rows := []struct {
-		name, target, shape string
-		noProject           bool
-	}{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery, true},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped, false},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined, false},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped, false},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined, false},
-		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery, true},
+	rows := []struct{ name, target, shape string }{
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
+		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery},
 	}
 	for _, row := range rows {
-		want := row.shape
-		if row.noProject {
-			want += searchShapeVectors
-		}
+		want := row.shape + searchShapeVectors
 		comments, documents, shape, degraded := w.meaningMarked(t, row.target)
 		if len(comments) != 0 || len(documents) != 0 || shape != want || degraded != contracts.SearchDegradedMeaningPartial {
-			t.Fatalf("control: %s with no warm graph answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
+			t.Fatalf("control: %s with no resident graph answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
 				row.target, comments, documents, shape, degraded, want)
 		}
 	}
@@ -196,8 +233,8 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 // their walk, the defence behind the writes that keep a walked partition's copies readable: a
 // window whose source text changed since it was embedded (embedded_hash is not content_hash), whose
 // owner moved to another project after its vector was copied, and of a project the reader may not
-// read (the arms' access test, held here at the statement, since meaningVectorReachIn binds no
-// project the reader may not read). A text change hides no owner, so its copy stays walked until
+// read (the arms' access test, held here at the walk item, since the reach reads no project the
+// reader may not read). A text change hides no owner, so its copy stays walked until
 // its new vector replaces it. No route moves an item between projects; a move made by hand queues
 // the owner repair that removes the copies (meaning_vectors_owner_changed), so the moved subtest
 // disables the repair's triggers, as a write they missed would leave the copies walked; each of
@@ -251,19 +288,24 @@ func TestAVectorArmLeavesOutAStaleAMovedAndAnUnreadableWindow(t *testing.T) {
 		t.Parallel()
 		w := newVectorArmWorld(t, "VACC")
 		graphs(t, w.database)
-		ctx := context.Background()
 		read := func(viewer model.Viewer) []string {
 			parameters := searchParameters{text: searchAtCutQuery, project: "VACC", limit: searchDefaultLimit, viewer: viewer}
-			arguments := presentVectorFormArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity(), walkedVectorReach("VACC"))
-			return readStatementAnswer(t, ctx, w.database, parameters.kinds.statements().vectors.meaningScoped, arguments,
-				searchScanSettings(searchMeaningScan, searchStatementBound)).items
+			var owners []string
+			for _, arm := range meaningVectorFormArms {
+				item, settings := w.meaningItemOf(t, parameters, arm, meaningWalkItem, "VACC")
+				_, rows := runMeaningItem(t, w.database, item, settings)
+				for _, row := range rows {
+					owners = append(owners, row.Owner)
+				}
+			}
+			return owners
 		}
-		want := []string{"comment/" + w.comment, "document/" + w.document}
-		if items := read(everyProjectViewer); !containsAll(items, want) {
-			t.Fatalf("control: a reader of every project read %v, want %v among them", items, want)
+		want := []string{w.comment, w.document}
+		if owners := read(everyProjectViewer); !containsAll(owners, want) {
+			t.Fatalf("control: a reader of every project walked the owners %v, want %v among them", owners, want)
 		}
-		if items := read(model.Viewer{Sees: []string{"OTHER"}}); slices.ContainsFunc(want, func(item string) bool { return slices.Contains(items, item) }) {
-			t.Errorf("a reader of OTHER alone read %v through a walk of VACC", items)
+		if owners := read(model.Viewer{Sees: []string{"OTHER"}}); slices.ContainsFunc(want, func(owner string) bool { return slices.Contains(owners, owner) }) {
+			t.Errorf("a reader of OTHER alone walked the owners %v in VACC's graphs", owners)
 		}
 	})
 }
@@ -292,7 +334,7 @@ func TestAVectorArmRanksByThePartitionsFullVector(t *testing.T) {
 }
 
 // meaningVectorParams places what each arm of meaningVectorArmKinds reaches where
-// meaningVectorReach.arguments binds it, both reading the table in its order (the table sets each
+// meaningVectorBindings binds it, both reading the table in its order (the table sets each
 // row's params from its place), and meaningVectorArmOf maps each row's search kind back to it. The
 // comment arm's walked projects and the read of no project are read back from the arguments where
 // meaningVectorParams places them. The control is the document arm's walked place, which must hold
@@ -311,7 +353,7 @@ func TestTheVectorArmKindsBindTheirParametersInTheirOrder(t *testing.T) {
 		}
 	}
 	reach := meaningVectorReach{walked: map[int][]string{searchCommentKind: {"PCOM"}}, noProject: true}
-	arguments, p := reach.arguments(), meaningVectorParams{first: 1}
+	arguments, p := meaningVectorBindings(reach), meaningVectorParams{first: 1}
 	if walked, _ := arguments[p.walked(&meaningVectorCommentArm)-1].([]string); !slices.Equal(walked, []string{"PCOM"}) {
 		t.Errorf("the comment arm's walked projects bind at $%d, which holds %v; the arguments are %v", p.walked(&meaningVectorCommentArm), walked, arguments)
 	}
@@ -367,16 +409,11 @@ func (q *argumentsQueryer) Query(_ context.Context, _ string, arguments ...any) 
 }
 
 // TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt holds a search of every project
-// to walking the graphs of the warm projects alone: VWRM's comment and document are found by
-// meaning, and VCOL's, whose partition the database no longer records as read though this process
-// still holds it warm, are not, as before the arms. The control prewarms VCOL again, after which the
-// same search finds its comment and document as well.
-//
-// It holds the database's record of what was read (store.ReadMeaningVectorReach), not this
-// process's own warm gate (meaningVectorWalkable): the process holds VCOL warm throughout, so a gate
-// that walked every project whatever this process published would still pass it.
-// TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt holds that gate, and fails with it
-// broken (walkable(project) || project != "" in meaningVectorReachOf).
+// to walking the graphs the database records resident alone: VWRM's comment and document are
+// found by meaning, and VCOL's, whose graphs the database no longer records as read, are not: their
+// slices are cold and left out, as before the arms. The control prewarms VCOL again, after which the
+// same search finds its comment and document as well. It holds the database's record of what was
+// read (store.ReadMeaningReach), which every search reads in its own snapshot.
 func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VWRM")
@@ -402,12 +439,12 @@ func TestAProjectWithNoWarmGraphKeepsItsMeaningHalfBesideOneWithIt(t *testing.T)
 	}
 }
 
-// TestTheVectorArmsWalkTheirProjectsGraph holds each vector arm's walk to the partition's HNSW
-// index, as TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan holds the other arms to theirs:
-// the plan of the scoped statement's vector form names meaning_vectors_p_vpln_hnsw under each
-// arm's walk and no sequential scan of meaning_vectors. Sequential scans and sorts are off for the
-// reason that test gives. The control is the same check of the statement of before the arms,
-// whose plan names no such index under any walk.
+// TestTheVectorArmsWalkTheirProjectsGraph holds each vector arm's walk item to its kind's graph of
+// the partition, as TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan holds the other arms to
+// theirs: the plan of the document and comment walk items of VPLN, under their batch's settings,
+// names the partition's document and comment graph and no sequential scan of the partition. The
+// control is the same check of the statement of before the arms, whose plan names no such graph
+// under any walk.
 func TestTheVectorArmsWalkTheirProjectsGraph(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VPLN")
@@ -415,39 +452,38 @@ func TestTheVectorArmsWalkTheirProjectsGraph(t *testing.T) {
 	ctx := context.Background()
 	parameters := searchParameters{text: "index test", project: "VPLN", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity())
-	const index = "meaning_vectors_p_vpln_hnsw"
-	walkOf := func(root planNode, arm string) *planNode {
-		alias := "meaning_" + arm + "_walk"
+	const partition = "meaning_vectors_p_vpln"
+	walkOf := func(root planNode, arm *meaningVectorArmKind) *planNode {
+		alias := arm.name + "_walk"
 		return root.find(func(node planNode) bool { return node.SubplanName == "CTE "+alias || node.Alias == alias })
 	}
 	plain, _ := planTreeOf(t, w.database, searchKinds(0).statements().meaningScoped, arguments, "set local enable_seqscan = off", "set local enable_sort = off")
-	for _, arm := range []string{"document", "comment"} {
+	for _, arm := range meaningVectorFormArms {
+		index := store.MeaningGraphName(partition, arm.graph.Key)
 		if walk := walkOf(plain, arm); walk != nil && walk.find(func(node planNode) bool { return node.IndexName == index }) != nil {
-			t.Fatalf("control: the statement of before the arms walks %s in its %s arm", index, arm)
+			t.Fatalf("control: the statement of before the arms walks %s in its %s arm", index, arm.name)
 		}
 	}
-	root, planJSON := planTreeOf(t, w.database, searchKinds(0).statements().vectors.meaningScoped,
-		presentVectorFormArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity(), walkedVectorReach("VPLN")),
-		"set local enable_seqscan = off", "set local enable_sort = off")
-	for _, arm := range []string{"document", "comment"} {
-		t.Run(arm, func(t *testing.T) {
+	for _, arm := range meaningVectorFormArms {
+		t.Run(arm.name, func(t *testing.T) {
+			index := store.MeaningGraphName(partition, arm.graph.Key)
+			item, settings := w.meaningItemOf(t, parameters, arm, meaningWalkItem, "VPLN")
+			root, planJSON := planTreeOf(t, w.database, item.SQL, item.Args, settings...)
 			walk := walkOf(root, arm)
 			if walk == nil {
-				t.Fatalf("the plan has no %s walk:\n%s", arm, planString(t, planJSON))
+				t.Fatalf("the plan has no %s walk:\n%s", arm.name, planString(t, planJSON))
 			}
 			if walk.find(func(node planNode) bool { return node.IndexName == index }) == nil {
-				t.Errorf("the %s arm's walk never names %s:\n%s", arm, index, planString(t, planJSON))
+				t.Errorf("the %s walk never names %s:\n%s", arm.name, index, planString(t, planJSON))
 			}
-			if walk.find(func(node planNode) bool {
-				return node.NodeType == "Seq Scan" && node.Relation == "meaning_vectors_p_vpln"
-			}) != nil {
-				t.Errorf("the %s arm's walk reads meaning_vectors_p_vpln whole:\n%s", arm, planString(t, planJSON))
+			if walk.find(func(node planNode) bool { return node.NodeType == "Seq Scan" && node.Relation == partition }) != nil {
+				t.Errorf("the %s walk reads %s whole:\n%s", arm.name, partition, planString(t, planJSON))
 			}
 		})
 	}
 }
 
-// TestNoVectorWalkPlansAnAntiJoin holds each vector arm's walk, planned under the statement's own
+// TestNoVectorWalkPlansAnAntiJoin holds each vector arm's walk item, planned under its batch's
 // settings, to no anti join: an anti join in the walk, over a table without statistics, is the
 // estimate that made the planner give up the document arm's graph walk for a read of every window
 // of the partition, sorted, on the production-shaped seeded corpus of 2026-12-09
@@ -457,39 +493,38 @@ func TestNoVectorWalkPlansAnAntiJoin(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VANT")
 	graphs(t, w.database)
-	ctx := context.Background()
 	parameters := searchParameters{text: "index test", project: "VANT", limit: searchDefaultLimit, viewer: everyProjectViewer}
-	arguments := presentVectorFormArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity(), walkedVectorReach("VANT"))
-	settings := searchScanSettings(searchMeaningScan, searchStatementBound)
-	antiJoinIn := func(statement, arm string) (bool, string) {
+	antiJoinIn := func(arm *meaningVectorArmKind, rewrite func(string) string) (bool, string) {
 		t.Helper()
-		root, planJSON := planTreeOf(t, w.database, statement, arguments, settings...)
-		alias := "meaning_" + arm + "_walk"
+		item, settings := w.meaningItemOf(t, parameters, arm, meaningWalkItem, "VANT")
+		root, planJSON := planTreeOf(t, w.database, rewrite(item.SQL), item.Args, settings...)
+		alias := arm.name + "_walk"
 		walk := root.find(func(node planNode) bool { return node.SubplanName == "CTE "+alias || node.Alias == alias })
 		if walk == nil {
-			t.Fatalf("the plan has no %s walk:\n%s", arm, planString(t, planJSON))
+			t.Fatalf("the plan has no %s walk:\n%s", arm.name, planString(t, planJSON))
 		}
 		return walk.find(func(node planNode) bool { return node.JoinType == "Anti" }) != nil, planString(t, planJSON)
 	}
-	statement := parameters.kinds.statements().vectors.meaningScoped
 	deleted := "not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)"
-	if neutral := meaningVectorTestNeutral(deleted); strings.Count(statement, neutral) != 2 {
-		t.Fatalf("the statement holds the document arm's neutral deleted test %d times, want 2: its walk's and its exact read's", strings.Count(statement, neutral))
+	bare := func(statement string) string {
+		if held := strings.Count(statement, meaningVectorTestNeutral(deleted)); held != 1 {
+			t.Fatalf("the document walk holds its neutral deleted test %d times, want 1", held)
+		}
+		return inVectorWalk(t, statement, "document", meaningVectorTestNeutral(deleted), deleted)
 	}
-	bare := inVectorWalk(t, statement, "document", meaningVectorTestNeutral(deleted), deleted)
-	if anti, plan := antiJoinIn(bare, "document"); !anti {
+	if anti, plan := antiJoinIn(&meaningVectorDocumentArm, bare); !anti {
 		t.Fatalf("control: with the deleted test written bare the document walk plans no anti join:\n%s", plan)
 	}
-	for _, arm := range []string{"document", "comment"} {
-		if anti, plan := antiJoinIn(statement, arm); anti {
-			t.Errorf("the %s arm's walk plans an anti join:\n%s", arm, plan)
+	for _, arm := range meaningVectorFormArms {
+		if anti, plan := antiJoinIn(arm, func(statement string) string { return statement }); anti {
+			t.Errorf("the %s walk plans an anti join:\n%s", arm.name, plan)
 		}
 	}
 }
 
-// inVectorWalk is statement with the first old in the vector walk of arm (meaning_<arm>_walk,
-// searchMeaningVectorArm) written as new, so a control changes the walk and not the exact read
-// beside it, which makes the same tests. It fails t where the walk holds no old.
+// inVectorWalk is statement with the first old in the vector walk of arm (meaning_<arm>_walk, a
+// walk item's) written as new, so a control changes the walk and not a read beside it. It fails t
+// where the walk holds no old.
 func inVectorWalk(t *testing.T, statement, arm, old, new string) string {
 	t.Helper()
 	opener := "meaning_" + arm + "_walk as materialized ("
@@ -509,10 +544,10 @@ func inVectorWalk(t *testing.T, statement, arm, old, new string) string {
 	return statement[:at] + new + statement[at+len(old):]
 }
 
-// inNoProjectRead is statement with old in arm's read of its rows of no project (<name>_none,
-// searchMeaningVectorArmAt) written as new. Each arm with such a read writes it in the same text, so
-// a control of one arm's read changes it there and not another arm's. It fails t unless the
-// statement holds that read once and the read holds old once.
+// inNoProjectRead is statement with old in arm's read of its rows of no project (<name>_none, its
+// none item's) written as new. Each arm with such a read writes it in the same text, so a control of
+// one arm's read changes it there and not another arm's. It fails t unless the statement holds that
+// read once and the read holds old once.
 func inNoProjectRead(t *testing.T, statement string, arm *meaningVectorArmKind, old, new string) string {
 	t.Helper()
 	opener := arm.name + "_none as materialized ("
@@ -531,14 +566,25 @@ func inNoProjectRead(t *testing.T, statement string, arm *meaningVectorArmKind, 
 	return statement[:start] + strings.Replace(read, old, new, 1) + statement[start+end:]
 }
 
+// inNoProjectItem is a rewrite of the queue's item statements (server.meaningItemRewrite) that
+// plants inNoProjectRead's change in arm's none item and leaves every other item as it is.
+func inNoProjectItem(t *testing.T, arm *meaningVectorArmKind, old, new string) func(string) string {
+	return func(statement string) string {
+		if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" "+arm.graph.Key+" ") {
+			return statement
+		}
+		return inNoProjectRead(t, statement, arm, old, new)
+	}
+}
+
 // TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows holds the own-window legs to leaving a
 // warm project's documents and comments that the vector arms can find to those arms
 // (searchOwnWindowLegs): a search whose words the comment and the document hold reads none of their
-// windows through embeddings_window_owner in the statement's vector form, where the arms give their
-// meaning, and the search still finds both. The legs test that the arms can find each candidate by
-// its copies in the partition and their source rows by key, not by its windows through their owner,
-// so the count holds under that test. The control is the statement of before the arms over the same
-// search, whose legs read their windows.
+// windows through embeddings_window_owner in the page that binds the queue's rows, where the arms
+// give their meaning, and the search still finds both. The legs test that the arms can find each
+// candidate by its copies in the partition and their source rows by key, not by its windows through
+// their owner, so the count holds under that test. The control is the statement of before the arms
+// over the same search, whose legs read their windows.
 func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VOWN")
@@ -563,9 +609,9 @@ func TestAWarmProjectsKeywordCandidateReadsNoneOfItsOwnWindows(t *testing.T) {
 	if read := ownReads(searchKinds(0).statements().meaningScoped, arguments); read == 0 {
 		t.Fatal("control: the statement of before the arms read no comment or document window through its owner, so this reads nothing")
 	}
-	if read := ownReads(searchKinds(0).statements().vectors.meaningScoped,
-		presentVectorFormArguments(t, ctx, w.database, parameters, queryVector(), w.embedder.Identity(), walkedVectorReach("VOWN"))); read != 0 {
-		t.Errorf("the vector form read %.0f windows of a warm project's keyword candidates through their owner, want none", read)
+	bound := searchKinds(0).statements().bound.meaningScoped
+	if read := ownReads(bound, presentQueueArguments(t, ctx, w.served, w.database, parameters, bound, queryVector(), w.embedder.Identity())); read != 0 {
+		t.Errorf("the page bound to the queue's rows read %.0f windows of a warm project's keyword candidates through their owner, want none", read)
 	}
 	// The issue's own spec document can rank beside the notes, so the hits are held to holding the
 	// comment and the notes, not to being them alone.
@@ -646,14 +692,16 @@ func TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning(t *test
 	}
 }
 
-// ownWindowMeaningRows reads the vector form of the scoped meaning statement for query in project,
-// walking project's graph as runMeaningSearch binds it, and answers each of its meaning rows of
-// items ("kind/id") that legs holds (meaning) and each that the own-window legs gave (own), sorted.
+// ownWindowMeaningRows reads the scoped meaning statement that binds every arm's rows for query in
+// project, its meaning queue run as runMeaningSearch runs it (presentQueueArguments), and answers
+// each of its meaning rows of items ("kind/id") that legs holds (meaning) and each that the
+// own-window legs gave (own), sorted.
 func (w *vectorArmWorld) ownWindowMeaningRows(t *testing.T, query, project string, items []string) (meaning, own []string) {
 	t.Helper()
 	parameters := searchParameters{text: query, project: project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	arguments := presentVectorFormArguments(t, t.Context(), w.database, parameters, queryVector(), w.embedder.Identity(), walkedVectorReach(project))
-	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: parameters.kinds.statements().vectors.meaningScoped, Args: arguments},
+	statement := parameters.kinds.statements().bound.meaningScoped
+	arguments := presentQueueArguments(t, t.Context(), w.served, w.database, parameters, statement, queryVector(), w.embedder.Identity())
+	read := cutReadArrays(t, w.database, cutReading(t, explaintest.Statement{SQL: statement, Args: arguments},
 		`select array(select kind || '/' || id from legs where list = 'meaning' order by 1),
 		        array(select kind || '/' || id from (select kind, id from own_window_comment union all select kind, id from own_window_document) o order by 1)`), 2)
 	of := func(rows []string) []string {
@@ -751,8 +799,7 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 			   from generate_series(1, $4::int) g`, seed.comment, embed.Literal(angledVector(seed.similarity, 5)), w.embedder.Identity(), seed.windows)
 	}
 	reader := model.Viewer{Open: true, Sees: []string{project}}
-	walked := []string{project}
-	answer := twinRead(t, w.database, w, reader, "", walked, true, nil)
+	answer := twinRead(t, w.database, w, reader, "", nil)
 	if !slices.Contains(answer.items, "comment/"+file) {
 		t.Errorf("control: a search of every project answered %v, without the comment %s on a conversation's file, a document of no project", answer.items, file)
 	}
@@ -763,12 +810,15 @@ func TestAMeaningSearchOfEveryProjectFindsNoDirectPost(t *testing.T) {
 	where := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
 	unguarded := strings.Replace(where, "c.artifact_id is not null and ", "", 1)
 	without := func(statement string) string {
+		if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" comment ") {
+			return statement
+		}
 		if count := strings.Count(statement, where); count != 1 {
-			t.Fatalf("control: the statement holds the no-project read's tests %d times, want 1", count)
+			t.Fatalf("control: the no-project item holds the read's tests %d times, want 1", count)
 		}
 		return strings.Replace(statement, where, unguarded, 1)
 	}
-	if unread := twinRead(t, w.database, w, reader, "", walked, true, without); !slices.Contains(unread.items, "comment/"+post) {
+	if unread := twinRead(t, w.database, w, reader, "", without); !slices.Contains(unread.items, "comment/"+post) {
 		t.Errorf("control: without the read's test that a comment has a document the search answered %v, without the direct post %s, so the post fails another test and the check reads nothing", unread.items, post)
 	}
 }

@@ -163,7 +163,8 @@ func relatedOtherProjectsReachOf(ctx context.Context, q store.Queryer, project s
 // resolved one (requireSearchViewer); the reach and the statement bind instead what the check's
 // caller sees read first in this leg's own transaction (snapshotViewerOf; beginSearchScan says
 // why), so a question of a project the caller may not read in the snapshot the leg reads is no
-// candidate.
+// candidate. leg, nil for a caller that waits for no leg, is the check's record of this read, told
+// once the read holds its meaning-search slot (crossProjectLeg.reading).
 //
 // It runs in a read transaction of its own (beginMeaningScan, rolled back at the end, since it
 // writes nothing), under the settings, the bound and the connection check every other meaning
@@ -172,7 +173,7 @@ func relatedOtherProjectsReachOf(ctx context.Context, q store.Queryer, project s
 // matches the transaction's snapshot after the read, reads again with every project read exactly,
 // as search's arms do (runMeaningSearch).
 func (s *server) relatedOtherProjects(
-	ctx context.Context, vector []float32, project, identity string, viewer model.Viewer,
+	ctx context.Context, vector []float32, project, identity string, viewer model.Viewer, leg *crossProjectLeg,
 ) ([]displaymodel.SearchResult, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return nil, err
@@ -182,6 +183,9 @@ func (s *server) relatedOtherProjects(
 	defer slot.release()
 	if err := slot.take(ctx); err != nil {
 		return nil, err
+	}
+	if leg != nil {
+		leg.reading.Store(true)
 	}
 	// The test seam: a case holds this leg past its grace, in its slot as a read still running
 	// holds it, or makes it fail, here (server beforeCrossProjectRead). Nothing but a test sets it.

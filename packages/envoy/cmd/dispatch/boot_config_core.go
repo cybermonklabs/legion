@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -120,6 +121,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
 	}
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
+	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
+	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
 	return boot
 }
 
@@ -336,7 +339,7 @@ func fillOff(env settingValues, name string) (bool, error) {
 
 // meaningVectorArms reads DISPATCH_MEANING_VECTOR_ARMS, whether a search of the present runs the
 // document and comment meaning arms over meaning_vectors (api.Deps.MeaningVectors). off, or unset,
-// runs none, and the process prewarms no partition; on runs them. Any other value refuses the boot,
+// runs none; on runs them. The prewarm runs either way. Any other value refuses the boot,
 // naming the variable. It turns the read side alone on or off: the copies, the hides' deletes and
 // wants, the repair and the stale-copy sweep run either way, so a partition is current when the
 // arms are turned on.
@@ -518,3 +521,52 @@ func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.
 	}
 	return pacing
 }
+
+// meaningGraphBuildBudget reads the meaning graph builds' budget: DISPATCH_MEANING_GRAPH_BUILD_MEMORY
+// (indexupkeep.ParseMemory, at least store.MinGraphBuildMemory, and held to what
+// indexupkeep.ValidateBuildMemory takes at the workers), DISPATCH_MEANING_GRAPH_BUILD_CPUS (at least
+// 1 + the workers) and DISPATCH_MEANING_GRAPH_BUILD_WORKERS (0 to 8), each its default where unset
+// or blank: 1GB, 1 and 0, one serial build at a time. A value any of them refuses is a problem of its
+// setting. Beside refused workers the others are held to what no worker count refuses, since a fix
+// of the workers can be none.
+func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store.GraphBuildBudget {
+	budget := store.GraphBuildBudget{MemoryBytes: store.DefaultGraphBuildMemory, CPUs: 1}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_WORKERS")); raw != "" {
+		if workers, err := strconv.Atoi(raw); err != nil || workers < 0 || workers > maxGraphBuildWorkers {
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_WORKERS=%q (expected a whole number from 0 to %d)", raw, maxGraphBuildWorkers))
+		} else {
+			budget.Workers = workers
+		}
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_CPUS")); raw != "" {
+		if cpus, err := strconv.Atoi(raw); err != nil || cpus < 1 {
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_CPUS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_CPUS=%q (expected a whole number of at least 1)", raw))
+			budget.CPUs = 1 + budget.Workers
+		} else {
+			budget.CPUs = cpus
+		}
+	}
+	if budget.CPUs < 1+budget.Workers {
+		problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_CPUS", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_CPUS=%d is under 1 + DISPATCH_MEANING_GRAPH_BUILD_WORKERS=%d: each build counts one CPU and one for each worker", budget.CPUs, budget.Workers))
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_GRAPH_BUILD_MEMORY")); raw != "" {
+		memory, err := indexupkeep.ParseMemory(raw)
+		switch {
+		case err != nil:
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY: %w", err))
+		case memory < store.MinGraphBuildMemory:
+			problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q (expected at least 64MB, the least a graph build gets)", raw))
+		default:
+			if err := indexupkeep.ValidateBuildMemory(memory, budget.Workers); err != nil {
+				problems.invalid("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", fmt.Errorf("DISPATCH_MEANING_GRAPH_BUILD_MEMORY=%q: %w", raw, err))
+			} else {
+				budget.MemoryBytes = memory
+			}
+		}
+	}
+	return budget
+}
+
+// maxGraphBuildWorkers is the most parallel workers a graph build takes, as pgmigrate.BuildSettings
+// takes them.
+const maxGraphBuildWorkers = 8

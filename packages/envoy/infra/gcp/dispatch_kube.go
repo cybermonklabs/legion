@@ -997,6 +997,17 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
+	// The meaning graph builds' budget renders each setting only where its input is set, so a
+	// deployment that sets none renders what it always rendered and builds as before.
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
 	// The index upkeep's two settings follow, each only when set, so a deployment that sets neither
 	// renders what it always rendered. The gauge must read the instance Dispatch runs on, so it
 	// renders the connection name the proxy connects to.

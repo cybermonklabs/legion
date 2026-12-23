@@ -37,9 +37,10 @@ func admittingInput(now time.Time) GuardInput {
 // factor and the need in the reading. Load refuses busy cores plus the statement's at or past the
 // bar times the current cores (9.0 + 1 against 0.6 × 16 = 9.6), and a newest sample more than 6
 // minutes old. A failed or missing reading is refused by gauge, a relation past the freeze
-// threshold by freezing, another build in this database by other_builds, and the pause by pause;
-// the guards refuse in that order. The cycle's cleanup takes the pause alone: with every other
-// guard failing it is admitted, its reading the pause's.
+// threshold by freezing, another build in this database by other_builds, meaning graph builds
+// holding their key by graph_builds, and the pause by pause; the guards refuse in that order. The
+// cycle's cleanup takes the pause alone: with every other guard failing it is admitted, its
+// reading the pause's.
 func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
@@ -94,6 +95,7 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 			in.OldestAge = in.FreezeThreshold
 		}, "", nil},
 		{"other_builds: one other build in this database", func(in *GuardInput) { in.OtherBuilds = 1 }, GuardOtherBuilds, map[string]any{"other_builds": 1}},
+		{"graph_builds: meaning graph builds hold their key", func(in *GuardInput) { in.GraphBuilds = true }, GuardGraphBuilds, map[string]any{"graph_builds": true}},
 		{"pause", func(in *GuardInput) { in.Paused = true }, GuardPause, map[string]any{"paused": true}},
 		{"order: every guard failing is refused by pause", func(in *GuardInput) {
 			in.Paused, in.OldestAge, in.OtherBuilds, in.Reading.FreeBytes, in.Reading.BusyCores = true, in.FreezeThreshold+1, 1, 0, 100
@@ -104,6 +106,10 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 		{"order: then other_builds", func(in *GuardInput) {
 			in.OtherBuilds, in.Reading.FreeBytes, in.Reading.BusyCores = 1, 0, 100
 		}, GuardOtherBuilds, nil},
+		{"order: then graph_builds", func(in *GuardInput) {
+			in.GraphBuilds, in.Reading.FreeBytes, in.Reading.BusyCores = true, 0, 100
+			in.Reading, in.GaugeErr = nil, errors.New("no gauge")
+		}, GuardGraphBuilds, nil},
 		{"order: then gauge", func(in *GuardInput) {
 			in.Reading, in.GaugeErr = nil, errors.New("no gauge")
 		}, GuardGauge, nil},
@@ -111,7 +117,7 @@ func TestTheGuardsRefuseInOrderAndNameTheirReading(t *testing.T) {
 			in.Reading.FreeBytes, in.Reading.BusyCores = 0, 100
 		}, GuardLoad, nil},
 		{"the cycle's cleanup with every guard but the pause failing", func(in *GuardInput) {
-			in.Statement, in.StatementCores, in.OldestAge, in.OtherBuilds = StatementCleanup, 1, in.FreezeThreshold+1, 1
+			in.Statement, in.StatementCores, in.OldestAge, in.OtherBuilds, in.GraphBuilds = StatementCleanup, 1, in.FreezeThreshold+1, 1, true
 			in.Reading, in.GaugeErr = nil, errors.New("timeSeries.list answered 403")
 		}, "", map[string]any{"paused": false}},
 		{"the cycle's cleanup with no disk free and the instance past its bar", func(in *GuardInput) {

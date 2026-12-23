@@ -137,9 +137,9 @@ func requireExactNoProjectRead(t *testing.T, what string, nodes []explaintest.No
 // than the arm's candidate limit, each nearer the query than any of HOME's asks, whose owner's rule
 // admits no open reader while PRIV is private. The arm applies that rule before its limit, so in
 // each meaning statement of a search that names no project (ownerRuleForms) bob's ask meaning list
-// is the twin's, item for item, in order and rank, with the counts. The test explains each statement
-// the server sent: the arm read the asks of no project exactly. The control makes PRIV public on the
-// fixture: the conversation's asks then lead bob's list.
+// is the twin's, item for item, in order and rank, with the counts. The test explains the ask arm's
+// read of its rows of no project, its none item: it read the asks of no project exactly. The
+// control makes PRIV public on the fixture: the conversation's asks then lead bob's list.
 func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) {
 	t.Parallel()
 	filled := ownerRuleBaseFilled(t)
@@ -151,11 +151,14 @@ func TestAsksOfNoProjectItsReaderMayNotReadTakeNoPlaceInTheAskArm(t *testing.T) 
 		if got.exact != want.exact {
 			t.Errorf("the ask arm, %s, answered\n  %s\nwhere the twin answered\n  %s", form.name, got.exact, want.exact)
 		}
-		if len(sent) != 1 {
-			t.Errorf("the ask arm, %s, sent %d meaning statements, want one", form.name, len(sent))
+		items := forcedWalkItems(sent)
+		none := slices.IndexFunc(items, func(item forcedWalkItem) bool { return item.kind == "none" && item.graph == "ask" })
+		if none < 0 {
+			t.Errorf("the ask arm, %s, sent no read of its rows of no project", form.name)
 			continue
 		}
-		requireExactNoProjectRead(t, "the ask arm, "+form.name, fixture.plan(t, sent[0], false))
+		statement := explaintest.Statement{SQL: items[none].sent.sql, Args: forcedWalkArgs(items[none].sent.args)}
+		requireExactNoProjectRead(t, "the ask arm, "+form.name, fixture.plan(t, statement, false))
 	}
 
 	t.Run("control: the asks of no project made readable lead the reader's list", func(t *testing.T) {

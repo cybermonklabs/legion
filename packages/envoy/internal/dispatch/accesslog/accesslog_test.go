@@ -532,6 +532,63 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 	}
 }
 
+// A degraded search's line names its answer's reason as search_degraded, right after
+// search_fallback, and beside it the reason's cause under the field the reason names, the last
+// noting winning. A reason noted with no cause names no cause field, a noting on a detached context
+// names nothing, and a search that notes no reason names neither field.
+func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		reason, cause string
+		want          string
+	}{
+		{"embedder_unavailable", "slots_busy", " search_fallback=keyword search_degraded=embedder_unavailable search_embedder_unavailable=slots_busy "},
+		{"embedder_unavailable", "embed_failed", " search_fallback=keyword search_degraded=embedder_unavailable search_embedder_unavailable=embed_failed "},
+		{"meaning_timeout", "", " search_fallback=keyword search_degraded=meaning_timeout "},
+		{"indexes_building", "", " search_fallback=keyword search_degraded=indexes_building "},
+		{"meaning_partial", "graph_missing", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_missing "},
+		{"meaning_partial", "graph_cold", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_cold "},
+		{"meaning_partial", "reach_failed", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=reach_failed "},
+		{"meaning_partial", "graph_held", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_held "},
+		{"meaning_partial", "filter_budget", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=filter_budget "},
+		{"", "", " search_fallback=keyword "},
+	} {
+		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
+			t.Parallel()
+			logged := &lockedBuffer{}
+			HandlerFuncOn("/api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
+				NoteSearchFallback(r.Context(), "keyword")
+				if row.reason != "" {
+					NoteSearchDegraded(r.Context(), "indexes_building", "replaced")
+					NoteSearchDegraded(r.Context(), row.reason, row.cause)
+				}
+				NoteSearchDegraded(Detached(r.Context()), "detached_reason", "detached_cause")
+			}, nil, slog.New(slog.NewTextHandler(logged, nil))).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/search", nil))
+			got := line(t, logged) + " "
+			carries(t, got, row.want)
+			for _, forbidden := range []string{"detached", "replaced"} {
+				if strings.Contains(got, forbidden) {
+					t.Errorf("access-log line %q carries %q", got, forbidden)
+				}
+			}
+			switch {
+			case row.reason == "":
+				for _, field := range []string{"search_degraded=", "search_meaning_partial=", "search_embedder_unavailable="} {
+					if strings.Contains(got, field) {
+						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
+					}
+				}
+			case row.cause == "":
+				if field := " search_" + row.reason + "="; strings.Contains(got, field) {
+					t.Errorf("access-log line %q of a reason with no cause carries %q", got, field)
+				}
+			}
+		})
+	}
+}
+
 // An issue create's line names the two searches it makes of its project, each with how long the
 // create waited on it (NoteCreateSteps), the last noting winning, and how long the related-item
 // check's embedding call ran; a step that did not run names its mark and no time, a check with no

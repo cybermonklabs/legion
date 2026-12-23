@@ -12,21 +12,22 @@ import (
 // TestTheArmsSettingOffDarkensTheReadSideAlone holds DISPATCH_MEANING_VECTOR_ARMS, which hands the
 // server no residency when off (cmd/dispatch's appContextOptions): a server with no residency sends,
 // for a search of documents and comments, the statement main sent before the arms - the set's own
-// meaning forms, whose documents and comments take the meaning of their own windows, named by their
-// shape alone (runMeaningSearch adds +vectors exactly where it reads the set's vector forms) and
-// marked nothing - for a small project and for a large one whose graph the database records as read
-// by another process's pass. The world's comment and document share no word with the query, so that
-// statement finds neither.
+// meaning forms, whose issue, ask and message arms read every project exactly from embeddings and
+// whose documents and comments take the meaning of their own windows, named by their shape alone
+// (runMeaningSearch adds +vectors exactly where its meaning queue runs) and marked nothing - for a
+// small project and for a large one whose graphs the database records as read by another process's
+// pass. The world's comment and document share no word with the query, so that statement finds
+// neither.
 //
 // With the arms off only the read side goes dark: in each off case a hiding write still deletes its
 // owner's copies in its own transaction, a hide of 100 copies from one partition still writes the
 // partition's rebuild want, and the maintenance pass's stale-copy sweep still deletes a stale copy.
 // So a partition is current when the arms are turned on.
 //
-// The control is the same search on a server with the residency (the setting on): it reads the
-// small project exactly and walks the large one's graph once its own pass has read it, sends the
-// vector forms (+vectors), and finds the comment and the document by meaning alone. It shows the
-// switch took effect while the writes carried on.
+// The control is the same search on a server with the residency (the setting on): its queue reads
+// the small project exactly and walks the large one's graphs, recorded read, names +vectors, and
+// finds the comment and the document by meaning alone. It shows the switch took effect while the
+// writes carried on.
 func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -49,11 +50,10 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 			graphs(t, w.database)
 			ctx := context.Background()
 			if row.bound < 0 {
-				// The database records the large project's graph as read, by another process's pass.
-				other := NewMeaningVectorResidency()
-				other.Prewarm(ctx, w.database, time.Minute)
-				if warm := other.Warm(); !slices.Contains(warm, row.project) {
-					t.Fatalf("the other process's pass holds %v warm, without %s", warm, row.project)
+				// The database records the large project's graphs as read, by another process's pass.
+				NewMeaningVectorResidency().Prewarm(ctx, w.database, time.Minute)
+				if resident := residentProjects(t, w.database); !slices.Contains(resident, row.project) {
+					t.Fatalf("the other process's pass records %v resident, without %s", resident, row.project)
 				}
 				if row.arms {
 					w.prewarm(t, row.project)

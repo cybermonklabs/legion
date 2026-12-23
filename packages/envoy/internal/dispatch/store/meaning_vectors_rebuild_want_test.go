@@ -62,7 +62,7 @@ func TestAHideOfTCopiesAsksTheUpkeepForARebuild(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+			if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 				t.Fatal(err)
 			}
 			var copies int
@@ -328,7 +328,7 @@ func newRebuildWantFixture(t *testing.T, windows ...int) rebuildWantFixture {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "hold the partition in the index upkeep", `insert into index_upkeep_tables (table_name, first_seen_option_off) values ('public.meaning_vectors_p_labl', false)`)
@@ -355,15 +355,17 @@ func (f rebuildWantFixture) hidden(t *testing.T) int64 {
 	return n
 }
 
-// rebuilt records a rebuild of the partition's graph whose snapshot xmin was horizon, as the index
-// upkeep records one it finished (index_upkeep.rebuild_horizon, at the graph's OID and file node).
+// rebuilt records a rebuild of each of the partition's graphs whose snapshot xmin was horizon, as
+// the index upkeep records one it finished (index_upkeep.rebuild_horizon, at the graph's OID and
+// file node).
 func (f rebuildWantFixture) rebuilt(t *testing.T, horizon string) {
 	t.Helper()
-	execFixture(t, context.Background(), f.db, "record a rebuild of the graph", `insert into index_upkeep
+	execFixture(t, context.Background(), f.db, "record a rebuild of the graphs", `insert into index_upkeep
 		  (index_name, table_name, index_oid, size_bytes, population, tup_upd, tup_del, baseline_at, rebuild_horizon, rebuild_filenode)
-		select 'public.meaning_vectors_p_labl_hnsw', 'public.meaning_vectors_p_labl', c.oid, 0, 0, 0, 0, now(), $1::xid8, c.relfilenode
-		  from pg_class c where c.oid = 'public.meaning_vectors_p_labl_hnsw'::regclass
-		on conflict (index_name) do update set index_oid = excluded.index_oid, rebuild_horizon = excluded.rebuild_horizon, rebuild_filenode = excluded.rebuild_filenode`, horizon)
+		select 'public.' || c.relname, 'public.meaning_vectors_p_labl', c.oid, 0, 0, 0, 0, now(), $1::xid8, c.relfilenode
+		  from pg_class c where c.relname = any($2) and c.relnamespace = 'public'::regnamespace
+		on conflict (index_name) do update set index_oid = excluded.index_oid, rebuild_horizon = excluded.rebuild_horizon, rebuild_filenode = excluded.rebuild_filenode`,
+		horizon, partitionGraphs("meaning_vectors_p_labl"))
 }
 
 // TestHidesOfOnePartitionAddUpToARebuildWant holds the count's sum: dead entries near one topic add
@@ -491,6 +493,7 @@ func TestTheCleanHorizonsAgree(t *testing.T) {
 	agree("no rebuild recorded", "")
 	f.rebuilt(t, "12345")
 	agree("a rebuild recorded", "12345")
-	execFixture(t, ctx, f.db, "move the record off the graph's file node", `update index_upkeep set rebuild_filenode = (rebuild_filenode::bigint + 1)::oid where index_name = 'public.meaning_vectors_p_labl_hnsw'`)
+	execFixture(t, ctx, f.db, "move the record off the document graph's file node", `update index_upkeep set rebuild_filenode = (rebuild_filenode::bigint + 1)::oid where index_name = 'public.' || $1`,
+		MeaningGraphName("meaning_vectors_p_labl", "document"))
 	agree("a record of another file node", "")
 }

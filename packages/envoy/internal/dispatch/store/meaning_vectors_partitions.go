@@ -106,10 +106,12 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	}
 	// A sync planned before attach commits can still target the default partition
 	// after these rows move. Repair each moved owner after older writers drain.
-	// embedding_prefix is generated, so the move names every column it writes.
+	// embedding_prefix and the bits columns are generated, so the move names every column it
+	// writes, text_repeat among them: the child has no trigger yet, and a mark left out would put a
+	// repeat back in its bit graph.
 	if _, err := tx.Exec(ctx, `with moved as (delete from public.meaning_vectors_default where project_key=$1
-		returning project_key, kind, id, owner_id, author_kind, model, embedding),
-		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+		returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat),
+		copied as (insert into `+child+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 		  select * from moved returning kind, id)
 		insert into public.meaning_vectors_owner_repairs (kind, owner_id)
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {

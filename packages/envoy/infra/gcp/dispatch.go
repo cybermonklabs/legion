@@ -369,6 +369,21 @@ type DispatchArgs struct {
 	// refuses, and an empty entry is refused too. Unset renders nothing, and Dispatch keeps up no
 	// table's indexes. Refused with clusterOnly.
 	IndexUpkeepTables []string `pulumi:"indexUpkeepTables,optional"`
+	// MeaningGraphBuildMemory renders DISPATCH_MEANING_GRAPH_BUILD_MEMORY, the most
+	// maintenance_work_mem Dispatch's meaning graph builds hold together, written as PostgreSQL writes
+	// a size, such as 52GB: by the database's tier, the smaller of a quarter of its memory and 7/12 of
+	// its memory less shared_buffers. Unset renders nothing, and the builds share 1GB. Refused with
+	// clusterOnly.
+	MeaningGraphBuildMemory *string `pulumi:"meaningGraphBuildMemory,optional"`
+	// MeaningGraphBuildCpus renders DISPATCH_MEANING_GRAPH_BUILD_CPUS, the most CPUs the meaning
+	// graph builds use together: an eighth of the database's vCPUs. Unset renders nothing, and the
+	// builds use one. Refused with clusterOnly.
+	MeaningGraphBuildCpus *int `pulumi:"meaningGraphBuildCpus,optional"`
+	// MeaningGraphBuildWorkers renders DISPATCH_MEANING_GRAPH_BUILD_WORKERS, each meaning graph
+	// build's parallel maintenance workers, above 0 only where the database's shared memory was
+	// measured to hold the memory budget at once. Unset renders nothing, and each build is serial.
+	// Refused with clusterOnly.
+	MeaningGraphBuildWorkers *int `pulumi:"meaningGraphBuildWorkers,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -1176,6 +1191,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -1330,6 +1348,11 @@ type dispatchSettings struct {
 	nativeRemovalStep                           bool
 	databaseGauge                               bool
 	indexUpkeepTables                           []string
+	// meaningGraphBuildMemory, meaningGraphBuildCPUs and meaningGraphBuildWorkers are the inputs of
+	// those names, nil where unset and so rendered nowhere.
+	meaningGraphBuildMemory  *string
+	meaningGraphBuildCPUs    *int
+	meaningGraphBuildWorkers *int
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1606,6 +1629,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"databaseGauge", args.DatabaseGauge != nil},
 		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -2854,6 +2880,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.nativeRemovalStep = args.NativeRemovalStep
 	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
 	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

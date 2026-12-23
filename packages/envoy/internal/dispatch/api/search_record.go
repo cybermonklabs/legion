@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -126,6 +127,40 @@ var SearchRecordFallbackReasons = []string{
 	searchFallbackNoEmbedder, searchFallbackEmbedTimeout, searchFallbackEmbedCancelled, searchFallbackEmbedFailed, searchFallbackMeaningTimeout,
 }
 
+// The causes a degraded answer's reason takes, which its record, its request line and
+// searchDegradedMetric name beside the reason (settle). Beside meaning_partial, where the meaning
+// half left a slice out or answered a filtered document or comment slice from a short walk: the
+// slice's graph is not built, valid and ready (graph_missing); it is, but this server's start has
+// not recorded it warm (graph_cold); the reach read failed (reach_failed); a rebuild's swap held the
+// graph (graph_held); or the filtered walk came back short with no count to prove it complete
+// (filter_budget). Beside embedder_unavailable: no meaning slot came free (slots_busy, the
+// keyword-busy shape), or no query embedding came back, an embedder configured or not (embed_failed,
+// the keyword-degraded shape). The other reasons take none.
+const (
+	searchCauseGraphMissing = "graph_missing"
+	searchCauseGraphCold    = "graph_cold"
+	searchCauseReachFailed  = "reach_failed"
+	searchCauseGraphHeld    = "graph_held"
+	searchCauseFilterBudget = "filter_budget"
+	searchCauseSlotsBusy    = "slots_busy"
+	searchCauseEmbedFailed  = "embed_failed"
+)
+
+// SearchRecordDegradedReasons are the reasons the search writer records for a degraded answer: the
+// values of the answer's degraded member.
+var SearchRecordDegradedReasons = []string{
+	contracts.SearchDegradedEmbedderUnavailable, contracts.SearchDegradedMeaningTimeout,
+	contracts.SearchDegradedIndexesBuilding, contracts.SearchDegradedMeaningPartial,
+}
+
+// SearchRecordDegradedCauses are the causes the search writer records beside a reason, in their
+// order: of the causes a search notes for one reason (noteDegraded), the record, the line and the
+// counter name the first.
+var SearchRecordDegradedCauses = []string{
+	searchCauseGraphMissing, searchCauseGraphCold, searchCauseReachFailed, searchCauseGraphHeld, searchCauseFilterBudget,
+	searchCauseSlotsBusy, searchCauseEmbedFailed,
+}
+
 // searchRecordProjectKeys is how many of the projects a search names its record keeps, beside the
 // number it names (searchRecordFilters): GET /api/v2/search-results takes any number of project
 // keys, and with 32 the worst row passes the 9,000 bytes a record may take, where 10 keep it under
@@ -145,6 +180,11 @@ const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
 // searchRecordFailureMessage is the WARN line each record that could not be stored logs.
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
 
+// searchDegradedMetric counts the answers runSearch marked degraded, by the reason the answer names
+// and its cause, "" for a reason that takes none (storeSearchRecord). Both labels are words of
+// SearchRecordDegradedReasons and SearchRecordDegradedCauses, so no series names what a caller wrote.
+const searchDegradedMetric = "envoy_dispatch_search_degraded_total"
+
 // registerSearchRecordFailures adds the failure counter to registry and answers it, nil for a nil
 // registry, as registerUnguardedReplacements does: nil counts nothing (metrics.Counter.Add).
 func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
@@ -153,6 +193,35 @@ func registerSearchRecordFailures(registry *metrics.Registry) *metrics.Counter {
 	}
 	return registry.NewCounter(searchRecordFailuresMetric,
 		"Search records that could not be stored; each search still answered as it would have")
+}
+
+// registerSearchDegraded adds the degraded counter to registry and answers it, nil for a nil
+// registry. Each pair a search can name starts at 0 (metrics.Counter.Declare), so a reader of a
+// series' rise over a run counts that pair's first answer too.
+func registerSearchDegraded(registry *metrics.Registry) *metrics.Counter {
+	if registry == nil {
+		return nil
+	}
+	counter := registry.NewCounter(searchDegradedMetric, "Search answers marked degraded, by the reason the answer names and its cause")
+	for _, mark := range [][2]string{
+		{contracts.SearchDegradedEmbedderUnavailable, searchCauseSlotsBusy},
+		{contracts.SearchDegradedEmbedderUnavailable, searchCauseEmbedFailed},
+		{contracts.SearchDegradedMeaningTimeout, ""},
+		{contracts.SearchDegradedIndexesBuilding, ""},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphMissing},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphCold},
+		{contracts.SearchDegradedMeaningPartial, searchCauseReachFailed},
+		{contracts.SearchDegradedMeaningPartial, searchCauseGraphHeld},
+		{contracts.SearchDegradedMeaningPartial, searchCauseFilterBudget},
+	} {
+		counter.Declare(searchDegradedLabels(mark[0], mark[1])...)
+	}
+	return counter
+}
+
+// searchDegradedLabels are the labels of searchDegradedMetric's series of reason and cause.
+func searchDegradedLabels(reason, cause string) [][2]string {
+	return [][2]string{{"reason", reason}, {"cause", cause}}
 }
 
 // searchRecordWriteNote is the WriteNote of the search routes: GET /api/v1/search, GET
@@ -224,9 +293,9 @@ func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
 // searchTrace is one search's record as the search builds it: its id and its start, made where
 // the search entered; what runSearch took (take: the origin, the words, the filters and the
 // page); what each part of the search added (the steps, the shape, the fallback reason, the vector
-// set, the results); and how it ended. One goroutine builds it - the route's handler, or the
-// answer run that called runSearch - and the store reads it only once that goroutine is done with
-// it, so it holds no lock.
+// set, the degraded mark's cause, the results); and how it ended. One goroutine builds it - the
+// route's handler, or the answer run that called runSearch - and the store reads it only once that
+// goroutine is done with it, so it holds no lock.
 type searchTrace struct {
 	id      string
 	started time.Time
@@ -249,6 +318,14 @@ type searchTrace struct {
 	statement searchStepClock
 	shape     string
 	fallback  string
+	// noted and notedCause are the reason and cause the search noted while it ran (noteDegraded).
+	// degraded and degradedCause are the mark settle took from the answer runSearch gave, which the
+	// record stores: "" for an answer not marked, and for a reason that takes no cause.
+	noted, notedCause       string
+	degraded, degradedCause string
+	// ownLine says the search's request line is its own (searchParameters.logKey): an answer run's
+	// search runs on the asking request's context, whose line names nothing of it (noteShape).
+	ownLine bool
 	// embedder and textVersion are the vector set a meaning statement read, empty and 0 for a
 	// search that ran none, and for one whose meaning statement its bound ended, after which its
 	// one keyword read ran (noteMeaningTimeout).
@@ -317,6 +394,7 @@ func (t *searchTrace) take(origin searchorigin.Origin, parameters searchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.keywordsOnly, parameters.limit, parameters.offset
+	t.ownLine = parameters.logKey != ""
 }
 
 // searchRecordWords is a search's words as its record keeps them, and whether it cut them.
@@ -519,8 +597,44 @@ func (t *searchTrace) noteMeaningTimeout() {
 	}
 }
 
+// noteDegraded notes that the search's answer is degraded for reason, with cause, one of
+// SearchRecordDegradedCauses; the search still marks its answer itself, and settle keeps the cause
+// only where the answer's degraded is reason. Of two causes noted for one reason it keeps the one
+// SearchRecordDegradedCauses names first, whatever order the search noted them in, so a search
+// whose slices were left out for several causes names one. A note of another reason replaces the
+// earlier note.
+func (t *searchTrace) noteDegraded(reason, cause string) {
+	if t == nil {
+		return
+	}
+	if reason == t.noted && t.notedCause != "" &&
+		slices.Index(SearchRecordDegradedCauses, t.notedCause) <= slices.Index(SearchRecordDegradedCauses, cause) {
+		return
+	}
+	t.noted, t.notedCause = reason, cause
+}
+
+// degradedCauseOf is the cause of an answer marked reason: the cause the search noted for reason;
+// for embedder_unavailable, which the keyword runs mark with no note (runKeywordFallback,
+// runMeaningSearch), the one the shape tells; and "" for any other.
+func (t *searchTrace) degradedCauseOf(reason string) string {
+	switch {
+	case reason == t.noted:
+		return t.notedCause
+	case reason != contracts.SearchDegradedEmbedderUnavailable:
+		return ""
+	case t.shape == searchShapeKeywordBusy:
+		return searchCauseSlotsBusy
+	case t.shape == searchShapeKeywordDegraded:
+		return searchCauseEmbedFailed
+	}
+	return ""
+}
+
 // settle records how runSearch ended on ctx: its status, and where it answered, each result's
-// kind and id, the total and whether it broadened.
+// kind and id, the total, whether it broadened, and the answer's degraded mark with its cause
+// (degradedCauseOf), which it also names on the search's own request line. runSearch defers it, so
+// it reads the answer as runSearch gives it, with the indexes_building mark runSearch adds last.
 func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchResponse, err error) {
 	if t == nil {
 		return
@@ -532,6 +646,12 @@ func (t *searchTrace) settle(ctx context.Context, response displaymodel.SearchRe
 		t.resultKinds, t.resultIDs = make([]string, len(response.Results)), make([]string, len(response.Results))
 		for index, result := range response.Results {
 			t.resultKinds[index], t.resultIDs[index] = result.Kind, result.ID
+		}
+		if response.Degraded != "" {
+			t.degraded, t.degradedCause = response.Degraded, t.degradedCauseOf(response.Degraded)
+			if t.ownLine {
+				accesslog.NoteSearchDegraded(ctx, t.degraded, t.degradedCause)
+			}
 		}
 	}
 }
@@ -613,14 +733,16 @@ const searchRecordInsert = `
 	insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, filters,
 		keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 		fallback_reason, embedder, text_version, steps, total_us, embed_us, status, http_status, pipeline_version,
-		words_cut)
+		words_cut, degraded, degraded_cause)
 	values ($1::uuid, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15::text[], $16::text[],
-		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
+		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26, $27, $28)`
 
 // storeSearchRecord stores trace's record, once the search is over and nothing adds to the trace,
 // with the server's pipeline version (searchPipelineVersion). A trace runSearch did not take, whose
 // origin is still the zero one (searchTrace.origin), stores nothing. A record that cannot be stored
 // is counted (searchRecordFailuresMetric) and logged, and changes nothing the search answered.
+// A degraded answer is counted (searchDegradedMetric) here, whether or not its record can then be
+// stored.
 //
 // The store is never the search's own work: it is a goroutine of the server's background work
 // (detached.Go), which shutdown waits for, so the caller does not wait for it and a
@@ -643,6 +765,9 @@ const searchRecordInsert = `
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
+	}
+	if trace.degraded != "" {
+		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
@@ -668,7 +793,7 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	if err != nil {
 		return err
 	}
-	var fallback, embedder *string
+	var fallback, embedder, degraded, degradedCause *string
 	var textVersion *int
 	if trace.fallback != "" {
 		fallback = &trace.fallback
@@ -676,12 +801,18 @@ func (s *server) insertSearchRecord(ctx context.Context, trace *searchTrace, pip
 	if trace.embedder != "" {
 		embedder, textVersion = &trace.embedder, &trace.textVersion
 	}
+	if trace.degraded != "" {
+		degraded = &trace.degraded
+	}
+	if trace.degradedCause != "" {
+		degradedCause = &trace.degradedCause
+	}
 	origin := trace.origin
 	_, err = s.deps.Store.Pool.Exec(ctx, searchRecordInsert,
 		trace.id, trace.started, origin.Source(), origin.CallerKind(), origin.CallerID(), origin.Client(),
 		trace.words, string(filters), trace.keywordsOnly, trace.limit, trace.offset, trace.total, trace.broadened,
 		trace.shape, trace.resultKinds, trace.resultIDs, fallback, embedder, textVersion, string(steps), trace.totalUS,
-		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut)
+		trace.embedUS, trace.status, trace.httpStatus, pipeline, trace.wordsCut, degraded, degradedCause)
 	return err
 }
 

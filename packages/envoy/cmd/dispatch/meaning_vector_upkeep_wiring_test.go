@@ -51,12 +51,12 @@ func meaningVectorHideFixture(t *testing.T, database *store.Store, project strin
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build the meaning vector graphs: %v", err)
 	}
 	indexes, err := store.ReadMeaningVectorIndexes(ctx, database.Pool, []string{project})
-	if err != nil || len(indexes) != 1 {
-		t.Fatalf("%s's graph reads %+v (error %v); want one", project, indexes, err)
+	if err != nil || len(indexes) != len(store.MeaningGraphKinds) {
+		t.Fatalf("%s's graphs read %+v (error %v); want one of each kind", project, indexes, err)
 	}
 	var copies int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key = $1 and owner_id = $2`, project, document).Scan(&copies); err != nil ||

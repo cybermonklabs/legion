@@ -24,6 +24,7 @@ const (
 	GuardPause       Guard = "pause"
 	GuardFreezing    Guard = "freezing"
 	GuardOtherBuilds Guard = "other_builds"
+	GuardGraphBuilds Guard = "graph_builds"
 	GuardGauge       Guard = "gauge"
 	GuardLoad        Guard = "load"
 	GuardDisk        Guard = "disk"
@@ -36,7 +37,8 @@ type GuardInput struct {
 	OldestAge       int64
 	OldestName      string
 	FreezeThreshold int64
-	OtherBuilds     int // pg_stat_progress_create_index rows with datname = current_database()
+	OtherBuilds     int  // pg_stat_progress_create_index rows with datname = current_database()
+	GraphBuilds     bool // a session holds store.MeaningGraphBuildsKey: meaning graph builds run
 	Reading         *dbgauge.Reading
 	GaugeErr        error
 	Now             time.Time
@@ -55,9 +57,11 @@ type Admission struct {
 }
 
 // Admit judges a start by its statement's guards. The cycle's cleanup takes the pause alone. A
-// rebuild, the cycle's or a want's, takes six, in order, the first that refuses deciding: pause;
+// rebuild, the cycle's or a want's, takes seven, in order, the first that refuses deciding: pause;
 // freezing, a relation past the freeze threshold; other_builds, another index build of this
-// database; gauge, a failed or missing reading; load, a newest sample more than LoadFreshness old,
+// database; graph_builds, meaning graph builds running, which hold store.MeaningGraphBuildsKey also
+// between their builds, and whose partial builds a REINDEX CONCURRENTLY waits for before it ends;
+// gauge, a failed or missing reading; load, a newest sample more than LoadFreshness old,
 // or BusyCores + StatementCores not below CPUBar × CurrentCores; and disk, FreeBytes − ReserveBytes
 // below the need, IndexBytes × DiskFactor, which the reading carries as need_bytes. Room that
 // automatic storage increase could add later counts for nothing.
@@ -80,6 +84,9 @@ func Admit(in GuardInput) Admission {
 	}
 	if in.OtherBuilds > 0 {
 		return Admission{Guard: GuardOtherBuilds, Reading: map[string]any{"other_builds": in.OtherBuilds}}
+	}
+	if in.GraphBuilds {
+		return Admission{Guard: GuardGraphBuilds, Reading: map[string]any{"graph_builds": true}}
 	}
 	if in.GaugeErr != nil {
 		return Admission{Guard: GuardGauge, Reading: map[string]any{"error": in.GaugeErr.Error()}}
@@ -106,7 +113,7 @@ func Admit(in GuardInput) Admission {
 }
 
 // readingOrder is the order the lines print a reading's fields in.
-var readingOrder = []string{"paused", "oldest_relation", "oldest_age", "freeze_threshold", "other_builds", "error",
+var readingOrder = []string{"paused", "oldest_relation", "oldest_age", "freeze_threshold", "other_builds", "graph_builds", "error",
 	"busy_cores", "statement_cores", "current_cores", "bar", "newest_sample", "sample_age",
 	"free_bytes", "reserve_bytes", "growable_bytes", "index_bytes", "disk_factor", "need_bytes"}
 

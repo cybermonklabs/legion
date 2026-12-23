@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -16,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A rebuild of a project's graph between a search's read of which graphs it walks
-// (meaningVectorReachIn) and the statement that walks them: the search must not walk a graph no
-// prewarm pass recorded. The fixture is search_meaning_vectors_test.go's.
+// A rebuild of a project's graph between a search's reach read, which reads which graphs it walks,
+// and the items that walk them: the search must not walk a graph no prewarm pass recorded. The
+// fixture is search_meaning_vectors_test.go's.
 
 // ownConnection is a connection of the test's own to database, outside the pool the server
 // searches on, closed at the test's end.
@@ -32,49 +33,41 @@ func ownConnection(t *testing.T, database *store.Store) *pgx.Conn {
 	return conn
 }
 
-// heldSearch is a search the test holds after its read of which graphs it walks and before the
-// statement that walks them (holdSearchBeforeItsWalk): its backend, the function that lets it go
-// on, and the channel its answer arrives on.
+// heldSearch is a search the test holds after its reach read and before its first item
+// (holdSearchBeforeItsWalk): the backend that took its locks, the function that lets it go on, and
+// the channel its answer arrives on.
 type heldSearch struct {
 	pid     uint32
 	release func()
 	answer  <-chan *httptest.ResponseRecorder
 }
 
-// holdSearchBeforeItsWalk starts the search of target on w as alice and holds it once it has read
-// which graphs it walks, before it walks them: a transaction of the test's own holds embeddings
-// under ACCESS EXCLUSIVE, which the statement that walks reads and nothing the search runs before
-// it does (the search_items drain a test server runs before each search writes search_items, so
-// that table would hold the search before its read). It answers once the search's backend waits
-// there and holds the lock the read took on meaning_vectors_residency, so the read has answered.
-func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target string) heldSearch {
+// holdSearchBeforeItsWalk starts the search of target on w as alice and holds every item of its
+// meaning queue before it runs (server.beforeMeaningItem), so the search has read its reach and
+// walked nothing. It answers once the first item is held, with the backend that holds ACCESS SHARE
+// on graph, the connection that took the lock and the reach read.
+func holdSearchBeforeItsWalk(t *testing.T, w *vectorArmWorld, target, graph string) heldSearch {
 	t.Helper()
 	ctx := context.Background()
-	hold, err := ownConnection(t, w.database).Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	reached, proceed := make(chan struct{}), make(chan struct{})
+	var first, released sync.Once
+	w.served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
+		first.Do(func() { close(reached) })
+		<-proceed
+		return nil
 	}
-	if _, err := hold.Exec(ctx, `lock table embeddings in access exclusive mode`); err != nil {
-		t.Fatalf("hold embeddings: %v", err)
-	}
-	release := func() { _ = hold.Commit(context.Background()) }
+	release := func() { released.Do(func() { close(proceed) }) }
 	testcleanup.Add(t, release)
 	answer := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answer <- serveSearch(w.handler, searchAs(target, "alice", "")) }()
-	pid := testwait.Until(t, "the search to read its graphs and wait for embeddings", func() (uint32, bool) {
-		var pid uint32
-		if err := w.database.Pool.QueryRow(ctx, `
-			select coalesce((select l.pid from pg_locks l
-			  where l.locktype = 'relation' and l.relation = 'embeddings'::regclass and not l.granted
-			    and l.database = (select oid from pg_database where datname = current_database())
-			    and exists (select from pg_locks r
-			                 where r.pid = l.pid and r.locktype = 'relation' and r.granted and r.database = l.database
-			                   and r.relation = 'meaning_vectors_residency'::regclass)
-			  limit 1), 0)`).Scan(&pid); err != nil {
-			t.Fatalf("read the search's backend: %v", err)
-		}
-		return pid, pid != 0
-	})
+	testwait.Receive(t, "the search to read its reach and take its first item", reached)
+	var pid uint32
+	if err := w.database.Pool.QueryRow(ctx, `select coalesce((select l.pid from pg_locks l
+		  where l.locktype = 'relation' and l.relation = to_regclass($1) and l.granted and l.mode = 'AccessShareLock'
+		    and l.database = (select oid from pg_database where datname = current_database()) and l.pid <> pg_backend_pid()
+		  limit 1), 0)`, graph).Scan(&pid); err != nil || pid == 0 {
+		t.Fatalf("read the backend that holds %s for the search (%d): %v", graph, pid, err)
+	}
 	return heldSearch{pid: pid, release: release, answer: answer}
 }
 
@@ -132,20 +125,19 @@ func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSe
 	return w.markedAnswer(t, target, unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the held search's answer", held.answer)))
 }
 
-// TestARebuildInPlaceWaitsForASearchThatReadItsGraph holds a search that has read which graphs it
-// walks to keeping a REINDEX of the graph and a VACUUM FULL of the partition, each of which writes
-// a new file under the same OID, from landing before its walk: once the read has answered, the
-// search holds ACCESS SHARE on the partition and its graph (and on no other partition, the default
-// one among them), the rebuild started then waits for the search's backend, and the search walks
-// the graph its read found recorded, finding the comment and the document by meaning with +vectors.
-// The rebuild finishes after the search ends. The control is the read without the statement that
-// takes those locks (meaningVectorLocksSQL): its only locks on the partition and the graph are
-// pg_relation_size's, which end with the call, so the rebuild finishes while the search waits and
-// the search's walk plans over the new file.
+// TestARebuildInPlaceWaitsForASearchThatReadItsGraph holds a search that has read its reach to
+// keeping a REINDEX of its comment graph and a VACUUM FULL of the partition, each of which writes a
+// new file under the same OID, from landing before its walks: once the reach read has answered, the
+// connection that read it holds ACCESS SHARE on the partition and each of its graphs (and on no
+// other partition, the default one among them), the rebuild started then waits for that backend,
+// and the search walks the graphs its read found recorded, finding the comment and the document by
+// meaning with +vectors. The rebuild finishes after the search ends. The control is a build whose
+// lock batch leaves out meaningVectorLocksSQL: its only locks on the partition and the graphs are
+// pg_relation_size's, which end with the call, so the rebuild finishes while the search waits.
 func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, project, statement string }{
-		{"REINDEX", "VRIX", `reindex index public.meaning_vectors_p_vrix_hnsw`},
+		{"REINDEX", "VRIX", `reindex index public.` + store.MeaningGraphName("meaning_vectors_p_vrix", "comment")},
 		{"VACUUM FULL", "VVFL", `vacuum full public.meaning_vectors_p_vvfl`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -155,7 +147,7 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 			w.prewarm(t, row.project)
 			partition := "meaning_vectors_p_" + strings.ToLower(row.project)
 			target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {row.project}}.Encode()
-			held := holdSearchBeforeItsWalk(t, w, target)
+			held := holdSearchBeforeItsWalk(t, w, target, store.MeaningGraphName(partition, "comment"))
 			var locks []string
 			if err := w.database.Pool.QueryRow(context.Background(), `
 				select coalesce(array_agg(c.relname || ' ' || l.mode order by c.relname, l.mode), '{}')
@@ -165,9 +157,13 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 				   and c.relname like 'meaning_vectors_%' and c.relname not like 'meaning_vectors_residency%'`, held.pid).Scan(&locks); err != nil {
 				t.Fatalf("read the search's locks: %v", err)
 			}
-			for _, want := range []string{partition + " AccessShareLock", partition + "_hnsw AccessShareLock"} {
+			wants := []string{partition + " AccessShareLock"}
+			for _, kind := range store.MeaningGraphKinds {
+				wants = append(wants, store.MeaningGraphName(partition, kind.Key)+" AccessShareLock")
+			}
+			for _, want := range wants {
 				if !slices.Contains(locks, want) {
-					t.Errorf("between its read and its walk the search holds %v, want %s among them", locks, want)
+					t.Errorf("between its reach read and its walks the search holds %v, want %s among them", locks, want)
 				}
 			}
 			if slices.ContainsFunc(locks, func(lock string) bool { return strings.HasPrefix(lock, "meaning_vectors_default ") }) {
@@ -203,19 +199,19 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 }
 
 // TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead holds a search to walking no graph
-// that REINDEX CONCURRENTLY swaps in after the search read which graphs it walks. No lock a search
-// can take keeps that swap out: it waits for transactions whose snapshot predates the rebuild's
-// validation, so the search here begins after it (an older snapshot of the test's own holds the
-// rebuild at "waiting for old snapshots" meanwhile), and the swap lands between the search's read
-// and its walk. The rebuild then waits for the search before it marks the old graph dead, and the
-// search's walks never start (meaningVectorGraphsGate): it finds neither the comment nor the
-// document, which share no word with the query, as the statement of before the arms finds neither.
-// The controls are the statement without meaningVectorGraphsGate, whose walk plans over the new
-// graph and finds both, and the prewarm pass after the rebuild, after which the same search finds
-// both.
+// that REINDEX CONCURRENTLY swaps in after the search read its reach. No lock a search can take
+// keeps that swap out: it waits for transactions whose snapshot predates the rebuild's validation,
+// so the search here begins after it (an older snapshot of the test's own holds the rebuild at
+// "waiting for old snapshots" meanwhile), and the swap of the comment graph lands between the
+// search's reach read and its walks. The rebuild then waits for the search before it marks the old
+// graph dead, and the comment walk's gate and its graph check find the graph moved
+// (meaningGraphCurrentSQL): the comment slice is left out, marked graph_held, and the search finds
+// the document, whose graph did not move, and not the comment, which shares no word with the query.
+// The control is the prewarm pass after the rebuild, after which the same search finds both.
 func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) {
 	t.Parallel()
-	const project, graph = "VRCC", "public.meaning_vectors_p_vrcc_hnsw"
+	const project = "VRCC"
+	graph := "public." + store.MeaningGraphName("meaning_vectors_p_vrcc", "comment")
 	w := newVectorArmWorld(t, project)
 	graphs(t, w.database)
 	w.prewarm(t, project)
@@ -256,7 +252,7 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 		now := phase()
 		return now, now == "waiting for old snapshots"
 	})
-	held := holdSearchBeforeItsWalk(t, w, target)
+	held := holdSearchBeforeItsWalk(t, w, target, graph)
 	if err := older.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -270,12 +266,12 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 			finished, err, phase())
 	}
 	comments, documents, shape, degraded := w.searchAnswerOf(t, target, held)
-	if len(comments) != 0 || len(documents) != 0 {
-		t.Errorf("the search answered the comments %v and documents %v with shape %q: it walked the graph REINDEX CONCURRENTLY swapped in after its read, which no pass recorded",
-			comments, documents, shape)
+	if len(comments) != 0 || !slices.Equal(documents, []string{w.document}) {
+		t.Errorf("the search answered the comments %v and documents %v with shape %q, want no comment and %s: it walked the comment graph REINDEX CONCURRENTLY swapped in after its read, which no pass recorded, or left out a slice whose graph stood",
+			comments, documents, shape, w.document)
 	}
 	if degraded != contracts.SearchDegradedMeaningPartial {
-		t.Errorf("the search whose walk the swap kept from starting answered marked %q, want meaning_partial", degraded)
+		t.Errorf("the search whose comment walk the swap kept out answered marked %q, want meaning_partial", degraded)
 	}
 	if err := r.wait(t, "REINDEX CONCURRENTLY to finish once the search ended"); err != nil {
 		t.Fatalf("REINDEX CONCURRENTLY: %v", err)

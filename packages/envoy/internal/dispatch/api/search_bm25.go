@@ -89,10 +89,10 @@ const searchTotalCap = contracts.SearchTotalCap
 // statement names no end), the acting credential (seen), and its viewer. A statement of the
 // present also binds the read's answer after them (top): four arrays in the read's order; and
 // after those the capped count's answer (count), which a statement that counts inside itself, read
-// around the count's missing index, does not bind (searchBM25Totals). A meaning statement whose
-// document and comment arms read meaning_vectors binds the projects those arms walk after all of
-// them (vectors, searchMeaningVectorFormArms, withVectors), the last of what runMeaningSearch binds;
-// vectors is 0 in every other statement.
+// around the count's missing index, does not bind (searchBM25Totals). A meaning statement that binds
+// its arms' candidate statements' rows binds what those arms reach after all of them (vectors,
+// meaningArmsBoundSQL, withVectors), and their rows after that, the last of what runMeaningSearch
+// binds; vectors is 0 in every other statement.
 type searchBM25Params struct {
 	words, must, status, author, since, until, seen, viewer, top, count, vectors int
 }
@@ -1479,8 +1479,14 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine, n
 // second read takes half of what the first left of the bound, so the statements after it keep the
 // other half however it ends.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
+	return readBM25By(ctx, tx, parameters, parameters.boundClock().Now().Add(bound))
+}
+
+// readBM25By is readBM25 under the search's deadline, a moment of parameters.boundClock(), fixed
+// before the search's transaction began, so every connection of a search's meaning queue and its
+// page end by one deadline (runMeaningSearch).
+func readBM25By(ctx context.Context, tx pgx.Tx, parameters searchParameters, deadline time.Time) (searchBM25Read, error) {
 	boundClock := parameters.boundClock()
-	started := boundClock.Now()
 	var engine searchEngine
 	if parameters.engine != nil {
 		engine = *parameters.engine
@@ -1496,14 +1502,14 @@ func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound
 		return read, err
 	}
 	if broadened, ok := engine.broadened(); ok && ran && len(read.ids) == 0 {
-		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, (bound-boundClock.Now().Sub(started))/2); err != nil {
+		if read, err = readBM25Broadened(ctx, tx, parameters, broadened, read, deadline.Sub(boundClock.Now())/2); err != nil {
 			return read, err
 		}
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(bound-boundClock.Now().Sub(started))); err != nil {
+	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset+"; "+store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	read.deadline = started.Add(bound)
+	read.deadline = deadline
 	return read, nil
 }
 

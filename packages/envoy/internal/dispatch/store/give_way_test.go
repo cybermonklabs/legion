@@ -248,11 +248,14 @@ func TestTheSearchIndexBuildGivesWayToAMaintenanceBackend(t *testing.T) {
 	}
 }
 
-// TestAMeaningVectorGraphBuildGivesWay: a maintenance holder holds an open snapshot, and
-// BuildMeaningVectorIndexes builds a project's partition's first graph. On a store opened with
-// WithGiveWay it builds that graph, its wait for the snapshot inside its 1 s lock_timeout: the
-// watch cancelled the holder and told Gave of it. On a store opened without it, the control, the
-// build gives up with a *pgmigrate.LockTimeoutError behind the holder, which sleeps on.
+// TestAMeaningVectorGraphBuildGivesWay: a session named as a maintenance rebuild holds an open
+// snapshot, and BuildMeaningVectorIndexes builds a project's partition's graphs, one at a time,
+// each lock wait bounded at 2 s. A pass starts no build while the maintenance key is held, so the
+// session takes the key only once the first build waits for its snapshot, as a rebuild that started
+// after that build was sent would hold it. On a store opened with WithGiveWay that build's watch
+// cancels the session and tells Gave of it, and the build turns valid; the pass then starts no
+// other build, since the session's key stays held. On a store opened without it, the control, the
+// build gives up with a *pgmigrate.LockTimeoutError behind the session, which sleeps on.
 func TestAMeaningVectorGraphBuildGivesWay(t *testing.T) {
 	t.Parallel()
 	for _, row := range giveWayRows {
@@ -264,12 +267,82 @@ func TestAMeaningVectorGraphBuildGivesWay(t *testing.T) {
 			if err := s.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			h := holdUpAsMaintenance(t, ctx, s, "")
-			built, err := s.BuildMeaningVectorIndexes(ctx)
-			requireGaveWay(t, ctx, s, row, err, gave, h, "meaning vector index meaning_vectors_p_labl_hnsw", "ShareLock on virtualxid")
-			if row.giving && !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
-				t.Fatalf("the build built %q, want meaning_vectors_p_labl_hnsw", built)
+			h, takeKey := holdSnapshotAsMaintenance(t, ctx, s)
+			type answer struct {
+				built []string
+				err   error
 			}
+			done := make(chan answer, 1)
+			go func() {
+				built, err := s.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{lockTimeout: 2 * time.Second})
+				done <- answer{built, err}
+			}()
+			first := testwait.Until(t, "the first graph build to wait for the session's snapshot", func() (string, bool) {
+				var index string
+				err := s.Pool.QueryRow(ctx, `select c.relname from pg_stat_progress_create_index p join pg_class c on c.oid = p.index_relid
+					where p.datname = current_database() and $1 = any(pg_blocking_pids(p.pid))`, h.pid).Scan(&index)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					t.Fatal(err)
+				}
+				return index, index != ""
+			})
+			takeKey()
+			got := testwait.Receive(t, "the graph pass", done)
+			requireGaveWay(t, ctx, s, row, got.err, gave, h, "meaning graph "+first, "ShareLock on virtualxid")
+			if row.giving && !slices.Equal(got.built, []string{first}) {
+				t.Fatalf("the pass built %q, want %s alone while the session holds the maintenance key", got.built, first)
+			}
+		})
+	}
+}
+
+// holdSnapshotAsMaintenance opens a session of the test's own on s's database named
+// MaintenanceReindexApplication, which opens a REPEATABLE READ transaction and reads in it, so it
+// holds a snapshot and no key. It answers the session, as holdUpAsMaintenance does, and the
+// function that has it take the maintenance key and run pg_sleep(60) in the same transaction, and
+// returns once that runs, which ends when the test does.
+func holdSnapshotAsMaintenance(t *testing.T, ctx context.Context, s *Store) (maintenanceHolder, func()) {
+	t.Helper()
+	config := s.Pool.Config().ConnConfig.Copy()
+	config.RuntimeParams["application_name"] = MaintenanceReindexApplication
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close(context.Background()) })
+	var h maintenanceHolder
+	if err := conn.QueryRow(ctx, `select pid, backend_start from pg_stat_activity where pid = pg_backend_pid()`).Scan(&h.pid, &h.backendStart); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `select 1`); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	h.ended = ended
+	return h, func() {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `select pg_advisory_lock($1, 0)`, giveWayKey); err != nil {
+			t.Fatalf("take the maintenance key: %v", err)
+		}
+		sleeping, stop := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_, err := tx.Exec(sleeping, `select pg_sleep(60)`)
+			_ = tx.Rollback(context.Background())
+			ended <- err
+		}()
+		t.Cleanup(func() {
+			stop()
+			testwait.Receive(t, "the maintenance holder's sleep to end, before its connection closes", done)
+		})
+		testwait.Until(t, "the maintenance holder's sleep to run", func() (bool, bool) {
+			running := holderSleeps(t, ctx, s, h.pid)
+			return running, running
 		})
 	}
 }

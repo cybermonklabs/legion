@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// armsTrace records each statement the server's pool starts and the backend it starts on, in
-// order (testServerOptions.tracer), and hands each, before pgx sends it, to the function a test
-// set (atStart).
+// armsTrace records each statement the server's pool starts, a batch's statements among them, and
+// the backend it starts on, in order (testServerOptions.tracer), and hands each statement sent
+// alone, before pgx sends it, to the function a test set (atStart).
 type armsTrace struct {
 	mu    sync.Mutex
 	sent  []armsTraced
@@ -53,15 +52,27 @@ func (r *armsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pg
 	return ctx
 }
 
-// atStart sets the function each statement is handed before pgx sends it, on the goroutine that
-// sends it.
+func (r *armsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *armsTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *armsTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sent = append(r.sent, armsTraced{pid: conn.PgConn().PID(), sql: data.SQL})
+}
+
+func (r *armsTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+// atStart sets the function each statement sent alone is handed before pgx sends it, on the
+// goroutine that sends it.
 func (r *armsTrace) atStart(start func(conn *pgx.Conn, sql string)) {
 	r.mu.Lock()
 	r.start = start
 	r.mu.Unlock()
 }
-
-func (r *armsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // mark is how many statements r has recorded.
 func (r *armsTrace) mark() int {
@@ -77,34 +88,26 @@ func (r *armsTrace) since(mark int) []armsTraced {
 	return slices.Clone(r.sent[mark:])
 }
 
-// armsRun is how one search ran its meaning statement, read from the statements its server's pool
-// started: the backends that ran a vector form's arms' statement (arms), its page statement (page)
-// and the vector form whole (whole), and the exports it sent.
+// armsRun is how one search ran its meaning queue, read from the statements its server's pool
+// started: the backends that ran an item of the queue (items, one entry per item), that ran a page
+// statement binding the queue's rows (page) and that opened a helper's transaction (opened), and
+// the exports it sent.
 type armsRun struct {
-	arms, page, whole []uint32
-	exports           []string
+	items, page, opened []uint32
+	exports             []string
 }
 
 // armsRunOf reads sent, the statements of one search of a set armsRunSets holds, as armsRun.
 func armsRunOf(sent []armsTraced) armsRun {
-	splits := map[string]searchMeaningSplit{}
-	for _, kinds := range armsRunSets {
-		maps.Copy(splits, kinds.statements().splits)
-	}
-	arms, pages := map[string]bool{}, map[string]bool{}
-	for _, split := range splits {
-		arms[split.arms], pages[split.page] = true, true
-	}
 	var run armsRun
 	for _, statement := range sent {
-		_, whole := splits[statement.sql]
 		switch {
-		case arms[statement.sql]:
-			run.arms = append(run.arms, statement.pid)
-		case pages[statement.sql]:
+		case strings.HasPrefix(statement.sql, "/* meaning "):
+			run.items = append(run.items, statement.pid)
+		case armsRunPages[statement.sql]:
 			run.page = append(run.page, statement.pid)
-		case whole:
-			run.whole = append(run.whole, statement.pid)
+		case armsSnapshotClause.MatchString(statement.sql):
+			run.opened = append(run.opened, statement.pid)
 		case strings.Contains(statement.sql, "pg_export_snapshot"):
 			run.exports = append(run.exports, statement.sql)
 		}
@@ -113,7 +116,8 @@ func armsRunOf(sent []armsTraced) armsRun {
 }
 
 // armsRunSets is the sets of kinds whose statements armsRunOf recognises: every kind, documents
-// alone and comments alone, the sets the parallel-arms tests search.
+// alone and comments alone, the sets the queue tests search; armsRunPages is every page statement
+// of theirs that binds a queue's rows.
 var armsRunSets = func() []searchKinds {
 	sets := []searchKinds{0}
 	for _, kind := range []string{"document", "comment"} {
@@ -126,19 +130,33 @@ var armsRunSets = func() []searchKinds {
 	return sets
 }()
 
-// beside is whether the search ran its arms on a connection of their own and then its page
-// statement, and never the vector form whole.
+var armsRunPages = func() map[string]bool {
+	pages := map[string]bool{}
+	for _, kinds := range armsRunSets {
+		statements := kinds.statements()
+		for _, forms := range []*searchMeaningForms{statements.vectors, statements.bound} {
+			for _, form := range forms.forms() {
+				pages[*form.text] = true
+			}
+		}
+	}
+	return pages
+}()
+
+// beside is whether the search ran its page once and an item of its queue on a backend other than
+// the page's: a helper served the queue.
 func (r armsRun) beside() bool {
-	return len(r.arms) == 1 && len(r.page) == 1 && len(r.whole) == 0 && r.arms[0] != r.page[0]
+	return len(r.page) == 1 && slices.ContainsFunc(r.items, func(pid uint32) bool { return pid != r.page[0] })
 }
 
-// inline is whether the search ran the vector form whole, and no arms' or page statement.
+// inline is whether the search ran its page once and every item of its queue, one at least, on the
+// page's backend: conn 0 served the queue alone.
 func (r armsRun) inline() bool {
-	return len(r.arms) == 0 && len(r.page) == 0 && len(r.whole) == 1
+	return len(r.page) == 1 && len(r.items) > 0 && !slices.ContainsFunc(r.items, func(pid uint32) bool { return pid != r.page[0] })
 }
 
 func (r armsRun) String() string {
-	return fmt.Sprintf("arms' statements on backends %v, page statements on %v, the whole vector form on %v, exports %q", r.arms, r.page, r.whole, r.exports)
+	return fmt.Sprintf("items on backends %v, page statements on %v, helpers opened on %v, exports %q", r.items, r.page, r.opened, r.exports)
 }
 
 // armsWorld is a vectorArmWorld whose server's pool an armsTrace traces, which keeps the last
@@ -150,16 +168,17 @@ type armsWorld struct {
 	last  string
 }
 
-// armsAcquireForTest is how long an arms world's server waits for the arms' connection
-// (server.meaningArmsAcquire): the deployment's 5 ms sent a search's arms inline on a loaded
-// machine (one subtest in six runs of the identical-rows test, at a load average of 1,200 on 288
-// CPUs), and a test that reads the arms beside the keyword read must not depend on the machine.
-// TestASearchWithNoSecondConnectionRunsTheOneStatement keeps the deployment's wait for its held
+// armsAcquireForTest is how long an arms world's server's helpers wait for their connections
+// (server.meaningArmsAcquire): the deployment's 5 ms kept #9339's arms off their connection on a
+// loaded machine (one subtest in six runs of the identical-rows test, at a load average of 1,200 on
+// 288 CPUs), and a test that reads the helpers serving must not depend on the machine.
+// TestASearchWithNoHelperConnectionServesItsQueueAlone keeps the deployment's wait for its held
 // pool.
 const armsAcquireForTest = 10 * time.Second
 
 // newArmsWorld is buildVectorArmWorld of project on a server of options with residency, nil for a
-// server with the arms off, its pool traced, waiting armsAcquireForTest for the arms' connection.
+// server with the arms off, its pool traced, its helpers waiting armsAcquireForTest for their
+// connections.
 func newArmsWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *armsWorld {
 	t.Helper()
 	trace := &armsTrace{}
@@ -179,8 +198,8 @@ func newArmsWorld(t *testing.T, project string, options testServerOptions, resid
 }
 
 // search answers target's meaning answer as runMeaningSearch scanned it, as JSON, and how the
-// search ran its meaning statement. A search that does not answer 200 or scans no meaning answer
-// fails t.
+// search ran its meaning queue. A search that does not answer 200 or scans no meaning answer fails
+// t.
 func (w *armsWorld) search(t *testing.T, target string) (string, armsRun) {
 	t.Helper()
 	mark, answered := w.startSearch(target)
@@ -218,24 +237,24 @@ func (w *armsWorld) searchResult(t *testing.T, target string, mark int, response
 	return w.last, run
 }
 
-// inline is target's answer with the arms in the one statement (server.meaningArmsInline), as a
-// search with no second connection runs them: the reference. A search that does not run the
-// vector form whole fails t.
+// inline is target's answer with conn 0 serving the queue alone (server.meaningArmsInline), as a
+// search whose helpers have no connection serves it: the reference. A search that does not run
+// every item on conn 0 fails t.
 func (w *armsWorld) inline(t *testing.T, target string) string {
 	t.Helper()
 	w.served.meaningArmsInline = true
 	defer func() { w.served.meaningArmsInline = false }()
 	answer, run := w.search(t, target)
 	if !run.inline() {
-		t.Fatalf("%s with the arms inline ran %s, want the vector form whole", target, run)
+		t.Fatalf("%s with conn 0 alone ran %s, want every item on the page's backend", target, run)
 	}
 	return answer
 }
 
-// warmPool leaves two of the server's connections idle, so the next search finds its second
+// warmPool leaves two of the server's connections idle, so the next search's helper finds its
 // connection without opening one: opening one can take longer than meaningArmsAcquireWait on a
-// loaded machine, and a search that finds none runs its arms inline, as
-// TestASearchWithNoSecondConnectionRunsTheOneStatement holds.
+// loaded machine, and a search whose helpers find none serves its queue on conn 0 alone, as
+// TestASearchWithNoHelperConnectionServesItsQueueAlone holds.
 func (w *armsWorld) warmPool(t *testing.T) {
 	t.Helper()
 	pool := w.served.deps.Store.Pool
@@ -251,13 +270,17 @@ func (w *armsWorld) warmPool(t *testing.T) {
 	second.Release()
 }
 
-// beside is target's answer, which must have run its arms beside its keyword read.
+// beside is target's answer with conn 0 held off the shared queue while a helper holds a
+// connection (server.meaningConn0OffShared), so the helpers serve every item they can: the search
+// must have run an item on a helper.
 func (w *armsWorld) beside(t *testing.T, target string) string {
 	t.Helper()
 	w.warmPool(t)
+	w.served.meaningConn0OffShared = true
+	defer func() { w.served.meaningConn0OffShared = false }()
 	answer, run := w.search(t, target)
 	if !run.beside() {
-		t.Fatalf("%s ran %s, want its arms on a connection of their own and then its page statement", target, run)
+		t.Fatalf("%s ran %s, want an item on a helper and then its page statement", target, run)
 	}
 	return answer
 }
@@ -280,23 +303,22 @@ func armsTarget(route string, query url.Values) string {
 	return route + "?" + query.Encode()
 }
 
-// A search whose vector arms run beside its keyword read answers the rows the one statement
-// answers, in the same order, for a spread of searches: a small project, read exactly; a large one,
-// whose comments the arm walks through the partition's graph; one narrowed by an author (the
-// joined form); both projects named (a search of several projects, every project there is); a
-// search naming no project, which also reads the comments of no project; and a search of documents
-// alone and one of comments alone, each a set with one vector arm, whose page statement binds the
-// other arm's reach unread. Each runs twice, with two sets of words: once as the server runs it,
-// which must run the arms' statement on a backend of its own and the page statement on the
-// search's (armsRun.beside), and once with the arms inline (server.meaningArmsInline), the
-// reference; the two answers, as runMeaningSearch scanned them, must be equal. The world's comment
-// and document share no word with the first words, so only the arms find them, and a search that
-// reads the small project must answer the one its set ranks (finds).
+// A search whose helpers serve its meaning queue answers the rows conn 0 answers serving it alone,
+// in the same order, for a spread of searches: a small project, read exactly; a large one, whose
+// comments the arm walks through the partition's graph; one narrowed by an author (the joined
+// form); both projects named (a search of several projects, every project there is); a search
+// naming no project, which also reads the comments of no project; and a search of documents alone
+// and one of comments alone. Each runs twice, with two sets of words: once with conn 0 held off the
+// shared queue, which must run an item on a helper (armsRun.beside), and once with conn 0 alone
+// (server.meaningArmsInline), the reference; the two answers, as runMeaningSearch scanned them,
+// must be equal. The world's comment and document share no word with the first words, so only the
+// arms find them, and a search that reads the small project must answer the one its set ranks
+// (finds).
 //
 // The control is the same comparison once the small project's comment has lost its copies: the
-// answer beside the keyword read must now differ from the reference read before, so the comparison
-// sees one row of the arms' answer.
-func TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows(t *testing.T) {
+// answer with the helpers must now differ from the reference read before, so the comparison sees
+// one row of the arms' answer.
+func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	t.Parallel()
 	const small, large = "PSMA", "PLAR"
 	w := newArmsWorld(t, small, testServerOptions{meaningVectorExactWindows: 20}, NewMeaningVectorResidency())
@@ -304,8 +326,8 @@ func TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows(t *testing.
 	w.embedder.vectors["reef sounding"] = angledVector(0.7, 6)
 	graphs(t, w.database)
 	w.residency.Prewarm(context.Background(), w.database, time.Minute)
-	if warm := w.residency.Warm(); !slices.Contains(warm, large) {
-		t.Fatalf("the prewarm holds %v warm, want %s among them, so its comment arm walks", warm, large)
+	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
+		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
 	v1 := func(query url.Values) string { return armsTarget("/api/v1/search/results", query) }
 	v2 := func(query url.Values) string { return armsTarget("/api/v2/search-results", query) }
@@ -328,7 +350,7 @@ func TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows(t *testing.
 			t.Run(words+": "+row.name, func(t *testing.T) {
 				beside, inline := w.beside(t, row.target), w.inline(t, row.target)
 				if beside != inline {
-					t.Errorf("%s answered beside its keyword read:\n%s\nand with its arms inline:\n%s", row.target, beside, inline)
+					t.Errorf("%s answered with its helpers:\n%s\nand with conn 0 alone:\n%s", row.target, beside, inline)
 				}
 				if row.finds != "" && words == searchAtCutQuery && !strings.Contains(inline, row.finds) {
 					t.Errorf("%s answered %s, without %s, which only the arms find, so the comparison holds no arm's row", row.target, inline, row.finds)
@@ -343,33 +365,34 @@ func TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows(t *testing.
 		seedExec(t, w.database, "delete the comment's copies", `delete from meaning_vectors where owner_id = $1`, w.comment)
 		target := v1(url.Values{"q": {searchAtCutQuery}, "project": {small}})
 		if beside := w.beside(t, target); beside == reference {
-			t.Errorf("with the comment's copies deleted %s answered beside its keyword read what it answered with them, so the comparison sees no arm's row:\n%s", target, beside)
+			t.Errorf("with the comment's copies deleted %s answered with its helpers what it answered with them, so the comparison sees no arm's row:\n%s", target, beside)
 		}
 	})
 }
 
-// armsSnapshotClause is the clause of the arms' opening statement that imports the meaning
-// transaction's snapshot (runMeaningArms).
+// armsSnapshotClause is the clause of a helper's opening statement that imports the meaning
+// transaction's snapshot (meaningQueue.openHelper).
 var armsSnapshotClause = regexp.MustCompile(`set transaction snapshot '[^']*'; `)
 
-// A hide committed after the search exported its snapshot and before its arms' transaction began
-// changes neither half of the search: the arms import the snapshot the keyword read and the page
-// read, so the answer is the one the search answered just before the hide, the one statement's on
-// the same data. The hide deletes the copies of the world's document, which only the arms find,
-// and commits in the arms' goroutine once they hold their connection (beforeMeaningArmsOpen). The
-// one statement run after the hide no longer answers the document, so the race was hit.
+// A hide committed after the search exported its snapshot and before a helper's transaction began
+// changes no item: the helper imports the snapshot the keyword read and the page read, so the
+// answer is the one the search answered just before the hide. The hide deletes the copies of the
+// world's document, which only the arms find, and commits in the helper's goroutine once it holds
+// its connection (beforeMeaningArmsOpen); conn 0 is held off the shared queue, so the helper runs
+// the document's items. The one search run after the hide no longer answers the document, so the
+// race was hit.
 //
-// The control is the same search with the arms' transaction taking a snapshot of its own (the
+// The control is the same search with the helper's transaction taking a snapshot of its own (the
 // import taken out of its opening statement): it misses the document the page statement's snapshot
 // still holds, and its answer differs from the answer before the hide.
-func TestAHideBetweenTheExportAndTheArmsChangesNeitherHalf(t *testing.T) {
+func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		imports bool
 	}{
-		{"the arms import the snapshot", true},
-		{"the control: the arms take a snapshot of their own", false},
+		{"the helper imports the snapshot", true},
+		{"the control: the helper takes a snapshot of its own", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -397,20 +420,20 @@ func TestAHideBetweenTheExportAndTheArmsChangesNeitherHalf(t *testing.T) {
 				t.Fatalf("the hide ran %d times, want once", hides)
 			}
 			if after := w.inline(t, target); after == before {
-				t.Fatalf("after the hide the one statement answered what it answered before it, so the hide did not change the answer:\n%s", after)
+				t.Fatalf("after the hide conn 0 alone answered what it answered before it, so the hide did not change the answer:\n%s", after)
 			}
 			if row.imports && beside != before {
-				t.Errorf("with the hide committed between the export and the arms the search answered:\n%s\nwhere the one statement on the same data answered:\n%s", beside, before)
+				t.Errorf("with the hide committed between the export and the helper the search answered:\n%s\nwhere conn 0 alone on the same data answered:\n%s", beside, before)
 			}
 			if !row.imports && beside == before {
-				t.Errorf("control: with the arms on a snapshot of their own the search answered what the one statement answered before the hide, so this test cannot see the race:\n%s", beside)
+				t.Errorf("control: with the helper on a snapshot of its own the search answered what conn 0 alone answered before the hide, so this test cannot see the race:\n%s", beside)
 			}
 		})
 	}
 }
 
 // holdPool takes every connection of w's server's pool but one, held until t ends: a search that
-// takes the last one for its meaning transaction finds no second connection.
+// takes the last one for its meaning transaction finds no connection for a helper.
 func (w *armsWorld) holdPool(t *testing.T) func() {
 	t.Helper()
 	pool := w.served.deps.Store.Pool
@@ -432,17 +455,16 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 	return release
 }
 
-// A search whose second connection cannot be had, the server's pool held but for the one its
-// meaning transaction takes, waits meaningArmsAcquireWait for it in the arms' goroutine and runs
-// the vector form whole after its keyword read: it answers 200 and the rows of the one statement,
-// and runs no arms' statement. The held search keeps the deployment's wait (no
-// server.meaningArmsAcquire). The control is the same search once the pool is let go: it runs its
-// arms on a backend of their own, so the held pool is what kept them inline. The control runs
-// again under the deployment's wait, which must find an idle connection and run the arms beside in
-// at least one of armsDeploymentWaitTries searches, each after the pool was left with idle
-// connections (warmPool): a wait too short for an idle connection, such as 0, which puddle refuses
-// at once, never does.
-func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
+// A search whose helpers cannot have a connection, the server's pool held but for the one its
+// meaning transaction takes, waits meaningArmsAcquireWait for each in the helper's goroutine and
+// serves its queue on conn 0 alone: it answers 200 and the rows of conn 0 alone, and runs no item
+// on another backend. The held search keeps the deployment's wait (no server.meaningArmsAcquire).
+// The control is the same search once the pool is let go: an item runs on a helper, so the held
+// pool is what kept the queue on conn 0. The control runs again under the deployment's wait, which
+// must find an idle connection and run an item on a helper in at least one of
+// armsDeploymentWaitTries searches, each after the pool was left with idle connections (warmPool):
+// a wait too short for an idle connection, such as 0, which puddle refuses at once, never does.
+func TestASearchWithNoHelperConnectionServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
 	const armsDeploymentWaitTries = 5
 	w := newArmsWorld(t, "PNOC", testServerOptions{}, NewMeaningVectorResidency())
@@ -453,15 +475,17 @@ func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 	answer, run := w.search(t, target)
 	w.served.meaningArmsAcquire = armsAcquireForTest
 	release()
-	if !run.inline() || len(run.exports) != 1 {
-		t.Errorf("with no second connection the search ran %s, want one export and the vector form whole", run)
+	if !run.inline() || len(run.exports) != 1 || len(run.opened) != 0 {
+		t.Errorf("with no helper connection the search ran %s, want one export, no helper and every item on conn 0", run)
 	}
 	if answer != reference {
-		t.Errorf("with no second connection the search answered:\n%s\nwhere the one statement answered:\n%s", answer, reference)
+		t.Errorf("with no helper connection the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
+	w.served.meaningConn0OffShared = true
+	defer func() { w.served.meaningConn0OffShared = false }()
 	w.warmPool(t)
 	if _, run := w.search(t, target); !run.beside() {
-		t.Errorf("control: with the pool let go the search ran %s, want its arms on a backend of their own", run)
+		t.Errorf("control: with the pool let go the search ran %s, want an item on a helper", run)
 	}
 	w.served.meaningArmsAcquire = 0
 	defer func() { w.served.meaningArmsAcquire = armsAcquireForTest }()
@@ -474,17 +498,17 @@ func TestASearchWithNoSecondConnectionRunsTheOneStatement(t *testing.T) {
 		}
 		runs = append(runs, run.String())
 	}
-	t.Errorf("control: under the deployment's wait of %s, with idle connections, no search of %d ran its arms beside its keyword read: %v",
+	t.Errorf("control: under the deployment's wait of %s, with idle connections, no search of %d ran an item on a helper: %v",
 		meaningArmsAcquireWait, armsDeploymentWaitTries, runs)
 }
 
-// A search whose snapshot's export fails begins its meaning transaction again and runs the vector
-// form whole: it answers 200 and the rows of the one statement, and runs no arms' statement. The
-// failure is a call of a function that does not exist in place of pg_export_snapshot
-// (server.meaningArmsExport). The control shows the failure is one a search must begin again
-// after: the same statement in a transaction leaves it aborted, so the transaction's next statement
-// fails with SQLSTATE 25P02.
-func TestASearchWhoseExportFailsRunsTheOneStatement(t *testing.T) {
+// A search whose snapshot's export fails begins its meaning transaction again and serves its queue
+// on conn 0 alone: it answers 200 and the rows of conn 0 alone, and opens no helper. The failure is
+// a call of a function that does not exist in place of pg_export_snapshot
+// (server.meaningArmsExport). The control shows the failure is one a search must begin again after:
+// the same statement in a transaction leaves it aborted, so the transaction's next statement fails
+// with SQLSTATE 25P02.
+func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
 	const failing = "select pg_export_snapshot_missing()"
 	w := newArmsWorld(t, "PEXP", testServerOptions{}, NewMeaningVectorResidency())
@@ -493,11 +517,11 @@ func TestASearchWhoseExportFailsRunsTheOneStatement(t *testing.T) {
 	w.served.meaningArmsExport = failing
 	answer, run := w.search(t, target)
 	w.served.meaningArmsExport = ""
-	if !run.inline() || !slices.Equal(run.exports, []string{failing}) {
-		t.Errorf("with its export failing the search ran %s, want the failing export and the vector form whole", run)
+	if !run.inline() || !slices.Equal(run.exports, []string{failing}) || len(run.opened) != 0 {
+		t.Errorf("with its export failing the search ran %s, want the failing export, no helper and every item on conn 0", run)
 	}
 	if answer != reference {
-		t.Errorf("with its export failing the search answered:\n%s\nwhere the one statement answered:\n%s", answer, reference)
+		t.Errorf("with its export failing the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
 	t.Run("the control: the failed export aborts its transaction", func(t *testing.T) {
 		ctx := context.Background()
@@ -516,160 +540,175 @@ func TestASearchWhoseExportFailsRunsTheOneStatement(t *testing.T) {
 	})
 }
 
-// armsHeldMarker names the statement the cancellation test holds its arms on.
-const armsHeldMarker = "parallel arms held by the test"
+// armsHeldMarker names the statement the cancellation test holds a helper on.
+const armsHeldMarker = "meaning helper held by the test"
 
 // armsStopWithin is how soon a search whose meaning transaction ended must return, and how soon
-// after its return the backend of its cancelled arms must have stopped: five times
+// after its return the backend of its cancelled helper must have stopped: five times
 // client_connection_check_interval, within which Postgres finds the connection pgx closed, and
-// well inside the 15 s bound the arms' statement runs under, which a stop that never cancelled
-// would wait out.
+// well inside the 15 s bound the helper runs under, which a stop that never cancelled would wait
+// out.
 const armsStopWithin = 5 * searchClientConnectionCheckInterval
 
-// A search that ends while its arms run cancels them, though its client is still there: it
-// returns within armsStopWithin of the end, and within armsStopWithin of its return the backend
-// that ran the arms' statement stops running it. The arms are held on pg_sleep in their opening
-// statement (beforeMeaningArmsOpen), and the search's keyword read is held at its start
-// (armsTrace.atStart) until the test reads the arms running in pg_stat_activity, in the test's own
-// database and on the backend the trace saw open the arms' transaction; the test then terminates
-// the meaning transaction's backend, so the keyword read fails and the search ends with an error
-// while the request's context stands. pgx closes the arms' connection, and Postgres ends their
-// statement once it finds it closed, within client_connection_check_interval. A stop that never
-// cancelled the arms would wait for them through their bound, and the search would return late.
+// A search that ends while a helper runs cancels it, though its client is still there: it returns
+// within armsStopWithin of the end, and within armsStopWithin of its return the helper's backend
+// stops running. The helper is held on pg_sleep in its opening statement (beforeMeaningArmsOpen),
+// and the search's keyword read is held at its start (armsTrace.atStart) until the test reads the
+// helper running in pg_stat_activity, in the test's own database and on the backend the trace saw
+// open the helper's transaction; the test then terminates the meaning transaction's backend, so the
+// keyword read fails and the search ends with an error while the request's context stands
+// (meaningQueue.stop). pgx closes the helper's connection, and Postgres ends its statement once it
+// finds it closed, within client_connection_check_interval.
 //
-// The control is the same search on a server that leaves its arms running (server.keepMeaningArms):
-// armsStopWithin after the search has returned, the arms' backend still runs their statement, so
-// the probe can see a backend that was not stopped.
-func TestASearchThatEndsCancelsItsArms(t *testing.T) {
+// The control is the same held statement on a backend of the test's own that nothing cancels:
+// armsStopWithin after it began, the probe still reads it running, so the probe can see a backend
+// that was not stopped.
+func TestASearchThatEndsCancelsItsHelpers(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name string
-		keep bool
-	}{
-		{"the arms are cancelled", false},
-		{"the control: the arms are left running", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newArmsWorld(t, "PCAN", testServerOptions{}, NewMeaningVectorResidency())
-			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PCAN"}})
-			running := func() (uint32, bool) {
-				var pid uint32
-				err := w.database.Pool.QueryRow(context.Background(), `select pid from pg_stat_activity
-					where datname = current_database() and state = 'active' and pid <> pg_backend_pid()
-					  and query like '%' || $1 || '%' limit 1`, armsHeldMarker).Scan(&pid)
-				return pid, err == nil
-			}
-			held := make(chan struct{})
-			var once sync.Once
-			w.served.keepMeaningArms = row.keep
-			w.served.beforeMeaningArmsOpen = func(open string) string {
-				once.Do(func() { close(held) })
-				return open + "; select pg_sleep(60) /* " + armsHeldMarker + " */"
-			}
-			// The keyword read waits at its start until the test, on its own goroutine, has read
-			// the arms running and terminated the read's backend.
-			readPID := make(chan uint32, 1)
-			proceed := make(chan struct{})
-			var released sync.Once
-			release := func() { released.Do(func() { close(proceed) }) }
-			defer release()
-			var read sync.Once
-			w.trace.atStart(func(conn *pgx.Conn, sql string) {
-				if !strings.Contains(sql, "to_bm25query") {
-					return
-				}
-				read.Do(func() {
-					readPID <- conn.PgConn().PID()
-					<-proceed
-				})
-			})
-			w.warmPool(t)
-			mark, answered := w.startSearch(target)
-			testwait.Receive(t, "the arms to hold their connection", held)
-			own := testwait.Receive(t, "the keyword read to start", readPID)
-			arms := testwait.Until(t, "the arms' backend to run the held statement", running)
-			seedExec(t, w.database, "terminate the meaning transaction's backend", `select pg_terminate_backend($1, 5000)`, own)
-			terminatedAt := time.Now()
-			release()
-			response := testwait.Receive(t, "the search to answer", answered)
-			answeredAt := time.Now()
-			took := answeredAt.Sub(terminatedAt)
-			opened := slices.IndexFunc(w.trace.since(mark), func(statement armsTraced) bool { return armsSnapshotClause.MatchString(statement.sql) })
-			if opened < 0 || w.trace.since(mark)[opened].pid != arms {
-				t.Fatalf("the backend running the held arms, %d, is not the one the trace saw open the arms' transaction", arms)
-			}
-			if response.Code == http.StatusOK {
-				t.Fatalf("with its meaning transaction's backend terminated the search answered 200 %s", response.Body.String())
-			}
-			if took > armsStopWithin {
-				t.Errorf("the search answered %d %s after its meaning transaction's backend was terminated, want within %s: its arms' bound is %s",
-					response.Code, took.Round(time.Millisecond), armsStopWithin, searchStatementBound)
-			}
-			if row.keep {
-				defer seedExec(t, w.database, "end the arms left running", `select pg_terminate_backend($1)`, arms)
-				testwait.Span(t, armsStopWithin, "an absence: a backend left running shows nothing to wait on, and one the closed connection ends ends within client_connection_check_interval, so the control reads it past armsStopWithin")
-				if still, holds := running(); !holds || still != arms {
-					t.Errorf("control: %s after the search answered %d, with nothing to cancel its arms, backend %d runs them %t, want it still running them",
-						armsStopWithin, response.Code, arms, holds)
-				}
-				return
-			}
-			testwait.Until(t, "the cancelled arms' backend to stop running their statement", func() (bool, bool) {
-				_, holds := running()
-				return true, !holds
-			})
-			if late := time.Since(answeredAt); late > armsStopWithin {
-				t.Errorf("%s after the search answered %d, backend %d still ran the arms' statement it should have cancelled, want within %s",
-					late.Round(time.Millisecond), response.Code, arms, armsStopWithin)
-			}
+	w := newArmsWorld(t, "PCAN", testServerOptions{}, NewMeaningVectorResidency())
+	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PCAN"}})
+	held := "select pg_sleep(60) /* " + armsHeldMarker + " */"
+	running := func(not uint32) (uint32, bool) {
+		var pid uint32
+		err := w.database.Pool.QueryRow(context.Background(), `select pid from pg_stat_activity
+			where datname = current_database() and state = 'active' and pid <> pg_backend_pid() and pid <> $2
+			  and query like '%' || $1 || '%' limit 1`, armsHeldMarker, not).Scan(&pid)
+		return pid, err == nil
+	}
+	t.Run("the control: a held statement nothing cancels", func(t *testing.T) {
+		own := ownConnection(t, w.database)
+		var pid uint32
+		if err := own.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		ended := make(chan struct{})
+		go func() {
+			defer close(ended)
+			_, _ = own.Exec(ctx, held)
+		}()
+		defer func() {
+			cancel()
+			<-ended
+		}()
+		testwait.Until(t, "the held statement to run", func() (uint32, bool) { return running(0) })
+		testwait.Span(t, armsStopWithin, "an absence: a backend nothing cancels shows nothing to wait on, so the control reads it past armsStopWithin")
+		if still, holds := running(0); !holds || still != pid {
+			t.Errorf("control: %s after it began, with nothing to cancel it, backend %d runs the held statement %t, want it still running", armsStopWithin, pid, holds)
+		}
+	})
+	opening := make(chan struct{})
+	var once sync.Once
+	w.served.beforeMeaningArmsOpen = func(open string) string {
+		once.Do(func() { close(opening) })
+		return open + "; " + held
+	}
+	// The keyword read waits at its start until the test, on its own goroutine, has read the helper
+	// running and terminated the read's backend.
+	readPID := make(chan uint32, 1)
+	proceed := make(chan struct{})
+	var released sync.Once
+	release := func() { released.Do(func() { close(proceed) }) }
+	defer release()
+	var read sync.Once
+	w.trace.atStart(func(conn *pgx.Conn, sql string) {
+		if !strings.Contains(sql, "to_bm25query") {
+			return
+		}
+		read.Do(func() {
+			readPID <- conn.PgConn().PID()
+			<-proceed
 		})
+	})
+	w.warmPool(t)
+	mark, answered := w.startSearch(target)
+	testwait.Receive(t, "the helper to hold its connection", opening)
+	own := testwait.Receive(t, "the keyword read to start", readPID)
+	helper := testwait.Until(t, "the helper's backend to run the held statement", func() (uint32, bool) { return running(own) })
+	seedExec(t, w.database, "terminate the meaning transaction's backend", `select pg_terminate_backend($1, 5000)`, own)
+	terminatedAt := time.Now()
+	release()
+	response := testwait.Receive(t, "the search to answer", answered)
+	answeredAt := time.Now()
+	if run := armsRunOf(w.trace.since(mark)); !slices.Contains(run.opened, helper) {
+		t.Fatalf("the backend running the held helper, %d, is not one the trace saw open a helper's transaction: %s", helper, run)
+	}
+	if response.Code == http.StatusOK {
+		t.Fatalf("with its meaning transaction's backend terminated the search answered 200 %s", response.Body.String())
+	}
+	if took := answeredAt.Sub(terminatedAt); took > armsStopWithin {
+		t.Errorf("the search answered %d %s after its meaning transaction's backend was terminated, want within %s: its helper's bound is %s",
+			response.Code, took.Round(time.Millisecond), armsStopWithin, searchStatementBound)
+	}
+	testwait.Until(t, "the cancelled helper's backend to stop running its statement", func() (bool, bool) {
+		_, holds := running(own)
+		return true, !holds
+	})
+	if late := time.Since(answeredAt); late > armsStopWithin {
+		t.Errorf("%s after the search answered %d, backend %d still ran the helper's statement it should have cancelled, want within %s",
+			late.Round(time.Millisecond), response.Code, helper, armsStopWithin)
 	}
 }
 
-// stop cancels arms that have not answered and returns only once they have: no arms' statement
-// of a search outlives it. The arms here are built by hand, with a cancel that records it ran and
-// a done channel the test sends on. A stop that does not cancel within armsStopWithin fails the
-// test rather than hanging it. The control is the same check of a stop that cancels and does not
-// wait, which returns before the arms answer.
-func TestMeaningArmsStopWaitsForTheArms(t *testing.T) {
+// stop cancels each helper still running and returns only once each has ended: no item of a
+// search outlives it. The helper here is a goroutine the test starts by hand, which ends once its
+// context is cancelled and the test lets it go. A stop that does not cancel within armsStopWithin
+// fails the test rather than hanging it. The control is the same check of a stop that cancels and
+// does not wait, which returns before the helper ends.
+func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	t.Parallel()
-	waits := func(stop func(*meaningArms)) (bool, error) {
-		cancelled := make(chan struct{})
-		arms := &meaningArms{cancel: func() { close(cancelled) }, done: make(chan meaningArmsAnswer, 1)}
+	waits := func(stop func(*meaningQueue)) (bool, error) {
+		q := &meaningQueue{}
+		q.changed = sync.NewCond(&q.mu)
+		ctx, cancel := context.WithCancel(context.Background())
+		q.cancels = []context.CancelFunc{cancel}
+		cancelled, done := make(chan struct{}), make(chan struct{})
+		q.wait.Add(1)
+		go func() {
+			defer q.wait.Done()
+			<-ctx.Done()
+			close(cancelled)
+			<-done
+		}()
 		returned := make(chan struct{})
-		go func() { stop(arms); close(returned) }()
+		go func() { stop(q); close(returned) }()
 		select {
 		case <-cancelled:
 		case <-time.After(armsStopWithin):
-			arms.done <- meaningArmsAnswer{}
-			return false, fmt.Errorf("stop did not cancel the arms within %s", armsStopWithin)
+			cancel()
+			close(done)
+			return false, fmt.Errorf("stop did not cancel the helper within %s", armsStopWithin)
 		}
 		select {
 		case <-returned:
+			close(done)
 			return false, nil
 		case <-time.After(100 * time.Millisecond):
 		}
-		arms.done <- meaningArmsAnswer{}
+		close(done)
 		select {
 		case <-returned:
 			return true, nil
 		case <-time.After(armsStopWithin):
-			return true, errors.New("stop did not return once the arms answered")
+			return true, errors.New("stop did not return once the helper ended")
 		}
 	}
-	if waited, err := waits((*meaningArms).stop); !waited || err != nil {
-		t.Errorf("stop waited for the arms %t (%v), want it to return only once they answered", waited, err)
+	if waited, err := waits((*meaningQueue).stop); !waited || err != nil {
+		t.Errorf("stop waited for the helper %t (%v), want it to return only once the helper ended", waited, err)
 	}
-	if waited, _ := waits(func(a *meaningArms) { a.cancel() }); waited {
-		t.Error("control: a stop that only cancels waited for the arms, so this check cannot see a stop that does not wait")
+	if waited, _ := waits(func(q *meaningQueue) {
+		for _, cancel := range q.cancels {
+			cancel()
+		}
+	}); waited {
+		t.Error("control: a stop that only cancels waited for the helper, so this check cannot see a stop that does not wait")
 	}
 }
 
-// armsFailOnOpen is an addition to the arms' opening statement (beforeMeaningArmsOpen) that makes
-// their statement fail, and a pause that holds them in it: a search_path of pg_catalog alone, in
-// which the statement's unqualified meaning_vectors and embeddings name no relation, after the
-// lock read, which names public.meaning_vectors; and a pg_sleep past any bound.
+// armsFailOnOpen is an addition to a helper's opening statement (beforeMeaningArmsOpen) that makes
+// every item it runs fail, and a pause that holds it in its opening: a search_path of pg_catalog
+// alone, in which an item's unqualified meaning_vectors and embeddings name no relation; and a
+// pg_sleep past any bound.
 const (
 	armsFailOnOpen   = "; set local search_path = pg_catalog"
 	armsSleepOnOpen  = "; select pg_sleep(60)"
@@ -687,39 +726,39 @@ func armsDegraded(t *testing.T, response *httptest.ResponseRecorder) string {
 	return answer.Degraded
 }
 
-// Arms whose statement fails for a reason other than the search's bound leave the search to run
-// the one statement after its keyword read: it runs the arms' statement, no page statement and the
-// vector form whole, and answers the one statement's rows (armsFailOnOpen). The control is the
-// reference itself: it holds the comment and the document only the arms find, so a fallback that
-// answered the page over arms with no rows would differ from it.
-func TestFailedArmsLeaveTheSearchToTheOneStatement(t *testing.T) {
+// Items that fail on a helper for a reason other than the search's bound or a lock wait go to conn
+// 0, which runs them again: the search answers the rows of conn 0 alone, and every item it kept ran
+// on conn 0's backend after the helper's failed (armsFailOnOpen). The control is the reference
+// itself: it holds the comment and the document only the arms find, so a fallback that answered the
+// page over arms with no rows would differ from it.
+func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PFAI", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PFAI"}})
 	reference := w.inline(t, target)
 	if !strings.Contains(reference, w.document) || !strings.Contains(reference, w.comment) {
-		t.Fatalf("control: the one statement answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
+		t.Fatalf("control: conn 0 alone answered %s, without the comment %s and the document %s only the arms find", reference, w.comment, w.document)
 	}
 	w.served.beforeMeaningArmsOpen = func(open string) string { return open + armsFailOnOpen }
 	w.warmPool(t)
 	answer, run := w.search(t, target)
 	w.served.beforeMeaningArmsOpen = nil
-	if len(run.arms) != 1 || len(run.page) != 0 || len(run.whole) != 1 {
-		t.Errorf("with its arms failing the search ran %s, want their statement, no page statement and the vector form whole", run)
+	if len(run.opened) == 0 || len(run.page) != 1 || !slices.Contains(run.items, run.page[0]) {
+		t.Errorf("with its helper failing the search ran %s, want a helper opened and the items run again on conn 0", run)
 	}
 	if answer != reference {
-		t.Errorf("with its arms failing the search answered:\n%s\nwhere the one statement answered:\n%s", answer, reference)
+		t.Errorf("with its helper failing the search answered:\n%s\nwhere conn 0 alone answered:\n%s", answer, reference)
 	}
 }
 
-// A search whose arms Postgres ends at the search's bound ends at that bound, as one whose one
-// statement it ends does: it does not run the one statement, which would spend a second bound on
-// the same arms, and its keyword fallback answers, marked meaning_timeout, or it answers 503
-// SEARCH_TIMEOUT where that finds nothing. The arms are held in their opening statement past the
-// bound (armsSleepOnOpen), which ends search statements at armsBoundForTest. The control is
-// TestFailedArmsLeaveTheSearchToTheOneStatement, whose arms fail for another reason and whose run
-// reads the vector form whole, so the count of whole forms read here can see one.
-func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
+// A search whose helper Postgres ends at the search's bound ends at that bound: its items end
+// there too, since each runs under what is left of the one deadline, and its keyword fallback
+// answers, marked meaning_timeout, or it answers 503 SEARCH_TIMEOUT where that finds nothing. The
+// helper is held in its opening statement past the bound (armsSleepOnOpen), which ends search
+// statements at armsBoundForTest, and conn 0 waits for it to open or stay out before it reads the
+// reach. The control is TestItemsAHelperFailsRunOnConn0, whose helper fails for another reason and
+// whose search reads its page, so the count of pages read here can see one.
+func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PBND", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
@@ -735,30 +774,25 @@ func TestArmsEndedAtTheBoundEndTheSearchThere(t *testing.T) {
 	run := armsRunOf(w.trace.since(mark))
 	timedOut := response.Code == http.StatusServiceUnavailable && strings.Contains(response.Body.String(), "SEARCH_TIMEOUT")
 	fellBack := response.Code == http.StatusOK && armsDegraded(t, response) == contracts.SearchDegradedMeaningTimeout
-	if len(run.whole) != 0 || len(run.page) != 0 || (!timedOut && !fellBack) {
-		t.Errorf("with its arms ended at the bound the search answered %d %.200s and ran %s, want the keyword fallback or 503 SEARCH_TIMEOUT, and no meaning statement after the arms",
+	if len(run.page) != 0 || (!timedOut && !fellBack) {
+		t.Errorf("with its helper ended at the bound the search answered %d %.200s and ran %s, want the keyword fallback or 503 SEARCH_TIMEOUT, and no page",
 			response.Code, response.Body.String(), run)
 	}
 	if took >= 2*armsBoundForTest {
-		t.Errorf("with its arms ended at the bound the search answered in %s, want within the bound %s and the keyword fallback, under twice the bound", took.Round(time.Millisecond), armsBoundForTest)
+		t.Errorf("with its helper ended at the bound the search answered in %s, want within the bound %s and the keyword fallback, under twice the bound", took.Round(time.Millisecond), armsBoundForTest)
 	}
 }
 
-// The arms' statement ends at the search's bound even where time passed between the arms' opening
-// settings and their statement: runMeaningArms sets the statement's statement_timeout from what is
-// left of the bound when it starts, after the opening and the wait for the query's vector, not from
-// what was left when the opening's settings were written. Here the arms' opening ends with a pause
-// of 1.8 s after its settings (pg_sleep, appended by beforeMeaningArmsOpen with their lock wait
-// turned off), and the arms wait on embeddings, locked: their statement ends at the 2 s bound, and
-// the search answers within the bound, the keyword fallback and a margin. Without that reset (the
-// quality reviewer's mutant m5) the statement ran a full bound after the pause and the search
-// answered past the limit: that build, run as a mutant, is this test's control. The quality
-// reviewer's probe, its pause moved into the opening.
-func TestTheArmsStatementEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
+// Each item ends at the search's bound even where time passed between a helper's opening settings
+// and its statements: each batch sets its statement_timeout from what is left of the one deadline
+// when it starts (meaningQueue.runItem), not from what was left when the opening's settings were
+// written. Here the helper's opening ends with a pause of 1.8 s after its settings (pg_sleep,
+// appended by beforeMeaningArmsOpen with its lock wait turned off), and its lock batch waits on
+// embeddings, locked: it ends at the 2 s bound, and the search answers within the bound, the keyword
+// fallback and a margin. Without the reset the batch ran a full bound after the pause and the search
+// answered past the limit: that build, run as a mutant, is this test's control.
+func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	t.Parallel()
-	// Nearly the whole 2 s bound, and under the opening's own statement_timeout: without the reset
-	// the statement runs a full bound after the pause, so the search answers about 1.8 s past the
-	// limit's bound, well past its margin.
 	const pause = "1.8"
 	w := newArmsWorld(t, "PRBD", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
@@ -777,32 +811,27 @@ func TestTheArmsStatementEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	took := time.Since(started)
 	release()
 	w.served.detached.Wait()
-	if run := armsRunOf(w.trace.since(mark)); len(run.arms) != 1 {
-		t.Fatalf("the search ran %s, want its arms' statement sent, so the run can see where it ends", run)
+	if run := armsRunOf(w.trace.since(mark)); len(run.opened) == 0 {
+		t.Fatalf("the search ran %s, want a helper opened, so the run can see where its batch ends", run)
 	}
 	if limit := armsBoundForTest + w.served.searchFallbackAllowance() + armsBoundForTest/4; took >= limit {
-		t.Errorf("the search answered %d in %s, want under %s: the arms' statement should end at the search's bound %s",
+		t.Errorf("the search answered %d in %s, want under %s: each item should end at the search's bound %s",
 			response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
 	}
 }
 
-// A search whose arms and one statement read embeddings while a write holds it locked answers
-// within its bound and the keyword fallback: its arms give up their lock wait
-// (meaningArmsLockWait), its one statement waits to the bound, and the fallback answers, or the
-// search answers 503 SEARCH_TIMEOUT. Either fix alone keeps it inside the limit: the lock wait
-// moves the wait to the one statement, and without it the arms wait to the bound, where the
-// search now ends (meaningArms.page, which TestArmsEndedAtTheBoundEndTheSearchThere holds alone).
-// With neither, it answered after two bounds: 4.13 s at a bound of 2 s; that build, run as a
-// mutant, is this test's control. The same search with the arms inline, which waits out one bound,
-// is the reference row: the limit holds for it too.
+// A search whose items read embeddings while a write holds it locked answers within its bound and
+// the keyword fallback: its helper gives up its lock wait (meaningArmsLockWait), conn 0 waits to
+// the bound, and the fallback answers, or the search answers 503 SEARCH_TIMEOUT. The same search
+// with conn 0 alone, which waits out one bound, is the reference row: the limit holds for it too.
 func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		inline bool
 	}{
-		{"the arms beside the keyword read", false},
-		{"the reference: the arms inline", true},
+		{"the helpers beside the keyword read", false},
+		{"the reference: conn 0 alone", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -814,8 +843,7 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			release := holdMeaningStatements(t, w.database)
 			defer release()
 			// The hold takes a connection of the server's pool, so the pool is warmed after it: a
-			// search that found no idle second connection would run its arms inline, and this run
-			// could not see the arms' bound followed by a second one.
+			// search whose helper found no idle connection would serve its queue on conn 0 alone.
 			w.warmPool(t)
 			mark := w.trace.mark()
 			started := time.Now()
@@ -823,125 +851,12 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 			took := time.Since(started)
 			release()
 			w.served.detached.Wait()
-			if run := armsRunOf(w.trace.since(mark)); !row.inline && len(run.arms) != 1 {
-				t.Fatalf("with embeddings locked the search ran %s, want its arms' statement sent on their own connection, so the run can see them reach the bound", run)
+			if run := armsRunOf(w.trace.since(mark)); !row.inline && len(run.opened) == 0 {
+				t.Fatalf("with embeddings locked the search ran %s, want a helper opened, so the run can see it reach the lock", run)
 			}
 			if limit := armsBoundForTest + w.served.searchFallbackAllowance() + armsBoundForTest/4; took >= limit {
 				t.Errorf("with embeddings locked the search answered %d in %s, want under %s: the bound %s, the keyword fallback and a margin",
 					response.Code, took.Round(time.Millisecond), limit, armsBoundForTest)
-			}
-		})
-	}
-}
-
-// An ACCESS EXCLUSIVE request on meaning_vectors that arrives after the search's meaning
-// transaction locked a partition, and before its arms' transaction locks one, waits only briefly:
-// the arms' lock queues behind the request, gives up after meaningArmsLockWait, and the search
-// runs the one statement on its own connection, which already holds the lock, answers, and lets
-// the request through. Without the lock wait the arms queued behind the request, which waited for
-// the meaning transaction, which waited in Go for the arms, until the arms' bound: a cycle
-// Postgres cannot see (4.146 s against 157 ms inline, at a bound of 4 s). The search answers the
-// one statement's rows. The control is the same search with the arms' lock wait taken out of their
-// opening statement: the request then waits for the bound.
-func TestAnExclusiveRequestBetweenTheSearchsTwoLocksWaitsBriefly(t *testing.T) {
-	t.Parallel()
-	const bound = 4 * time.Second
-	for _, row := range []struct {
-		name     string
-		lockWait bool
-	}{
-		{"the arms give up their lock wait", true},
-		{"the control: the arms open with no lock wait", false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			w := newArmsWorld(t, "PXLK", testServerOptions{}, NewMeaningVectorResidency())
-			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PXLK"}})
-			reference := w.inline(t, target)
-			endSearchStatementsAt(t, w.served, bound)
-			ctx := context.Background()
-			config := w.database.Pool.Config().ConnConfig.Copy()
-			config.Tracer = nil
-			locker, err := pgx.ConnectConfig(ctx, config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = locker.Close(ctx) }()
-			watcher, err := pgx.ConnectConfig(ctx, config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = watcher.Close(ctx) }()
-			waiting := func() bool {
-				var n int
-				if err := watcher.QueryRow(ctx, `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
-					where l.database = (select oid from pg_database where datname = current_database())
-					  and c.relname = 'meaning_vectors' and l.mode = 'AccessExclusiveLock' and not l.granted`).Scan(&n); err != nil {
-					t.Errorf("read pg_locks: %v", err)
-				}
-				return n == 1
-			}
-			var requested, granted time.Time
-			var lockErr error
-			lockDone := make(chan struct{})
-			// The arms wait at their opening until the test, on its own goroutine, has sent the
-			// ACCESS EXCLUSIVE request and read it queued behind the meaning transaction's lock.
-			opening := make(chan struct{})
-			proceed := make(chan struct{})
-			var released sync.Once
-			release := func() { released.Do(func() { close(proceed) }) }
-			defer release()
-			var once sync.Once
-			w.served.beforeMeaningArmsOpen = func(open string) string {
-				once.Do(func() {
-					close(opening)
-					<-proceed
-				})
-				if !row.lockWait {
-					return strings.Replace(open, "; "+meaningArmsLockTimeout, "", 1)
-				}
-				return open
-			}
-			w.warmPool(t)
-			mark, answered := w.startSearch(target)
-			testwait.Receive(t, "the arms to reach their opening", opening)
-			go func() {
-				defer close(lockDone)
-				tx, err := locker.Begin(ctx)
-				if err != nil {
-					lockErr = err
-					return
-				}
-				requested = time.Now()
-				_, lockErr = tx.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`)
-				granted = time.Now()
-				_ = tx.Rollback(ctx)
-			}()
-			testwait.Eventually(t, "the ACCESS EXCLUSIVE request to queue behind the meaning transaction's lock", waiting)
-			release()
-			response := testwait.Receive(t, "the search to answer", answered)
-			var answer string
-			var run armsRun
-			if row.lockWait {
-				answer, run = w.searchResult(t, target, mark, response)
-			}
-			w.served.beforeMeaningArmsOpen = nil
-			testwait.Receive(t, "the ACCESS EXCLUSIVE request's end", lockDone)
-			waited := granted.Sub(requested)
-			if lockErr != nil {
-				t.Fatalf("the ACCESS EXCLUSIVE request answered %v", lockErr)
-			}
-			if !row.lockWait {
-				if waited < bound/2 {
-					t.Errorf("control: with the arms' lock wait taken out the request waited %s, want about the bound %s, so this test can see the cycle", waited.Round(time.Millisecond), bound)
-				}
-				return
-			}
-			if waited >= bound/2 {
-				t.Errorf("the ACCESS EXCLUSIVE request waited %s, want far under the bound %s: the arms' lock should give up after %s", waited.Round(time.Millisecond), bound, meaningArmsLockWait)
-			}
-			if len(run.whole) != 1 || answer != reference {
-				t.Errorf("with its arms' lock given up the search ran %s and answered:\n%s\nwant the vector form whole and the one statement's rows:\n%s", run, answer, reference)
 			}
 		})
 	}
@@ -959,14 +874,16 @@ func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PSAV"}})
 	w.served.detached.Wait()
 	w.warmPool(t)
+	w.served.meaningConn0OffShared = true
 	mark := w.trace.mark()
 	if response := serveSearch(w.handler, searchAs(target, "alice", "")); response.Code != http.StatusOK {
 		t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
 	}
 	w.served.detached.Wait()
+	w.served.meaningConn0OffShared = false
 	sent := w.trace.since(mark)
 	if run := armsRunOf(sent); !run.beside() || len(run.exports) != 1 {
-		t.Errorf("a search of PSAV ran %s, want one export and its arms on a backend of their own", run)
+		t.Errorf("a search of PSAV ran %s, want one export and an item on a helper", run)
 	}
 	exported := slices.IndexFunc(sent, func(statement armsTraced) bool { return statement.sql == meaningArmsExportSQL })
 	savepoint := slices.IndexFunc(sent, func(statement armsTraced) bool { return statement.sql == embeddingProjectKeysFilledSavepoint })
@@ -978,12 +895,12 @@ func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.
 	}
 }
 
-// A search whose query embedding fails, its arms started beside its keyword read, answers 200 by
-// its keyword statement, marked embedder_unavailable: the arms' goroutine opened its transaction
-// (it imported the snapshot) and waited for the vector, which never came, and the search ran no
-// arms' statement and no page statement and holds no connection once it has returned. The control
-// is the same search with the embedder answering, whose arms run beside its keyword read.
-func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsArmsStarted(t *testing.T) {
+// A search whose query embedding fails, its helpers started beside its keyword read, answers 200
+// by its keyword statement, marked embedder_unavailable: each helper waited for the vector, which
+// never came, and opened no transaction (meaningQueue.claim), the search ran no item and no page
+// statement, and it holds no connection once it has returned. The control is the same search with
+// the embedder answering, whose helper runs an item.
+func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -1001,38 +918,35 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsArmsStarted(t *testing
 			}
 			w.served.detached.Wait()
 			w.warmPool(t)
+			w.served.meaningConn0OffShared = true
 			mark := w.trace.mark()
 			response := serveSearch(w.handler, searchAs(target, "alice", ""))
 			w.served.detached.Wait()
-			sent := w.trace.since(mark)
-			run := armsRunOf(sent)
+			w.served.meaningConn0OffShared = false
+			run := armsRunOf(w.trace.since(mark))
 			if !row.fails {
 				if response.Code != http.StatusOK || !run.beside() {
-					t.Errorf("control: with the embedding answering the search answered %d and ran %s, want 200 and its arms beside", response.Code, run)
+					t.Errorf("control: with the embedding answering the search answered %d and ran %s, want 200 and an item on a helper", response.Code, run)
 				}
 				return
 			}
-			var answer struct {
-				Degraded string `json:"degraded"`
-			}
-			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil || answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+			if response.Code != http.StatusOK || armsDegraded(t, response) != contracts.SearchDegradedEmbedderUnavailable {
 				t.Fatalf("with the embedding failing the search answered %d %s, want 200 marked %s", response.Code, response.Body.String(), contracts.SearchDegradedEmbedderUnavailable)
 			}
-			opened := slices.ContainsFunc(sent, func(statement armsTraced) bool { return armsSnapshotClause.MatchString(statement.sql) })
-			if !opened || len(run.exports) != 1 || len(run.arms)+len(run.page)+len(run.whole) != 0 {
-				t.Errorf("with the embedding failing the search's arms opened their transaction %t and it ran %s; want them opened, one export and no meaning statement", opened, run)
+			if len(run.opened) != 0 || len(run.exports) != 1 || len(run.items)+len(run.page) != 0 {
+				t.Errorf("with the embedding failing the search ran %s; want one export, no helper opened and no item or page", run)
 			}
 			if held := w.served.deps.Store.Pool.Stat().AcquiredConns(); held != 0 {
-				t.Errorf("once the search returned, %d of the pool's connections are still held, want none: the arms' connection is back", held)
+				t.Errorf("once the search returned, %d of the pool's connections are still held, want none", held)
 			}
 		})
 	}
 }
 
 // With the arms off (DISPATCH_MEANING_VECTOR_ARMS off: no residency) a search sends the set's own
-// meaning form, exports no snapshot and runs every statement of its meaning transaction on one
-// backend. The control is the same search with the arms on: inside its meaning transaction a
-// statement runs on a second backend, the arms'.
+// meaning form, exports no snapshot, runs no item and runs every statement of its meaning
+// transaction on one backend. The control is the same search with the arms on: inside its meaning
+// transaction a statement runs on a second backend, a helper's.
 func TestTheArmsOffSearchHoldsOneConnection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1048,22 +962,24 @@ func TestTheArmsOffSearchHoldsOneConnection(t *testing.T) {
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"POFF"}})
 			w.served.detached.Wait()
 			w.warmPool(t)
+			w.served.meaningConn0OffShared = true
 			mark := w.trace.mark()
 			if response := serveSearch(w.handler, searchAs(target, "alice", "")); response.Code != http.StatusOK {
 				t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
 			}
 			w.served.detached.Wait()
+			w.served.meaningConn0OffShared = false
 			sent := w.trace.since(mark)
 			run, backends := armsRunOf(sent), meaningTransactionBackends(t, sent)
 			if row.residency != nil {
 				if !run.beside() || len(backends) != 2 {
-					t.Errorf("control: with the arms on the search ran %s, on the backends %v in its meaning transaction, want its arms on a second", run, backends)
+					t.Errorf("control: with the arms on the search ran %s, on the backends %v in its meaning transaction, want an item on a second", run, backends)
 				}
 				return
 			}
 			own := searchKinds(0).statements().meaningScoped
 			sentOwn := slices.ContainsFunc(sent, func(statement armsTraced) bool { return statement.sql == own })
-			if !sentOwn || len(run.arms)+len(run.page)+len(run.whole)+len(run.exports) != 0 || len(backends) != 1 {
+			if !sentOwn || len(run.items)+len(run.page)+len(run.opened)+len(run.exports) != 0 || len(backends) != 1 {
 				t.Errorf("with the arms off the search sent its own meaning form %t, ran %s, on the backends %v in its meaning transaction; want the form, nothing else and one backend",
 					sentOwn, run, backends)
 			}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -461,6 +462,9 @@ type relatedRecord struct {
 	keywordMS *int
 	meaningMS *int
 	totalMS   int
+	// crossProject is what the check's answer took of its cross-project leg; zero where that
+	// answer is no meaning stage's answer to a question, the one answer that can carry the leg's.
+	crossProject crossProjectOutcome
 }
 
 // relatedStage is one search stage's answer and how long it took from the stages' start, which
@@ -470,10 +474,11 @@ type relatedStage struct {
 	response displaymodel.SearchResponse
 	err      error
 	reason   string // stage 2's reason for keywords only when it did not answer
-	// cross is where stage 2's cross-project leg hands over what it found, nil where no leg
-	// runs. The stage answers without waiting for it; the check waits for it, through its grace
-	// (awaitCrossProject).
+	// cross is where stage 2's cross-project leg hands over what it found, and leg is what the
+	// check's wait for it reads besides; both are nil where no leg runs. The stage answers without
+	// waiting for the leg; the check waits for it, through its grace (awaitCrossProject).
 	cross <-chan []displaymodel.SearchResult
+	leg   *crossProjectLeg
 	// otherProjects is what that wait got: the answered questions of the other projects
 	// (relatedOtherProjects), empty for every check whose write is not a question and for a leg
 	// that failed, overran its grace or found nothing. It never decides whether the stage
@@ -681,6 +686,8 @@ func (s *server) runRelatedCheck(
 	var meaningCtx, meaningWait context.Context
 	endMeaning := context.CancelFunc(func() {})
 	reason := ""
+	// crossRefused says the store refused the cross-project leg's connection, so the leg never ran.
+	var crossRefused bool
 	switch {
 	case input.keywordsOnly:
 		reason = relatedReasonKeywordsRequested
@@ -714,8 +721,9 @@ func (s *server) runRelatedCheck(
 		if input.question {
 			read, crossErr := poolguard.ForConcurrentRead(meaningCtx)
 			if crossErr != nil {
-				// The leg is dropped, and the check's own record names no reason, because a
-				// contained failure of the leg records none. The guard logs
+				// The leg is dropped: the check's own reason stays empty, because a contained
+				// failure of the leg is no reason of the check's, and its leg is recorded as
+				// no_connection where the stage answers. The guard logs
 				// its own error, with a stack, only the first time a caller is refused
 				// (poolguard.ForConcurrentRead), so this line is what says, at every refusal,
 				// that a check offered nothing of another project because the store refused
@@ -724,6 +732,7 @@ func (s *server) runRelatedCheck(
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", "the store refused a connection for the leg", "error", crossErr)
 			}
+			crossRefused = crossErr != nil
 			// ForConcurrentRead returns a nil context with its error, so a
 			// refusal leaves crossRead nil and relatedMeaningStage does not run the leg.
 			crossRead = read
@@ -779,10 +788,14 @@ func (s *server) runRelatedCheck(
 	// meaning stage, that wait with it (D7). A write's check waits for the leg no later than its
 	// deadline, which meaningWait carries.
 	if answered && answer.cross != nil {
-		answer.otherProjects = slices.DeleteFunc(s.awaitCrossProject(meaningWait, answer.cross), func(result displaymodel.SearchResult) bool {
+		results, leg := s.awaitCrossProject(meaningWait, answer.cross, answer.leg)
+		answer.otherProjects = slices.DeleteFunc(results, func(result displaymodel.SearchResult) bool {
 			return !viewerReads(answer.viewer, result.Owner.Project)
 		})
+		record.crossProject = leg
 		record.meaningMS = milliseconds(clk.Now().Sub(stagesStarted))
+	} else if answered && crossRefused {
+		record.crossProject = crossProjectOutcome{reason: crossProjectNoConnection}
 	}
 	// The check needs nothing more of the meaning context: what still runs on it is a
 	// cross-project leg the grace left behind, or the leg of a stage that did not answer, which
@@ -920,16 +933,20 @@ func (s *server) relatedMeaningStage(
 		}
 	}
 	var cross chan []displaymodel.SearchResult
+	var leg *crossProjectLeg
 	if crossRead != nil {
 		// The leg runs on crossRead, a mark of the meaning context, which the check ends once
 		// its wait for the leg is over: an overrunning query then gives its pool connection
 		// back at the grace rather than at the meaning deadline.
 		cross = make(chan []displaymodel.SearchResult, 1)
+		leg = &crossProjectLeg{started: s.clock().Now()}
 		s.goReadWorker(func() {
-			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer)
+			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity(), viewer, leg)
+			leg.took = s.clock().Now().Sub(leg.started)
 			if err != nil {
+				leg.reason = crossProjectDropReason(crossRead, err)
 				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
-					"reason", crossProjectDropReason(crossRead, err), "error", err)
+					"reason", crossProjectDropWords[leg.reason], "error", err)
 			}
 			cross <- results
 		})
@@ -958,8 +975,21 @@ func (s *server) relatedMeaningStage(
 	if err != nil {
 		return failed(relatedReasonMeaningFailed, err)
 	}
-	return relatedStage{response: response, cross: cross, keywordsFailed: pick.matchErr != nil, viewer: granted}
+	return relatedStage{response: response, cross: cross, leg: leg, keywordsFailed: pick.matchErr != nil, viewer: granted}
 }
+
+// The reasons related_checks gives for a cross-project leg the check's answer carries nothing of
+// (crossProjectOutcome).
+const (
+	crossProjectGraceEnded   = "grace_ended"
+	crossProjectSlotWait     = "slot_wait"
+	crossProjectReadFailed   = "read_failed"
+	crossProjectNoConnection = "no_connection"
+)
+
+// RelatedCrossProjectDropReasons are the words recordRelatedChecks stores as the reason a check's
+// answer carries nothing of its cross-project leg.
+var RelatedCrossProjectDropReasons = []string{crossProjectGraceEnded, crossProjectSlotWait, crossProjectReadFailed, crossProjectNoConnection}
 
 // crossProjectDropReason says why a cross-project leg that ended with err offers nothing: it never
 // had a slot (errMeaningSlotWait), the check stopped waiting for it while it read (ctx, the leg's,
@@ -967,38 +997,94 @@ func (s *server) relatedMeaningStage(
 func crossProjectDropReason(ctx context.Context, err error) string {
 	switch {
 	case errors.Is(err, errMeaningSlotWait):
-		return "waited for a meaning-search slot"
+		return crossProjectSlotWait
 	case ctx.Err() != nil:
-		return "the check stopped waiting before the read answered"
+		return crossProjectGraceEnded
 	default:
-		return "the read failed"
+		return crossProjectReadFailed
 	}
 }
 
+// crossProjectDropWords is how the warning of a leg that ended with an error says each reason
+// crossProjectDropReason gives.
+var crossProjectDropWords = map[string]string{
+	crossProjectSlotWait:   "waited for a meaning-search slot",
+	crossProjectGraceEnded: "the check stopped waiting before the read answered",
+	crossProjectReadFailed: "the read failed",
+}
+
+// crossProjectLeg is a cross-project leg a question's meaning stage started, as the check's wait
+// for it reads it (awaitCrossProject). started is when it started, on the server's clock. The leg
+// sets reading once it holds its meaning-search slot (relatedOtherProjects), so a leg the check
+// stops waiting for before then is told from one cut in its read. It sets took and reason before it
+// hands its results over, and the check reads them only once it has those results.
+type crossProjectLeg struct {
+	started time.Time
+	reading atomic.Bool
+	took    time.Duration
+	reason  string
+}
+
+// crossProjectOutcome is what related_checks records of a check's cross-project leg: took, the
+// leg's time from its start to its answer or to the end of the check's wait for it, nil for a leg
+// that never started; and reason, empty where the check's answer carries the leg's answer, and why
+// it carries nothing of the leg otherwise. The zero outcome is that of a check that waited for no
+// leg.
+type crossProjectOutcome struct {
+	took   *int
+	reason string
+}
+
+// columns is o as cross_project_ms, cross_project_dropped and cross_project_drop_reason, all three
+// null for the zero outcome.
+func (o crossProjectOutcome) columns() (took *int, dropped, reason any) {
+	if o == (crossProjectOutcome{}) {
+		return nil, nil, nil
+	}
+	return o.took, o.reason != "", nullableText(o.reason)
+}
+
 // awaitCrossProject is the check's wait for its cross-project leg once the meaning stage has
-// answered: what the leg found when it answers within the grace, nothing otherwise. The grace
-// ends at the earlier of crossProjectGrace from now and meaningCtx's end, the meaning deadline or,
-// for a write's check, the write's own (relatedInput.meaningBy), so it never holds the check past
-// either (INFRA-2337 D1). The leg runs on the meaning context too, so it ends by the meaning
-// deadline itself, but the wait does not depend on the leg seeing that.
+// answered: what the leg found when it answers within the grace, nothing otherwise, and what the
+// check's answer took of the leg. The grace ends at the earlier of crossProjectGrace from now and
+// meaningCtx's end, the meaning deadline or, for a write's check, the write's own
+// (relatedInput.meaningBy), so it never holds the check past either. The leg runs on the meaning
+// context too, so it ends by the meaning deadline itself, but the wait does not depend on the leg
+// seeing that.
+//
+// A leg whose answer the check takes keeps its own time and reason. A leg the grace ends first is
+// timed from its start to that end, and dropped as slot_wait where it did not yet hold its
+// meaning-search slot, as grace_ended where it was reading.
 //
 // The leg's answer and the end of the grace can be ready together, and Go then picks between
 // them at random; an answer that is already there when the grace ends is taken, as
 // runRelatedCheck takes the stage's own.
-func (s *server) awaitCrossProject(meaningCtx context.Context, cross <-chan []displaymodel.SearchResult) []displaymodel.SearchResult {
-	grace, endGrace := s.clock().WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
+func (s *server) awaitCrossProject(
+	meaningCtx context.Context, cross <-chan []displaymodel.SearchResult, leg *crossProjectLeg,
+) ([]displaymodel.SearchResult, crossProjectOutcome) {
+	clk := s.clock()
+	grace, endGrace := clk.WithTimeout(meaningCtx, cmp.Or(s.crossProjectWait, crossProjectGrace))
 	defer endGrace()
 	select {
 	case results := <-cross:
-		return results
+		return results, leg.answered()
 	case <-grace.Done():
 	}
 	select {
 	case results := <-cross:
-		return results
+		return results, leg.answered()
 	default:
-		return nil
 	}
+	reason := crossProjectSlotWait
+	if leg.reading.Load() {
+		reason = crossProjectGraceEnded
+	}
+	return nil, crossProjectOutcome{took: milliseconds(clk.Now().Sub(leg.started)), reason: reason}
+}
+
+// answered is the outcome of a leg whose answer the check took.
+func (leg *crossProjectLeg) answered() crossProjectOutcome {
+	return crossProjectOutcome{took: milliseconds(leg.took), reason: leg.reason}
 }
 
 // awaitRelatedMeaning is the check's wait on its meaning stage, which runs on meaningCtx: the
@@ -1571,8 +1657,9 @@ type relatedCheckRecord struct {
 const relatedCheckInsert = `
 	insert into related_checks
 		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
-		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		 actor_kind, actor_id, outcome, search, reason, terms, keyword_ms, meaning_ms, total_ms, related_count,
+		 cross_project_ms, cross_project_dropped, cross_project_drop_reason)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 	on conflict (id) do nothing
 `
 
@@ -1584,7 +1671,8 @@ const relatedCheckInsert = `
 // An issue or ask source gets its write_suggestions rows, which the outcome sweep resolves
 // (persistSuggestions). Every source with a project and an owner gets one related_checks row: its
 // outcome, search mode, reason, the lexemes it searched for, the stages' and the whole check's
-// times and how many items it listed. A check whose project could not be resolved has no row to
+// times, how many items it listed and what its answer took of its cross-project leg
+// (crossProjectOutcome). A check whose project could not be resolved has no row to
 // write, since the row belongs to a project. The rows go in one transaction of the same few round
 // trips however many there are (insertRelatedChecks), so an edit's ask blocks beyond
 // decisionBlockCheckLimit, however many, cost no more than one.
@@ -1608,11 +1696,13 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		if source.issueKey != "" {
 			artifactID = ""
 		}
+		crossMS, crossDropped, crossReason := record.crossProject.columns()
 		inserts = append(inserts, []any{
 			uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
 			nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
 			suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
 			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
+			crossMS, crossDropped, crossReason,
 		})
 	}
 	if len(inserts) == 0 {
