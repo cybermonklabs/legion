@@ -200,8 +200,11 @@ const updatedIssue = writeObject({
 
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
+const forceStartWriteRow = z.intersection(ForceStartResponseSchema, z.object(writeRecipientFields));
+export type ForceStartWriteResponse = z.output<typeof forceStartWriteRow>;
+
 export const WRITE_ROWS = {
-  forceStart: ForceStartResponseSchema,
+  forceStart: forceStartWriteRow,
   issue: writeObject({
     key: issueFields.key,
     title: issueFields.title,

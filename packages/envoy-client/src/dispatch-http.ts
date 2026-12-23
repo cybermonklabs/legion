@@ -59,7 +59,6 @@ import type {
   FileRoundTripInput,
   ForceStartInput,
   ForceStartRequestState,
-  ForceStartResponse,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -176,7 +175,12 @@ import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
-import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
+import {
+  type ForceStartWriteResponse,
+  type IssueNeedsAnswer,
+  rowStores,
+  WRITE_ROWS,
+} from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
@@ -1367,7 +1371,7 @@ export class DispatchClient {
     issue: string,
     input: ForceStartInput = {},
     key?: string
-  ): Promise<ForceStartResponse> {
+  ): Promise<ForceStartWriteResponse> {
     return WRITE_ROWS.forceStart.parse(
       await this.#write(
         "POST",

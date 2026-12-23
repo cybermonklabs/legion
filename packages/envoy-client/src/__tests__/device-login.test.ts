@@ -339,7 +339,7 @@ test("dispatch login --device refuses a scope a Dispatch sign-in cannot hold, an
   expect(DISPATCH_SIGN_IN_SCOPES).not.toContain("settings");
   const scopeFlag = loginHelp().split("\n").indexOf("  --scope <list>");
   expect(loginHelp().split("\n")[scopeFlag + 1]).toBe(
-    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, or none. Omit it for a machine login."
+    "      Create a Dispatch sign-in for the comma-separated scopes person, p0, issue-create, force-start, or none. Omit it for a machine login."
   );
 });
 
