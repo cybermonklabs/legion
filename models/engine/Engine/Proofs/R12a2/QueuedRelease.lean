@@ -286,6 +286,134 @@ theorem configuredRepeatedReleaseRounds (merge : OpaqueMerge.State) :
   exact ⟨h.active, h.pending, later.pending, elapsedStep h, rfl, queueStep later,
     endInputStep _ _, finishStep later, pauseStep later⟩
 
+private def roundState (merge : OpaqueMerge.State) (round phase : Nat) : RuleRunner.State :=
+  let s := repeats merge round
+  match phase with
+  | 0 => s
+  | 1 => elapsed s
+  | 2 => queueNext (elapsed s) (2 + round)
+  | 3 => ended (elapsed s) (2 + round)
+  | _ => gapAfter (elapsed s) (2 + round)
+
+private def roundEvent (round phase : Nat) : RuleRunner.Event :=
+  match phase with
+  | 0 => .fleet .tick
+  | 1 => .queueRelease (2 + round + 1) actor
+  | 2 => .releaseEndInput (2 + round)
+  | 3 => .fleet (.finishRelease (2 + round))
+  | _ => .fleet (.beginRelease (2 + round + 1))
+
+private theorem phaseStep (merge : OpaqueMerge.State) (q j : Nat) (bounded : j < 5) :
+    ComposedStep skipsDrain (roundState merge q j) {} .daemon (roundEvent q j) none
+      (roundState merge (if j + 1 = 5 then q + 1 else q) ((j + 1) % 5)) {} := by
+  have pending := repeatsFrame merge q
+  have after := elapsedFrame pending
+  have ingressQuiet : (ended (elapsed (repeats merge q)) (2 + q)).native.pendingInput = none := by
+    simp [ended, queueNext, NativeState.recordReleaseEnd, after.active, after.unbuffered]
+  have gapQuiet : (gapAfter (elapsed (repeats merge q)) (2 + q)).native.pendingInput = none := by
+    simp [gapAfter, ended, queueNext, capture, NativeState.captureFleet, NativeState.afterFleet,
+      NativeState.recordReleaseEnd, setRelease, after.active, after.unbuffered]
+  have normal {s : RuleRunner.State} {e : RuleRunner.Event} (quiet : s.native.pendingInput = none) :
+      RuleRunner.NativeUrgency.permits skipsDrain s e :=
+    .inr (.inl (by simp [Rules.allowsNormal, quiet]))
+  have cases5 : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by omega
+  rcases cases5 with rfl | rfl | rfl | rfl | rfl
+  · exact ⟨elapsedStep pending, rfl, normal pending.unbuffered⟩
+  · exact ⟨queueStep after, rfl, normal after.unbuffered⟩
+  · exact ⟨endInputStep _ _, rfl, normal after.unbuffered⟩
+  · exact ⟨finishStep after, rfl, normal ingressQuiet⟩
+  · exact ⟨pauseStep after, rfl, normal gapQuiet⟩
+
+private def repeatedRun (merge : OpaqueMerge.State) : Runner skipsDrain where
+  state n := roundState merge (n / 5) (n % 5)
+  event n := roundEvent (n / 5) (n % 5)
+  owner _ := .daemon
+  sender _ := {}
+  senderEvent _ := none
+  valid n := by
+    have bound : n % 5 < 5 := Nat.mod_lt _ (by decide)
+    have div : (n + 1) / 5 = if n % 5 + 1 = 5 then n / 5 + 1 else n / 5 := by
+      split <;> omega
+    have modEq : (n + 1) % 5 = (n % 5 + 1) % 5 := by omega
+    simpa only [Nat.not_lt_zero, ite_false, div, modEq] using phaseStep merge (n / 5) (n % 5) bound
+
+private theorem repeatedTime (merge : OpaqueMerge.State) (round : Nat) :
+    (timed (repeats merge round)).now = (timed (repaused merge)).now + round := by
+  induction round with
+  | zero => rfl
+  | succ n previous =>
+    change (timed (repeats merge n)).now + 1 = (timed (repaused merge)).now + (n + 1)
+    rw [previous, Nat.add_assoc]
+
+/-- The exact mutant suffix has infinitely many matching completions and
+real clock progress. The full control still requires sender and handler
+service and a same-script original from a common prefix. -/
+theorem repeatedReleaseClockAndInputs (merge : OpaqueMerge.State) :
+    ∃ r : Runner skipsDrain, r.state 0 = repaused merge ∧ ClockRuns r ∧ ReleaseOperatorService r ∧
+      (∀ n, PendingStart (r.state n) 3 ticket) ∧
+      ∀ k, ∃ m ≥ k, ∃ episode, Seen r m (.finishRelease episode) := by
+  refine ⟨repeatedRun merge, rfl, ?_, ?_, ?_, ?_⟩
+  · intro n deadline
+    let q := max n deadline
+    refine ⟨5 * q, by dsimp [q]; have := Nat.le_max_left n deadline; omega, ?_⟩
+    have div : 5 * q / 5 = q := by omega
+    have modEq : 5 * q % 5 = 0 := by omega
+    change deadline ≤ (timed (roundState merge (5 * q / 5) (5 * q % 5))).now
+    rw [div, modEq]
+    change deadline ≤ (timed (repeats merge q)).now
+    rw [repeatedTime]
+    have limit : deadline ≤ q := Nat.le_max_right _ _
+    omega
+  · intro n episode active noEnd
+    let q := n / 5
+    let j := n % 5
+    change (fleet (roundState merge q j)).release = .active episode at active
+    have frame := repeatsFrame merge q
+    have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+    have phaseBound : j ≤ 2 := by
+      rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
+      · have same : episode = 2 + q := by
+          rw [atPhase] at active
+          exact Fleet.Release.active.inj (active.symm.trans frame.active)
+        subst episode
+        have no : (roundState merge q 3).native.releaseEnds (2 + q) = none := by
+          change (roundState merge q j).native.releaseEnds (2 + q) = none at noEnd
+          rwa [atPhase] at noEnd
+        have marked : (roundState merge q 3).native.releaseEnds (2 + q) = some () := by
+          simp [roundState, ended, queueNext, NativeState.recordReleaseEnd, (elapsedFrame frame).active, put]
+        rw [marked] at no
+        cases no
+      · rw [atPhase] at active
+        cases active
+    have same : episode = 2 + q := by
+      rcases phases with atPhase | atPhase | atPhase | atPhase | atPhase <;> try omega
+      all_goals
+        rw [atPhase] at active
+        exact Fleet.Release.active.inj (active.symm.trans frame.active)
+    subst episode
+    have div : (5 * q + 2) / 5 = q := by omega
+    have modEq : (5 * q + 2) % 5 = 2 := by omega
+    refine ⟨5 * q + 2, by dsimp [q, j] at *; omega, ?_, ?_⟩
+    · change (fleet (roundState merge ((5 * q + 2) / 5) ((5 * q + 2) % 5))).release = .active (2 + q)
+      rw [div, modEq]
+      exact frame.active
+    · change roundEvent ((5 * q + 2) / 5) ((5 * q + 2) % 5) = _
+      rw [div, modEq] <;> rfl
+  · intro n
+    have bound : n % 5 < 5 := by omega
+    have frame := repeatsFrame merge (n / 5)
+    have cases5 : n % 5 = 0 ∨ n % 5 = 1 ∨ n % 5 = 2 ∨ n % 5 = 3 ∨ n % 5 = 4 := by omega
+    change PendingStart (roundState merge (n / 5) (n % 5)) 3 ticket
+    rcases cases5 with h | h | h | h | h <;> rw [h] <;> exact frame.pending
+  · intro k
+    refine ⟨5 * k + 3, by omega, 2 + k, ?_⟩
+    have div : (5 * k + 3) / 5 = k := by omega
+    have modEq : (5 * k + 3) % 5 = 3 := by omega
+    change timedEvent (roundEvent ((5 * k + 3) / 5) ((5 * k + 3) % 5)) = _
+    rw [div, modEq] <;> rfl
+
+#print axioms repeatedReleaseClockAndInputs
+
 #print axioms configuredRepeatedReleaseRounds
 
 #print axioms configuredUndrainedReleaseFork
