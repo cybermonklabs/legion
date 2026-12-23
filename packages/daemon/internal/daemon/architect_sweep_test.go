@@ -136,20 +136,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-// A stall alone runs the sweep. The project is quiet — no Dispatch event, no completion, no tick
-// of the controller — and its one root's architect holds the task of its entry, queued twenty
-// minutes ago, with no turn of its claim confirming it. That architect is owed nothing the pass
-// sends: the daemon writes no second start while that task stands (workflow's
-// ArchitectStartPending). So the gate the runtime asks before each sweep must open for the stall
-// itself (admit's OwesEntryWork): a gate that asked only whether a role is owed its entry's work
-// would apply no fact, and the controller would hear of the stall at the project's next fact,
-// which in a quiet project is its own hourly tick.
-//
-// The next sweep applies its fact and wakes the controller with the first arm's words. The mark
-// that fact wrote is what shuts the gate again, so a sweep after it applies nothing and the
-// controller is woken once. The project's controller is registered, as the daemon tells a stall
-// only to a controller that is (admit's wakeStalledArchitects).
-func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.T) {
+// An untaken task remains visible in state but owes no work, so the runtime does not apply a
+// sweep on its account, even when a controller is registered.
+func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -176,23 +165,19 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 
 	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if n := swept(); n != 1 {
-		t.Fatalf("the sweep over a quiet project whose one root's architect took nothing applied %d facts, want the one that wakes the controller", n)
+	if n := swept(); n != 0 {
+		t.Fatalf("the sweep applied %d facts for an untaken task, want none", n)
 	}
-	wakes := architectStalledWakes(t, pool, root.Key)
-	if len(wakes) != 1 || !strings.HasPrefix(wakes[0], record.ArchitectTookNothing.Words()+":") {
-		t.Fatalf("the architect-stalled wakes of %s = %q, want the one wake of the first arm", root.Key, wakes)
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("controller stall notices for %s = %q, want none", root.Key, wakes)
 	}
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
-		t.Fatalf("the sweep wrote %s %+v, want no start: its architect holds the task of its entry, and the wake is what is left", root.Key, starts)
+		t.Fatalf("the sweep wrote %s %+v, want no start: its architect already holds the task of its entry", root.Key, starts)
 	}
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
-	if n := swept(); n != 1 {
-		t.Fatalf("a second sweep after the wake applied %d facts in all, want still the one: the mark shuts the gate once the stall is told", n)
-	}
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after a second sweep = %q, want the one", root.Key, wakes)
+	if n := swept(); n != 0 {
+		t.Fatalf("the second sweep brought the total to %d facts, want none", n)
 	}
 }
 
@@ -250,15 +235,9 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	return root
 }
 
-// The state serves, on each root's own view, the arms of the architect-stalled reading that hold
-// for its architect (api.Issue.ArchitectStalls), read in the state's own snapshot by the reading
-// the admission pass wakes the controller from (admit's ArchitectStallArms), and it serves them
-// whether or not the controller was told. So the arm is on the root's view while no controller
-// is registered, when the daemon tells nobody and marks nothing. It is there once a controller
-// registers, while the state's own read has queued no wake for it, and it is still there after the
-// sweep has told that controller: `legion state` prints that key and judges no arm of its own, so
-// the view is the one place an operator reads which arms hold.
-func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold(t *testing.T) {
+// State shows an untaken task before and after registration and an entry sweep. Neither the
+// state read nor the sweep queues a controller notice.
+func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -307,8 +286,7 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 			"anybody was told of it", root.Key, arms, tookNothing)
 	}
 
-	// The daemon queues no wake while no controller is registered, so the state's reading is held
-	// to sending nothing once one is: a read before that could never see a wake.
+	// Registration must not change the state's reading or cause a stall notice.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)
@@ -321,11 +299,11 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after the sweep = %q, want the one that tells the registered controller", root.Key, wakes)
+	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
+		t.Fatalf("the architect-stalled notices of %s after the sweep = %q, want none", root.Key, wakes)
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v after the controller was told, want %v: a told arm still holds", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v after the sweep, want %v", root.Key, arms, tookNothing)
 	}
 }
 

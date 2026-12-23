@@ -141,9 +141,9 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // up again.
 //
 // The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
-// registered, which is what two of these three roots are, and the mark the fill wrote is what
-// keeps that reading from waking anybody.
+// (workflow.ArchitectGateWake). The arm reads an admitted root that has not reported design
+// completion, which is what two of these three roots are. The mark the fill wrote keeps that
+// reading from waking either architect.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -189,8 +189,9 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 			t.Fatalf("the starts written for %s = %+v, want none: the fill settled every role of it at the entry its row names", root, starts)
 		}
 		if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-			t.Fatalf("the architect wakes of %s = %q, want none: the release wakes the controller for no root it does not repair", root, reasons)
+			t.Fatalf("the controller stall notices of %s = %q, want none", root, reasons)
 		}
+		assertDesignReportOverdue(t, pool, root, 0, "the fill already marked the slow arm")
 		marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
 		if !slices.Equal(marks, upgradeMarks) {
 			t.Fatalf("the arms %s is marked told for = %v, want the first and the third the fill wrote", root, marks)
@@ -215,12 +216,8 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one that is retired, each wake the project's
-// controller once. The fill marks the first and the third arm and leaves the second unmarked,
-// because the second reports a claim that is failed or retired with no start of its run queued to
-// relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
-// fill stands on does not cover it.
-func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+// The upgrade's two marks do not hide a failed or retired claim from state.
+func TestTheArchitectUpgradeStillShowsAClaimThatFailsOrIsRetired(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -245,10 +242,13 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 				applySweep(t, pool, admission, pass)
 			}
 
-			assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
-			marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
-			if len(marks) != 3 {
-				t.Fatalf("the arms %s is marked told for = %v, want the fill's two and this arm: %s", root, marks, tc.why)
+			assertNoArchitectWakes(t, pool, root)
+			want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
+			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
+				t.Fatalf("stall arms for %s = %v, want %v: %s", root, arms, want, tc.why)
+			}
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); !slices.Equal(marks, upgradeMarks) {
+				t.Fatalf("stall marks for %s = %v, want only the upgrade's %v", root, marks, upgradeMarks)
 			}
 		})
 	}
@@ -350,8 +350,8 @@ func TestARootAdmittedAfterTheArchitectUpgradeIsOwedItsTask(t *testing.T) {
 // A root the fill settled and a person then hands back is admitted again, and that re-admission
 // raises its architect's entry from the 1 the fill wrote to 2 and carries this run's own work on
 // the start. The run it is admitted at is a run of its own, so its bounds start again: the marks
-// the fill wrote are of the run before it, and the gate arm wakes the controller once the new run
-// has stood its own ninety minutes.
+// the fill wrote are of the run before it, and the slow arm wakes the root architect once the
+// new run has stood its own ninety minutes.
 func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -385,13 +385,11 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	}
 
 	sweepAt(t, pool, admission, "readmitted-inside", fixedNow.Add(insideTheGate))
-	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
-		t.Fatalf("the architect wakes of the re-admitted %s = %q, want none inside its own bound", root, reasons)
-	}
+	assertNoArchitectWakes(t, pool, root)
+	assertDesignReportOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
 	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
 
-	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
-		"the run after the re-admission has stood its own ninety minutes at admitted with no design gate registered")
+	assertDesignReportOverdue(t, pool, root, 1, "the new run has stood at admitted without reporting design complete for its own ninety minutes")
 	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
 		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
 	}
@@ -560,9 +558,8 @@ func versionsNotIn(a, b []int) []int {
 // 20261114020537's version row, deletes this migration's and 20261113181500's, and drops the marks' table
 // and the architect wakes still unsent, so the roll-forward makes the table and the columns again
 // and runs this fill again after the phase entry's, and the key by step after both. Then the first
-// pass prompts no architect and wakes the controller for no arm, each root is marked again at the
-// run it stands at, each architect claim holds no handshake, and each architect row reads as one
-// the derivation wrote.
+// pass prompts no architect. Each root is marked again at the run it stands at, each architect
+// claim holds no handshake, and each architect row reads as the derivation wrote it.
 //
 // One architect-stalled wake stands unsent before the ways back, as a rollback can find one: the
 // release before this one refuses its kind and would retry it for ever, so the block drops it and
@@ -577,7 +574,7 @@ func versionsNotIn(a, b []int) []int {
 // claim and no architect phases row, since that release raised no entry for an architect. One of
 // them the older daemon re-admitted inside the window, so it stands at generation 2, and the
 // marks the first run wrote at generation 1 went with the table. The pass reads the clock past
-// the gate arm's own bound, so a mark missing for either root would wake the controller.
+// the gate arm's own bound, so a mark missing for either root would queue a reminder for its architect.
 //
 // The control is the same record with the key by step's way back and the phase entry's run, and
 // not contract 146's. Migrate then runs the phase entry's fill and the key by step again and not

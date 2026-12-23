@@ -928,13 +928,9 @@ func (s *Postgres) TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree
 	return tag.RowsAffected() == 1, nil
 }
 
-// TellArchitectsStalled records, in one statement, that the controller has been told each of
-// stalls, and answers at each index whether this call is the telling of that one: a mark that
-// already stands, or one an earlier index of this call wrote, answers false, so the one row
-// decides who tells. The arm is part of the key because each arm is a fact of its own and a root
-// that two of them read must wake the controller twice. The tree is part of it for the reason
-// TellChildrenFirst states, and each stall's At is the moment its pass read it, kept for a reader
-// of the table alone.
+// TellArchitectsStalled marks the notices in one statement. It returns true only for the
+// first mark of an issue, tree, generation and arm. New notices use only the slow-before-gate
+// arm; older marks keep their original keys.
 func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error) {
 	told := make([]bool, len(stalls))
 	if len(stalls) == 0 {
@@ -950,7 +946,7 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 		on conflict (issue, tree, generation, arm) do nothing
 		returning issue, tree, generation, arm`, issues, trees, generations, arms, at)
 	if err != nil {
-		return nil, fmt.Errorf("mark the controller told of %d architect stalls: %w", len(stalls), err)
+		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
 	}
 	defer rows.Close()
 	written := make(map[ArchitectStall]bool, len(stalls))
@@ -965,7 +961,7 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 		written[mark] = true
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("mark the controller told of %d architect stalls: %w", len(stalls), err)
+		return nil, fmt.Errorf("mark %d architect stalls as told: %w", len(stalls), err)
 	}
 	for i, stall := range stalls {
 		key := ArchitectStall{Issue: stall.Issue, Tree: stall.Tree, Generation: stall.Generation, Arm: stall.Arm}

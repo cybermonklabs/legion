@@ -26,7 +26,7 @@ import (
 // arm waits for (TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim).
 // A start that has run against the claim and left it failed is no next move: running it again is
 // what has already failed. So the arm holds for a failed claim whose only queued start is the
-// one that last ran against it and failed, and the controller is told once.
+// one that last ran against it and failed.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,6 +70,5 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	for _, pass := range []string{"launch-failing-1", "launch-failing-2"} {
 		applySweep(t, pool, admission, pass)
 	}
-	assertArchitectWakes(t, pool, root, want,
-		"an architect whose own start keeps failing to launch it is a failure no further send cures, so the controller is told once")
+	assertNoArchitectWakes(t, pool, root)
 }

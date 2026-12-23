@@ -5016,33 +5016,9 @@ const (
 	raiseArchitectEntry
 )
 
-// OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
-// every admission pass reads the project (reread) and answered by the two selections that pass
-// itself acts on: a role owed the work of the entry it stands on, a phase worker's on its step's
-// open run and a root architect's on its phases row (owedEntryRoles), and an
-// arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
-// names the three kinds of root it holds), that no mark has told the controller yet, while a
-// controller is registered to be told (architectStalls, record.Store.ArchitectStallsUntold,
-// wakeStalledArchitects). It writes nothing, so
-// the entry sweep's gate (internal/daemon's applyEntrySweep) asks it in a read-only transaction
-// of its own, before any fact. The answer is a yes or a no rather than the selection, so no
-// caller outside this package depends on the shape of a row the pass reads. A root architect the
-// selection names is owed exactly as a phase worker is, so the gate opens for it as it opens for
-// any other role.
-//
-// The arms are read only where nothing is owed, and then they are exactly the arms the pass
-// reads: that pass reads them after its sends, and a pass with nothing owed sends nothing. A
-// stalled architect is owed nothing the pass sends, so a gate that read no arm would answer no
-// for every stall, and a quiet project's controller would hear of the stall only at the next fact
-// of the project, which can be its own hourly tick. The gate reads the project's pause once,
-// before anything else, and that read gives the arms their floor (readStallFloor). Past it the
-// arms add, after a pause, one read of the launches the pause held for architects
-// (readPauseLetOuts), and two statements, the read of the controller's registration and the read
-// of their marks, only where an arm holds: the one arm that reads the record for a root itself
-// (architectTookNothing) reads it only for a root its own terms already hold. While no
-// controller is registered the pass tells nobody of a stall (wakeStalledArchitects), so the gate
-// answers no for a stall alone then: a gate that answered yes would apply a fact a minute for as
-// long as no controller runs, each one a processed event that nothing prunes.
+// OwesEntryWork reports whether the sweep has an entry to send or an overdue design report
+// to remind a root architect about. It is read-only. The two handshake stalls are shown in
+// state but do not open the sweep.
 //
 // A paused project owes nothing here (decision 11 of dispatch://INFRA-3759): the pass promotes
 // nothing while the pause stands (promoteHolds), so a fact the gate let through would do nothing,
@@ -5064,12 +5040,8 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	if len(owed) > 0 {
 		return true, nil
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, nil)
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil || len(stalls) == 0 {
-		return false, err
-	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
 		return false, err
 	}
 	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
@@ -5541,27 +5513,14 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 // (convergeEntries). Running after the fence repair rather than before it is what repairs a slot
 // whose start row the fences rejected on the pass that rejected it, instead of a pass later.
 //
-// After the sends it reads the three stall arms over the architect of every root the selection
-// holds (readSlotHolders), and wakes the controller for each arm no mark has told yet,
-// while a controller is registered (architectStalls, wakeStalledArchitects), so a root the pass
-// could still do something for is wholly served before the controller is woken about it. The
-// arms read the holders as the pass read them before its sends, and the roots whose architect
-// start the pass wrote are handed to them, so the second arm reads that start and its reason
-// says what the pass did. floor is the floor the arms count from, which the caller read with the
-// project's pause (readStallFloor) and found the project not paused, so this reads no pause.
+// After sending owed work, it queues overdue design report reminders. The caller supplies the
+// floor from its pause read (readStallFloor).
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {
 	owed, read, err := a.owedEntryRoles(ctx, tx, issues, slots, facts)
 	if err != nil {
 		return err
-	}
-	var sent map[string]bool
-	startedArchitect := func(root string) {
-		if sent == nil {
-			sent = map[string]bool{}
-		}
-		sent[root] = true
 	}
 	for _, role := range owed {
 		current := role.Step.Phase
@@ -5577,7 +5536,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.StartArchitect(ctx, tx, role.Issue); err != nil {
 				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
 					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
@@ -5586,7 +5544,6 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			if err := a.engine.SendArchitectStart(ctx, tx, role.Issue, role.Row); err != nil {
 				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
 			}
-			startedArchitect(role.Issue.Key)
 			pg.OnCommit(ctx, behind)
 		case sendPhaseEntry:
 			// The worker is sent its entry's work on the scope of its step's task
@@ -5601,18 +5558,18 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		}
 	}
-	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
+	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, false)
 	if err != nil {
 		return err
 	}
-	return a.wakeStalledArchitects(ctx, tx, stalls)
+	return a.remindOverdueDesigns(ctx, tx, stalls)
 }
 
 // convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own
 // ticker applies): it reads the project's issues, its slots and its line facts as every pass
 // reads them (reread), sends each role behind the entry it stands on, a phase worker's on its
 // step's run and a root architect's on its phases row, that entry's work,
-// and wakes the controller for each stalled architect no wake has told yet
+// and reminds root architects about overdue design reports
 // (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
 // — so what the sweep adds is that convergence and those wakes, run when no fact of the project
 // arrives to run them.

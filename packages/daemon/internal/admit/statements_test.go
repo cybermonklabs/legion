@@ -90,9 +90,8 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 //
 // The count holds as well where every slotted root is stalled: each has stood at admitted past
 // the gate arm's bound with no step of its design gate registered, and an earlier fact has told
-// the project's controller so. The pass reads that arm over every root on every pass (the pass
-// rule, Admission.Apply), asks once whether a controller is registered to be told, and marks what
-// it reads in one statement for the whole pass (record.Store.TellArchitectsStalled), so a root
+// each root's architect. The pass reads that arm over every root on every pass (Admission.Apply)
+// and marks all stalls in one statement (record.Store.TellArchitectsStalled), so a root
 // that stays stalled costs no statement of its own. The first root's spec is registered after it
 // was told, for the document version, so the smaller of the two stalled runs holds two roots: one
 // that stays stalled beside it.
@@ -127,17 +126,15 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		admission, reads := passCounted(t, 2*held+2)
 		handlers := []intake.Handler{blockers.NewMirror(record.NewStore(), testProject), admission.engine, admission}
 		if stalled {
-			registerController(t, pool)
+			// The reminder is owed even before a controller registers.
 			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
 				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
-				t.Fatalf("apply the fact that tells the controller of %d stalled roots: %v", held, err)
+				t.Fatalf("apply the fact that tells the architects of %d stalled roots: %v", held, err)
 			}
 			for i := range held {
-				if wakes := architectWakes(t, pool, slottedKey(i)); len(wakes) != 1 {
-					t.Fatalf("the architect wakes of %s before the counted facts = %q, want the one the first fact told: the case's premise", slottedKey(i), wakes)
-				}
+				assertDesignReportOverdue(t, pool, slottedKey(i), 1, "the first fact told the root's architect")
 			}
 		}
 		// The document the version fact names is the first root's registered spec, at the

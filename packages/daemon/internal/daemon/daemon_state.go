@@ -359,11 +359,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.StrandedClaims = api.StrandedClaimsOf(stranded)
-	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
-	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
-	// and served on each root's own view whether or not the controller was told. It is the
-	// daemon's judgement as strandedClaims is, over records internal/projection may not read, so
-	// it is put on the views here, beside that report, rather than judged a second time anywhere.
+	// State reads all three architect stall arms in its snapshot, including the two
+	// that do not queue notices. Projection does not read these records itself.
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {

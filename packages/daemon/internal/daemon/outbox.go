@@ -4214,9 +4214,7 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
 // `openCapabilities`, the deployment capabilities with no decision,
 // admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
-// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
-// work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
-// each arm and run of its tree); a person's decision on a tree Legion is not running
+// admit's tellStalledTrees, once for each stall); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
 // tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
@@ -4247,6 +4245,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // queued in the store's Pause and Resume), of which the controller's own pause or resume tells it
 // nothing. A free slot alone is no reason for the controller to take an issue: work reaches Legion
 // only when a person hands it over.
+//
+// Rows with the legacy `architect-stalled` kind are still published as written.
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
 // publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the

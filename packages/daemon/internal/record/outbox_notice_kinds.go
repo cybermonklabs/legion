@@ -123,13 +123,9 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// An architect-stalled notice names a root whose own architect has stalled, in one of the three
-// readings ArchitectStallArm names below. Its Role is the architect, and its
-// Reason names the arm, the root and what the record says. One root raises one notice per arm,
-// per run of its tree (Store.TellArchitectsStalled, admit's architectStalls), so a root that
-// two arms read raises two and neither hides the other. Nobody inside the tree is told: the
-// architect is the role that would be, and each arm is a reading that it did not take, cannot be
-// reached, or has not moved.
+// An architect-stalled controller notice is only read from older outbox rows. Its Role is
+// architect, and its Reason names the original arm, root and facts. The outbox publishes it
+// without changing the recipient or reason.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
@@ -228,10 +224,8 @@ const (
 // A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-// ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
-// mark that keeps one wake to one root, one run and one arm (ArchitectStall,
-// Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that
-// reads two wakes of one root reads two different facts:
+// ArchitectStallArm identifies the stall in state. Only the third arm queues a new notice,
+// to the root's architect, with one mark per root and run.
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
@@ -241,8 +235,8 @@ const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 //     only while the claim is ready, working or idle, so a launch the wake pacing holds back counts
 //     nothing; a task no let-go took back, held by a claim that is suspended, failed or retired, is
 //     counted from that first queueing. The daemon writes no second start of that entry while
-//     its task stands (workflow.OwedEntry), so the wake is the one thing left. A task the root's
-//     own record has superseded — one that carries an entry, of a run before its generation or of
+//     its task stands (workflow.OwedEntry). A task the root's own record has superseded
+//     — one that carries an entry, of a run before its generation or of
 //     an entry the row has moved past — is no such task: the sweep writes the start of the row's
 //     entry and that start's task takes its place (workflow.ArchitectStartPending,
 //     supervise.Delivery.SupersededBy). Nor is a task of no entry, such as a wake's: no start takes
@@ -252,13 +246,11 @@ const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 //     case no start of the root's run is the daemon's next move for it, which
 //     workflow.ArchitectRelaunchOf decides. A root waiting on a person is read as any root is,
 //     since the daemon queues the next start of its architect only when that wait is answered.
-//   - ArchitectSlowBeforeGate: the root stands at phase.Admitted with no design-gate step
-//     registered 90 minutes after it was admitted, or after its architect's entry was last
-//     raised, whichever is later, counted from no earlier than the moment the wake pacing let
-//     out the launch of the architect that the latest pause held, and, once a turn of the
-//     architect has confirmed a task of that entry, than the moment it first did. While no turn
-//     has confirmed one, the pacing's queue counts against the bound, and a healthy architect
-//     confirms its entry's task long before the bound.
+//   - ArchitectSlowBeforeGate: the root is still admitted with no step of its design gate
+//     registered 90 minutes after admission or after its architect's entry was last raised, whichever is
+//     later. It counts from no earlier than the end of the latest pause, the release of any
+//     architect launch held by that pause, and the architect's first confirmation of that
+//     entry's task, if there is one.
 type ArchitectStallArm string
 
 const (
@@ -267,10 +259,8 @@ const (
 	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
 )
 
-// Words is the arm in the words an architect-stalled notice's reason begins with, before what
-// the record says (admit's architectStalls). The words and the mark's arm are written from
-// one value, so the wake a controller reads and the row that keeps it to one cannot name two
-// different readings. An arm nothing here names reads as its own value, which no caller writes.
+// Words begins the stall notice's reason, before what the record says. The same arm keys
+// the mark. Unknown arms read as their own value; the admission pass writes none.
 func (a ArchitectStallArm) Words() string {
 	switch a {
 	case ArchitectTookNothing:

@@ -1,0 +1,5 @@
+kind: Changed
+body: When an admitted root passes the 90-minute design-gate deadline without registering a step, the daemon tells its own architect once per run with a `design-report-overdue` notice, even if no controller is registered. The controller is not told about this stall.
+time: 2026-12-22T20:20:58.301911486Z
+custom:
+    Issue: pr11628
