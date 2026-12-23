@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/minted_installations_test.go
-// The proxy in front of a profile served from a github-installations secret: installation tokens
-// a minter outside the broker minted ahead of any request. The test plays that minter: it mints
-// the tokens at the GitHub stand-in with the App key, as the deployment's minter does at GitHub,
-// and stores them. The broker behind the proxy holds no minter but the github-installations one,
-// so a token it handed over that the stand-in knows is a token it read from the store.
 package proxy
 
 import (
@@ -75,6 +69,7 @@ func mintAhead(t *testing.T, minting *proxyrulestest.Service) (value, adaToken s
 //
 // The named revert: wire github-installations to the github-app minter (or hand the proxy no
 // value of the type), and the proxy's read of the grant fails, so the call is refused.
+// If this test fails because it is brittle, delete it.
 func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T) {
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: profileInstallations, DistinctTokens: true})
 	minting, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// withProvider gives svc an OAuth provider on its own database whose device codes last
-// deviceLifetime.
 func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	t.Helper()
 	st := oauthstore.New(svc.Store.Pool)
@@ -40,8 +38,6 @@ func withProvider(t *testing.T, svc *Service, deviceLifetime time.Duration) {
 	}
 }
 
-// deviceLogin opens a device login for a fresh machine key through svc.OAuth with LoginDevice as
-// its onRequest, answering the user code.
 func deviceLogin(t *testing.T, svc *Service) string {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -92,7 +88,6 @@ func TestADeviceCodePastItsLifetimeMintsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The library reads a code's expiry from its stored session, so the codes expire there.
 	if _, err := svc.Store.Pool.Exec(ctx, `update oauth_device_codes set expires_at = now() - interval '1 second',
 		request = jsonb_set(jsonb_set(request, '{session,expires_at,device_code}', to_jsonb(now() - interval '1 second')),
 			'{session,expires_at,user_code}', to_jsonb(now() - interval '1 second'))`); err != nil {
@@ -107,8 +102,6 @@ func TestADeviceCodePastItsLifetimeMintsNothing(t *testing.T) {
 	}
 }
 
-// inTx runs f with a context carrying a fresh transaction on svc's database, as the provider's
-// token hooks run, and commits it after.
 func inTx(t *testing.T, svc *Service, f func(ctx context.Context)) {
 	t.Helper()
 	tx, err := svc.Store.Pool.Begin(context.Background())
@@ -154,10 +147,6 @@ func TestRefreshedMovesALiveCredentialAndRefusesAnEndedOne(t *testing.T) {
 	})
 }
 
-// TestTheTokenHooksSeeARetireCommittedAfterTheirTransactionBegan: a retire (expires_at set to
-// its own now) that commits after a token request's transaction began ends the login for that
-// request too: the hooks compare expiry with the clock, not with the transaction's start, so
-// Refreshed and Live answer ErrNotLive (invalid_grant at the token endpoint).
 func TestTheTokenHooksSeeARetireCommittedAfterTheirTransactionBegan(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -171,10 +160,9 @@ func TestTheTokenHooksSeeARetireCommittedAfterTheirTransactionBegan(t *testing.T
 		}
 		inTx(t, svc, func(txCtx context.Context) {
 			tx, _ := oauthstore.TxFrom(txCtx)
-			if _, err := tx.Exec(txCtx, `select now()`); err != nil { // the transaction has begun
+			if _, err := tx.Exec(txCtx, `select now()`); err != nil {
 				t.Fatal(err)
 			}
-			// The retire commits on another connection; its now() is later than the transaction's.
 			if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() where id=$1`, credentialID); err != nil {
 				t.Fatal(err)
 			}
@@ -185,8 +173,6 @@ func TestTheTokenHooksSeeARetireCommittedAfterTheirTransactionBegan(t *testing.T
 	}
 }
 
-// TestRefreshedAndLiveRunOnlyInATransaction: their row lock is what serializes a refresh with a
-// revoke, and on the pool it would end with the statement, so without a transaction they refuse.
 func TestRefreshedAndLiveRunOnlyInATransaction(t *testing.T) {
 	svc := newFixture(t)
 	_, credentialID := approvedCredential(t, svc)
@@ -198,8 +184,6 @@ func TestRefreshedAndLiveRunOnlyInATransaction(t *testing.T) {
 	}
 }
 
-// TestTheTokenHooksRefuseOnlyAnEndedLogin: a session naming no credential, and a credential that
-// ended, are login-ended refusals; a grant the hooks do not know is an error that is not.
 func TestTheTokenHooksRefuseOnlyAnEndedLogin(t *testing.T) {
 	svc := newFixture(t)
 	_, credentialID := approvedCredential(t, svc)

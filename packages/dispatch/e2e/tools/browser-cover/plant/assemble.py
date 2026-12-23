@@ -30,7 +30,6 @@ def read_files(path: str) -> list[int]:
 js = json.load(open(os.path.join(work, "js-map.json")))
 js_table = js["files"]
 
-# Go buckets: <cover>/c/<proc>-<pid>/<bucket>.files, the bucket a flush named.
 cover = os.path.join(work, "gocover")
 go_buckets: dict[str, dict[str, list[int]]] = defaultdict(dict)  # bucket name -> proc -> files
 startup: dict[str, list[int]] = {}
@@ -47,7 +46,6 @@ for proc in procs:
         else:
             go_buckets[name][proc] = listed
 
-# Exit buckets: what the runtime wrote at a process's exit (GOCOVERDIR), one directory per pid.
 exits = []
 exit_dir = os.path.join(work, "goexit-split")
 if os.path.isdir(exit_dir):
@@ -65,7 +63,6 @@ if os.path.isdir(exit_dir):
 rows = []
 for row in js["rows"]:
     key = row["key"]
-    # The row's pre and row buckets, read together by one covdata call (pod.sh).
     both = go_buckets.get(f"both~{key}", {})
     rows.append({
         "key": key,

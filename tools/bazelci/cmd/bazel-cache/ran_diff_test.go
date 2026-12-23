@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// The committed variants hold real compact logs but no build events. Give each the started
-// event for its own UUID. ran --diff needs no test reports or target-status events.
 func ranVariant(t *testing.T, name string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -74,15 +72,12 @@ func TestRanDiffNamesTheDifferingValue(t *testing.T) {
 				}
 			}
 			if row.variant == "platform" {
-				// A record is a [name,value] tuple, so its value stays beside its name whatever Go
-				// calls execlog.Property's fields.
 				want := `  platform["capture-variant"] old=[["capture-variant","a"]] new=[["capture-variant","b"]]`
 				if !slices.Contains(strings.Split(r.out, "\n"), want) {
 					t.Errorf("no line is the platform record difference %s:\n%s", want, r.out)
 				}
 			}
 			if row.variant == "source-content" {
-				// A changed file must name both content digests, not just its path or action key.
 				for _, dir := range []string{base, current} {
 					log, err := execlog.ReadFile(filepath.Join(dir, "execution-log.binpb.zst"))
 					if err != nil {
@@ -104,11 +99,8 @@ func TestRanDiffComparesKeysNotExecutionResults(t *testing.T) {
 	for _, name := range []string{"cached", "audit"} {
 		runRan(t, "--diff", base, ranVariant(t, name)).require(t, 0)
 	}
-	// Real paired results directories and the native runner layout use the same reader.
 	runRan(t, "--diff", onRunner(t, "cold"), testdata("bazel", "remote-hit")).require(t, 0)
 	pass, fail := testdata("uploads", "flip-pass", "results"), testdata("uploads", "flip-fail", "results")
-	// The test action's key is equal, but Bazel's XML-generation spawn reads a different log
-	// and exit code. Comparing every spawn must retain that input difference.
 	runRan(t, "--diff", pass, fail).require(t, 1, "test.xml", "test.log", `old="0" new="1"`)
 	runRan(t, "--diff", pass, testdata("uploads", "daily-fail", "results")).require(t, 1, "test.log")
 }
@@ -128,15 +120,12 @@ func TestRanDiffReadsJobsResultsArtifacts(t *testing.T) {
 func TestRanDiffPreservesEverySpawnAndOccurrence(t *testing.T) {
 	base, arg := ranVariant(t, "baseline"), ranVariant(t, "argument")
 	env, platform := ranVariant(t, "environment"), ranVariant(t, "platform")
-	// Directory order cannot pair unrelated same-label actions or change an equal multiset.
 	runRan(t, "--diff", base, "--diff", arg, arg, base).require(t, 0)
-	// Keeping just the last spawn or one key per label would miss this replaced occurrence.
 	runRan(t, "--diff", arg, "--diff", base, base, base).require(t, 1, `"--mode=b"`, `"--mode=a"`)
 	missing := runRan(t, "--diff", base, "--diff", base, base)
 	missing.require(t, 1, "missing", "count old=1 new=0", "//:inputs_test")
 	extra := runRan(t, "--diff", base, base, base)
 	extra.require(t, 1, "extra", "count old=0 new=1", "//:inputs_test")
-	// Two residual keys for one action have no unique pairing. Name all four unmatched keys.
 	ambiguous := runRan(t, "--diff", base, "--diff", arg, env, platform)
 	ambiguous.require(t, 1, "missing", "extra", `"--mode=a"`, `"--mode=b"`, "CAPTURE_VARIANT", "capture-variant")
 	_, testActions, found := strings.Cut(ambiguous.out, `target "//:inputs_test"`)
@@ -147,7 +136,6 @@ func TestRanDiffPreservesEverySpawnAndOccurrence(t *testing.T) {
 	if strings.Count(testActions, "missing input_key") != 2 || strings.Count(testActions, "extra input_key") != 2 {
 		t.Errorf("the ambiguous test actions were paired or lost:\n%s", testActions)
 	}
-	// A missing/extra target is a spawn difference, even when the other targets match.
 	runRan(t, "--diff", testdata("bazel", "cold"), testdata("bazel", "failure")).require(t, 1, "missing", "extra", "//:pass_test", "//:fail_test")
 }
 
@@ -156,17 +144,14 @@ func TestRanDiffKeepsConfigurationsWithTheSameLabel(t *testing.T) {
 	second := func(name string) string {
 		dir := ranVariant(t, name)
 		editRanSpawns(t, dir, func(fields [][]byte) [][]byte {
-			// Add a configuration-specific output to each spawn, retaining its captured outputs.
 			return append(fields, ranBytesField(6, ranBytesField(4, []byte("bazel-out/second-config/result"))))
 		})
 		return dir
 	}
 	other, changed := second("baseline"), second("argument")
 	runRan(t, "--diff", base, "--diff", other, other, base).require(t, 0)
-	// The unchanged configuration is last on both sides. It must not overwrite the changed one.
 	r := runRan(t, "--diff", other, "--diff", base, changed, base)
 	r.require(t, 1, "second-config/result", `"--mode=a"`, `"--mode=b"`)
-	// Moving an action to another configuration is missing/extra, not an arbitrary value pair.
 	runRan(t, "--diff", base, arg, changed).require(t, 1, "missing", "extra", "second-config/result")
 }
 
@@ -174,14 +159,13 @@ func TestRanDiffCanonicalOrderAndEnvironmentPrivacy(t *testing.T) {
 	base, reordered := ranVariant(t, "baseline"), ranVariant(t, "baseline")
 	for _, dir := range []string{base, reordered} {
 		editRanSpawns(t, dir, func(fields [][]byte) [][]byte {
-			// A second platform property makes property-order changes observable.
 			fields = append(fields, ranBytesField(3, ranBytesField(1, append(ranBytesField(1, []byte("second")), ranBytesField(2, []byte("value"))...))))
 			return fields
 		})
 	}
 	editRanSpawns(t, reordered, func(fields [][]byte) [][]byte {
-		reverseRanNumber(fields, 2) // Environment variables.
-		reverseRanNumber(fields, 3) // Platform messages, merged by the protobuf reader.
+		reverseRanNumber(fields, 2)
+		reverseRanNumber(fields, 3)
 		return fields
 	})
 	editRanMessages(t, reordered, 6, func(fields [][]byte) [][]byte {
@@ -209,7 +193,6 @@ func TestRanDiffCanonicalOrderAndEnvironmentPrivacy(t *testing.T) {
 		return fields
 	})
 	runRan(t, "--diff", base, reordered).require(t, 0)
-	// Arguments remain ordered, even though environment variables and properties do not.
 	editRanSpawns(t, reordered, func(fields [][]byte) [][]byte {
 		reverseRanNumber(fields, 1)
 		return fields
@@ -226,7 +209,6 @@ func TestRanDiffCanonicalOrderAndEnvironmentPrivacy(t *testing.T) {
 	if strings.Contains(r.out, secret) {
 		t.Fatal("the difference disclosed the environment's raw credential")
 	}
-	// Missing/extra diagnostics must use the same hashed environment representation.
 	r = runRan(t, "--diff", private, "--diff", private, ranVariant(t, "baseline"))
 	r.require(t, 1, "CACHE_TOKEN")
 	if strings.Contains(r.out, secret) {
@@ -253,8 +235,6 @@ func TestRanDiffRefusesInvalidInvocationsAndKeys(t *testing.T) {
 	runRan(t, "--diff", base).require(t, 2)
 }
 
-// The helpers below mutate captured protobufs only for order, ambiguity and refusal controls.
-// Every command still reads the resulting files through bep.ReadInvocation and execlog.Read.
 func editRanSpawns(t *testing.T, dir string, edit func([][]byte) [][]byte) {
 	t.Helper()
 	editRanMessages(t, dir, 7, edit)
