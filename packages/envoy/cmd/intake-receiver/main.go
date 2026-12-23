@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -45,6 +47,21 @@ func eventLineOptions() ([]eventline.Option, error) {
 		return nil, fmt.Errorf("main.eventMarkIntervalBuild=%q is no duration above zero", eventMarkIntervalBuild)
 	}
 	return []eventline.Option{eventline.MarkEvery(every)}, nil
+}
+
+// serveFailureBuild, set to "on" in a test copy of the receiver (receiverWithItsLinesHeld), makes
+// SIGUSR2 close the socket the receiver is served on, which ends Serve with an error as a fault of
+// the socket would. It is empty in every other build, where SIGUSR2 keeps its default.
+var serveFailureBuild string
+
+// failServeOnSIGUSR2 closes server's public socket when the process receives SIGUSR2.
+func failServeOnSIGUSR2(server *receiver.Server) {
+	received := make(chan os.Signal, 1)
+	signal.Notify(received, syscall.SIGUSR2)
+	go func() {
+		<-received
+		server.CloseListener()
+	}()
 }
 
 var (
@@ -121,6 +138,9 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 		logger.Error("receiver listen failed", "error", err)
 		return 1
 	}
+	if serveFailureBuild == "on" {
+		failServeOnSIGUSR2(server)
+	}
 	// Here and not in main, so --help and a refused setting write nothing more; before open, so
 	// each JetStream answer of the start has its line.
 	replica, err := os.Hostname()
@@ -133,6 +153,12 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	boot := make(chan error, 1)
 	go func() { boot <- open(ctx, values, server, registry, logger) }()
 	failed := false
+	listenerFailed := func(err error) {
+		logger.Error("receiver listener failed", "error", err)
+		failed = true
+		lines.Begin()
+		cancel()
+	}
 	select {
 	case err := <-boot:
 		if err != nil {
@@ -147,18 +173,12 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 			select {
 			case <-ctx.Done():
 			case err := <-server.Errors():
-				logger.Error("receiver listener failed", "error", err)
-				failed = true
-				lines.Begin()
-				cancel()
+				listenerFailed(err)
 			}
 		}
 	case <-ctx.Done():
 	case err := <-server.Errors():
-		logger.Error("receiver listener failed", "error", err)
-		failed = true
-		lines.Begin()
-		cancel()
+		listenerFailed(err)
 	}
 	err = serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop)
 	if err != nil {
