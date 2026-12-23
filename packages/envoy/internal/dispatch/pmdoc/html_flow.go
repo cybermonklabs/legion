@@ -44,7 +44,7 @@ var (
 // a lazy line (packages/proof-editor/src/html-flow.ts), so a continuation line opens one nowhere
 // and is recorded nowhere. Kinds 1 to 6 interrupt a paragraph in both parsers.
 func recordHTMLFlowLine(kind ast.HTMLBlockType, continued bool, start int, pc parser.Context) {
-	if kind == 0 || kind == ast.HTMLBlockType7 && continued {
+	if kind == 0 || continued && !interruptsAParagraph(kind) {
 		return
 	}
 	recorded, _ := pc.Get(htmlFlowLinesKey).(map[int]ast.HTMLBlockType)
@@ -289,7 +289,13 @@ func htmlFlowKind[T string | []byte](line T, column int) ast.HTMLBlockType {
 // caller wrote that way (htmlFlowRefusal), so the two read the same line by the same rule.
 func htmlBlockStart(line string, interrupt bool) bool {
 	kind := htmlFlowKind(line, 0)
-	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
+	return kind != 0 && (!interrupt || interruptsAParagraph(kind))
+}
+
+// interruptsAParagraph reports whether a block of HTML of kind opens on a line that would go on a
+// paragraph, in both parsers: every kind but 7, a complete tag alone.
+func interruptsAParagraph(kind ast.HTMLBlockType) bool {
+	return kind != 0 && kind != ast.HTMLBlockType7
 }
 
 // htmlFlowEnds reports whether line holds the end marker of a block of HTML of kind, which ends

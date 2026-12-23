@@ -47,7 +47,7 @@ func containsMark(marks []Mark, markType string) bool {
 }
 
 func withoutMark(marks []Mark, markType string) []Mark {
-	out := marks[:0]
+	out := make([]Mark, 0, len(marks))
 	for _, mark := range marks {
 		if mark.Type != markType {
 			out = append(out, mark)
@@ -637,7 +637,6 @@ func (at TextblockAt) FindOver(mark Mark, r, quoted Range, spelled Spelling) (st
 		if slices.ContainsFunc(runs, func(run *Node) bool { return run.Type == "text" && !containsMark(run.Marks, markType) }) {
 			continue
 		}
-		// inlineRange copies each run's marks, so the document keeps its own.
 		for _, run := range runs {
 			run.Marks = withoutMark(run.Marks, markType)
 		}
@@ -809,7 +808,7 @@ func writtenMarks(node *Node, escapePipes, wwwBare bool) []Mark {
 	}
 	marks := visibleMarks(node.Marks)
 	if isBareURLLink(node, marks, escapePipes) || isAngleURLLink(node, marks, escapePipes) || wwwBare && isBareWWWLink(node, marks, escapePipes) {
-		marks = withoutMark(slices.Clone(marks), "link")
+		marks = withoutMark(marks, "link")
 	}
 	return marks
 }
@@ -832,8 +831,7 @@ func markDelimiter(mark Mark) byte {
 }
 
 // visibleMarks is the rendered marks of marks in writing order, nil when there are none. It is
-// marks itself where every mark is rendered and they stand in that order already, so a caller that
-// filters it in place (withoutMark) filters a copy.
+// marks itself where every mark is rendered and they stand in that order already.
 func visibleMarks(marks []Mark) []Mark {
 	out, kept := renderedMarks(marks)
 	if len(out) == 0 {

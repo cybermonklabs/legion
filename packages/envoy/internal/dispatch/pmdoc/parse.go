@@ -1809,11 +1809,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// autolink carries it again, as the text before it does. Stacking the two would write a
 			// text under two links, a tree ProseMirror cannot hold and a rendering that does not
 			// read back as itself, so ParseForWrite would refuse a document a person can write in a
-			// comment. withoutMark filters in place, so it is given a copy and active is left as it
-			// is.
+			// comment.
 			label, href := autolinkText(current, source)
 			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
-			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
+			children = appendTextPiece(children, label, append(withoutMark(active, "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
 			if err != nil {

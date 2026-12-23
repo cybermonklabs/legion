@@ -998,11 +998,10 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 }
 
 // interruptsParagraph reports whether paragraph is a block of HTML that opens on the line after a
-// paragraph: one whose first line opens a block of a kind that interrupts a paragraph in both
-// parsers, every kind but 7, as the browser editor's writer writes it there.
+// paragraph (interruptsAParagraph), as the browser editor's writer writes it there.
 func (r *renderer) interruptsParagraph(paragraph *Node) bool {
 	_, kind := r.blockOfHTML(paragraph)
-	return kind != 0 && kind != ast.HTMLBlockType7
+	return interruptsAParagraph(kind)
 }
 
 // closedHTMLBlock reports whether paragraph is a block of HTML whose last line holds the end
@@ -1017,10 +1016,9 @@ func (r *renderer) closedHTMLBlock(paragraph *Node) bool {
 // line opens (htmlFlowKind), 0 for none, where paragraph holds that node alone; the renderer writes
 // such a value as the block of HTML a document's read takes it as (browserReadsBlockOfHTML). A
 // render in the release before's bytes (renderBase) writes every paragraph apart, a blank line
-// between two of them in a tight item too, so it takes none. A nil paragraph, a run's in no
-// paragraph (inlineContext.paragraph), holds none.
+// between two of them in a tight item too, so it takes none.
 func (r *renderer) blockOfHTML(paragraph *Node) (string, ast.HTMLBlockType) {
-	if r.mode == renderBase || paragraph == nil || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
+	if r.mode == renderBase || paragraph.Type != "paragraph" || len(paragraph.Children) != 1 || paragraph.Children[0].Type != "html" {
 		return "", 0
 	}
 	value := attrsOf[HTMLAttrs](paragraph.Children[0].Attrs.Core).Value.Value()

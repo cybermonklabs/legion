@@ -124,8 +124,8 @@ func TestTheRestoreReadsMarksInfoStringsAndHeadingForms(t *testing.T) {
 // thousand HTML values whose last lines open a fence, which every other one's code span after it on
 // its line keeps from opening, so that the fence each of the others opens swallows the rest of the
 // paragraph, each beside two thousand paragraphs of filler, are spelled within the restore's
-// budget, through Spell and through a room's edit in the splice; each time is logged beside the same
-// work on a tree holding no candidate.
+// budget, through Spell and through a room's edit on the settlement's path; each time is logged
+// beside the same work on a tree holding no candidate.
 func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 	t.Parallel()
 	filler := roundTripParagraph(roundTripText(strings.TrimSpace(strings.Repeat("filler text ", 30))))
@@ -156,7 +156,7 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 			}
 			doc := build(row.candidate)
 			started := time.Now()
-			_, s := requireSpelledWithinBudgetOnce(t, doc)
+			spelling, s := requireSpelledWithinBudgetOnce(t, doc)
 			took := time.Since(started)
 			plainStarted := time.Now()
 			if _, err := Render(build(row.plain)); err != nil {
@@ -165,7 +165,8 @@ func TestLongBlocksOfCandidatesAreSpelledWithinTheRestoresBudget(t *testing.T) {
 			plain := time.Since(plainStarted)
 			t.Logf("Spell of %d bytes: %v, %d rounds of the paragraph; Render of the same with no candidate: %v",
 				s.r.b.Len(), took, s.blocks[0].reading.rounds, plain)
-			candidate, none := spliceEdit(t, doc), spliceEdit(t, build(row.plain))
+			plainSpelling, _, _ := spelledWith(t, build(row.plain), 0)
+			candidate, none := spliceEdit(t, spelling), spliceEdit(t, plainSpelling)
 			t.Logf("a room edit of the paragraph splices in %v, and in %v holding no candidate", candidate, none)
 		})
 	}
@@ -183,27 +184,37 @@ func requireSpelledWithinBudgetOnce(t *testing.T, tree *Node) (DocumentSpelling,
 	return spelling, s
 }
 
-// spliceEdit is how long a splice of an edit of doc's first block takes, which writes what the
-// whole render writes.
-func spliceEdit(t *testing.T, doc *Node) time.Duration {
+// spliceEdit is how long a room's edit of the first block of base's tree takes on a settlement's
+// path (settlement.splicedSpelling): base's layout spliced with no search where base keeps one and
+// every block it writes reads back, else a spelling of the whole edited tree. What it writes reads
+// back as that tree.
+func spliceEdit(t *testing.T, base DocumentSpelling) time.Duration {
 	t.Helper()
-	markdown, offsets, layout, err := RenderWithLayout(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := base.Tree
 	after := &Node{Type: "doc", Children: slices.Clone(doc.Children)}
 	changed := *doc.Children[0]
 	changed.Children = append(slices.Clone(changed.Children), roundTripText(" edited"))
 	after.Children[0] = &changed
 	runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: len(doc.Children) - 1}}
 	started := time.Now()
-	got, _, _, ok := layout.Splice(markdown, offsets, runs, func(at int) (*Node, error) { return after.Children[at], nil })
+	var markdown string
+	spliced := false
+	if base.Layout != nil {
+		var ok, readsBack bool
+		markdown, _, _, ok, readsBack = base.Layout.SpliceUnsearched(base.Markdown, base.Offsets, runs, func(at int) (*Node, error) { return after.Children[at], nil })
+		spliced = ok && readsBack
+	}
+	if !spliced {
+		spelled, _, _ := spelledWith(t, after, 0)
+		markdown = spelled.Markdown
+		if !spelled.Rendered {
+			var err error
+			if markdown, _, err = RenderUnsearched(after); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	took := time.Since(started)
-	if !ok {
-		t.Fatal("the edit did not splice")
-	}
-	if want, err := Render(after); err != nil || got != want {
-		t.Fatalf("the splice writes otherwise than the whole render (%v)", err)
-	}
+	requireReadsBack(t, markdown, after)
 	return took
 }

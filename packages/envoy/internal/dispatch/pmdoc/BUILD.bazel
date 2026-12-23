@@ -671,6 +671,7 @@ filegroup(
     srcs = glob([
         "testdata/corpus/*.md",
         "testdata/corpus-display/*.md",
+        "testdata/diffcorpus/*.md",
     ]) + ["schema/blocks.json"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )

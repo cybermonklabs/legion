@@ -120,7 +120,7 @@ func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
 				if at > from {
 					out = append(out, &Node{Type: "text", Text: node.Text[from:at], Marks: node.Marks})
 				}
-				out = append(out, &Node{Type: "text", Text: "|", Marks: withoutMark(slices.Clone(node.Marks), "inlineCode")})
+				out = append(out, &Node{Type: "text", Text: "|", Marks: withoutMark(node.Marks, "inlineCode")})
 				from = at + 1
 			}
 			if char == '\\' {

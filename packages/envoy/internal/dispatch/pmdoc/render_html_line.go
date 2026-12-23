@@ -47,16 +47,15 @@ func (r *renderer) htmlProbeHead() string {
 // refuses in a paragraph however it is indented (paragraphDirectiveReason) - no other indentation
 // does. Each probe reads the containers' openers, a lone `|`, which is a paragraph line no table
 // heads, the line above and the candidate: one line of the value besides the candidate, so the
-// probes and the writing are linear in the value's size. A value alone in paragraph whose first
-// line opens a block of HTML (renderer.blockOfHTML, which a render in the release before's bytes
-// never takes) is that block: it ends where a line does not continue its containers, which a lazy
-// line cannot do, so each later line is written behind the containers' prefix, which both readers
-// take off the block's lines. Every other value is written as it is; paragraph is nil for a value
-// in any other textblock.
-func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine bool, paragraph *Node) {
+// probes and the writing are linear in the value's size. A value that htmlBlock says is alone in
+// its paragraph and opens a block of HTML on its first line (renderer.blockOfHTML, which a render in
+// the release before's bytes never takes) is that block: it ends where a line does not continue its
+// containers, which a lazy line cannot do, so each later line is written behind the containers'
+// prefix, which both readers take off the block's lines. Every other value is written as it is.
+func (r *renderer) writeInlineHTML(value, prefix string, onBreakLine, htmlBlock bool) {
 	first, rest, multiline := strings.Cut(value, "\n")
 	if multiline && prefix != "" {
-		if _, kind := r.blockOfHTML(paragraph); kind != 0 {
+		if htmlBlock {
 			r.writeSyntax(first)
 			for line := range strings.SplitSeq(rest, "\n") {
 				r.writeSyntax("\n" + prefix + line)

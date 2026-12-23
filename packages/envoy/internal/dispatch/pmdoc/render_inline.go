@@ -19,11 +19,12 @@ type inlineContext struct {
 	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
 	// as the heading's closing sequence.
 	heading bool
-	// paragraph is the paragraph the run is the text of, nil for any other run: each line of a
-	// paragraph's text the browser editor's reading refuses where it reads as a directive
-	// (paragraphDirectiveReason), and a paragraph holding one html node alone writes it as a
-	// block of HTML (renderer.blockOfHTML).
-	paragraph *Node
+	// paragraph reports whether the run is a paragraph's text, each line of which the browser
+	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
+	paragraph bool
+	// htmlBlock reports whether the run is a paragraph's one html node, whose first line opens a
+	// block of HTML, which it is written as (renderer.blockOfHTML).
+	htmlBlock bool
 	// spelling is the spelling the run is written for, which counts what an image's alt reads back
 	// (altReadsBack).
 	spelling *spellBudget
@@ -36,7 +37,8 @@ func (r *renderer) setextInline(nodes []*Node, prefix string) {
 
 // paragraphInline writes paragraph's children.
 func (r *renderer) paragraphInline(paragraph *Node, prefix string) {
-	r.inlineWithEscapes(paragraph.Children, prefix, inlineContext{startsLine: true, paragraph: paragraph})
+	_, kind := r.blockOfHTML(paragraph)
+	r.inlineWithEscapes(paragraph.Children, prefix, inlineContext{startsLine: true, paragraph: true, htmlBlock: kind != 0})
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
@@ -432,7 +434,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				followed:       index+1 < len(nodes) || len(next) > 0,
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
 				heading:        context.heading,
-				paragraph:      context.paragraph != nil,
+				paragraph:      context.paragraph,
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
@@ -503,7 +505,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, context)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n], context.paragraph)
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n], context.htmlBlock)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, context)
@@ -712,7 +714,7 @@ func inlineCodeText(nodes []*Node, index int) string {
 	}
 	var content strings.Builder
 	for _, node := range nodes[index:] {
-		if node.Type != "text" || !HasMark(node, "inlineCode") {
+		if !isCodeText(node) {
 			break
 		}
 		content.WriteString(node.Text)
