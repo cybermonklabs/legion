@@ -254,7 +254,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:512",
+    ],
 )
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only

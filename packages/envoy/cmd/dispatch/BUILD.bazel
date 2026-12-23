@@ -834,7 +834,10 @@ go_tagged_test(
     deadline = 300,
     shard_count = 4,
     tag = "memory",
-    tags = ["cpu:36"],
+    tags = [
+        "cpu:36",
+        "resources:memory:4096",
+    ],
 )
 
 # keep
@@ -847,11 +850,18 @@ go_tagged_test(
             anchored(cases),
         ],
         deadline = 120,
-        tags = ["cpu:" + {
-            "dispatch_memory_decode_cap_test": "4",
-            "dispatch_memory_history_test": "12",
-            "dispatch_memory_write_limits_test": "28",
-        }.get(name, "36")],
+        tags = [
+            "cpu:" + {
+                "dispatch_memory_decode_cap_test": "4",
+                "dispatch_memory_history_test": "12",
+                "dispatch_memory_write_limits_test": "28",
+            }.get(name, "36"),
+            "resources:memory:" + {
+                "dispatch_memory_decode_cap_test": "2048",
+                "dispatch_memory_history_test": "2048",
+                "dispatch_memory_write_limits_test": "4096",
+            }.get(name, "5120"),
+        ],
     )
     for name, cases in [
         (

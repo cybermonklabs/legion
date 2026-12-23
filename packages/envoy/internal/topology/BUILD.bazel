@@ -160,7 +160,11 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DRIFT_CASES),
+        "-test.parallel=6",  # Each parallel row starts three NATS servers.
     ],
     shared = True,
-    tags = ["cpu:10"],
+    tags = [
+        "cpu:10",
+        "resources:memory:1024",
+    ],
 )

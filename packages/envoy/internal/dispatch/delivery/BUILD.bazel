@@ -392,7 +392,10 @@ go_test_part(
         "^TestXidWindow",
     ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:512",
+    ],
 )
 
 # keep

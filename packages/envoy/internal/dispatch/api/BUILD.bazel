@@ -541,7 +541,10 @@ go_test_part(
     ],
     deadline = 300,
     shared = True,
-    tags = ["cpu:6"],
+    tags = [
+        "cpu:6",
+        "resources:memory:768",
+    ],
 )
 
 # keep
@@ -560,7 +563,10 @@ go_test_part(
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    tags = ["cpu:4"],
+    tags = [
+        "cpu:4",
+        "resources:memory:768",
+    ],
 )
 
 # keep
