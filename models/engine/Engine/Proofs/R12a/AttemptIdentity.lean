@@ -124,10 +124,13 @@ private theorem originalStepIdentity {s t : RuleRunner.State} {p e}
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl
   case replaceSilent => exact outcome (‹World.currentArchitect _ _ _›).2 .ended
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
-    | exact unchanged rfl
-    | exact timedIdentity (by assumption)
-    | exact outcome (‹TimedFleet.State.pending _ _ _›).2.2 .ended
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try first
+      | exact unchanged rfl
+      | exact timedIdentity (by assumption)
+      | exact outcome (‹TimedFleet.State.pending _ _ _›).2.2 .ended
+    case cancelWorkerReservation =>
+      rename_i successor _
+      cases successor <;> exact unchanged rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact unchanged rfl
