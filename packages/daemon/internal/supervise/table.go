@@ -976,6 +976,12 @@ type RequestDeliver struct {
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
 	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
 	Agent plan.AgentID
+	// Asked marks the task of the operator's spawn, which the person who asked the spawn asked in
+	// the same request: its write passes the window after a refused claim write as the spawn's
+	// own do (asked), so a spawn the window admitted is answered with its task written, and the
+	// agent launched at the window's end is sent it. Every other task, the workflow's and the
+	// daemon's own among them, is false.
+	Asked bool
 }
 
 // RequestExit is the agent reporting its own end.

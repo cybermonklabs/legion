@@ -14,9 +14,10 @@ body: |-
     wait with nothing written, and is made again at the window's end — by the outbox for a
     workflow start, by the daemon for the boot's relaunch. A start a person, the controller or an
     architect asks — a spawn, a retry, a fresh session, a review assignment's retry — is done when
-    asked: the role is admitted and written `launching` at once, so a restart relaunches it, and
-    its process starts at the window's end. Every end of a role's work — an operator's or the
-    controller's stop, a close, or a move of its issue out of the workflow, such as to backlog —
+    asked: the role is admitted and written `launching` at once, with the task a spawn carries, so
+    a restart relaunches it, and its process starts at the window's end. Every end of a role's
+    work — an operator's or the controller's stop, a close, or a move of its issue out of the
+    workflow, such as to backlog —
     now ends the boot's relaunch owed, also for a role that runs nothing, so neither that relaunch
     nor a restart launches the role. Every launch now reads the role's row and its issue once more
     right before the runtime starts its process, so an end or an issue status written after the

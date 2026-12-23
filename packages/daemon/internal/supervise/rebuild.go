@@ -114,11 +114,11 @@ func (m *Machine) askedNow() bool {
 // asked is whether ev is a request a person, the controller or an architect asked of the claim:
 // a stop their route originated (RequestStop.Asked); the operator's close, which only the
 // operator's close route sends and so carries no flag; a retry or a fresh session they asked,
-// which only their routes send; and the operator's spawn and the retry of an architect's review
-// assignment, which their routes send as an asked launch (AskedLaunch). Every other event is the
-// daemon's own or the agent's, whatever source it names, and is paced by the window as every
-// decision of the daemon's own is: a workflow start's row, which the outbox runs again at the
-// window's end, among them.
+// which only their routes send; the operator's spawn and the retry of an architect's review
+// assignment, which their routes send as an asked launch (AskedLaunch); and the task the
+// operator's spawn carries (RequestDeliver.Asked). Every other event is the daemon's own or the
+// agent's, whatever source it names, and is paced by the window as every decision of the daemon's
+// own is: a workflow start's row, which the outbox runs again at the window's end, among them.
 func asked(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
@@ -129,6 +129,8 @@ func asked(ev Event) bool {
 		return r.From.Origin == launchAsked
 	case RequestRetry:
 		return r.From.Origin == launchAsked
+	case RequestDeliver:
+		return r.Asked
 	}
 	return false
 }

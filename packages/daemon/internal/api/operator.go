@@ -89,7 +89,9 @@ func secureBearerEqual(expected [sha256.Size]byte, given string) bool {
 // request's issue and role is the claim of the agent that works that role's step now
 // (workerToken, record.Run.Claim). The machine rechecks that standing before launching or giving
 // work. A moved step refuses the request without effects; a newly stored claim that has not
-// launched is released and stays queued (supervise's spawnRetire).
+// launched is released and stays queued (supervise's spawnRetire). The task is the spawn's own,
+// asked by the same person (supervise.RequestDeliver.Asked), so in the window after a refused
+// claim write it is written with the claim the spawn admitted, as the spawn's own writes are.
 func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	var req SpawnRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r,
@@ -189,7 +191,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Asked: true}); err != nil {
 			s.operationFailure(w, r, supervise.AskedByOperator, "deliver", token, err)
 			return
 		}
