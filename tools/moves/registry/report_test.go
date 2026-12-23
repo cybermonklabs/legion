@@ -243,30 +243,43 @@ func setRange(t *testing.T, mode, base, head string) {
 	}
 }
 
-func fixtureProjector(t *testing.T) []string {
+func fixtureProjector(t *testing.T) string {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
-		return []string{runfile(t, "LEGION_REGISTRY_PROJECTOR")}
+		return runfile(t, "LEGION_REGISTRY_PROJECTOR")
 	}
-	source, err := filepath.Abs("../internal/registryinputs/main.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	goExe := "go"
+	exe := ""
 	if runtime.GOOS == "windows" {
-		goExe += ".exe"
+		exe = ".exe"
 	}
-	return []string{filepath.Join(runtime.GOROOT(), "bin", goExe), "run", source}
+	bin := filepath.Join(t.TempDir(), "registryinputs"+exe)
+	// Built now, before a test sets a Go environment of its own, which may hold none of this
+	// module's dependencies.
+	cmd := exec.CommandContext(t.Context(), filepath.Join(runtime.GOROOT(), "bin", "go"+exe), "build", "-o", bin, "../internal/registryinputs")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build the projector: %v\n%s", err, out)
+	}
+	return bin
 }
 
-func projectFixture(t *testing.T, projector []string, dir, mode, base, head string) (check.Report, error) {
+func projectFixture(t *testing.T, projector, dir, mode, base, head string) (check.Report, error) {
 	t.Helper()
 	if mode == "" {
 		mode = "head"
 	}
+	out, err := projectInputs(t, projector, dir, mode, base, head)
+	if err != nil {
+		return check.Report{}, err
+	}
+	return compareProjected(t, out, mode)
+}
+
+// projectInputs runs the projector on the repository at dir for the range and returns the
+// directory it wrote the comparison into.
+func projectInputs(t *testing.T, projector, dir, mode, base, head string) (string, error) {
+	t.Helper()
 	out := t.TempDir()
-	args := append(slices.Clone(projector[1:]), dir, out)
-	cmd := exec.CommandContext(t.Context(), projector[0], args...)
+	cmd := exec.CommandContext(t.Context(), projector, dir, out)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(variable string) bool {
 		name, _, _ := strings.Cut(variable, "=")
 		switch name {
@@ -276,8 +289,15 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 		return false
 	}), "LEGION_BASE_SHA="+base, "REGISTRY_MODE="+mode, "REGISTRY_HEAD_SHA="+head)
 	if log, err := cmd.CombinedOutput(); err != nil {
-		return check.Report{}, fmt.Errorf("read registry comparison: %w: %s", err, log)
+		return "", fmt.Errorf("read registry comparison: %w: %s", err, log)
 	}
+	return out, nil
+}
+
+// compareProjected checks the comparison the projector wrote to out, reading Git objects only
+// from its tree pack.
+func compareProjected(t *testing.T, out, mode string) (check.Report, error) {
+	t.Helper()
 	data := readDeclared(t, filepath.Join(out, "comparison.json"))
 	if data.State != "base" || data.Mode != mode || data.Entries == nil {
 		t.Fatalf("selector returned state %q and mode %q, want a %s comparison", data.State, data.Mode, mode)
@@ -289,7 +309,7 @@ func projectFixture(t *testing.T, projector []string, dir, mode, base, head stri
 	return compareDeclared(t.Context(), repo, data.Entries)
 }
 
-func matchDeclared(t *testing.T, projector []string, dir, mode, base, head string, native check.Report, nativeErr error) {
+func matchDeclared(t *testing.T, projector, dir, mode, base, head string, native check.Report, nativeErr error) {
 	t.Helper()
 	got, err := projectFixture(t, projector, dir, mode, base, head)
 	if nativeErr != nil || err != nil {
