@@ -31,8 +31,9 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-// Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
-// states why the pattern is all:migrations.
+// migrationFiles is the migrations directory as the all: pattern embeds it, names that start with
+// _ or . included, so pgmigrate.Load judges every entry the pattern takes;
+// pgmigratetest.CheckEmbedsEveryFile names what no pattern embeds and why this one is all:.
 //
 //go:embed all:migrations
 var migrationFiles embed.FS

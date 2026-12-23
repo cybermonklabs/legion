@@ -639,11 +639,15 @@ func consumerGenerationMetadata() map[string]string {
 // next reconcile pass rather than by NATS redelivery -- see the package doc comment. Some route
 // errors are not, and are the cases below. The deadline is what makes the ack wait
 // (intakeTuning.ackWait) a bound rather than a hope: without it one stuck GitHub call could hold an
-// in-flight slot past the ack wait and have the message redelivered underneath it. An envelope
-// route answers not handled (an empty payload, a kind route sends to no handler, a push, which
-// is no delivery fact, or any envelope while no settings are saved) is acknowledged with no
-// freshness write, and with no log line unless its handler failed. One it handles records the
-// event's time, whatever its handler decided.
+// in-flight slot past the ack wait and have the message redelivered underneath it.
+//
+// An envelope route answers not handled - an empty payload; a push, a settlement of checks, a
+// review, a merge group, a GitHub authority event or a kind route does not know; or a pull
+// request's or a workflow run's while no settings are saved - records no event time. One route
+// handles records it (RecordEventAt) where route returned no error, whatever the handler wrote.
+// Where route returned no error, deliver logs no line of its own but for a record of the event
+// time that failed; route and its handlers log lines of their own. A route error deliver logs,
+// records no event time for, and acknowledges or hands back as the cases below say.
 //
 // One message it does not ack is one whose handling the stop gave up (handling cancelled,
 // StopDelivering): that is handed back, so the next holder of the durable redoes it at once
