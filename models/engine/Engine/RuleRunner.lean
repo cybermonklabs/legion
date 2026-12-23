@@ -261,9 +261,23 @@ def Rules.deferReady (rules : Rules) (s : State) (id : SessionId) (frame : Saved
   rw [missing] at found
   cases found
 
+private def RetainedNudge (s : State) (limits : NativeTiming.Limits) (id : Nat) : Prop :=
+  let w := s.fleet.fleet.engine.world
+  ∃ owed record, w.dispatch.obligations id = some owed ∧ w.dispatch.decided id = none ∧
+    s.native.workers.retained (id, owed.deadline) = some record ∧ record.deadline = owed.deadline ∧
+    w.daemon.nudged id = some owed.deadline ∧
+    w.currentArchitect owed.key record.architect ∧
+    s.fleet.current owed.key ∧
+    w.daemon.attempts record.worker = some ⟨owed.key, .worker, .running⟩ ∧
+    s.native.spent record.worker < limits.workerBudget owed.key.issue
+
 def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
-  | none => True
+  | none => if rules.fleet = .renudgesAfterRetention then
+      match e with
+      | .base (.engine (.engine (.nudgeArchitect id))) => s.fleet.fleet.engine.world.daemon.nudged id = none
+      | _ => True
+    else True
   | some limits =>
     rules.allowsNormal s.native ∧
     match e with
@@ -291,6 +305,10 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         s.fleet.fleet.engine.world.dispatch.personAsks id = some ask ∧ ask.key.issue = issue ∧
         t.fleet.engine.world.daemon.personWaits issue = some id ∧
         s.fleet.current ask.key ∧ s.fleet.fleet.hasAdmittedSlot ask.key
+    | .base (.engine (.engine (.nudgeArchitect id))) =>
+      if rules.fleet = .renudgesAfterRetention then
+        s.fleet.fleet.engine.world.daemon.nudged id = none ∨ RetainedNudge s limits id
+      else True
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
     | .base (.admission (.eligibility _)) => False
     | .base (.engine (.engine (.basisRecorded issue))) =>
@@ -299,6 +317,11 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
         y.closeBasis.results = x.closeBasis.results ∧
           y.closeBasis.deliveryResults = x.closeBasis.deliveryResults
     | _ => True
+
+private theorem unconfiguredNativeFleet {rules : Rules} {s : State} {e : TimedFleet.Event}
+    {t : TimedFleet.State} (limits : s.native.limits = none)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) : rules.permitsNativeFleet s e t := by
+  simp [Rules.permitsNativeFleet, limits, noRenudge]
 
 def Rules.permitsNativeGap (rules : Rules) (s : State) (e : GapControls.Event) (t : TimedFleet.State) : Prop :=
   match s.native.limits with
@@ -1302,25 +1325,27 @@ theorem fleetTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (Audit.MoveWith rules.fleet) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.fleet _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
 
 theorem admissionTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (AdmissionControls.MoveWith rules.admission) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
     (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) :
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
     exact .next ih (.admission _ move (by intro _ impossible; cases impossible) rfl
-      (originalPermitsFleetEvent clean _ _) (Or.inl parent))
+      (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge))
 
 def attachGap (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (gap : GapControls.State) : State :=
   ⟨gap.fleet, merge, mode, none, some gap.cursor, none, {}⟩
@@ -1426,12 +1451,13 @@ structure Run (rules : Rules) where
 
 def embedFleetRun {rules : Rules} (run : Audit.Run rules.fleet) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false := by rfl)
-    (parent : rules.parent = .original := by rfl) : Run rules where
+    (parent : rules.parent = .original := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
   valid n := .fleet _ (run.valid n) (by intro _ impossible; cases impossible) rfl
-    (originalPermitsFleetEvent clean _ _) (Or.inl parent)
+    (originalPermitsFleetEvent clean _ _) (Or.inl parent) (unconfiguredNativeFleet rfl noRenudge)
 
 def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : OpaqueMerge.State)
     (mode : OpaqueModeDrain.State) (parent : rules.parent = .original := by rfl) : Run rules where
@@ -1442,26 +1468,30 @@ def embedGapRun {rules : Rules} (run : GapControls.Run rules.gap) (merge : Opaqu
 
 private theorem parentCapacityStep {rules : Rules} {a b : TimedFleet.State} {p e}
     (move : ParentCapacityControls.MoveWith rules.parent a p e b)
-    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false) :
+    (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State) (clean : rules.readsGitBeforeSend = false)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention) :
     Step rules ⟨a, merge, mode, none, none, none, {}⟩ p (.fleet e) ⟨b, merge, mode, none, none, none, {}⟩ :=
   .parent _ move (by intro _ impossible; cases impossible) rfl (originalPermitsFleetEvent clean _ _)
+    (unconfiguredNativeFleet rfl noRenudge)
 
 theorem parentCapacityTraceEmbeds {rules : Rules} {a b : TimedFleet.State}
     (trace : Fleet.Path (ParentCapacityControls.MoveWith rules.parent) a b)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl) :
+    (clean : rules.readsGitBeforeSend = false := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) :
     Path rules ⟨a, merge, mode, none, none, none, {}⟩ ⟨b, merge, mode, none, none, none, {}⟩ := by
   induction trace with
   | initial => exact .initial
-  | next _ move ih => exact .next ih (parentCapacityStep move merge mode clean)
+  | next _ move ih => exact .next ih (parentCapacityStep move merge mode clean noRenudge)
 
 def embedParentCapacityRun {rules : Rules} (run : ParentCapacityControls.Run rules.parent)
     (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
-    (clean : rules.readsGitBeforeSend = false := by rfl) : Run rules where
+    (clean : rules.readsGitBeforeSend = false := by rfl)
+    (noRenudge : rules.fleet ≠ .renudgesAfterRetention := by decide) : Run rules where
   state n := ⟨run.state n, merge, mode, none, none, none, {}⟩
   owner := run.owner
   event n := .fleet (run.event n)
-  valid n := parentCapacityStep (run.valid n) merge mode clean
+  valid n := parentCapacityStep (run.valid n) merge mode clean noRenudge
 
 def MergeControl (mutation : OpaqueMerge.Variant) (fleet : TimedFleet.State)
     (mode : OpaqueModeDrain.State) : Prop :=
