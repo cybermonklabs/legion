@@ -90,7 +90,7 @@ private theorem budgetFits {rs : Rules} (r : Runner rs) (fault : Bool) (merge : 
       split_budget_sample n <;> cases fault <;> cases found <;> rfl
     · intro n entry typed found; rw [events]
       split_budget_sample n <;> cases fault <;> cases found <;> first | rfl | cases typed
-  refine ⟨boot, ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨boot, ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, cfg⟩, ?_, ?_, ?_⟩⟩
   · intro n id; rw [events]
     split_budget_sample n <;> cases fault <;> constructor <;> intro h <;> cases h <;> rfl
@@ -158,7 +158,7 @@ theorem matchedSpentBudget (merge : OpaqueMerge.State) :
       (∀ m ≥ 25, ¬ IssueReplaced bad m key ∧ ¬ (project bad budgetScript).workerExhausted m 7 ∧
         (world (bad.state m)).daemon.attempts 7 = some ⟨key, .worker, .running⟩) ∧
       ¬ Deadlines bad (project bad budgetScript) := by
-  obtain ⟨a, b, fairA, fairB, _, fixed, before, prefix, tail, tailStates⟩ :=
+  obtain ⟨a, b, fairA, fairB, _, fixed, before, prefixLabels, tail, tailStates⟩ :=
     joinSettledPair (budgetReceiptedPrefix false merge) (budgetReceiptedPrefix true merge)
       (budgetTail false merge) (budgetTail true merge) (initialTailFrame false merge) (initialTailFrame true merge)
       (budgetPrefixCarry false merge) (budgetPrefixCarry true merge)
@@ -167,7 +167,7 @@ theorem matchedSpentBudget (merge : OpaqueMerge.State) :
     by_cases early : n < 29
     · obtain ⟨ae, ao, at_⟩ := budgetLabels false merge n early
       obtain ⟨be, bo, bt⟩ := budgetLabels true merge n early
-      obtain ⟨e, f, p, q, g, h⟩ := prefix n early
+      obtain ⟨e, f, p, q, g, h⟩ := prefixLabels n early
       exact ⟨e.trans ae, f.trans be, p.trans ao, q.trans bo, g.trans at_, h.trans bt⟩
     · have idx : n = 29 + (n - 29) := by omega
       have quiet : event false n = .fleet .tick ∧ event true n = .fleet .tick ∧

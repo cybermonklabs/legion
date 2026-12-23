@@ -13,7 +13,7 @@ private def terminal : RuleRunner.RequestRef := .terminal 21
 private def replacementReceipt : StopReceipt := WorkStop.stop replacementStop
 
 private noncomputable def paddedMutant (merge : OpaqueMerge.State) : Prefix silentRules 30 := by
-  let p := silenceReceiptedPrefix true merge
+  let p : Prefix silentRules 17 := silenceReceiptedPrefix true merge
   let v := mutantView merge
   let state := fun n => if n ≤ 17 then p.state n else (v (n - 17)).state
   let sender := fun n => if n ≤ 17 then p.sender n else (v (n - 17)).sender
@@ -47,7 +47,7 @@ private theorem shiftedMutantTail (merge : OpaqueMerge.State) : SettledCuts sile
     (fun n => tail.noNative (13 + n)), (fun n => tail.noScoped (13 + n)),
     (fun n => tail.noSender (13 + n)), (fun n => tail.noDuty (13 + n)), (fun n => tail.noRelease (13 + n))⟩
 
-private noncomputable def prefix (fault : Bool) (merge : OpaqueMerge.State) : Prefix { fleet := silenceVariant fault } 30 :=
+private noncomputable def samplePrefix (fault : Bool) (merge : OpaqueMerge.State) : Prefix { fleet := silenceVariant fault } 30 :=
   match fault with
   | false => silenceOriginalSettledPrefix merge
   | true => paddedMutant merge
@@ -120,16 +120,16 @@ private theorem onlyRepliesOmitted (fault : Bool) (n : Nat) (entry : Input) (lis
   split_silence_sample n <;> cases fault <;> first | rfl | (cases listed; exact (required trivial).elim)
 
 private theorem prefixLabels (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (early : n < 30) :
-    (prefix fault merge).event n = event fault n ∧ (prefix fault merge).owner n = owner fault n ∧
-    (prefix fault merge).senderEvent n = senderEvent fault n := by
+    (samplePrefix fault merge).event n = event fault n ∧ (samplePrefix fault merge).owner n = owner fault n ∧
+    (samplePrefix fault merge).senderEvent n = senderEvent fault n := by
   split_silence_sample n <;> cases fault <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 
-private theorem releaseCarry (fault : Bool) (merge : OpaqueMerge.State) : (prefix fault merge).ReleaseCarry := by
+private theorem releaseCarry (fault : Bool) (merge : OpaqueMerge.State) : (samplePrefix fault merge).ReleaseCarry := by
   intro n early _ active _
   split_silence_sample n <;> cases fault <;> first | omega | cases active
 
 private theorem causalFit {rules : Rules} (r : Runner rules) (fault : Bool) (merge : OpaqueMerge.State)
-    (states : ∀ n ≤ 30, r.state n = (prefix fault merge).state n)
+    (states : ∀ n ≤ 30, r.state n = (samplePrefix fault merge).state n)
     (initialSender : r.sender 0 = {})
     (events : ∀ n, r.event n = event fault n) (owners : ∀ n, r.owner n = owner fault n)
     (senders : ∀ n, r.senderEvent n = senderEvent fault n) : Boots r ∧ CausalInputs r (silenceScript fault) := by
@@ -160,7 +160,7 @@ private theorem causalFit {rules : Rules} (r : Runner rules) (fault : Bool) (mer
       split_silence_sample n <;> cases fault <;> cases found <;> rfl
     · intro n entry typed found; rw [events]
       split_silence_sample n <;> cases fault <;> cases found <;> first | rfl | cases typed
-  refine ⟨boot, ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨boot, ⟨⟨nativeFit, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (onlyRepliesOmitted fault), sampleScriptListed, sampleScriptOrdered, cfg⟩, ?_, ?_, ?_⟩⟩
   · intro n id; rw [events]
     split_silence_sample n <;> cases fault <;> constructor <;> intro h <;> cases h <;> rfl
@@ -210,15 +210,16 @@ structure SilencePair (merge : OpaqueMerge.State) where
   fairGood : Temporal good
   fairBad : Temporal bad
   fixedFault : bad.originalUntil = 0
-  states : ∀ n ≤ 30, good.state n = (prefix false merge).state n ∧ bad.state n = (prefix true merge).state n ∧
-    good.sender n = (prefix false merge).sender n ∧ bad.sender n = (prefix true merge).sender n
+  states : ∀ n ≤ 30, good.state n = (samplePrefix false merge).state n ∧
+    bad.state n = (samplePrefix true merge).state n ∧
+    good.sender n = (samplePrefix false merge).sender n ∧ bad.sender n = (samplePrefix true merge).sender n
   labels : ∀ n, good.event n = event false n ∧ bad.event n = event true n ∧ good.owner n = owner false n ∧
     bad.owner n = owner true n ∧ good.senderEvent n = senderEvent false n ∧ bad.senderEvent n = senderEvent true n
   badTail : ∀ n, bad.state (30 + n) = (shiftedMutant merge n).state
 
 theorem silencePair (merge : OpaqueMerge.State) : Nonempty (SilencePair merge) := by
   obtain ⟨a, b, fa, fb, _, fixed, state, before, after, tailState⟩ :=
-    joinSettledPair (prefix false merge) (prefix true merge) (silentOriginalTail merge) (shiftedMutantTail merge)
+    joinSettledPair (samplePrefix false merge) (samplePrefix true merge) (silentOriginalTail merge) (shiftedMutantTail merge)
       ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (releaseCarry false merge) (releaseCarry true merge)
   have labels (n : Nat) : a.event n = event false n ∧ b.event n = event true n ∧ a.owner n = owner false n ∧
       b.owner n = owner true n ∧ a.senderEvent n = senderEvent false n ∧ b.senderEvent n = senderEvent true n := by
@@ -343,7 +344,7 @@ private theorem noSilentDischarge {merge : OpaqueMerge.State} (pair : SilencePai
     ¬ PermittedSilentWait pair.bad (project pair.bad (silenceScript true)) n key 9 owed := by
   have saved := stuckState pair n late
   refine ⟨saved.1, saved.2.2.1, ?_, ?_, ?_⟩
-  · rintro ⟨x, found, closed | ⟨stop, seen, matches⟩ | changed⟩
+  · rintro ⟨x, found, closed | ⟨stop, seen, _⟩ | changed⟩
     · cases saved.2.1.symm.trans found; cases closed
     · cases saved.2.1.symm.trans found; cases seen
     · cases saved.2.1.symm.trans found; exact changed rfl

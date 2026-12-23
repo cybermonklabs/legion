@@ -198,6 +198,17 @@ private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {e
   · exact launch
   · exact launch
 
+private theorem consecutiveMeters (f : TimedFleet.State) (spent : SessionId → Nat) (n : Nat) :
+    NativeTiming.meters { f with now := f.now + n }
+      (NativeTiming.meters f spent (f.now + n)) (f.now + n + 1) =
+    NativeTiming.meters f spent (f.now + (n + 1)) := by
+  funext id
+  cases saved : f.fleet.engine.world.daemon.attempts id with
+  | none => simp [NativeTiming.meters, saved]
+  | some a =>
+    obtain ⟨k, role, phase⟩ := a
+    cases role <;> cases phase <;> simp only [NativeTiming.meters, saved] <;> first | rfl | omega
+
 private theorem clock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     ComposedStep (variantRules fault) (view fault merge n).state (view fault merge n).sender
       .daemon (.fleet .tick) none (view fault merge (n + 1)).state (view fault merge (n + 1)).sender := by
@@ -217,29 +228,9 @@ private theorem clock (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :
     .fleet s (.native (.tick _)) (by intro i h; cases fault <;> cases h)
       (by cases fault <;> rfl) trivial (Or.inl rfl) native drain
   have frame := clockNativeMeter s (s.fleet.now + 1) cfg (by cases fault <;> rfl)
-  have meter : NativeTiming.meters s.fleet s.native.spent f.now = (view fault merge (n + 1)).state.native.spent := by
-    funext id
-    let b := base fault merge
-    change NativeTiming.meters { b.fleet with now := b.fleet.now + n }
-      (NativeTiming.meters b.fleet b.native.spent (b.fleet.now + n)) (b.fleet.now + n + 1) id =
-      NativeTiming.meters b.fleet b.native.spent (b.fleet.now + (n + 1)) id
-    unfold NativeTiming.meters
-    have rowAt : b.fleet.fleet.engine.world.daemon.attempts id = _ := attempts fault merge n id
-    rw [rowAt]
-    by_cases arch : id = 3
-    · simp [arch, architect]
-    · by_cases work : id = 7
-      · subst id
-        cases fault
-        · rfl
-        · change b.native.spent 7 + (b.fleet.now + n - b.fleet.now) +
-            (b.fleet.now + n + 1 - (b.fleet.now + n)) =
-            b.native.spent 7 + (b.fleet.now + (n + 1) - b.fleet.now)
-          have elapsed : b.fleet.now + n - b.fleet.now = n := by omega
-          have one : b.fleet.now + n + 1 - (b.fleet.now + n) = 1 := by omega
-          have nextElapsed : b.fleet.now + (n + 1) - b.fleet.now = n + 1 := by omega
-          rw [elapsed, one, nextElapsed, Nat.add_assoc]
-      · simp [arch, work]
+  let b := base fault merge
+  have meter : NativeTiming.meters s.fleet s.native.spent f.now = (view fault merge (n + 1)).state.native.spent :=
+    consecutiveMeters b.fleet b.native.spent n
   change s.native.captureFleet s.fleet .tick f = _ at frame
   rw [frame, meter] at edge
   exact ⟨edge, rfl, by cases fault <;> exact Or.inr (Or.inl normal)⟩

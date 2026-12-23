@@ -150,7 +150,8 @@ private theorem workScriptFits {rules : Rules} (r : Runner rules) (kind : Case) 
     (events : ∀ n, r.event n = workEvent kind fault n) (owners : ∀ n, r.owner n = workOwner kind n)
     (senders : ∀ n, r.senderEvent n = workSender kind n)
     (configured : (r.state 0).native.limits = some kind.limits) : FitsInputs r (workScript kind) := by
-  refine ⟨workNativeFit r kind fault events, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨workNativeFit r kind fault events, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     sampleScriptDelivers (fun _ _ _ _ => rfl), sampleScriptListed, sampleScriptOrdered, configured⟩
   · intro n id
     rw [events]
