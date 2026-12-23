@@ -402,6 +402,10 @@ copy.sh (sourced by run.sh): the copy of the settled template, stored by a produ
   the settled template" below. tests/: its script tests and their controls.
 capture.sh (sourced by run.sh): the statement-capture run (STATEMENT_CAPTURE=1); "Statement capture"
   below.
+parts.sh (sourced by run.sh and make-part.sh): the four Jobs of a frozen head (LIMITS_PART); "The four
+  Jobs of a frozen head" below.
+make-part.sh PART SNAPSHOT BASE HEAD MEASURE INPUTS_FILE RUN_ID [make-job.py option...] > job.json (in
+  the issue pod): one of those Jobs, with today's one Job's resources and timing labels.
 compare_carry.py, compare_physical.py, plan_statements.py, test_carry_proof.py: CompareRule's carry
   proof tools, taken unchanged: the capture comparison and the plan shapes, the physical readings and
   the carry gate, the plan step that writes scan-list.txt, and their tests.
@@ -859,15 +863,41 @@ and TOAST index, the carry proof's relation list. To run it, as a restoring run 
   --env STATEMENT_CAPTURE=1 --env "TEMPLATE_SNAPSHOT=<object> <generation> <sha256>"
 and the restoring run's inputs (skeletons.json included: readback runs).
 
+The four Jobs of a frozen head
+------------------------------
+At a frozen head (plan v42, "The end shape"), c-limits, c-boot-read and c-v1-same run as four
+concurrent Jobs, each restoring the base's copy (TEMPLATE_SNAPSHOT) in its template and writes phases
+under every gate of the restore, then running its own phases in this file's order (parts.sh):
+  L-V  readback, v1same-base, v1same-head (the head's capture and the comparison), boot-read (the
+       API cases): c-v1-same and c-boot-read's cases, both captures on one node and one database
+  L-B  readback, forms (the base's dry pass), base-load: the base's window, reported beside the head's
+  L-H  head-boot, forms-head, head-load (the fill window, then 30 minutes): c-limits and c-boot-read's
+       windows
+  L-C  forms-head, control-load: c-limits' negative control, on the delayed control build (built only
+       here), with its own dry pass, since every control request must take 1,100 ms whichever form
+       the pass chose
+No Job runs coverage (task 5). The Job's environment names its part (LIMITS_PART) and that part's
+phases (LIMITS_PHASES); a Job whose phases are not its part's, with no copy, or with another mode
+(SNAPSHOT_TEMPLATE, STATEMENT_CAPTURE, COVERAGE_ONLY, HEAD_LOAD_ONLY, STOP_AFTER, SKIP_V1SAME) beside
+its part stops before its builds. Its first lines name its copy and phases (LIMITS-PART), and its
+template phase's evidence names the copy's object, generation, sha256 and lineage
+(02-template/copy-restored.json, also the COPY-RESTORED line). L-C judges its control without a
+head report: the control judge's condition c, the control's latency keys against the head report's,
+is SKIP there, and a reader compares L-C's report with L-H's. make-part.sh writes each Job:
+  bash make-part.sh L-V "<object> <generation> <sha256>" BASE HEAD MEASURE inputs.txt <run id>
+
 The script tests, in the issue pod with no database: tests/test-copy.sh runs the bucket functions,
 the key and Postgres checks, the restore's gates (a damaged object, another copy's bytes under the
 object, a wrong generation, a short copy-gate count, an unsettled kept count), a whole restore with
 stubs for stack.sh and psql, the readings (measures on the clone, absent relations, a producing run
 without the extensions) and the file store's round trip through two moto servers; tests/test-capture.sh
 runs the statement log of a pass, the plan step and the plan shapes against a psql that answers as
-Postgres would; CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest
-test_carry_proof, from this directory); tests/controls.sh breaks each rule in a scratch copy of these
-scripts and requires its cases to fail.
+Postgres would; tests/test-parts.sh runs the part check, run.sh's phase section for each part and for
+today's one Job in a sandbox of stubs (the phases and their order, the control build, a failed gate
+stopping the Job in its template phase), the maker and the control judge with no head report;
+CompareRule's test_carry_proof.py tests its three tools (python3 -m unittest test_carry_proof, from
+this directory); tests/controls.sh breaks each rule in a scratch copy of these scripts and requires
+its cases to fail.
 
 The fill window
 ---------------

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# controls.sh [NAME...]: each rule that test-copy.sh and test-capture.sh hold, broken in a scratch copy
+# controls.sh [NAME...]: each rule that test-copy.sh, test-capture.sh and test-parts.sh hold, broken in a scratch copy
 # of the Job scripts, and the cases of that rule run against the copy (the test with JOB_DIR): every
 # case of a control must fail. Prints CONTROL-OK (each case failed, as it must), CONTROL-MISSED (a
 # case passed with its rule broken) or CONTROL-NOOP (the change matched nothing) per control; exits 1
@@ -64,4 +64,17 @@ control statement-log-window $C capture.sh 's/tail -c "+$((${from:-0} + 1))" "$f
 control utility-left-out $C capture.sh 's/    if hit and " ".join(hit.group(3).split()).lower().startswith(UTILITY):/    if False:/' statement_log
 control plan-failure-stops $C capture.sh 's/fail "plan the \$PHASE pass/say "plan the $PHASE pass/' plan_step
 control plan-shapes-figure $C copy.sh 's/say "PLAN-SHAPES-FAILED/fail "PLAN-SHAPES-FAILED/' plan_shapes
+control evidence-names-copy $T copy.sh 's/> "\$PHASE_DIR\/copy-restored.json"/> \/dev\/null/' restore_ok
+S=test-parts.sh
+control part-phases-held $S parts.sh 's/\[ "\${LIMITS_PHASES:-}" = "\${LIMITS_PART_PHASES\[\$LIMITS_PART\]}" \] ||/true ||/' part_refused
+control part-refuses-modes $S parts.sh 's/for mode in SNAPSHOT_TEMPLATE STATEMENT_CAPTURE COVERAGE_ONLY HEAD_LOAD_ONLY STOP_AFTER SKIP_V1SAME; do/for mode in; do/' part_refused
+control part-runs-its-phases $S parts.sh 's/\[ -z "\${LIMITS_PART:-}" \] || \[\[/true || [[/' phase_sets
+control part-check-first $S run.sh 's/^limits_part_check$/:/' phase_sets
+control control-without-head $S run.sh 's/{ \$HEAD_WINDOW_RAN || ! part_runs head-load; }/$HEAD_WINDOW_RAN/' phase_sets
+control control-build-in-l-c $S run.sh 's/ || ! part_runs control-load || build_control_binary/ || build_control_binary/' phase_sets
+control l-c-no-head-report $S run.sh 's/^  head_report=-$/  head_report=$HEAD_STEP\/issue-reads-report.json/' phase_sets
+control gate-before-phases $S run.sh 's/^copy_restore_template$/:/' gate_stops
+control judge-head-skip $S lib.sh 's/if head_path == "-":/if False:/' judge_without_head
+control maker-resources $S make-part.sh 's/--cpu 16/--cpu 8/' maker
+control maker-phases $S make-part.sh 's/LIMITS_PHASES=\${LIMITS_PART_PHASES\[\$part\]}/LIMITS_PHASES=readback/' maker
 exit "$bad"

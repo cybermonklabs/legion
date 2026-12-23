@@ -76,6 +76,9 @@
 # STATEMENT_CAPTURE=1 (with TEMPLATE_SNAPSHOT) runs builds, template, writes, head-boot, readback, forms
 # and forms-head alone, each dry pass with every statement logged and planned, and stops: the carry
 # proof's scan-list.txt, not a check's run (capture.sh; README.txt, "Statement capture").
+# LIMITS_PART (L-V, L-B, L-H or L-C, with LIMITS_PHASES and TEMPLATE_SNAPSHOT) runs builds, template,
+# writes and that part's phases alone: one of the four concurrent Jobs of a frozen head (parts.sh;
+# README.txt, "The four Jobs of a frozen head").
 #
 # Where a tool this calls is not yet in the repository, the call is marked `# needs: <tool>`.
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -89,6 +92,8 @@ source "$here/kept-stats.sh"
 source "$here/copy.sh"
 # shellcheck source=capture.sh
 source "$here/capture.sh"
+# shellcheck source=parts.sh
+source "$here/parts.sh"
 CONTROL_DELAY_PATCH=$here/control-delay.patch
 # The scope statement as the base server runs it (refs/scope.go scopeSourcesQuery, unchanged from
 # b81e3d87 to c2d56297), for scope_early, which reads it before any server has run it.
@@ -1701,6 +1706,7 @@ template_gates() {
 
 # ---- the phases ------------------------------------------------------------------------------------
 
+limits_part_check
 phase_begin builds
 stage_inputs
 checkout "$BASE" "$HEAD" "$MEASURE"
@@ -1719,7 +1725,7 @@ if [ -z "${COVERAGE_ONLY:-}" ]; then
   build_binary head "$HEAD"
   # A run that stops before control-load (STOP_AFTER, HEAD_LOAD_ONLY) needs no control build, and
   # a head older than the access log control-delay.patch is written against could not take it.
-  [ -n "${HEAD_LOAD_ONLY:-}" ] || [ -n "${STOP_AFTER:-}" ] || build_control_binary "$HEAD"
+  [ -n "${HEAD_LOAD_ONLY:-}" ] || [ -n "${STOP_AFTER:-}" ] || ! part_runs control-load || build_control_binary "$HEAD"
 fi
 say "BUILT loadgen from $MEASURE: sha256=$(sha256sum "$BIN/loadgen" | cut -d' ' -f1)"
 statement_modules
@@ -1844,6 +1850,7 @@ fi
 phase_end
 
 if [ -z "${COVERAGE_ONLY:-}" ] && [ -z "${HEAD_LOAD_ONLY:-}" ]; then
+if part_runs head-boot; then
 phase_begin head-boot
 # The HEAD server migrates and fills before it listens (the version count's fill among them): this
 # boot on a throwaway clone measures that time (HEAD-BOOT), and fails the run now, rather than
@@ -1857,7 +1864,9 @@ stack stop dispatch
 # the restored copy, before readback: a figure here, which the carry proof compares (clause 5).
 [ -z "${TEMPLATE_SNAPSHOT:-}" ] || [ ! -s "$IN/base-statements.jsonl" ] || copy_plan_shapes "$IN/base-statements.jsonl" "$PHASE_DIR/plan-shapes.jsonl"
 phase_end
+fi
 
+if part_runs readback; then
 phase_begin readback
 reset_on base real "$PHASE_DIR/dispatch.log"
 server_line > "$PHASE_DIR/readback.txt"
@@ -1870,7 +1879,9 @@ tail -n 40 "$PHASE_DIR/readback.txt" | sed "s/^/$P-READBACK /"
 [ "$status" = 0 ] || { verdict readback FAIL "loadgen issue-reads-readback exit=$status"; fail "the read-back: the seed differs from the census or production's skeletons; no run counts until it is fixed"; }
 verdict readback PASS "every count and skeleton held"
 phase_end
+fi
 
+if part_runs forms; then
 phase_begin forms
 server_line > "$PHASE_DIR/forms.txt"
 # needs: loadgen issue-reads-forms
@@ -1887,9 +1898,11 @@ tail -n 40 "$PHASE_DIR/forms.txt" | sed "s/^/$P-FORMS /"
 [ "$status" = 0 ] || { verdict dry-pass FAIL "loadgen issue-reads-forms exit=$status"; fail "the dry pass: a form or a recorded miss answered other than its status; the run stops before the clock"; }
 verdict dry-pass PASS "forms.json written, parallel=$FORMS_PARALLEL"
 phase_end
+fi
 
 # A statement-capture run boots the base and the head and runs their dry passes alone (capture.sh).
 if [ -z "${STATEMENT_CAPTURE:-}" ]; then
+if part_runs v1same-base; then
 phase_begin v1same-base
 V1SAME=$OUT/v1same
 mkdir -p "$V1SAME"
@@ -1916,7 +1929,9 @@ else
 fi
 cp -f "$V1SAME"/*.tsv "$V1SAME"/*.txt "$V1SAME/roster.json" "$PHASE_DIR/"
 phase_end
+fi
 
+if part_runs base-load; then
 phase_begin base-load
 mkdir -p "$PHASE_DIR/step"
 PREWARM=1 reset_on base real "$PHASE_DIR/step/dispatch.log"
@@ -1928,8 +1943,10 @@ BASE_STEP=$PHASE_DIR/step
 phase_end
 fi
 fi
+fi
 
 if [ -z "${HEAD_LOAD_ONLY:-}" ] && [ -z "${STATEMENT_CAPTURE:-}" ]; then
+if part_runs coverage; then
 phase_begin coverage
 # Task 5: each statement of GET /api/v1/issues/{key}/coverage on the shaped issues, after the load,
 # on the same database and server. auto_explain logs every statement's plan as EXPLAIN (ANALYZE,
@@ -1995,7 +2012,9 @@ say "COVERAGE $(wc -l < "$PHASE_DIR/statements.txt") statements logged; the slow
 sort -k2,2nr "$PHASE_DIR/statements.txt" | head -n 20 | sed "s/^/$P-COVERAGE-SLOWEST /"
 fi
 phase_end
+fi
 
+if part_runs v1same-head; then
 phase_begin v1same-head
 # The boot-read phase after it reads the HEAD server this reset starts, so it runs either way.
 reset_on head stub "$PHASE_DIR/dispatch.log"
@@ -2030,7 +2049,9 @@ else
 fi
 fi
 phase_end
+fi
 
+if part_runs boot-read; then
 phase_begin boot-read
 # c-boot-read (task 1 test 2's credential cases), against the HEAD server: the boot read
 # (GET /api/v2/issues/{key}?exclude=artifacts, as the daemon sends it) against the full v2 read.
@@ -2086,7 +2107,9 @@ else
 fi
 phase_end
 fi
+fi
 
+if part_runs forms-head; then
 phase_begin forms-head
 # The head's own dry pass (the architect's condition, dispatch://INFRA-7290/comment/acf0acf6-b360-41ac-80eb-991cb05a5c27):
 # c-limits judges the head, so the head's window sends each hidden-query target the form that
@@ -2120,9 +2143,10 @@ if [ -s "$FORMS" ]; then
   say "FORMS-CHOICES $(grep -c '^DIFFERS' "$PHASE_DIR/choices.txt") of $(wc -l < "$PHASE_DIR/choices.txt") targets chose another form on the head than on the base"
   grep '^DIFFERS' "$PHASE_DIR/choices.txt" | sed "s/^/$P-FORMS-DIFFER /"
 else
-  say "FORMS-CHOICES the run made no base dry pass (HEAD_LOAD_ONLY): no choices to compare"
+  say "FORMS-CHOICES the run made no base dry pass (HEAD_LOAD_ONLY, or a part whose base pass is another Job's): no choices to compare"
 fi
 phase_end
+fi
 
 # boot_read_windows: c-boot-read's limit in the run of c-limits: the boot read's p99 at most 50 ms
 # of server time in each of the head's windows, the fill window (where the head holds the count)
@@ -2147,6 +2171,8 @@ boot_read_windows() {
   if $ok; then verdict c-boot-read-windows PASS "${detail}limit 50 ms"; else verdict c-boot-read-windows FAIL "${detail}limit 50 ms"; fi
 }
 
+HEAD_WINDOW_RAN=false
+if part_runs head-load; then
 phase_begin head-load
 [ -z "${STUB_PID:-}" ] || { kill "$STUB_PID" 2> /dev/null; wait "$STUB_PID" 2> /dev/null; STUB_PID=''; }
 mkdir -p "$PHASE_DIR/step"
@@ -2193,15 +2219,19 @@ fi
 HEAD_STEP=$PHASE_DIR/step
 say "BASE step ${BASE_STEP:-none}, HEAD fill step $PHASE_DIR/fill, HEAD step $HEAD_STEP"
 phase_end
+fi
 
-if $HEAD_WINDOW_RAN && [ -z "${HEAD_LOAD_ONLY:-}" ]; then
+# L-C runs the control's window with no head window of its own: the head's is L-H's.
+if part_runs control-load && [ -z "${HEAD_LOAD_ONLY:-}" ] && { $HEAD_WINDOW_RAN || ! part_runs head-load; }; then
 phase_begin control-load
 mkdir -p "$PHASE_DIR/step"
 PREWARM=1 reset_on control real "$PHASE_DIR/step/dispatch.log"
 wait_backlink_fill "$PHASE_DIR/step/dispatch.log"
 if load_window control "$FORMS_HEAD"; then
   report_step control "$PHASE_DIR/step" "$PHASE_DIR/report"
-  if judge_control "$HEAD_STEP/issue-reads-report.json" "$PHASE_DIR/step/issue-reads-report.json" \
+  head_report=-
+  [ -z "${HEAD_STEP:-}" ] || head_report=$HEAD_STEP/issue-reads-report.json
+  if judge_control "$head_report" "$PHASE_DIR/step/issue-reads-report.json" \
       "$PHASE_DIR/step/dispatch.log" "$REPORT_STATUS" "$WORKLOAD" > "$PHASE_DIR/control-judge.txt" 2>&1; then
     control_result=PASS
   else
@@ -2211,7 +2241,7 @@ if load_window control "$FORMS_HEAD"; then
 else
   verdict c-limits-negative-control FAIL "the control's window did not run"
 fi
-say "BASE step $BASE_STEP, HEAD step $HEAD_STEP, CONTROL step $PHASE_DIR/step"
+say "BASE step ${BASE_STEP:-none}, HEAD step ${HEAD_STEP:-none}, CONTROL step $PHASE_DIR/step"
 phase_end
 fi
 

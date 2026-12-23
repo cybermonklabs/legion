@@ -299,7 +299,7 @@ case_restore_ok() {
   out=$( (copy_restore_template && echo "FILLER=$FILLER") 2>&1) || { echo "$out"; return 1; }
   want "$out" "COPY-OBJECT gs://theorem-build-io/$OBJECT generation=$GENERATION sha256=$SHA" && want "$out" "COPY-KEY base $BASE" &&
     want "$out" "COPY-POSTGRES the producing run's version" && want "$out" "PHYSICAL-READING stage=restored database=dispatch_seed" &&
-    want "$out" "PHYSICAL-COMPARE same=4 differ=0 listed_differ=0 (fields: pages bytes all_visible dead;" && want "$out" "COPY-RESTORED gs://theorem-build-io/$OBJECT#$GENERATION at schema 20261201000000: seeded at base $BASE, migrated by 0 later bases" &&
+    want "$out" "PHYSICAL-COMPARE same=4 differ=0 listed_differ=0 (fields: pages bytes all_visible dead;" && want "$out" "COPY-RESTORED gs://theorem-build-io/$OBJECT#$GENERATION sha256=$SHA at schema 20261201000000: seeded at base $BASE, migrated by 0 later bases" &&
     want "$out" "AUTOVACUUM off for the physical reading, no worker running" && want "$out" "AUTOVACUUM on again" &&
     want "$out" "COPY-LINEAGE seeded at base $BASE; migrated since by no base" && want "$out" "FILLER=$ROOT/out/02-template/filler.json" || return 1
   grep -q '^stack stop postgres$' "$ROOT/calls" && grep -q '^stack start$' "$ROOT/calls" || { cat "$ROOT/calls"; echo "no stop and start of Postgres around the swap"; return 1; }
@@ -308,6 +308,8 @@ case_restore_ok() {
     { echo "the restored cluster did not keep this run's configuration files"; return 1; }
   [ "$(jq -c 'select(.relation == "public.issue_backlink_counts")' "$ROOT/out/02-template/physical-restored.jsonl")" = '{"relation":"public.issue_backlink_counts","listed":true,"present":false}' ] ||
     { echo "the listed relation the copy lacks is not marked absent"; return 1; }
+  [ "$(jq -c '[.object, .generation, .sha256, .lineage]' "$ROOT/out/02-template/copy-restored.json")" = "[\"gs://theorem-build-io/$OBJECT\",\"$GENERATION\",\"$SHA\",{\"seeded_base\":\"$BASE\",\"migrated_by\":[]}]" ] ||
+    { cat "$ROOT/out/02-template/copy-restored.json"; echo "the template phase's evidence does not name the copy's sha256 and lineage"; return 1; }
   # The template phase's FILLER and COPY_ROOT carry into the writes phase, as run.sh's one shell does.
   FILLER=$ROOT/out/02-template/filler.json
   zstd -q -dc "$ROOT/ok.tar.zst" | (mkdir -p "$COPY_ROOT/restore" && tar -xf - -C "$COPY_ROOT/restore" copy) || return 1

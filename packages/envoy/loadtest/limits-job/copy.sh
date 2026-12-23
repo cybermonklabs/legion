@@ -593,7 +593,8 @@ copy_swap_pgdata() {
 # place of the cluster and started, held to the producing run's Postgres (copy_postgres_check) and to
 # the base's newest migration, read (copy_readings, then copy_physical_compare), its file store
 # objects loaded into a new file store, and the credentials written. A failed gate stops the run
-# before any window.
+# before any window. copy-restored.json, uploaded with the phase, names the copy's object,
+# generation, sha256 and lineage, and the part of the split that restored it.
 copy_restore_template() {
   local object generation want restore=$COPY_ROOT/restore archive=$COPY_ROOT/copy.tar.zst meta schema newest
   read -r object generation want <<< "$TEMPLATE_SNAPSHOT"
@@ -624,7 +625,12 @@ copy_restore_template() {
   write_credentials
   FILLER=$PHASE_DIR/filler.json
   [ ! -f "$restore/copy/filler.json" ] || cp -f "$restore/copy/filler.json" "$FILLER" || fail "restore filler.json"
-  say "COPY-RESTORED gs://$BUCKET/$object#$generation at schema $schema: seeded at base $(jq -r .lineage.seeded_base "$meta"), migrated by $(jq -r '.lineage.migrated_by | length' "$meta") later bases; made by run $(jq -r '.produced.run_id + " pod " + .produced.pod + " at " + .produced.at' "$meta"), scripts $(jq -r .scripts.commit "$meta"), tools $(jq -r .tools.commit "$meta"), drain $(jq -r .drain.drain_seconds "$meta") s"
+  jq -n --arg object "gs://$BUCKET/$object" --arg generation "$generation" --arg sha "$want" --arg schema "$schema" \
+    --arg part "${LIMITS_PART:-}" --slurpfile meta "$meta" \
+    '{object: $object, generation: $generation, sha256: $sha, schema: $schema, lineage: $meta[0].lineage,
+      produced: $meta[0].produced, part: (if $part == "" then null else $part end)}' > "$PHASE_DIR/copy-restored.json" ||
+    fail "keep the restored copy's record in $PHASE_DIR"
+  say "COPY-RESTORED gs://$BUCKET/$object#$generation sha256=$want at schema $schema: seeded at base $(jq -r .lineage.seeded_base "$meta"), migrated by $(jq -r '.lineage.migrated_by | length' "$meta") later bases; made by run $(jq -r '.produced.run_id + " pod " + .produced.pod + " at " + .produced.at' "$meta"), scripts $(jq -r .scripts.commit "$meta"), tools $(jq -r .tools.commit "$meta"), drain $(jq -r .drain.drain_seconds "$meta") s"
 }
 
 # copy_gate_compare SOURCE RESTORED: the copy gate's counts as this run read them against the

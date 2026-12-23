@@ -305,7 +305,9 @@ build_control_binary() {
 
 # judge_control HEAD_REPORT CONTROL_REPORT LOG REPORT_STATUS WORKLOAD: standalone c-limits
 # control judge. Prints every condition and returns nonzero on any failure. It does not change
-# either report; the normal head report remains c-limits' verdict.
+# either report; the normal head report remains c-limits' verdict. HEAD_REPORT - (L-C, whose head
+# window is L-H's) leaves condition c, the control's latency keys against the head report's, to a
+# reader of both Jobs' reports, and names it SKIP.
 judge_control() {
   python3 - "$@" <<'CONTROL_JUDGE'
 from collections import Counter
@@ -380,7 +382,10 @@ try:
     condition("b every latency verdict fails", passing or ([] if latency else ["no latency verdicts"]),
               f"{len(latency)} latency verdicts failed")
 
-    try:
+    if head_path == "-":
+        print("SKIP c latency coverage matches head: the head's window is another Job's (L-H); compare its report's latency keys with this one's")
+    else:
+      try:
         head = read_report(head_path)
         head_keys = Counter((v["check"], v["subject"]) for v in head["verdicts"] if v["check"] in latency_checks)
         control_keys = Counter((v["check"], v["subject"]) for v in latency)
@@ -390,7 +395,7 @@ try:
         if not head_keys:
             coverage.append("head report has no latency coverage")
         condition("c latency coverage matches head", coverage, f"{sum(head_keys.values())} keys including multiplicities")
-    except (OSError, ValueError, TypeError, KeyError) as error:
+      except (OSError, ValueError, TypeError, KeyError) as error:
         condition("c latency coverage matches head", [f"head report unavailable: {error}"], "")
 
     completeness = [f'{v["check"]} {v["subject"]}: {v["detail"]}'

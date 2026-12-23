@@ -26,8 +26,8 @@ import tarfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 # The files the Job's script sources or runs, beside it. The issue pod's own helpers (make-job.py,
 # stage.sh, cloudlog.sh, await-job.sh) stay out.
-JOB_FILES = ["lib.sh", "run.sh", "copy.sh", "capture.sh", "kept-settle.sh", "kept-stats.sh", "stub-envoy.py", "control-delay.patch",
-             "scope-sources.sql", "compare_carry.py", "compare_physical.py", "plan_statements.py"]
+JOB_FILES = ["lib.sh", "run.sh", "copy.sh", "capture.sh", "parts.sh", "kept-settle.sh", "kept-stats.sh", "stub-envoy.py",
+             "control-delay.patch", "scope-sources.sql", "compare_carry.py", "compare_physical.py", "plan_statements.py"]
 
 # The compute class, by the skill's rules (running-heavy-jobs, SKILL.md §2 and §3, read with its
 # catalog function on 2026-12-03):
