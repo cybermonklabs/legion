@@ -23,8 +23,12 @@ import (
 // connection keeps no reconnect buffer, so the relay that sent the notice sends it again: once the
 // notice's receipt wait has passed and the pause after it, the relay's probe sends the frame it held
 // (rememberProbe, probeNATS), and the socket, whose connection is back, reads again and forwards
-// it. The client gets the probe's frame, delivery 1, which it answers done, and nothing of the
-// message after it.
+// it. The client gets the probe's frame, delivery 1, which it answers done alone, and nothing of
+// the message after it. A probe's first answer ends the probe (onReply, probeNATS), and only a
+// done is acknowledged before the restart at the ack floor (settleProbeBeforeRewind): a received
+// ahead of the done, which the socket flushes before it reads the done (relaySocket.publish), would
+// start that restart first, and the restart would send the message again, a repeat at-least-once
+// delivery allows.
 //
 // The hold (testnats.ReplyHold) withholds the reply of the read on its prefix, then cuts the
 // replica's connection and refuses its reconnects until the row has seen the notice held. The
@@ -33,12 +37,19 @@ import (
 // to the cut, and the held line names the loss, never that bound. The relay runs on the rig's fake
 // clock (noticeIsolationRig.relayClock), which the row moves past the receipt wait and the pause.
 // The replica reads the stream's subjects (STREAM.INFO) once an hour at most, so the identity
-// row's hold takes the notice's read alone.
+// row's hold takes the notice's read alone. The relay sends the probe's acknowledgement without
+// waiting for the server, and the server processes acknowledgements on a queue of their own, out
+// of order with the read of the consumer that has the restart keep it or reset it to its ack floor
+// (bus.SessionConsumers.RestartAtFloor). That read waits for a restart turn
+// (sessionRelays.restarts), so the row holds every turn from before its done until the consumer
+// reports the message acknowledged.
 //
 // Controls: noticeVerdict forwarding a frame whose read failed, in place of its hold, fails the row
 // at "the socket forwarded the notice whose", while its connection was down; the relay's probe
 // sending nothing (probeNATS's sendFrame) fails it at the give-up of its wait for "the relay's
-// probe to send the socket the notice of the message at".
+// probe to send the socket the notice of the message at"; settleProbeBeforeRewind leaving the
+// probe's done unacknowledged fails it at the give-up of its wait for the consumer to acknowledge
+// the message, where that wait's last read of the consumer ends ("read the consumer of").
 func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAgain(t *testing.T) {
 	t.Parallel()
 	const (
@@ -111,8 +122,18 @@ func TestARelaySocketsNoticeReadTheDropLostHoldsTheNoticeUntilTheRelaySendsItAga
 			if lines := edgeSessionLogLines(rig.socket.logs.String(), "INFO", verifiedLine, session); len(lines) != 1 || lines[0]["held"] != float64(1) {
 				t.Errorf("the socket logged %v once it verified the notice, want one line naming the one notice it held", lines)
 			}
-			client.pub(frame.Reply, relayReplyReceived)
+			turns := rig.owner.relays.restarts
+			for range cap(turns) {
+				turns <- struct{}{}
+			}
 			client.pub(frame.Reply, relayReplyDone)
+			testwait.Until(t, fmt.Sprintf("the consumer to acknowledge the message at %d on the probe's done, while the row holds every restart turn", seq), func() (uint64, bool) {
+				floor := ackFloorOf(t, rig.owner.consumers, session)
+				return floor, floor >= seq
+			})
+			for range cap(turns) {
+				<-turns
+			}
 			markerSeq := rig.requireMarkerNextByTheGiveUp(t, client, session)
 			requireSettledBefore(t, rig.owner.consumers, session, seq, markerSeq)
 		})
