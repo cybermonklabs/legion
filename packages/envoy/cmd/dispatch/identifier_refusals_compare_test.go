@@ -379,6 +379,11 @@ type identifierEffectSnapshot struct {
 	// the text of the xmin of the head doc_updates row the row's doc_update_row names, read beside
 	// the row (docs.RenderStampValues), so doc_update_row is held to its own side's head row.
 	RenderStamps map[string]string `json:"-"`
+	// TokenLifetimeEnds is, by the snapshot key of an agent_tokens or agent_read_tokens row, the
+	// database's own created_at + interval '90 days' of the row, the expires_at a mint that names
+	// none gives it, as JSON renders a timestamptz, read beside the row (identifierTokenLifetimeEnd);
+	// nil on a database whose token tables have no expires_at.
+	TokenLifetimeEnds map[string]string `json:"-"`
 	// XactStart and XactEnd are the database's pg_current_snapshot() as the snapshot began and as it
 	// ended to be read: a transaction id or snapshot a request's window wrote lies after its before
 	// snapshot's XactEnd and no later than its after snapshot's XactStart (identifierXactWindow).
@@ -1237,19 +1242,147 @@ func TestIdentifierTokenExpiryBindsToEachSidesOwnFixtureToken(t *testing.T) {
 		}
 		t.Logf("must-fail control a stored expiry of another token: %v", res.Differences)
 	})
-	t.Run("an-added-row's-expiry-is-its-own-created-at-plus-90-days", func(t *testing.T) {
-		row := func(expires time.Time) map[string]any {
-			return map[string]any{"created_at": at(lPerson), "expires_at": at(expires)}
+	t.Run("an-added-row's-expiry-is-its-database's-created-at-plus-90-days", func(t *testing.T) {
+		start := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+		lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+		rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+		const key = "id=0195d1a0-3242-7000-8000-0000000000e1"
+		minted := func(win identifierTimeWindow, expires time.Time, end string) identifierObservedAnswer {
+			created := win.Start.Add(time.Second)
+			row := r4TableRow{Key: key, Columns: map[string]any{"operation": "added", "after": map[string]any{
+				"id": "0195d1a0-3242-7000-8000-0000000000e1", "created_at": at(created), "expires_at": at(expires),
+			}}}
+			delta := &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"agent_tokens": {row}}, Probes: map[string]int64{}, Window: win}
+			if end != "" {
+				delta.TokenLifetimeEnds = map[string]string{key: end}
+			}
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: delta}
 		}
-		if err := identifierTokenExpiryOwn(row(lPerson.Add(identifierTokenLifetime))); err != nil {
-			t.Fatalf("a mint's default expiry must bind: %v", err)
+		// A database whose zone keeps one offset reckons the 90 days as 90 times 24 hours.
+		const lifetime = 90 * 24 * time.Hour
+		lEnd, rEnd := lWin.Start.Add(time.Second+lifetime), rWin.Start.Add(time.Second+lifetime)
+		compare := func(l, r identifierObservedAnswer) identifierComparisonResult {
+			return compareIdentifierAnswersUnrecorded(l, r, identifierComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()})
 		}
-		err := identifierTokenExpiryOwn(row(lPerson.Add(identifierTokenLifetime + time.Microsecond)))
-		if err == nil {
-			t.Fatal("an expiry a microsecond past the default lifetime must stay a difference")
+		const path = "table:agent_tokens[" + key + "].after.expires_at"
+		res := compare(minted(lWin, lEnd, at(lEnd)), minted(rWin, rEnd, at(rEnd)))
+		if !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == "token-expiry" }) {
+			t.Fatalf("each side's expiry as its database reckons created_at + interval '90 days' must bind: %v %v", res.Differences, res.Bindings)
 		}
-		t.Logf("must-fail control another lifetime: %v", err)
+		for _, c := range []struct {
+			name  string
+			right identifierObservedAnswer
+		}{
+			{"an-expiry-a-microsecond-past-its-database's-default-fails", minted(rWin, rEnd.Add(time.Microsecond), at(rEnd))},
+			{"a-row-whose-default-the-snapshot-did-not-read-fails", minted(rWin, rEnd, "")},
+		} {
+			got := compare(minted(lWin, lEnd, at(lEnd)), c.right)
+			if got.Equal || !slices.ContainsFunc(got.Differences, func(d string) bool { return strings.HasPrefix(d, path+" ") }) {
+				t.Fatalf("%s: %s must stay a difference: %v", c.name, path, got.Differences)
+			}
+			t.Logf("must-fail control %s: %v", c.name, got.Differences)
+		}
 	})
+}
+
+// identifierStandInPathSource is the binder source of a GitHub stand-in's own path.
+const identifierStandInPathSource = "github stand-in own path"
+
+// identifierBindStandInPaths binds the own paths of the GitHub stand-ins two stacks gave Dispatch
+// (identifierExternalProbes.GitHubURL): githubtest.Serve draws one random segment for each stand-in
+// and adds it to the URL Dispatch calls (internal/githubtest/githubtest.go:50-73 at B ccd91893 and
+// H), so text Dispatch stores or answers that names the stand-in's URL carries it, and binds through
+// the pair as an embedded value (identifierEmbeddedBoundIDs). Two URLs with no path, an R4 front's,
+// bind nothing. A URL that does not parse, a path of more than one segment, an own path on one side
+// alone and a pair the binder refuses each fail by name.
+func identifierBindStandInPaths(lURL, rURL string, binder *identifierIDBinder) error {
+	own := func(raw string) (string, error) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", fmt.Errorf("stand-in URL %q: %w", raw, err)
+		}
+		path := strings.Trim(u.Path, "/")
+		if strings.Contains(path, "/") {
+			return "", fmt.Errorf("stand-in URL %q has a path of more than one segment", raw)
+		}
+		return path, nil
+	}
+	l, err := own(lURL)
+	if err != nil {
+		return err
+	}
+	r, err := own(rURL)
+	if err != nil {
+		return err
+	}
+	switch {
+	case l == "" && r == "":
+		return nil
+	case l == "" || r == "":
+		return fmt.Errorf("one stand-in has an own path and the other none: left=%q right=%q", lURL, rURL)
+	}
+	if err := binder.BindPair(l, r, identifierStandInPathSource); err != nil {
+		return fmt.Errorf("stand-in own paths: %w", err)
+	}
+	return nil
+}
+
+// TestIdentifierStandInOwnPathsBindAsRunValues holds a stored text that names each side's GitHub
+// stand-in by its own path to the pair identifierBindStandInPaths binds: with the pair the two
+// rows compare equal, the text carrying it; without it, with the right side naming another
+// stand-in's path, with one side's URL holding no path, and with a path of two segments, each fails
+// by name.
+func TestIdentifierStandInOwnPathsBindAsRunValues(t *testing.T) {
+	t.Parallel()
+	const lOwn, rOwn, other = "AAAAAAAAAAAAAAAAAAAAAAAAAA", "BBBBBBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+	stored := func(own string) identifierObservedAnswer {
+		row := r4TableRow{Key: "id=r1", Columns: map[string]any{"operation": "added", "after": map[string]any{
+			"id": "r1", "cause": "GET /" + own + "/repos/acme/widgets/commits/abc: status 404: Not Found",
+		}}}
+		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"),
+			RequestEffects: &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"github_read_attempts": {row}}, Probes: map[string]int64{}}}
+	}
+	compare := func(rightOwn string, bind bool) identifierComparisonResult {
+		binder := newIdentifierIDBinder()
+		if bind {
+			if err := identifierBindStandInPaths("http://127.0.0.1:1/"+lOwn, "http://127.0.0.1:2/"+rOwn, binder); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return compareIdentifierAnswersUnrecorded(stored(lOwn), stored(rightOwn), identifierComparisonConfig{Mode: compareBToH, IDBinder: binder})
+	}
+	if res := compare(rOwn, true); !res.Equal || !slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool {
+		return strings.Contains(b.Source, identifierStandInPathSource)
+	}) {
+		t.Fatalf("each side's stored text naming its own stand-in must bind through the pair: %v %v", res.Differences, res.Bindings)
+	}
+	for _, c := range []struct {
+		name     string
+		rightOwn string
+		bind     bool
+	}{
+		{"no-pair-bound", rOwn, false},
+		{"another-stand-in's-path", other, true},
+	} {
+		res := compare(c.rightOwn, c.bind)
+		if res.Equal {
+			t.Fatalf("%s must stay a difference", c.name)
+		}
+		t.Logf("must-fail control %s: %v", c.name, res.Differences)
+	}
+	for _, c := range []struct{ name, l, r, want string }{
+		{"an-own-path-on-one-side-alone", "http://127.0.0.1:1/" + lOwn, "http://127.0.0.1:2", "one stand-in has an own path and the other none"},
+		{"a-path-of-two-segments", "http://127.0.0.1:1/" + lOwn + "/x", "http://127.0.0.1:2/" + rOwn, "more than one segment"},
+	} {
+		err := identifierBindStandInPaths(c.l, c.r, newIdentifierIDBinder())
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s must fail naming %q: %v", c.name, c.want, err)
+		}
+		t.Logf("must-fail control %s: %v", c.name, err)
+	}
+	if err := identifierBindStandInPaths("http://127.0.0.1:1", "http://127.0.0.1:2", newIdentifierIDBinder()); err != nil {
+		t.Fatalf("two fronts with no path must bind nothing and pass: %v", err)
+	}
 }
 
 func compareHeaders(left, right identifierObservedAnswer, cfg identifierComparisonConfig, bodyEqual, pairedGETEqual bool, framing identifierDerivedFraming, res *identifierComparisonResult) {
@@ -9839,6 +9972,211 @@ func expandR4TablePaths[T any](table, rowRoot string, src map[string]T) map[stri
 	return out
 }
 
+// identifierScheduledPassStream suffixes the stream in which an observation keeps a stream's lines
+// of the scheduled architecture pass, apart from the stream's other lines: the pass logs them
+// wherever its tick falls in its process's stream (syncAll, architecture/ticker.go:94-134 at B
+// ccd91893 and H; W logs neither), so they pair by what they name (compareScheduledPasses) and never
+// by their place among the others.
+const identifierScheduledPassStream = "|scheduled-pass"
+
+// identifierScheduledPassMessages are the scheduled pass's two lines: one for each enabled source,
+// and one as the pass finishes, each naming the pass by its pass_at.
+var identifierScheduledPassMessages = []string{"dispatch architecture: scheduled source", "dispatch architecture: scheduled pass finished"}
+
+// identifierSplitScheduledPasses is entries without the scheduled pass's lines, and those lines,
+// each with the life of the process whose output held it as its window: from the time of the
+// output's first line that names one to read, when the output was read. Where no line of output
+// names a time, the lines keep no life and their comparison fails by name.
+func identifierSplitScheduledPasses(entries []r4LogEntry, output string, read time.Time) (rest, passes []r4LogEntry) {
+	var life identifierTimeWindow
+	for line := range strings.Lines(output) {
+		for _, entry := range parseR4LogEntries([]string{line}, identifierTimeWindow{}) {
+			if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(entry.Attrs["time"])); err == nil && life.Start.IsZero() {
+				life = identifierTimeWindow{Start: at, End: read}
+			}
+		}
+		if !life.Start.IsZero() {
+			break
+		}
+	}
+	for _, entry := range entries {
+		if msg, _ := entry.Attrs["msg"].(string); slices.Contains(identifierScheduledPassMessages, msg) {
+			entry.Window = life
+			passes = append(passes, entry)
+			continue
+		}
+		rest = append(rest, entry)
+	}
+	return rest, passes
+}
+
+// compareScheduledPasses compares two sides' scheduled pass lines of one stream
+// (identifierScheduledPassStream): each side's lines of one message, project and repo pair in the
+// order its process logged them, a pass_at each side's process generated binds one to one across
+// every pair, so each pass of one side pairs with one pass of the other, and lies in its own
+// process's life, as each line's time does, and every other attribute compares exactly. A line one
+// side has and the other has not, a pass_at outside its process's life and a pass_at bound to
+// another pass each fail by name.
+func compareScheduledPasses(stream string, left, right []r4LogEntry, binder *identifierIDBinder, res *identifierComparisonResult) {
+	type identity struct{ msg, project, repo string }
+	group := func(entries []r4LogEntry) map[identity][]r4LogEntry {
+		out := map[identity][]r4LogEntry{}
+		for _, entry := range entries {
+			id := identity{fmt.Sprint(entry.Attrs["msg"]), fmt.Sprint(entry.Attrs["project"]), fmt.Sprint(entry.Attrs["repo"])}
+			out[id] = append(out[id], entry)
+		}
+		return out
+	}
+	if binder == nil {
+		binder = newIdentifierIDBinder()
+	}
+	inLife := func(v any, life identifierTimeWindow) bool {
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(v))
+		return err == nil && !life.Start.IsZero() && life.contains(at)
+	}
+	lGroups, rGroups := group(left), group(right)
+	byName := map[string]identity{}
+	for _, groups := range []map[identity][]r4LogEntry{lGroups, rGroups} {
+		for id := range groups {
+			byName[id.msg+"|"+id.project+"|"+id.repo] = id
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		id := byName[name]
+		l, r := lGroups[id], rGroups[id]
+		at := fmt.Sprintf("log:%s[%s project=%s repo=%s]", stream, id.msg, id.project, id.repo)
+		if len(l) != len(r) {
+			res.differ(fmt.Sprintf("%s scheduled pass line count mismatch: left=%d right=%d", at, len(l), len(r)), identifierDifferenceFact{
+				Kind: "log", Location: at, Detail: "scheduled pass lines that pair with none", Left: identifierFactOf(len(l)), Right: identifierFactOf(len(r)),
+			})
+		}
+		for i := range min(len(l), len(r)) {
+			for _, attr := range sortedMapKeys(l[i].Attrs, r[i].Attrs) {
+				path := fmt.Sprintf("%s#%d.%s", at, i, attr)
+				lv, lHas := l[i].Attrs[attr]
+				rv, rHas := r[i].Attrs[attr]
+				switch {
+				case !lHas || !rHas:
+					res.differ(fmt.Sprintf("%s presence mismatch: left=%t right=%t", path, lHas, rHas), identifierDifferenceFact{
+						Kind: "log", Location: path, Detail: "log attribute presence mismatch", Left: identifierFactPresence(lHas, lv), Right: identifierFactPresence(rHas, rv),
+					})
+				case attr == "time" || attr == "pass_at":
+					if !inLife(lv, l[i].Window) || !inLife(rv, r[i].Window) {
+						res.differ(fmt.Sprintf("%s lies outside its own process's life: left=%v (%s..%s) right=%v (%s..%s)", path,
+							lv, l[i].Window.Start.Format(time.RFC3339Nano), l[i].Window.End.Format(time.RFC3339Nano),
+							rv, r[i].Window.Start.Format(time.RFC3339Nano), r[i].Window.End.Format(time.RFC3339Nano)),
+							identifierGeneratedFact("run-generated", path, "time outside its own process's life", lv, rv))
+						continue
+					}
+					if attr == "pass_at" {
+						if err := binder.BindPair(fmt.Sprint(lv), fmt.Sprint(rv), "architecture scheduled pass_at"); err != nil {
+							res.differ(fmt.Sprintf("%s does not pair one pass with one pass: %v", path, err), identifierGeneratedFact("run-generated", path, "pass_at bound to another pass", lv, rv))
+							continue
+						}
+					}
+					res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "run-generated", Source: "inside its own process's life, from its output's first line to its read"})
+				case !jsonEqualExact(lv, rv):
+					res.differ(fmt.Sprintf("%s value mismatch: left=%v right=%v", path, lv, rv), identifierDifferenceFact{
+						Kind: "log", Location: path, Detail: "scheduled pass attribute mismatch", Left: identifierFactOf(lv), Right: identifierFactOf(rv),
+					})
+				}
+			}
+		}
+	}
+}
+
+// TestScheduledArchitecturePassesPairByWhatTheyName holds the B-to-H comparison of a scheduled
+// architecture pass's lines (identifierScheduledPassStream): the observation keeps them apart from
+// their stream with their process's life, from its output's first line to its read
+// (identifierSplitScheduledPasses), and each side's lines pair by message, project, repo and order
+// wherever they stood, their pass_at bound one to one inside each process's life. An H pass_at
+// moved outside its process's life, an extra pass on one side, a pass_at that pairs one pass with
+// two, and a line with no life each fail by name.
+func TestScheduledArchitecturePassesPairByWhatTheyName(t *testing.T) {
+	t.Parallel()
+	bStart := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	hStart := bStart.Add(3 * time.Minute)
+	at := func(when time.Time) string { return when.Format(time.RFC3339Nano) }
+	line := func(when, passAt time.Time, msg string, attrs ...string) string {
+		out := fmt.Sprintf(`{"time":%q,"level":"INFO","msg":%q,"pass_at":%q`, at(when), msg, at(passAt))
+		for i := 0; i+1 < len(attrs); i += 2 {
+			out += fmt.Sprintf(",%q:%q", attrs[i], attrs[i+1])
+		}
+		return out + "}"
+	}
+	const source, finished = "dispatch architecture: scheduled source", "dispatch architecture: scheduled pass finished"
+	process := func(start time.Time, passes ...time.Time) string {
+		lines := []string{fmt.Sprintf(`{"time":%q,"level":"INFO","msg":"dispatch: listening"}`, at(start))}
+		for i, pass := range passes {
+			lines = append(lines,
+				line(pass.Add(time.Millisecond), pass, source, "project", "ARCH", "repo", "acme/arch"),
+				fmt.Sprintf(`{"time":%q,"level":"WARN","msg":"dispatch architecture: sync failed","n":"%d"}`, at(pass.Add(2*time.Millisecond)), i),
+				line(pass.Add(3*time.Millisecond), pass, finished)+"\n")
+		}
+		return strings.Join(lines, "\n")
+	}
+	split := func(output string, read time.Time) (rest, passes []r4LogEntry) {
+		return identifierSplitScheduledPasses(parseR4LogEntries(strings.Split(output, "\n"), identifierTimeWindow{}), output, read)
+	}
+	// The stream's other lines compare by place, as before; only the pass stream is compared here.
+	observe := func(output string, read time.Time) r4Observation {
+		_, passes := split(output, read)
+		return r4Observation{Logs: map[string][]r4LogEntry{"architecture-log" + identifierScheduledPassStream: passes}}
+	}
+	compare := func(b, h r4Observation) identifierComparisonResult {
+		var res identifierComparisonResult
+		compareR4Logs(b, h, r4ComparisonConfig{Mode: compareBToH, IDBinder: newIdentifierIDBinder()}, nil, nil, nil, &res)
+		return res
+	}
+	if rest, passes := split(process(bStart, bStart.Add(time.Second), bStart.Add(time.Minute)), bStart.Add(2*time.Minute)); len(passes) != 4 || len(rest) != 3 ||
+		passes[0].Window != (identifierTimeWindow{Start: bStart, End: bStart.Add(2 * time.Minute)}) {
+		t.Fatalf("the split kept %d pass lines and %d others, the first with life %+v; want 4 and 3, with the process's life", len(passes), len(rest), passes)
+	}
+	b := observe(process(bStart, bStart.Add(time.Second), bStart.Add(time.Minute)), bStart.Add(2*time.Minute))
+	h := observe(process(hStart, hStart.Add(5*time.Second), hStart.Add(70*time.Second)), hStart.Add(2*time.Minute))
+	res := compare(b, h)
+	if len(res.Differences) != 0 || !slices.ContainsFunc(res.Bindings, func(r identifierBindingRecord) bool {
+		return r.Kind == "run-generated" && strings.HasSuffix(r.Path, ".pass_at")
+	}) {
+		t.Fatalf("each side's passes inside its own process's life must pair and bind: %v", res.Differences)
+	}
+	for _, c := range []struct {
+		name, want string
+		h          r4Observation
+	}{
+		{"an-h-pass_at-outside-its-process's-life", "lies outside its own process's life",
+			observe(process(hStart, hStart.Add(5*time.Second), hStart.Add(-time.Second)), hStart.Add(2*time.Minute))},
+		{"an-extra-unpaired-pass", "scheduled pass line count mismatch",
+			observe(process(hStart, hStart.Add(5*time.Second), hStart.Add(70*time.Second), hStart.Add(80*time.Second)), hStart.Add(2*time.Minute))},
+		{"lines-with-no-process-life", "lies outside its own process's life", func() r4Observation {
+			o := observe(process(hStart, hStart.Add(5*time.Second), hStart.Add(70*time.Second)), hStart.Add(2*time.Minute))
+			stream := "architecture-log" + identifierScheduledPassStream
+			for i := range o.Logs[stream] {
+				o.Logs[stream][i].Window = identifierTimeWindow{}
+			}
+			return o
+		}()},
+		{"a-pass_at-pairing-one-pass-with-two", "does not pair one pass with one pass", func() r4Observation {
+			o := observe(process(hStart, hStart.Add(5*time.Second), hStart.Add(70*time.Second)), hStart.Add(2*time.Minute))
+			stream := "architecture-log" + identifierScheduledPassStream
+			for i, entry := range o.Logs[stream] {
+				if entry.Attrs["msg"] == finished && i == 1 {
+					o.Logs[stream][i].Attrs["pass_at"] = at(hStart.Add(70 * time.Second))
+				}
+			}
+			return o
+		}()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got := compare(b, c.h)
+			if !slices.ContainsFunc(got.Differences, func(d string) bool { return strings.Contains(d, c.want) }) {
+				t.Fatalf("%s must fail naming %q: %v", c.name, c.want, got.Differences)
+			}
+			t.Logf("must-fail control %s: %v", c.name, got.Differences)
+		})
+	}
+}
+
 func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms map[string]map[int]map[string]int, used []bool, scoped []scopedCompatRule, res *identifierComparisonResult) {
 	attrCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: cfg.IDBinder, LoneCRValues: cfg.LoneCRValues, scopedCompat: scoped}
 	streams := sortedMapKeys(left.Logs, right.Logs)
@@ -9850,6 +10188,10 @@ func compareR4Logs(left, right r4Observation, cfg r4ComparisonConfig, logPerms m
 				Kind: "log", Location: "log:" + stream, Detail: "log stream presence mismatch",
 				Left: identifierFactPresence(lOK, len(lEntries)), Right: identifierFactPresence(rOK, len(rEntries)),
 			})
+			continue
+		}
+		if strings.HasSuffix(stream, identifierScheduledPassStream) {
+			compareScheduledPasses(stream, lEntries, rEntries, cfg.IDBinder, res)
 			continue
 		}
 		// The lines past the shorter stream are the count's difference; those both hold still
@@ -12961,6 +13303,10 @@ type identifierRequestEffectDelta struct {
 	// the head doc_updates row the image's doc_update_row names, as the snapshot that read the
 	// image read it (identifierEffectSnapshot.RenderStamps).
 	RenderStamps map[string]map[string]string
+	// TokenLifetimeEnds is, by token row key, the database's own created_at + interval '90 days' of
+	// the row's after image, as the snapshot that read the image read it
+	// (identifierEffectSnapshot.TokenLifetimeEnds).
+	TokenLifetimeEnds map[string]string
 	// XMins is, by table, row key and image ("before", "after"), the text of the xmin of the row
 	// each image is, as the snapshot that read the image read it (identifierSnapshotTable.XMin): the
 	// transaction that last wrote the row, by which an entry tells a row a write's own transaction
@@ -13182,6 +13528,12 @@ func identifierRequestEffectsDelta(before, after identifierEffectSnapshot) (*ide
 						d.RenderStamps[rowKey][side.image] = stamp
 					}
 				}
+			}
+			if end, ok := after.TokenLifetimeEnds[key]; ok && nextOK && slices.Contains(identifierTokenTables, table) {
+				if d.TokenLifetimeEnds == nil {
+					d.TokenLifetimeEnds = map[string]string{}
+				}
+				d.TokenLifetimeEnds[rowKey] = end
 			}
 		}
 	}
@@ -14558,7 +14910,7 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
 		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRosterExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
-		c.bindTokenExpiry(root, table, lPrior, rPrior, lAfter, rAfter, times)
+		c.bindTokenExpiry(root, table, lKey, rKey, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindEditNoticeDue(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindRateLimitUntil(root, table, lPrior, rPrior, lAfter, rAfter, times)
 		c.bindLevelSuggestion(root, table, lBefore, rBefore, times)
@@ -14720,44 +15072,44 @@ func (c *identifierEffectContext) bindRosterExpiry(root, table string, lPrior, r
 	}}
 }
 
-// identifierTokenLifetime is how long after its mint a token whose mint names no expiry expires:
-// the column's default, now() + interval '90 days', beside created_at's default now() of the same
-// insert (migration 20261222114300_agent_token_expiry.up.sql at B ccd91893 and H). Postgres adds
-// those days in the session's time zone, so the two are 90 times 24 hours apart where that zone
-// keeps one offset, as UTC does; across a change of offset the binding fails by name.
-const identifierTokenLifetime = 90 * 24 * time.Hour
-
-// bindTokenExpiry binds the expires_at of a token row the window added on both sides, each to its
-// own created_at plus identifierTokenLifetime: the harness's mints name no expiry, and the clock
+// bindTokenExpiry binds the expires_at of a token row the window added on both sides, each to the
+// expiry its database gives a mint that names none, created_at + interval '90 days' in the
+// database's own arithmetic, which the snapshot that read the row read beside it
+// (identifierTokenLifetimeEnd, TokenLifetimeEnds): the harness's mints name no expiry, and the clock
 // rule's window cannot hold a time 90 days on. A row the window found keeps its expires_at as it
 // found it, which the clock rule binds.
-func (c *identifierEffectContext) bindTokenExpiry(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+func (c *identifierEffectContext) bindTokenExpiry(root, table, lKey, rKey string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
 	if !slices.Contains(identifierTokenTables, table) || lPrior != nil || rPrior != nil || lAfter["expires_at"] == nil || rAfter["expires_at"] == nil {
 		return
 	}
+	lEnd, lRead := c.left.TokenLifetimeEnds[lKey]
+	rEnd, rRead := c.right.TokenLifetimeEnds[rKey]
 	times[root+".after.expires_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
-		lErr, rErr := identifierTokenExpiryOwn(lAfter), identifierTokenExpiryOwn(rAfter)
+		lErr, rErr := identifierTokenExpiryOwn(left, lEnd, lRead), identifierTokenExpiryOwn(right, rEnd, rRead)
 		if lErr == nil && rErr == nil {
-			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: "each side's own created_at plus the 90 days a mint that names no expiry gives"})
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "token-expiry", Source: "each side's own created_at + interval '90 days', as its database reckons it"})
 			return
 		}
-		res.differ(fmt.Sprintf("%s is not its own created_at plus %s: left=%v right=%v", path, identifierTokenLifetime, lErr, rErr), identifierGeneratedFact("token-expiry", path, "expiry is not its own created_at plus the default lifetime", left, right))
+		res.differ(fmt.Sprintf("%s is not the expiry its database gives a mint that names none: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("token-expiry", path, "expiry is not its own created_at plus the default lifetime", left, right))
 	}}
 }
 
-// identifierTokenExpiryOwn is nil where image's expires_at is its own created_at plus
-// identifierTokenLifetime exactly.
-func identifierTokenExpiryOwn(image map[string]any) error {
-	created, err := time.Parse(time.RFC3339Nano, fmt.Sprint(image["created_at"]))
-	if err != nil {
-		return fmt.Errorf("created_at %v is no time", image["created_at"])
+// identifierTokenExpiryOwn is nil where expires, a token row's expires_at, is end, the instant its
+// snapshot read as the row's created_at + interval '90 days' (read false where it read none).
+func identifierTokenExpiryOwn(expires any, end string, read bool) error {
+	if !read {
+		return errors.New("the snapshot read no default expiry beside the row")
 	}
-	expires, err := time.Parse(time.RFC3339Nano, fmt.Sprint(image["expires_at"]))
+	want, err := time.Parse(time.RFC3339Nano, end)
 	if err != nil {
-		return fmt.Errorf("expires_at %v is no time", image["expires_at"])
+		return fmt.Errorf("the default expiry %q is no time", end)
 	}
-	if !expires.Equal(created.Add(identifierTokenLifetime)) {
-		return fmt.Errorf("expires_at %s is %s after created_at %s", image["expires_at"], expires.Sub(created), image["created_at"])
+	got, err := time.Parse(time.RFC3339Nano, fmt.Sprint(expires))
+	if err != nil {
+		return fmt.Errorf("expires_at %v is no time", expires)
+	}
+	if !got.Equal(want) {
+		return fmt.Errorf("expires_at %v is not created_at + interval '90 days', %s", expires, end)
 	}
 	return nil
 }

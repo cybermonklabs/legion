@@ -2319,7 +2319,8 @@ func r4ObserveWindow(obs *r4Observation, name string, delta *identifierRequestEf
 // catalog's list of the tables with their primary keys (identifierGuardedTable), and one statement
 // that reads every row of them with its xmin beside it (identifierSnapshotTable.XMin), each
 // artifact_versions row also with its render stamp witness, as captureEffectTables reads it
-// (identifierEffectSnapshot.RenderStamps). A partitioned table's rows are read through it, every
+// (identifierEffectSnapshot.RenderStamps), and each token row with the expiry its mint's default
+// gives it (identifierEffectSnapshot.TokenLifetimeEnds). A partitioned table's rows are read through it, every
 // partition's under the root's name and key. A third statement then reads the rows a document
 // compaction writes with their xmin (readIdentifierDocRows), by which a window names one
 // (identifierCompactionLandings), a fourth each decision keep's document and block
@@ -2347,20 +2348,24 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			WHERE i.indrelid = c.oid AND i.indisprimary), '{}'),
 			c.relname = 'artifact_versions' AND EXISTS (
 				SELECT 1 FROM pg_attribute a
-				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped)
+				WHERE a.attrelid = c.oid AND a.attname = 'head_version' AND a.attnum > 0 AND NOT a.attisdropped),
+			c.relname IN ('agent_tokens', 'agent_read_tokens') AND EXISTS (
+				SELECT 1 FROM pg_attribute a
+				WHERE a.attrelid = c.oid AND a.attname = 'expires_at' AND a.attnum > 0 AND NOT a.attisdropped)
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public' AND `+identifierGuardedTable+` ORDER BY c.relname`)
 	if err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("list the tables of schema public: %w", err)
 	}
 	type table struct {
-		name    string
-		pk      []string
-		stamped bool
+		name     string
+		pk       []string
+		stamped  bool
+		lifetime bool
 	}
 	tables, err := pgx.CollectRows(listed, func(row pgx.CollectableRow) (table, error) {
 		var tbl table
-		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped)
+		err := row.Scan(&tbl.name, &tbl.pk, &tbl.stamped, &tbl.lifetime)
 		return tbl, err
 	})
 	if err != nil {
@@ -2376,8 +2381,11 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			query.WriteString("\nUNION ALL ")
 		}
 		stamp := "NULL::text"
-		if tbl.stamped {
+		switch {
+		case tbl.stamped:
 			stamp = `(SELECT u.xmin::text FROM public.doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)`
+		case tbl.lifetime:
+			stamp = identifierTokenLifetimeEnd
 		}
 		fmt.Fprintf(&query, `SELECT %d, row_to_json(r)::text, %s, r.xmin::text FROM %s r`, i, stamp, pgx.Identifier{"public", tbl.name}.Sanitize())
 	}
@@ -2407,7 +2415,13 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 			snap.Rows[tbl.name].Rows[row.key] = row.cols
 			snap.Rows[tbl.name].XMin[row.key] = row.xmin
 			snap.Counts[tbl.name]++
-			if row.stamp != nil {
+			switch {
+			case row.stamp != nil && tbl.lifetime:
+				if snap.TokenLifetimeEnds == nil {
+					snap.TokenLifetimeEnds = map[string]string{}
+				}
+				snap.TokenLifetimeEnds[row.key] = *row.stamp
+			case row.stamp != nil:
 				if snap.RenderStamps == nil {
 					snap.RenderStamps = map[string]string{}
 				}

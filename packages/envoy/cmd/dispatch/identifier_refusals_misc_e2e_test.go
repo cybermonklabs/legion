@@ -3995,6 +3995,13 @@ var famMiscTokenTables = []string{"agent_tokens", "agent_read_tokens"}
 // (agentTokenUse, api/agent_tokens.go:45-48 at B 222d669e).
 const famMiscTokenInterval = time.Minute
 
+// famMiscTokenUnstamped is how much later than a token's last use a request may still leave it
+// unstamped: a lookup that found the use not due, at most famMiscTokenInterval after it, keeps the
+// token for up to identifierIdentityCacheTTL (identity.IdentityCacheTTL, 5 s,
+// internal/dispatch/identity/cache.go:24 at B ccd91893 and H), and a request it serves makes no
+// lookup and no stamp. A stamp still needs its now() past the last use plus famMiscTokenInterval.
+const famMiscTokenUnstamped = famMiscTokenInterval + identifierIdentityCacheTTL
+
 // famMiscUsedTokenRow is a token row as a read of its table found it: its table, id and token_hash
 // in hex, its last use, whether it is revoked, and its columns but last_used_at as JSON, which show
 // a change of any other.
@@ -4166,8 +4173,9 @@ type famMiscTokenValue struct {
 // returned breaks recordUse, revoked where it was, under spans, in send order, the requests
 // carrying its token on the database's clock; "" where it keeps it. Only the end is read, so it
 // follows every history recordUse allows, request by request: a request whose now() can be at most
-// the last use plus the interval may have stamped nothing, which leaves the last use, and one whose
-// now() can be past it may have stamped, which makes the last use a value in its span past it. The
+// the last use plus the interval and the identity cache's time (famMiscTokenUnstamped) may have
+// stamped nothing, which leaves the last use, and one whose now() can be past the last use plus the
+// interval may have stamped, which makes the last use a value in its span past it. The
 // row keeps recordUse where last is a last use some history leaves: prior itself where the step
 // stamped nothing.
 func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]time.Time) string {
@@ -4195,8 +4203,8 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 		if len(values) > 0 {
 			least := values[0].lo
 			for _, v := range values {
-				if !span[0].After(v.hi.Add(famMiscTokenInterval)) {
-					next = append(next, famMiscTokenValue{lo: famMiscLaterOf(v.lo, span[0].Add(-famMiscTokenInterval)), hi: v.hi, by: v.by})
+				if !span[0].After(v.hi.Add(famMiscTokenUnstamped)) {
+					next = append(next, famMiscTokenValue{lo: famMiscLaterOf(v.lo, span[0].Add(-famMiscTokenUnstamped)), hi: v.hi, by: v.by})
 				} else if v.by < 0 && priorLeft < 0 {
 					priorLeft = i
 				}
@@ -4217,7 +4225,7 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 			return fmt.Sprintf("no stamp, though a request was sent at %s on a row never used", at(spans[0][0]))
 		}
 		if priorLeft >= 0 {
-			return fmt.Sprintf("no stamp, though a request was sent at %s, surely past its last use plus %s", at(spans[priorLeft][0]), famMiscTokenInterval)
+			return fmt.Sprintf("no stamp, though a request was sent at %s, surely past its last use plus %s", at(spans[priorLeft][0]), famMiscTokenUnstamped)
 		}
 		return ""
 	}
@@ -4234,8 +4242,8 @@ func famMiscTokenStampFinding(prior, last *time.Time, revoked bool, spans [][2]t
 			continue
 		}
 		for _, span := range spans[i+1:] {
-			if span[0].After(last.Add(famMiscTokenInterval)) {
-				return fmt.Sprintf("no second stamp, though a request was sent at %s, surely past the stamp at %s plus %s", at(span[0]), at(*last), famMiscTokenInterval)
+			if span[0].After(last.Add(famMiscTokenUnstamped)) {
+				return fmt.Sprintf("no second stamp, though a request was sent at %s, surely past the stamp at %s plus %s", at(span[0]), at(*last), famMiscTokenUnstamped)
 			}
 		}
 	}
@@ -7859,14 +7867,15 @@ func TestFamMiscCountsDeriveForEveryKind(t *testing.T) {
 
 // TestFamMiscTokenUseFollowsRecordUse holds a builder's stamps of its tokens' use to recordUse
 // (famMiscJudgeTokenUse), each request judged against the latest stamp: a stamp past the last use
-// plus the interval inside its request's span, no stamp where no request was surely past it,
-// either outcome for a request whose span holds the last use plus the interval, and a chain of
-// stamps each past the one before plus the interval pass; a stamp not past the last use plus the
-// interval, no stamp though a request was sent surely past it, a stamp outside every request's
-// span, a second stamp within the interval of the one before, no second stamp though a request was
-// sent surely past the first plus the interval, and a change of another column each fail by name,
-// on the prior state too, naming the row, why and the measured skew. A stamp one side's builder
-// made and the other's did not leaves both rows held and paired.
+// plus the interval inside its request's span, no stamp where no request was surely past it plus
+// the identity cache's time (famMiscTokenUnstamped), either outcome for a request whose span holds
+// the last use plus the interval, or lies in the cache's time past it, and a chain of stamps each
+// past the one before plus the interval pass; a stamp not past the last use plus the interval, no
+// stamp though a request was sent surely past it and the cache's time, a stamp outside every
+// request's span, a second stamp within the interval of the one before, no second stamp though a
+// request was sent surely past the first plus the interval and the cache's time, and a change of
+// another column each fail by name, on the prior state too, naming the row, why and the measured
+// skew. A stamp one side's builder made and the other's did not leaves both rows held and paired.
 func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
@@ -7895,11 +7904,11 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		{"a stamp, none within its interval, then a stamp past it", at(125100), "", [][2]int{span(61000, 61200), span(100000, 100200), span(125000, 125200)}, ""},
 		{"a second stamp just past the first's earliest value plus the interval", at(121100), "", [][2]int{span(61000, 61200), span(121000, 121200)}, ""},
 		{"a stamp not past the last use plus the interval", at(59200), "", [][2]int{span(59000, 59500)}, "not past its last use"},
-		{"no stamp, the request sent surely past the interval", t0, "", [][2]int{span(61000, 61200)}, "no stamp, though a request was sent"},
+		{"no stamp, the request sent surely past the interval and the identity cache's time", t0, "", [][2]int{span(66000, 66200)}, "no stamp, though a request was sent"},
 		{"a stamp outside the request's span", at(65000), "", [][2]int{span(61000, 61200)}, "outside the span of every request"},
-		{"a second stamp within the interval of the one before", at(62100), "", [][2]int{span(61000, 61200), span(62000, 62200)}, "a second stamp at"},
-		{"no second stamp though a request was sent surely past the first plus the interval", at(61100), "", [][2]int{span(61000, 61200), span(122000, 122200)}, "no second stamp"},
-		{"no second stamp though a request sent within the first stamp's span past its earliest value had to stamp", at(61100), "", [][2]int{span(61000, 61200), span(121150, 121300)}, "no second stamp"},
+		{"a second stamp within the interval of the one before", at(67100), "", [][2]int{span(66000, 66200), span(67000, 67200)}, "a second stamp at"},
+		{"no second stamp though a request was sent surely past the first plus the interval and the cache's time", at(61100), "", [][2]int{span(61000, 61200), span(127000, 127200)}, "no second stamp"},
+		{"no second stamp though a request sent within the first stamp's span past its earliest value had to stamp", at(61100), "", [][2]int{span(61000, 61200), span(126150, 126300)}, "no second stamp"},
 		{"a column other than last_used_at changed", at(61100), `{"name":"renamed"}`, [][2]int{span(61000, 61200)}, "a column other than last_used_at changed"},
 	}
 	for _, c := range cases {
@@ -7912,6 +7921,7 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		}
 	}
 	minute := t0.Add(famMiscTokenInterval)
+	band := t0.Add(famMiscTokenUnstamped)
 	for _, c := range []struct {
 		what      string
 		last      time.Time
@@ -7921,7 +7931,9 @@ func TestFamMiscTokenUseFollowsRecordUse(t *testing.T) {
 		{"a stamp exactly the interval past the last use", minute, minute.Add(-time.Millisecond), minute.Add(time.Millisecond), "not past its last use"},
 		{"a stamp a microsecond more than the interval past the last use", minute.Add(time.Microsecond), minute.Add(-time.Millisecond), minute.Add(time.Millisecond), ""},
 		{"no stamp, the request sent exactly the interval past the last use", t0, minute, minute.Add(time.Millisecond), ""},
-		{"no stamp, the request sent a microsecond more than the interval past the last use", t0, minute.Add(time.Microsecond), minute.Add(time.Millisecond), "no stamp, though a request was sent"},
+		{"no stamp, the request sent a microsecond more than the interval past the last use, inside the identity cache's time", t0, minute.Add(time.Microsecond), minute.Add(time.Millisecond), ""},
+		{"no stamp, the request sent exactly the interval and the identity cache's time past the last use", t0, band, band.Add(time.Millisecond), ""},
+		{"no stamp, the request sent a microsecond more than the interval and the identity cache's time past the last use", t0, band.Add(time.Microsecond), band.Add(time.Millisecond), "no stamp, though a request was sent"},
 	} {
 		got := famMiscTokenStampFinding(ptr(t0), ptr(c.last), false, [][2]time.Time{{c.send, c.ans}})
 		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {

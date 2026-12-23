@@ -43,20 +43,31 @@ func r4PreparedRegister(t *testing.T, s *r4PreparedStack, sessionID string, fiel
 // listener answered, which a case that seeds a value the listener may refuse records.
 func r4PreparedTryRegister(t *testing.T, s *r4PreparedStack, sessionID string, fields map[string]any) httpAnswer {
 	t.Helper()
-	body := map[string]any{
-		"session_id": sessionID, "dir": "/work/r4", "host": "r4-machine", "title": "R4 session",
-		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
-		"delivery": map[string]bool{"consumer": true},
-	}
-	for key, value := range fields {
-		body[key] = value
-	}
-	encoded, err := json.Marshal(body)
+	encoded, err := json.Marshal(r4PreparedRegisterBody(sessionID, fields))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return doHTTPRequest(t, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/interests/subscribe"), "",
 		http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}, string(encoded))
+}
+
+// r4PreparedRegisterBody is the body r4PreparedTryRegister sends for sessionID, with fields.
+func r4PreparedRegisterBody(sessionID string, fields map[string]any) map[string]any {
+	body := map[string]any{
+		"session_id": sessionID, "dir": "/work/r4", "host": "r4-machine", "title": "R4 session",
+		"topics": []string{"notifications.agent." + sessionID}, "capabilities": []string{"aside"},
+		"delivery": map[string]bool{"consumer": true},
+	}
+	maps.Copy(body, fields)
+	return body
+}
+
+// r4PreparedKeepSent keeps sent, the request obs's answer name answered, on that answer, so that
+// the compatibility list sees its route (r4ListenerSubscribeSent).
+func r4PreparedKeepSent(obs *r4Observation, name string, sent *identifierSentRequest) {
+	answer := obs.Answers[name]
+	answer.Sent = sent
+	obs.Answers[name] = answer
 }
 
 func r4PreparedListenerRead(t *testing.T, s *r4PreparedStack, path string) httpAnswer {
@@ -283,7 +294,8 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 			prefix := fmt.Sprintf("v%d|", index)
 			okID := fmt.Sprintf("r4p-bc-ok-%d", index)
 			topics := []string{fmt.Sprintf("notifications.agent.r4p-bc-topic-%d", index)}
-			registration := r4PreparedTryRegister(t, s, variant.sessionID, map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics})
+			fields := map[string]any{"title": variant.title, "capabilities": []string{"btw"}, "topics": topics}
+			registration := r4PreparedTryRegister(t, s, variant.sessionID, fields)
 			if registration.status != http.StatusOK {
 				if name != "session-id-fallback-guard" {
 					t.Fatalf("%s native registration refused: status=%d", role.Name, registration.status)
@@ -291,6 +303,7 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				// The native listener refuses this session id at registration, so no send can name
 				// it; the refusal is what the programs are compared on.
 				r4PreparedObserveListenerAnswer(t, obs, prefix+"registration", http.MethodPost, r4PreparedListenerOwnOf(t, s), registration, time.Now())
+				r4PreparedKeepSent(obs, prefix+"registration", r4ListenerSubscribeSent(r4PreparedRegisterBody(variant.sessionID, fields)))
 				r4PreparedEvidence(t, []string{"D20", "D38"}, fmt.Sprintf("role=%s case=%s variant=%d native registration refused status=%d", role.Name, name, index, registration.status))
 				continue
 			}

@@ -67,7 +67,21 @@ type runtimeComparisonProjection struct {
 // runtimeSetTables are the projected tables whose rows are distinct contents: a pass, read or
 // post that timing repeats adds no row, and a content only one run holds is a row only one side
 // has.
-var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runtime_decided_events", "runtime_distinct_reads", "runtime_mergeability_reads", "runtime_evaluator_asks", "runtime_read_token_mints"}
+var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runtime_decided_events", "runtime_distinct_reads", "runtime_mergeability_reads", "runtime_evaluator_asks", "runtime_read_token_mints", "runtime_recorded_events"}
+
+// runtimeRecordedEventTypes are the events a run appends for what timing repeats: a group record
+// with each group row the merge bot records (mergebotstore.GroupRecordedEventType and RecordGroup,
+// mergebot/mergebotstore/store.go:48,244-262 at B ccd91893 and H), and a completed pass's change of
+// a repository's stack lending, which a process's first pass of the repository appends whatever the
+// lending (mergewindow.StackLendingChangedEventType and storeStackLending,
+// mergewindow/evaluator_state.go:170,197-240). Each compares as a distinct content of
+// runtime_recorded_events (projectRecordedEvents) and leaves the events table (runtimeTakeOutRecordedEvents).
+var runtimeRecordedEventTypes = []string{"merge_bot.group_recorded", "merge_window.stack_lending_changed"}
+
+// runtimeSeqPastRecorded stands for an owner sequence value that a recorded event advanced: the seq
+// of an event of the owner after one, the owed_seq the outbox recorded from such a seq, and the
+// owner's projects.last_seq, which are recorded only.
+const runtimeSeqPastRecorded = "<owner seq past a recorded group or lending event>"
 
 func TestMergeBotRuntimeBToHComparison(t *testing.T) {
 	t.Parallel()
@@ -290,6 +304,9 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 	if err := out.projectGroups(run); err != nil {
 		return out, err
 	}
+	if err := out.projectRecordedEvents(run); err != nil {
+		return out, err
+	}
 	if err := out.projectDecisionJournal(run); err != nil {
 		return out, err
 	}
@@ -317,6 +334,7 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 // bindHorizon writes the event horizon's safe id, the highest event id at or below which every
 // event is final (events/horizon.go:8), as the events it covers, each by its runtimeSourceRoles
 // name: which of two pull requests' events takes the lower id is the run's timing, not its content.
+// A recorded event (runtimeRecordedEventTypes), whose count follows timing, is not named.
 func (p *runtimeComparisonProjection) bindHorizon() error {
 	roles, err := runtimeSourceRoles(p.Side.Dump)
 	if err != nil {
@@ -331,8 +349,12 @@ func (p *runtimeComparisonProjection) bindHorizon() error {
 		}
 		covered := []any{}
 		for _, id := range slices.Sorted(maps.Keys(roles["events"])) {
+			role := roles["events"][id]
+			if slices.ContainsFunc(runtimeRecordedEventTypes, func(kind string) bool { return strings.HasPrefix(role, "<events:"+kind+"#") }) {
+				continue
+			}
 			if n, err := strconv.ParseInt(id, 10, 64); err == nil && n <= safe {
-				covered = append(covered, roles["events"][id])
+				covered = append(covered, role)
 			}
 		}
 		slices.SortFunc(covered, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
@@ -341,6 +363,213 @@ func (p *runtimeComparisonProjection) bindHorizon() error {
 		return err
 	}
 	return unread
+}
+
+// projectRecordedEvents takes each recorded event (runtimeRecordedEventTypes) as a distinct content
+// of runtime_recorded_events: its type, owner, actor and notify, and its payload but the counters
+// and generated values a group row's are (a group record's group id, judgement and pass_at; a
+// lending change's pass number, which storeStackLending draws from merge_window_judgements, and
+// pass_at), each pass_at held to its run's window. It counts each type in Recorded. The owner
+// sequence such an event advances is recorded only: each later event's seq of that owner, the
+// owed_seq the outbox recorded at or past the first such seq, and the owner's projects.last_seq.
+func (p *runtimeComparisonProjection) projectRecordedEvents(run runtimeComparisonRun) error {
+	rows, err := runtimeRows(run.Dump, "events")
+	if err != nil {
+		return err
+	}
+	window := identifierTreeWindow(run.Dump)
+	first := map[string]int64{}
+	for _, row := range rows {
+		kind := fmt.Sprint(row["type"])
+		if !slices.Contains(runtimeRecordedEventTypes, kind) {
+			continue
+		}
+		payload, _ := row["payload"].(map[string]any)
+		at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(payload["pass_at"]))
+		if err != nil || !window.contains(at) {
+			return fmt.Errorf("event %v (%s) has pass_at %v outside its run's window %s..%s (%v)", row["id"], kind, payload["pass_at"],
+				window.Start.Format(time.RFC3339Nano), window.End.Format(time.RFC3339Nano), err)
+		}
+		kept := map[string]any{}
+		fields := []string{"repo", "mode", "members", "waits"}
+		if kind == "merge_window.stack_lending_changed" {
+			fields = []string{"repo", "lending"}
+		}
+		for _, field := range fields {
+			kept[field] = payload[field]
+		}
+		p.addSet("runtime_recorded_events", map[string]any{"type": kind, "project_key": row["project_key"], "actor": row["actor"], "notify": row["notify"], "payload": kept})
+		p.Recorded["events: "+kind]++
+		owner := fmt.Sprint(row["project_key"])
+		seq, err := strconv.ParseInt(fmt.Sprint(row["seq"]), 10, 64)
+		if err != nil {
+			return fmt.Errorf("event %v (%s) holds no seq: %w", row["id"], kind, err)
+		}
+		if least, held := first[owner]; !held || seq < least {
+			first[owner] = seq
+		}
+	}
+	if err := p.editRows("events", func(row map[string]any) {
+		least, held := first[fmt.Sprint(row["project_key"])]
+		if !held || slices.Contains(runtimeRecordedEventTypes, fmt.Sprint(row["type"])) {
+			return
+		}
+		for _, column := range []string{"seq", "owed_seq"} {
+			if n, err := strconv.ParseInt(fmt.Sprint(row[column]), 10, 64); err == nil && (n > least || column == "owed_seq" && n >= least) {
+				row[column] = runtimeSeqPastRecorded
+				p.Recorded["recorded owner sequence: events."+column]++
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	return p.editRows("projects", func(row map[string]any) {
+		if _, held := first[fmt.Sprint(row["key"])]; held {
+			row["last_seq"] = runtimeSeqPastRecorded
+			p.Recorded["recorded owner sequence: projects.last_seq"]++
+		}
+	})
+}
+
+// runtimeTakeOutRecordedEvents takes each recorded event out of the events table on both sides:
+// runtime_recorded_events compares it by its content (projectRecordedEvents).
+func runtimeTakeOutRecordedEvents(table string, left, right []r4TableRow) (leftKeys, rightKeys []string, why string, err error) {
+	if table != "events" {
+		return nil, nil, "", nil
+	}
+	recorded := func(rows []r4TableRow) []string {
+		var keys []string
+		for _, row := range rows {
+			if slices.Contains(runtimeRecordedEventTypes, fmt.Sprint(row.Columns["type"])) {
+				keys = append(keys, row.Key)
+			}
+		}
+		return keys
+	}
+	return recorded(left), recorded(right), "a recorded group or lending event, which runtime_recorded_events compares by its payload apart from its counters", nil
+}
+
+// TestMergeBotRuntimeRecordedEventsCompareByPayloadApartFromCounters holds the runtime comparison of
+// the recorded events (runtimeRecordedEventTypes): a group record and a lending change match one of
+// the other tree's by payload, apart from the group id, judgement, pass number and pass_at, and the
+// owner sequence they advance is recorded only, so an H run with one more pass, whose group record
+// repeats one B holds, every later number one higher, compares equal, and so does one whose extra
+// pass stored a lending change first, its numbers up to B's change two higher. A group record whose
+// members no B record holds, a lending change of other lending, a pass_at outside its run's window,
+// and the same runs compared without the rule's take-out each fail.
+func TestMergeBotRuntimeRecordedEventsCompareByPayloadApartFromCounters(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	at := func(minutes int) string {
+		return start.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339Nano)
+	}
+	type event struct {
+		kind                      string
+		seq, owed, number, minute int
+		group, members, lending   string
+	}
+	row := func(id int, e event) json.RawMessage {
+		owed := "null"
+		if e.owed > 0 {
+			owed = strconv.Itoa(e.owed)
+		}
+		var payload string
+		switch e.kind {
+		case "merge_bot.group_recorded":
+			payload = fmt.Sprintf(`{"repo":"acme/runtime","group":%q,"judgement":%d,"pass_at":%q,"mode":"land","members":%s,"waits":[]}`, e.group, e.number, at(e.minute), e.members)
+		case "merge_window.stack_lending_changed":
+			payload = fmt.Sprintf(`{"repo":"acme/runtime","pass":%d,"pass_at":%q,"lending":%s}`, e.number, at(e.minute), e.lending)
+		default:
+			payload = `{}`
+		}
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"project_key":"ACME","seq":%d,"owed_seq":%s,"type":%q,"actor":{"kind":"system","id":"runtime"},"notify":false,"payload":%s}`,
+			id, e.seq, owed, e.kind, payload))
+	}
+	project := func(t *testing.T, events ...event) runtimeComparisonProjection {
+		t.Helper()
+		rows := make([]json.RawMessage, len(events))
+		for i, e := range events {
+			rows[i] = row(i+1, e)
+		}
+		dump := storetest.DatabaseDump{WindowStart: start, WindowEnd: start.Add(time.Hour), Tables: map[string]storetest.DatabaseTable{
+			"events":   {PrimaryKey: []string{"id"}, Columns: map[string]storetest.DatabaseColumn{"id": {Type: "bigint", Default: "nextval('events_id_seq'::regclass)"}}, Rows: rows},
+			"projects": {PrimaryKey: []string{"key"}, Rows: []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"key":"ACME","last_seq":%d}`, events[len(events)-1].seq))}},
+		}}
+		p := runtimeComparisonProjection{Side: identifierTreeSide{Dump: dump, ExtraTables: map[string][]r4TableRow{"runtime_recorded_events": {}}}, Canonical: map[string]string{}, Recorded: map[string]int{}}
+		if err := p.projectRecordedEvents(runtimeComparisonRun{Dump: dump}); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	compare := func(b, h runtimeComparisonProjection, takeOut bool) identifierComparisonResult {
+		cfg := identifierTreeCompareConfig{Control: true}
+		if takeOut {
+			cfg.TakeOut = runtimeTakeOutRecordedEvents
+		}
+		return compareIdentifierTreeDumps(b.Side, h.Side, cfg)
+	}
+	const one, two = `[{"number":1,"lower":0}]`, `[{"number":1,"lower":0},{"number":2,"lower":1}]`
+	const lent, other = `[{"lower":1,"lender":2,"stack":7,"trunk":"main"}]`, `[{"lower":1,"lender":3,"stack":7,"trunk":"main"}]`
+	group := func(seq, number, minute int, id, members string) event {
+		return event{kind: "merge_bot.group_recorded", seq: seq, number: number, minute: minute, group: id, members: members}
+	}
+	lending := func(seq, number, minute int, edges string) event {
+		return event{kind: "merge_window.stack_lending_changed", seq: seq, number: number, minute: minute, lending: edges}
+	}
+	update := func(seq, owed int) event { return event{kind: "issue.updated", seq: seq, owed: owed} }
+	b := project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 2, "g-b1", one), group(4, 5, 3, "g-b2", two), lending(5, 6, 3, lent), update(6, 6))
+	equal := []struct {
+		name string
+		h    runtimeComparisonProjection
+	}{
+		{"each-recorded-event-matched-by-payload", project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 4, "g-h1", one), group(4, 5, 5, "g-h2", two), lending(5, 6, 5, lent), update(6, 6))},
+		{"one-more-pass-every-later-number-one-higher", project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 4, "g-h1", one), group(4, 5, 4, "g-h0", one),
+			group(5, 6, 5, "g-h2", two), lending(6, 7, 5, lent), update(7, 7))},
+		{"an-extra-pass-storing-the-lending-first-two-higher-up-to-b's-change", project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 4, "g-h1", one),
+			group(4, 5, 4, "g-h0", two), lending(5, 6, 4, lent), group(6, 7, 5, "g-h2", two), update(7, 7))},
+	}
+	for _, c := range equal {
+		t.Run(c.name, func(t *testing.T) {
+			if res := compare(b, c.h, true); !res.Equal {
+				t.Fatalf("%s must compare equal: %v", c.name, res.Differences)
+			}
+		})
+	}
+	t.Run("the-same-runs-without-the-rule-differ", func(t *testing.T) {
+		res := compare(b, equal[1].h, false)
+		if res.Equal {
+			t.Fatal("one more pass's recorded event and the sequence it advanced must differ without the rule's take-out")
+		}
+		t.Logf("must-fail control the same runs without the rule: %v", res.Differences)
+	})
+	for _, c := range []struct {
+		name string
+		h    runtimeComparisonProjection
+	}{
+		{"a-group-record-of-other-members", project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 4, "g-h1", two), group(4, 5, 5, "g-h2", two), lending(5, 6, 5, lent), update(6, 6))},
+		{"a-lending-change-of-other-lending", project(t, update(1, 1), lending(2, 3, 1, "[]"), group(3, 4, 4, "g-h1", one), group(4, 5, 5, "g-h2", two), lending(5, 6, 5, other), update(6, 6))},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := compare(b, c.h, true)
+			if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "runtime_recorded_events") }) {
+				t.Fatalf("%s must differ in runtime_recorded_events: %v", c.name, res.Differences)
+			}
+			t.Logf("must-fail control %s: %v", c.name, res.Differences)
+		})
+	}
+	t.Run("a-pass_at-outside-its-run's-window", func(t *testing.T) {
+		late := lending(2, 3, 90, "[]")
+		dump := storetest.DatabaseDump{WindowStart: start, WindowEnd: start.Add(time.Hour), Tables: map[string]storetest.DatabaseTable{
+			"events":   {PrimaryKey: []string{"id"}, Rows: []json.RawMessage{row(1, late)}},
+			"projects": {PrimaryKey: []string{"key"}, Rows: []json.RawMessage{json.RawMessage(`{"key":"ACME","last_seq":2}`)}},
+		}}
+		p := runtimeComparisonProjection{Side: identifierTreeSide{Dump: dump, ExtraTables: map[string][]r4TableRow{"runtime_recorded_events": {}}}, Canonical: map[string]string{}, Recorded: map[string]int{}}
+		err := p.projectRecordedEvents(runtimeComparisonRun{Dump: dump})
+		if err == nil || !strings.Contains(err.Error(), "outside its run's window") {
+			t.Fatalf("a pass_at outside its run's window must fail the projection by name: %v", err)
+		}
+		t.Logf("must-fail control a pass_at outside its run's window: %v", err)
+	})
 }
 
 // projectGroups is merge_bot_groups by SameGroup's fields: the group the staging started from, the
@@ -739,6 +968,7 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 		Generated:       slices.Concat(identifierTreeOwnerGenerated, runtimeGenerated),
 		References:      identifierTreeOwnerReferences,
 		PairPermissions: runtimePairPermissions(left, right),
+		TakeOut:         runtimeTakeOutRecordedEvents,
 	}
 	cfg.TableTimestamps = map[string]identifierTimestampBinding{}
 	for _, column := range []string{"event_at", "decided_at"} {
@@ -1050,6 +1280,16 @@ func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 		{"head-not-matched-by-pull-role", "merge_bot_stagings", func(t *testing.T, run *runtimeComparisonRun) {
 			runtimeReplaceEverywhere(t, run, run.Manifest.Commits["pull-1"], strings.Repeat("e", 40))
 		}},
+		{"h-only-group-record", "runtime_recorded_events", func(t *testing.T, run *runtimeComparisonRun) {
+			runtimeAppendRecordedEvent(t, run, "merge_bot.group_recorded", func(payload map[string]any) {
+				payload["mode"] = "control: a mode no B group record has"
+			})
+		}},
+		{"different-lending-change", "runtime_recorded_events", func(t *testing.T, run *runtimeComparisonRun) {
+			runtimeAppendRecordedEvent(t, run, "merge_window.stack_lending_changed", func(payload map[string]any) {
+				payload["lending"] = []any{map[string]any{"lower": 1, "lender": 99, "stack": 99, "trunk": "control"}}
+			})
+		}},
 	} {
 		t.Run("control-"+control.name, func(t *testing.T) {
 			changed := runtimeCloneRuns(t, runs)
@@ -1074,6 +1314,18 @@ func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 		for pair, result := range compareRuntimePairs(t, changed, true) {
 			if own := added(pair, result); len(own) > 0 || baseline[pair].Equal && !result.Equal {
 				t.Errorf("pair %d with one more pass on H differs beyond the pair's own differences:\n%s", pair+1, strings.Join(own, "\n"))
+			}
+		}
+	})
+	t.Run("control-extra-pass-storing-the-lending-first-compares-equal", func(t *testing.T) {
+		changed := runtimeCloneRuns(t, runs)
+		for pair := range 2 {
+			runtimeAddRepeatedPass(t, &changed[1][pair])
+			runtimeMoveLendingToTheExtraPass(t, &changed[1][pair])
+		}
+		for pair, result := range compareRuntimePairs(t, changed, true) {
+			if own := added(pair, result); len(own) > 0 || baseline[pair].Equal && !result.Equal {
+				t.Errorf("pair %d whose extra pass on H stored the lending change first differs beyond the pair's own differences:\n%s", pair+1, strings.Join(own, "\n"))
 			}
 		}
 	})
@@ -1143,8 +1395,9 @@ func runtimeReplaceEverywhere(t *testing.T, run *runtimeComparisonRun, old, repl
 }
 
 // runtimeAddRepeatedPass gives H's run one more evaluator pass that repeats what the run's last
-// pass held: a group row of the same contents, a post-attempt row, a merge-window create and a
-// conflict ask, with every later judgement number, post-attempt id and check-run id one higher.
+// pass held: a group row of the same contents and its group record, a post-attempt row, a
+// merge-window create and a conflict ask, with every later judgement number, post-attempt id,
+// check-run id and owner seq one higher.
 func runtimeAddRepeatedPass(t *testing.T, run *runtimeComparisonRun) {
 	t.Helper()
 	groups := run.Dump.Tables["merge_bot_groups"]
@@ -1156,6 +1409,9 @@ func runtimeAddRepeatedPass(t *testing.T, run *runtimeComparisonRun) {
 	group["id"], group["judgement"] = uuid.Must(uuid.NewV7()).String(), judgement+1
 	groups.Rows = append(groups.Rows, json.RawMessage(runtimeValueJSON(group)))
 	run.Dump.Tables["merge_bot_groups"] = groups
+	runtimeAppendRecordedEvent(t, run, "merge_bot.group_recorded", func(payload map[string]any) {
+		payload["group"], payload["judgement"] = group["id"], judgement+1
+	})
 	attempts := run.Dump.Tables["merge_window_post_attempts"]
 	if len(attempts.Rows) > 0 {
 		var attempt map[string]any
@@ -1185,6 +1441,87 @@ func runtimeAddRepeatedPass(t *testing.T, run *runtimeComparisonRun) {
 	if k := slices.IndexFunc(run.Worker, func(r runtimeHTTP) bool { return r.URL == "/v1/conflicts" }); k >= 0 {
 		run.Worker = append(run.Worker, run.Worker[k])
 	}
+}
+
+// runtimeDumpRows decodes table's rows of run's dump with their numbers kept as written.
+func runtimeDumpRows(t *testing.T, run *runtimeComparisonRun, table string) []map[string]any {
+	t.Helper()
+	rows, err := runtimeRows(run.Dump, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// runtimeAppendRecordedEvent appends to run's events a copy of its last event of kind with mutate
+// applied to the copy's payload, at the next id and its owner's next seq, which the owner's
+// projects.last_seq then holds, as a pass of the run appends one. It answers the copy.
+func runtimeAppendRecordedEvent(t *testing.T, run *runtimeComparisonRun, kind string, mutate func(map[string]any)) map[string]any {
+	t.Helper()
+	var last map[string]any
+	var maxID int64
+	maxSeq := map[string]int64{}
+	for _, row := range runtimeDumpRows(t, run, "events") {
+		id, _ := strconv.ParseInt(fmt.Sprint(row["id"]), 10, 64)
+		seq, _ := strconv.ParseInt(fmt.Sprint(row["seq"]), 10, 64)
+		owner := fmt.Sprint(row["project_key"])
+		maxID, maxSeq[owner] = max(maxID, id), max(maxSeq[owner], seq)
+		if row["type"] == kind {
+			last = row
+		}
+	}
+	if last == nil {
+		t.Fatalf("the run appended no %s", kind)
+	}
+	owner := fmt.Sprint(last["project_key"])
+	last["id"], last["seq"], last["owed_seq"] = maxID+1, maxSeq[owner]+1, nil
+	payload, _ := last["payload"].(map[string]any)
+	if payload == nil {
+		t.Fatalf("the run's last %s holds no payload", kind)
+	}
+	mutate(payload)
+	events := run.Dump.Tables["events"]
+	events.Rows = append(slices.Clone(events.Rows), json.RawMessage(runtimeValueJSON(last)))
+	run.Dump.Tables["events"] = events
+	projects := run.Dump.Tables["projects"]
+	rows := runtimeDumpRows(t, run, "projects")
+	projects.Rows = make([]json.RawMessage, len(rows))
+	for i, row := range rows {
+		if fmt.Sprint(row["key"]) == owner {
+			row["last_seq"] = maxSeq[owner] + 1
+		}
+		projects.Rows[i] = json.RawMessage(runtimeValueJSON(row))
+	}
+	run.Dump.Tables["projects"] = projects
+	return last
+}
+
+// runtimeMoveLendingToTheExtraPass has the extra pass runtimeAddRepeatedPass gave run store the
+// run's last lending change first: the change is appended at that pass, its number drawn after the
+// pass's group record, and leaves the later pass that stored it.
+func runtimeMoveLendingToTheExtraPass(t *testing.T, run *runtimeComparisonRun) {
+	t.Helper()
+	var original string
+	for _, row := range runtimeDumpRows(t, run, "events") {
+		if row["type"] == "merge_window.stack_lending_changed" {
+			original = fmt.Sprint(row["id"])
+		}
+	}
+	groups := runtimeDumpRows(t, run, "merge_bot_groups")
+	if original == "" || len(groups) == 0 {
+		t.Fatal("the run appended no lending change or recorded no group")
+	}
+	judgement, _ := strconv.ParseInt(fmt.Sprint(groups[len(groups)-1]["judgement"]), 10, 64)
+	runtimeAppendRecordedEvent(t, run, "merge_window.stack_lending_changed", func(payload map[string]any) { payload["pass"] = judgement + 1 })
+	events := run.Dump.Tables["events"]
+	kept := make([]json.RawMessage, 0, len(events.Rows))
+	for _, row := range runtimeDumpRows(t, run, "events") {
+		if fmt.Sprint(row["id"]) != original {
+			kept = append(kept, json.RawMessage(runtimeValueJSON(row)))
+		}
+	}
+	events.Rows = kept
+	run.Dump.Tables["events"] = events
 }
 
 // runtimeShiftCheckRunID puts each check-run id from first on one higher in r's path and answer.

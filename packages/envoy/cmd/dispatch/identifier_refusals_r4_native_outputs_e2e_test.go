@@ -1245,8 +1245,10 @@ func r4NotRemovableRegister(t *testing.T, s *identifierRoleStack, topic string) 
 	_, before := r4NotRemovableStreamOf(t, s)
 	window := beginR4Window(t, s.Pool, s.Role+" native registration")
 	start := time.Now().UTC()
-	ans := r4NativeRegisterSession(t, s, r4NotRemovableRegSession, map[string]any{"topics": []string{topic}})
+	overrides := map[string]any{"topics": []string{topic}}
+	ans := r4NativeRegisterSession(t, s, r4NotRemovableRegSession, overrides)
 	answered := r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, "")
+	answered.Sent = r4ListenerSubscribeSent(r4NativeRegistrationBody(r4NotRemovableRegSession, overrides))
 	answered.RequestEffects = window.end(t)
 	if ans.status == 0 {
 		t.Fatalf("%s native registration returned status 0", s.Role)
