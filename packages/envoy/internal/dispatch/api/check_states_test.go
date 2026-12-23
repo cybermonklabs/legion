@@ -1,22 +1,3 @@
-// check_states_test.go holds the rig and the readers of the tests that hold the check states
-// settler (check_states.go) to its rules: the settler publishes one check.state_changed event for
-// each change of the state of a `before_merge` check at an open head, or at a former head of an
-// open pull request, compared with the state it published last, and none where nothing changed.
-// The tests are in check_states_publish_test.go (what is published), check_states_settle_test.go
-// (how a settle starts and runs), check_states_subjects_test.go (which heads are subjects, across
-// repositories, links and letter cases), check_states_former_heads_test.go (the former heads of an
-// open pull request) and check_states_ci_test.go (CI from the listener's record).
-//
-// Each test drives the settler itself: settleOwed runs its pass until no mark is due, so a test
-// reads the events one write caused before it makes the next. The tests of the loop run it as
-// the server does, through Background.RunCheckStates.
-//
-// The settler of every rig is built of the deps of a server of its own on the rig's database
-// (newSettlerServer), whose GitHub client is a stand-in that serves every path, the token's and
-// GraphQL's included, answers each request 500 and logs it (gitHubTrap); the rig's cleanup fails
-// the test on any request it logged. The writes a test makes go through a server of the rig's
-// that holds no GitHub client, so every request the stand-in logs is one the settler's server
-// made.
 package api
 
 import (

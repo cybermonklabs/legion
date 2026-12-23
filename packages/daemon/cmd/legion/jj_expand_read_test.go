@@ -48,15 +48,6 @@ var capturedShapes = map[string]capturedShape{
 	"unparsable":     {failed: true},
 }
 
-// The expansion's parser places every read of the aliases captured from jj 0.38.0, 0.45.1-sami and
-// 0.46.0, each made by the expansion's own read (jjAliasRead), whose command is each capture's
-// first line, and each release holds every shape. Of each read it gives each alias the shape
-// defines as a list of strings, or as a table's definition, as the words it expands to, and jj's
-// own default aliases beside them; ui.default-command as a list, as one string, and as `log` where
-// nothing sets it; each value of a table-form alias, its definition and its enabled = false; the
-// name each warning of an alias named for a built-in command names, in either release's spelling;
-// and jjUnexpandable for an alias written as a string, a list of numbers, a table-form alias with
-// enabled = false, and a configuration that does not parse.
 func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	t.Parallel()
 	want := "jj " + strings.Join(jjAliasRead[:len(jjAliasRead)-1], " ") + " '" + jjAliasRead[len(jjAliasRead)-1] + "'"
@@ -140,11 +131,6 @@ func TestTheAliasReadParserPlacesEveryCapturedRead(t *testing.T) {
 	}
 }
 
-// The pane's list of built-in commands is jj's own: with an alias named for each name of
-// jjBuiltins and for each command `jj help` lists, in the user's configuration of a scratch home,
-// the names that `jj config list` warns `Cannot define an alias that overrides the built-in
-// command` for are jjBuiltins under jj 0.45.1-sami, and jjBuiltins but arrange and converge under
-// jj 0.38.0, which has neither.
 func TestTheBuiltinListIsJJs(t *testing.T) {
 	t.Parallel()
 	real, home := rolePushRealJJ(t), t.TempDir()

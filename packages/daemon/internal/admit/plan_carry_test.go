@@ -40,15 +40,6 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 	return plans
 }
 
-// A hand-over carries a root into a tree of its own at a new generation in the phase it ran in
-// elsewhere (readmit's carry), so that run never leaves admitted, where the run's plan is written
-// otherwise (the move TriggerGateOpened makes). The carry writes the run's plan itself, the plan
-// the carried run walks, under that run's own id, so the project's read shows this run's plan and
-// not the run before's: the default plan where the run walked the project's default steps, and
-// its owner's plan, with the document and the version Legion took, where its owner gave one; each
-// task with the tasks it needs, [] for the one task of either.
-// root here is carried at accepting, as the hand-over runs in production: the old root's linger
-// ends, its fence names the child, and the daemon's labelled todo re-admits it carrying its run.
 func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"

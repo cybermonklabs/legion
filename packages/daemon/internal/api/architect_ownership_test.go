@@ -18,16 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A sub-architect holds a grant for the whole tree, so it can name any issue of it, but
-// release_children and rerun_child move an issue into the workflow, which is the work of an
-// architect above that issue. So the architect of a child C takes them only on an issue under C:
-// the tree root, C itself, its sibling S and every issue under S are refused ISSUE_NOT_OWNED before
-// anything about the issue's status or run is answered, and the refusal applies nothing and writes
-// nothing to Dispatch. A wave that names one such issue releases none of the wave. An issue under C
-// gets each route's own answers, and an issue of another tree is outside the tree, as before. The
-// root architect still takes both on every issue of its tree, S's included. rerun_child judges
-// ownership by record.OwnsUnder, the walk the workflow also reads before it takes an architect's
-// status on a child.
 func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	t.Parallel()
 	const (

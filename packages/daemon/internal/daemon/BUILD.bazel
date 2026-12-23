@@ -180,7 +180,10 @@ go_test(
         "exclusive-if-local",
         "x86_64",
     ],  # keep
-    tools = ["tmux"],  # keep
+    tools = [
+        "jj",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",

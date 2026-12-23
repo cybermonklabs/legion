@@ -7,7 +7,7 @@ import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dism
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
-import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
+import { backToList, inboxList, paneScroller, readingView, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
 import { boxesApart } from "./layout";
 import { expect, type Locator, type Page, test } from "./test";
@@ -24,7 +24,6 @@ function focusedRow(page: Page): Promise<string | null> {
   );
 }
 
-/** Scrolls a screenful at a time until the row is no longer drawn. */
 async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator, id: string) {
   let assigned = await box.evaluate((scroller) => scroller.scrollTop);
   for (let step = 0; step < 40; step += 1) {
@@ -41,14 +40,17 @@ async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator,
   return assigned;
 }
 
-// The row count and focus rules read no clock. The timing proof runs separately in chromium-alone.
-// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
-test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
-  test.setTimeout(180_000);
+async function seedThousandDismissed(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedDismissedThreads({ count: 1_000, issueKey: pile.key, prefix: "Mirror" });
+}
+
+// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
+test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
+  test.setTimeout(180_000);
+  await seedThousandDismissed();
   expect(await countDismissedThreads()).toBe(1_000);
 
   const alice = await asUser(browser, "alice");
@@ -60,7 +62,6 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expectWindowBounds(page, box, opened.ids);
     const fifth = opened.ids[4] ?? "";
 
-    // Scrolling the focused row away neither focuses another row nor moves either scroller.
     await page.locator("body").focus();
     await tabWalk(page, 120)(mark(page, fifth), "Tab reaches the fifth row's checkbox");
     const pageAt = await page.evaluate(() => window.scrollY);
@@ -70,7 +71,6 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await page.evaluate(() => window.scrollY)).toBe(pageAt);
     expect(await focusedRow(page), `the focus is on ${await describeFocus(page)}`).toBeNull();
     expect(await describeFocus(page)).toBe("the page's body");
-    // Put the top edge in a real gap. TanStack includes the preceding row in its visible range.
     await box.evaluate((scroller) => {
       const top = scroller.getBoundingClientRect().top + scroller.clientTop;
       const next = [...scroller.querySelectorAll("[data-inbox-row]")].find(
@@ -86,7 +86,6 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     });
     await expect(row(page, fifth)).toHaveCount(1);
 
-    // The row that led into the column is not the selected one. Neither is drawn at Escape.
     const selected = opened.ids[0] ?? "";
     const pane = paneScroller(page);
     await expect(row(page, selected)).toHaveAttribute("data-inbox-selected", "true");
@@ -99,14 +98,12 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await page.keyboard.press("Escape");
     await expect(row(page, fifth)).toBeFocused();
 
-    // Entering the pane directly records no origin; Escape brings back the selected row.
     await pane.focus();
     await scrollUntilGone(page, page, box, selected);
     await expect(pane).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(row(page, selected)).toBeFocused();
 
-    // In a modal drawer the same scroll leaves the focus on the drawer itself.
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
@@ -128,7 +125,6 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await peek.evaluate((scroller) => scroller.scrollTop)).toBe(drawerAt);
     expect(await page.evaluate(() => window.scrollY)).toBe(pageBefore);
     await expectWindowBounds(page, peek, opened.ids, { middle: true });
-    // k starts at the windowed-out fifth row, not at the end of the loaded list.
     const fourthId = opened.ids[3] ?? "";
     const fourth = row(peek, fourthId);
     await expect(fourth).toHaveCount(0);
@@ -136,13 +132,11 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(fourth).toBeFocused();
     await expect(fourth).toBeInViewport();
 
-    // Escape still closes the drawer from its fallback stop.
     await scrollUntilGone(page, peek, peek, fourthId);
     await expect(peek).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(peek).toHaveCount(0);
 
-    // Below the column's width the window itself scrolls, not the list element.
     await page.setViewportSize({ height: WIDE.height, width: 1000 });
     const narrow = await openDismissed(page);
     await expectWindowBounds(page, box, narrow.ids, { scroller: "page" });
@@ -158,7 +152,6 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(row(page, deep)).toBeInViewport();
     expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
 
-    // A restore from outside this page leaves the row under focus in place until Tab leaves it.
     await page.setViewportSize(WIDE);
     await openDismissed(page);
     await page.mouse.move(1, 1);
@@ -192,7 +185,39 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
   }
 });
 
-/** Scrolls the list's own box, the page, or the nearest scrolling ancestor of the list. */
+// SLOW(>=2s): 1,000 threads seeded and dismissed.
+test("Back after j in the reading view hands the focus to the row it was reading once drawn", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await seedThousandDismissed();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: WIDE.height, width: 1000 });
+    const opened = await openDismissed(page);
+    const deep = opened.ids[100] ?? "";
+    const next = opened.ids[101] ?? "";
+    await page.goto(`/?show=dismissed&item=${encodeURIComponent(deep)}`);
+    await expect(readingViewOf(page, deep)).toBeVisible();
+    await paneScroller(page).focus();
+    await page.keyboard.press("j");
+    await expect(readingViewOf(page, next)).toBeVisible();
+    await expect(paneScroller(page)).toBeFocused();
+    await expect(row(page, next)).toHaveCount(0);
+
+    await readingView(page)
+      .getByRole("button", { exact: true, name: "Back to the Inbox list" })
+      .evaluate((back) => (back as HTMLElement).click());
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(row(page, next)).toBeFocused();
+    await expect(row(page, next)).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
 async function scrollListBy(
   page: Page,
   box: Locator,
@@ -223,12 +248,6 @@ async function scrollListBy(
   );
 }
 
-// Select all goes once every row is marked, so the bar's hand-off lands on the row marked last.
-// The window draws that row again, and its mark's own box must not intersect the bar's box, as a
-// drawn mark's landing requires: a bar beside the checkbox covers nothing, even over its row.
-// Under 768 px the bar is at the top, and Select all is in More selection actions.
-// The Dismissed-window unit cases force the bar over the checkbox to guard bar-aware landing;
-// these browser layouts keep the real bar beside the checkbox or above it.
 for (const [width, scroller, phone] of [
   [WIDE.width, "box", false],
   [1000, "page", false],
@@ -256,7 +275,6 @@ for (const [width, scroller, phone] of [
       }
       await mark(page, target).scrollIntoViewIfNeeded();
       await mark(page, target).check();
-      // The pointer leaves the list, so no reference preview opens under it as rows scroll by.
       await page.mouse.move(0, 0);
       // Read this window now: target absence ends the bounded reverse scroll before the absence assertion.
       for (let step = 0; step < 60 && (await row(page, target).count()) !== 0; step += 1) {

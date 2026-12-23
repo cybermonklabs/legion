@@ -38,7 +38,7 @@ import {
   AskReplyWritesContext,
   type OutstandingAnswerWrites,
 } from "./outstanding-answers";
-import type { PlacedRow } from "./pane-selection";
+import type { PlacedRow } from "./selection-place";
 
 interface InboxOwnSend {
   readonly canLand: (form: HTMLFormElement) => boolean;

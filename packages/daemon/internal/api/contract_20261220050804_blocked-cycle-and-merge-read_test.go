@@ -73,17 +73,6 @@ func servedCyclesAndHeld(t *testing.T, body []byte) (map[string]*string, map[str
 	return cycles, held
 }
 
-// A caller below blockedCycleAndMergeReadContract knows neither surface. It is served
-// `admission.blocked` with no `cycle` on any row (withoutBlockedCycles, the entry's band), and a
-// root_merge_read row of `admission.held` as tree_closed, held by the same root (219's
-// withoutUnadmittedHeldWords, whose heldReasonStandIn names the word). The row stands for a member
-// read after its root's linger deadline: the stand-in is tree_closed in both windows, the word true
-// of a closed root that lingers, and never design_gate, which does not hold such an issue. A
-// design_gate row of a member truly held at its gate is
-// served as it stands, as is every other row. That holds for a caller that states a contract below
-// the entry and for one that states nothing from a pod whose claims record one. A caller at the
-// contract, and one in no pod stating nothing, reads the state as the source holds it, and the
-// source is left as it was for the next caller.
 func TestACycleAndAMergeReadWordAreServedBelowTheirContractAsTheyWere(t *testing.T) {
 	t.Parallel()
 	state := cycleAndMergeReadState()

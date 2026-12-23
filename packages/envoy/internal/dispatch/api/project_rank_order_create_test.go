@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Each project create, POST /api/v1/projects and POST /api/v2/projects alike, inserts the
-// project's row of project_rank_orders in its own transaction, naming only the key, and appends
-// one project.created.
-// Before the delivery-rank cutover the column's default is null, and the row holds null; after it
-// (DeliveryRankCutover, run as the startup announcer runs it, in a transaction of its own), the
-// row of a project created by this build's route holds the cutover's default, one_board_order,
-// which the release before refuses to rank by. A row stored by hand for a key no project holds
-// refuses the create, and leaves no project and no project.created of that key: the project's
-// insert and the row's are one transaction.
 func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -94,11 +85,6 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	}
 }
 
-// project.created's row carries the project's visibility as the create's insert left it, which
-// Legion's event store reads to keep a private project's rows out of what every tailnet member
-// reads, at POST /api/v1/projects and POST /api/v2/projects alike, and the create's answer carries
-// none, as a project read does. Public under the column's default; under a default of private, set
-// in this test's own database, the event carries private, so it reads the inserted row.
 func TestAProjectCreateCarriesItsVisibilityOnItsEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

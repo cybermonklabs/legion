@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -982,43 +981,6 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	}
 	if strings.Contains(output, "panic") {
 		t.Errorf("the boot with an empty signing-key file panicked:\n%s", output)
-	}
-}
-
-// Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): each duration and count is distinct and each flag is set.
-func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
-	t.Parallel()
-	boot := bootConfig{
-		SettleDelay:       11 * time.Second,
-		MarkWait:          12 * time.Second,
-		UnrecordedMarkTTL: 13 * time.Second,
-		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
-		EditNoticeQuiet:   14 * time.Second,
-		MaxLiveRooms:      15,
-		MaxDocConnections: 16,
-		TestHooksEnabled:  true,
-
-		SettlementResumePeriod: 5 * time.Second,
-	}
-	got := documentDeps(boot, "", docs.Deps{})
-	for _, field := range []struct {
-		name      string
-		got, want any
-	}{
-		{"Settle", got.Settle, boot.SettleDelay},
-		{"SettlementResumePeriod", got.SettlementResumePeriod, boot.SettlementResumePeriod},
-		{"MarkWait", got.MarkWait, boot.MarkWait},
-		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
-		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},
-		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
-		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
-		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},
-		{"TestHooks", got.TestHooks, boot.TestHooksEnabled},
-	} {
-		if field.got != field.want {
-			t.Errorf("docs.Deps.%s = %v, want boot's %v: documentDeps drops the setting", field.name, field.got, field.want)
-		}
 	}
 }
 

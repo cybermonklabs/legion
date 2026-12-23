@@ -54,6 +54,7 @@ def daemon_test_parts(daemon_test_env):
             "exclusive-if-local",
             "x86_64",
         ],
+        tools = ["jj"],
     )
 
     go_test_part(
@@ -66,7 +67,10 @@ def daemon_test_parts(daemon_test_env):
         ],
         deadline = 120,
         shared = True,
-        tools = ["tmux"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
     )
 
     go_test_part(
@@ -128,6 +132,7 @@ def daemon_test_parts(daemon_test_env):
         tools = [
             "bun",
             "bun_checkout",
+            "jj",
             "jq",
             "omp",
             "source_tree",

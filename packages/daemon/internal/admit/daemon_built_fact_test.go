@@ -20,13 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A fact the daemon builds from its own record (workflow.RecordedFact) says what the daemon
-// intends, never what Dispatch said, so it writes nothing into the copy of Dispatch's issues. Each
-// subtest runs the setting of a test whose decision builds such a fact over the handler list the
-// daemon wires (openWorkflow: the mirror, the engine, admission), with the issue's row of the copy
-// written by one reading at 10 and its record at LastDispatchSeq 20, with a status and a parent the
-// copy does not hold: a write of the fact would pass every value's sequence and show. After the
-// fact, the row holds every value, every sequence and its dispatch_seq as that reading wrote them.
 func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 	t.Parallel()
 	t.Run("admission's start of a stranded child", func(t *testing.T) {

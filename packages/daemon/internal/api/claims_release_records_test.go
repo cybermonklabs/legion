@@ -18,8 +18,6 @@ func readRecords(token claim.Token, secret, since string) ReleaseRecordsRequest 
 	return ReleaseRecordsRequest{ClaimToken: token, Secret: secret, Since: since}
 }
 
-// INFRA-945 R6: a pod reads its project's idle-release records with the one credential it holds —
-// its claim's — and gets back every release, resume and hold of the window it named.
 func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -111,9 +109,6 @@ func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
 	}
 }
 
-// Nothing about the project's pods is told to a caller that cannot prove it holds a claim of it:
-// no credential at all is the blank-field 400 every claim route answers, and a wrong secret, a
-// claim the daemon does not hold and a claim no agent has registered on are all the same 403.
 func TestClaimReleaseRecordsRefuseACallerThatCannotProveItsClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -135,8 +130,6 @@ func TestClaimReleaseRecordsRefuseACallerThatCannotProveItsClaim(t *testing.T) {
 	wantRefusal(t, unknown, claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// The window is the caller's to name: one missing, and one the daemon cannot read as an instant,
-// are each refused rather than answered with the whole table.
 func TestClaimReleaseRecordsRefuseAnUnreadableSince(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

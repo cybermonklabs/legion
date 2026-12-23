@@ -264,14 +264,6 @@ func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, 
 	return response
 }
 
-// TestV2StepWriteOfWhatTheRecordHoldsWritesNothing: a write of a run every field of which the
-// record already holds as sent is the no-op PUT of decision 8. It answers the record as it stands
-// and makes no write: it answers while another transaction holds the run's row, which a write's
-// lock would wait on. An end the record does not hold yet is a change, and is stored. Sent again
-// beside that end once the record holds it, answers that break a rule of a step record's answers
-// (a model with 0 calls) are refused 400 STEP_INPUT, and a set model, then answers, that the record
-// does not hold yet are each a change, and stored. The list reads the run as the writes answered
-// it.
 func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -325,12 +317,6 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing: a write of a plan, or of a retro's rating,
-// every member of which the record already holds as sent is the no-op PUT of decision 8, as a
-// step's write is (TestV2StepWriteOfWhatTheRecordHoldsWritesNothing): it answers the record as it
-// stands while another transaction holds the record's row, which a write's lock would wait on. A
-// rating the record does not hold yet is a change, and is stored; and the read of the project's
-// finished issues lists the closed issue, one page, with that plan and that rating.
 func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -383,15 +369,6 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	}
 }
 
-// TestV2StepTasksMatchV1AndPage: GET /api/v2/issues/{key}/step-tasks pages, one task an item, the
-// tasks GET /api/v1/issues/{key}/steps answers, each as /api/v1 answers it: task a of the plan with
-// needs [], its planned steps and its run; task b of the plan, which needs a and ran no step, with
-// needs ["a"], its tester planned and not started, and runs []; and task unplanned, which the plan
-// does not name, with null needs, no planned and its run. limit=1&offset=1 answers b alone, of a
-// total of 3, and an issue with no plan and no run reads []. /api/v1's answer links the /api/v2
-// read (R3.1). The faults are a read that leaves out a task's needs or its planned steps, which
-// answers a and b otherwise than /api/v1 does, and a /api/v1 answer that links GET
-// /api/v2/issues/{key}/steps, whose items are runs.
 // If this test fails because it is brittle, delete it.
 func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 	t.Parallel()

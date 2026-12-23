@@ -66,10 +66,6 @@ func gateNotices(t *testing.T, pool *pgxpool.Pool, key string, kind record.Notic
 	return got
 }
 
-// A person who asks for changes between the architect's `dispatch request-approval` and its
-// `register_gate` has answered the request before the registration: register_gate's read carries
-// the changes request, so the root keeps its slot at admitted and its architect is told, whether a
-// gate was registered before or this is the first registration.
 func TestAChangesRequestBeforeRegistrationKeepsTheSlotAndTellsTheArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -113,8 +109,6 @@ func TestAChangesRequestBeforeRegistrationKeepsTheSlotAndTellsTheArchitect(t *te
 	}
 }
 
-// A person who approved the spec before the architect registered it has the gate open at
-// registration: the root starts planning in its own slot.
 func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -134,9 +128,6 @@ func TestARegistrationDispatchAlreadyApprovedKeepsTheRootsSlotAndStartsPlanning(
 	}
 }
 
-// A registration whose read is older than the gate's newest version changes no gate state, but it
-// still queues the gate seed at the gate's version: that read of Dispatch is what catches a
-// review whose own event was lost.
 func TestAStaleRegistrationStillQueuesItsGateSeed(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -158,12 +149,6 @@ func TestAStaleRegistrationStillQueuesItsGateSeed(t *testing.T) {
 	}
 }
 
-// One changes request reaches the architect once, whichever read carries it first: the live event,
-// a registration's read, or the gate seed's. The gate records the request it told, by its version,
-// its reason and where Dispatch recorded it, and a read of the same review tells nothing again,
-// including a read that gives the review's time and not its sequence (a review Dispatch recorded
-// before it kept one). Another review at the same version is a new act of a person and is told,
-// with another reason or with the same one.
 func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 	t.Parallel()
 	changes := intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root",
@@ -248,15 +233,6 @@ func TestAChangesRequestIsToldOnceWhicheverReadCarriesIt(t *testing.T) {
 	}
 }
 
-// A registration whose read of Dispatch began before a review the daemon has already applied at
-// that version is the older reader: the person acted after it. The gate keeps that review — a
-// told changes request is not told again, an approval is not rolled back — and no wait starts,
-// since only the person's next act could answer one. Where that review is an approval, the
-// registration itself tells the architect nothing and writes nothing, so it runs no admission pass
-// (operation.promoteWritten); every required step is open, so the next pass — the review's own,
-// which the gate seeded here never ran, and the tick stands for — starts the root
-// (record.Waiting's LineFirstPhase): a root whose steps are all open never stays at admitted
-// waiting for a gate fact that has already happened.
 func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	reviewed := record.EventMark{Seq: 11, At: reviewedAt.Add(time.Minute)}
@@ -310,10 +286,6 @@ func TestARegistrationDoesNotHideTheReviewTheGateAlreadyHolds(t *testing.T) {
 	}
 }
 
-// A review the person has already followed with another at that version changes nothing: the
-// daemon applied the newer one first, and this one reached it late. An approval delivered after
-// the changes request that superseded it does not reopen the gate, and a changes request delivered
-// after a newer approval does not close it or tell the architect.
 func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 	t.Parallel()
 	superseded := record.EventMark{Seq: 18, At: reviewedAt.Add(-time.Minute)}
@@ -377,11 +349,6 @@ func TestAReviewAnotherSupersededChangesNoGateState(t *testing.T) {
 	}
 }
 
-// A review of a version below the gate's latest changes nothing on the gate that owns the
-// document: the person has a newer version to review. A late approval of an older version does not
-// clear the record that the architect was told the newer version's changes request, so nothing
-// tells it again; a late changes request of an older version does not close a gate open at the
-// newer one, which would refuse READY while Dispatch shows the newer version approved.
 func TestAReviewOfAnOlderVersionChangesNoGateState(t *testing.T) {
 	t.Parallel()
 	reviewed := record.EventMark{Seq: 11, At: reviewedAt}
@@ -428,9 +395,6 @@ func TestAReviewOfAnOlderVersionChangesNoGateState(t *testing.T) {
 	}
 }
 
-// A registration Dispatch shows approved at a later version than the one registered (Dispatch
-// carried the approval to a version that holds nothing the person has not agreed to) opens the
-// gate at that later version, and the architect is told that version.
 func TestAnApprovalAtALaterVersionTellsTheArchitectThatVersion(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -442,10 +406,6 @@ func TestAnApprovalAtALaterVersionTellsTheArchitectThatVersion(t *testing.T) {
 	}
 }
 
-// With the design gate off, the gate is approved at registration and no artifact event moves it:
-// a changes request the seed or a live event carries must not close it, which would refuse every
-// READY of the tree. The request is still the person's words, so the architect is told it, once,
-// whichever carries it.
 func TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -471,8 +431,6 @@ func TestAnArtifactEventChangesNoGateWhenTheDesignGateIsOff(t *testing.T) {
 	}
 }
 
-// A registration of a newer version keeps the gate's approval of an older version, as a version
-// event does, so a late changes request that approval answered is not told.
 func TestARegistrationKeepsAnOlderApprovalALateRequestItAnswered(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -499,10 +457,6 @@ func approvalOf(version int, mark record.EventMark) intake.DispatchArtifact {
 	return intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved, Version: version, Mark: mark, Actor: alice}
 }
 
-// A time-only read (from a Dispatch that does not give the sequence: one deployed after the daemon,
-// a rolling update, a rollback) and the review's live event are one review. The told record a
-// time-only read wrote is completed by the live event, so a later approval whose transaction began
-// first but committed after the changes request is ordered by its sequence and opens the gate.
 func TestTheLiveEventCompletesATimeOnlyToldRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -523,9 +477,6 @@ func TestTheLiveEventCompletesATimeOnlyToldRecord(t *testing.T) {
 	}
 }
 
-// An approval the gate holds, read again with only its time, keeps the sequence its live event
-// gave: a superseded changes request delivered late is then ordered by its sequence and changes
-// nothing, and a registration whose read began before the approval is the older reader.
 func TestAnApprovalReadAgainKeepsItsSequence(t *testing.T) {
 	t.Parallel()
 	t.Run("a superseded changes request delivered late", func(t *testing.T) {
@@ -564,9 +515,6 @@ func TestAnApprovalReadAgainKeepsItsSequence(t *testing.T) {
 	})
 }
 
-// A registration that reads, with only its time, the approval the gate already holds at that
-// version keeps the sequence the live event gave, so a superseded changes request delivered late
-// changes nothing.
 func TestARegistrationRebuildKeepsTheApprovalsSequence(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -585,9 +533,6 @@ func TestARegistrationRebuildKeepsTheApprovalsSequence(t *testing.T) {
 	}
 }
 
-// A gate seed's read with no sequence of an approval given after the changes request the gate
-// records (its live event lost) is ordered by its time, as before Dispatch kept the sequence, and
-// opens the gate.
 func TestATimeOnlyReadOfANewerApprovalOpensTheGate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -601,10 +546,6 @@ func TestATimeOnlyReadOfANewerApprovalOpensTheGate(t *testing.T) {
 	}
 }
 
-// A changes request the gate's stale rule drops changes neither the gate nor its told record, and
-// is still told, with its own version and reason, unless an approval came after it: one of an
-// older version delivered after the version that followed it, and one a newer changes request at
-// that version superseded. A redelivery of its event is one notice.
 func TestAStaleChangesRequestIsToldWithoutChangingTheGate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -657,9 +598,6 @@ func TestAStaleChangesRequestIsToldWithoutChangingTheGate(t *testing.T) {
 	}
 }
 
-// A registration that finds the gate of its document already open at the version it registers
-// (the person approved between request-approval and register_gate, and the live event opened the
-// gate first) tells the architect nothing again.
 func TestARegistrationOfAGateAlreadyOpenAtItsVersionTellsNoApprovalAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -678,9 +616,6 @@ func TestARegistrationOfAGateAlreadyOpenAtItsVersionTellsNoApprovalAgain(t *test
 	}
 }
 
-// With the design gate off, a registration approves the gate whatever it held: a gate closed while
-// the gate was armed, whose review a read began before, or a gate at a version above the read's,
-// does not stay closed for the seed to keep closed, since no artifact event moves a gate under off.
 func TestARegistrationUnderTheGateOffApprovesWhateverTheGateHeld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -705,10 +640,6 @@ func TestARegistrationUnderTheGateOffApprovesWhateverTheGateHeld(t *testing.T) {
 	}
 }
 
-// A design decision's notice carries where Dispatch recorded the review it reports (the live
-// event's mark), so when nobody in the tree hears it and the outbox keeps it for the root's next
-// start, the kept decision is weighed against the gate's approval by Dispatch's own order and not
-// by the daemon's clock (dispatch://INFRA-3136 R2).
 func TestADesignDecisionsNoticeCarriesDispatchsMarkOfTheReview(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

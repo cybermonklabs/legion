@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _SRCS = glob(
     [
@@ -192,6 +193,7 @@ bun_test(
     bun_args = _TIMEOUT,
     data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
     script = None,
+    tools = ["tar"],
 )
 
 bun_script_test(
@@ -200,6 +202,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -210,6 +213,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS,
+    tools = ["tar"],
 )
 
 _STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
@@ -353,6 +357,8 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 exports_files(
     ["ARCHITECTURE.md"],
