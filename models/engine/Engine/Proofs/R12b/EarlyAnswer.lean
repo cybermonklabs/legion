@@ -28,7 +28,7 @@ theorem answeredWaitWakeFork (s : RuleRunner.State) (key : EscalationKey) (id : 
   obtain ⟨ask, asked, askKey, _, waitAt, _, row, found, current, active⟩ := registered
   have actual : TimedFleet.Step s.fleet .daemon (wake key.issue) (wakeFleet s key.issue) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ key.issue id waitAt answered) rfl)
-      trivial trivial) ⟨id, ask, row, waitAt, answered, asked, found, askKey.trans current, active⟩ trivial
+      trivial trivial) trivial ⟨id, ask, row, waitAt, answered, asked, found, askKey.trans current, active⟩
   have mode (f : TimedFleet.State) : s.keepsMode f := by
     intro _ present
     rw [unattached] at present

@@ -24,7 +24,8 @@ private def buffered (merge : OpaqueMerge.State) : RuleRunner.State := {
 
 private def awakeWorld (merge : OpaqueMerge.State) : World := {
   (world (buffered merge)) with daemon := { (world (buffered merge)).daemon with
-    attempts := put (world (buffered merge)).daemon.attempts 3 (some awakeAttempt) } }
+    attempts := put (world (buffered merge)).daemon.attempts 3 (some awakeAttempt)
+    architectAuthority := put (world (buffered merge)).daemon.architectAuthority key (some 3) } }
 private def awakeFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
   NativeTiming.acceptReady (buffered merge).fleet 3 launchTicket (awakeWorld merge)
 private def awake (merge : OpaqueMerge.State) : RuleRunner.State := {
@@ -71,7 +72,9 @@ private theorem disconnect (merge : OpaqueMerge.State) (v : GapControls.Variant)
   let gap := (caughtUp merge).withFleet s.fleet
   have offlineStep : GapControls.Step v gap .daemon .disconnect { gap with connected := false } :=
     .disconnect _ rfl
-  exact .gap s rfl offlineStep (by intro _ bound; cases bound) trivial trivial trivial
+  exact RuleRunner.Step.gap (rules := gapRules v) (p := .daemon) (e := .disconnect)
+    (t := { gap with connected := false }) (cursor := caughtUp merge) s rfl offlineStep
+    (by intro _ bound; cases bound) trivial trivial trivial
 
 private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State)
     (cursor : GapControls.Cursor) (p : Part) : RuleRunner.State :=
@@ -96,8 +99,8 @@ private theorem trackedFleet {s : RuleRunner.State} {t : TimedFleet.State} {curs
   | none => simp [hasLimits] at configured
   | some limits =>
     have raw := RuleRunner.Step.gap (rules := gapRules v) s known step mode (Or.inl rfl)
-      (by simpa only [RuleRunner.Rules.permitsNativeGap, hasLimits] using native)
-      (by simpa only [RuleRunner.Rules.permitsDrainGap, hasLimits] using drain)
+      (by simpa only [RuleRunner.Rules.permitsNativeGap, hasLimits, GapControls.State.afterFleet] using native)
+      (by simpa only [RuleRunner.Rules.permitsDrainGap, hasLimits, GapControls.State.afterFleet] using drain)
     simpa only [captured, RuleRunner.NativeState.captureGap, hasLimits, GapControls.State.afterFleet] using raw
 
 private def submittedFleet (merge : OpaqueMerge.State) : TimedFleet.State := {
@@ -125,7 +128,7 @@ private theorem submitWhileOffline (merge : OpaqueMerge.State) (v : GapControls.
         · subst i
           have same : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
           subst effect
-          exact ⟨rfl, rfl, active, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+          exact ⟨rfl, rfl, active, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
         · change (if decide (0 = i) then _ else none) = some effect at captured
           simp [Ne.symm exactIssue] at captured
       · change (if decide (4 = id ∧ _) && _ then _ else none) = some effect at captured
@@ -179,7 +182,7 @@ private theorem stopWhileOffline (merge : OpaqueMerge.State) (v : GapControls.Va
         intro effect found
         have same : (⟨4, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
         subst effect
-        exact ⟨active, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+        exact ⟨active, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       · simp [NativeDrain.captureCommit, stopLabel, Ne.symm exactId] at committed
   exact trackedFleet v (Or.inl (by decide)) rfl rfl rfl dispatch trivial ⟨trivial, trivial⟩ drain
 
@@ -207,6 +210,7 @@ private theorem resumeWhileOffline (merge : OpaqueMerge.State) (v : GapControls.
         subst row
         exact ⟨_, rfl, rfl, rfl⟩
       · refine ⟨row, ?_, rfl, rfl⟩
+        change (stoppedWorld merge).dispatch.issues i = some row at found
         change put (stoppedWorld merge).dispatch.issues 0 (some _) i = some row
         simpa only [put, ite_eq_right same] using found
     · rintro i ⟨kind, id⟩ effect captured
@@ -435,8 +439,20 @@ def commonSettlement (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem consumeSettledSnapshot (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Step (gapRules (selectedGap faulty)) (parkedAgain merge faulty) .daemon
       (.gap (.receive 6)) (commonSettlement merge) := by
-  cases faulty <;>
-    exact .gap _ rfl (.receive _ rfl rfl) (by intro ix impossible; cases impossible) trivial trivial trivial
+  let s := parkedAgain merge faulty
+  let cursor := settledGap merge faulty
+  let gap := cursor.withFleet s.fleet
+  have arrived : GapControls.Step (selectedGap faulty) gap .daemon (.receive 6) gap.reconcile := by
+    cases faulty <;> exact .receive gap rfl rfl
+  have tracked : s.gap = some cursor := by cases faulty <;> rfl
+  have unattached : s.modeIssue = none := by cases faulty <;> rfl
+  have mode : s.keepsMode gap.reconcile.fleet := by
+    intro _ present
+    rw [unattached] at present
+    cases present
+  have edge := RuleRunner.Step.gap (rules := gapRules (selectedGap faulty)) s tracked arrived
+    mode trivial (by cases faulty <;> trivial) (by cases faulty <;> trivial)
+  cases faulty <;> exact edge
 
 /-- Even after the fault, retiring the obsolete attempt and consuming the
 next ordinary publication can bring the two arms back to the same cut. -/
@@ -444,6 +460,42 @@ theorem reconnectCanSettle (merge : OpaqueMerge.State) (faulty : Bool) :
     RuleRunner.Path (gapRules (selectedGap faulty)) (afterReconnect merge faulty) (commonSettlement merge) := by
   exact .next (.next (.next (.next .initial (retireOld merge faulty)) (releaseOld merge faulty))
     (settleAfterRelease merge faulty)) (consumeSettledSnapshot merge faulty)
+
+private def settlingAt (merge : OpaqueMerge.State) (faulty : Bool) : Nat → RuleRunner.State
+  | 0 => afterReconnect merge faulty
+  | 1 => retired merge faulty
+  | 2 => released merge faulty
+  | 3 => parkedAgain merge faulty
+  | _ => commonSettlement merge
+private def settlingOwner : Nat → Part
+  | 2 => .dispatch
+  | _ => .daemon
+private def settlingEvent : Nat → RuleRunner.Event
+  | 0 => .retireOlder 3
+  | 1 => .gap (.fleet releaseLabel)
+  | 2 => .gap (.fleet settleLabel)
+  | _ => .gap (.receive 6)
+
+def settlementPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (gapRules (selectedGap faulty)) 4 where
+  state := settlingAt merge faulty
+  sender := fun _ => {}
+  owner := settlingOwner
+  event := settlingEvent
+  senderEvent := fun _ => none
+  valid n before := by
+    have native : RuleRunner.Step (gapRules (selectedGap faulty)) (settlingAt merge faulty n)
+        (settlingOwner n) (settlingEvent n) (settlingAt merge faulty (n + 1)) := by
+      rcases n with _ | _ | _ | _ | n
+      · exact retireOld merge faulty
+      · exact releaseOld merge faulty
+      · exact settleAfterRelease merge faulty
+      · exact consumeSettledSnapshot merge faulty
+      · omega
+    refine ⟨native, rfl, Or.inr (Or.inl ?_)⟩
+    cases faulty <;> rcases n with _ | _ | _ | _ | n <;> trivial
+
+#print axioms settlementPrefix
 
 #print axioms reconnectCanSettle
 
