@@ -874,7 +874,7 @@ def WaitDeliveryDebt {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) : Prop :=
   (∀ m ≥ n, DutyOpen (r.state m) key duty →
       DutyClock (r.state m) duty = DutyClock (r.state n) duty) ∧
-  (∀ m ≥ n, ∀ ask, DutyOpen (r.state m) key duty → CurrentWait (r.state m) key ask →
+  (∀ m ≥ n, ∀ ask, DutyOpen (r.state m) key duty → RegisteredWait (r.state m) key ask →
       (world (r.state m)).dispatch.personAnswers ask = some () →
       WakeResponsibilityEnds r m key ask ∨
       (JointWakeAvailability r m key ask → ∃ w ≥ m, ExactNativeWake r m w key ask)) ∧
@@ -1072,7 +1072,7 @@ def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
                   (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
 
 def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n key ask, CurrentWait (r.state n) key ask →
+  ∀ n key ask, RegisteredWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = some () →
     WakeResponsibilityEnds r n key ask ∨
     (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask ∧
@@ -1086,7 +1086,7 @@ def WakeProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           WakePendingStart r b (m + 1) key ask))
 
 def KeepPersonWait {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
-  ∀ n key ask, CurrentWait (r.state n) key ask →
+  ∀ n key ask, RegisteredWait (r.state n) key ask →
     (world (r.state n)).dispatch.personAnswers ask = none →
     (fleet (r.state n)).hasAdmittedSlot key →
     (¬ ∃ id, Seen r n (.start key id)) ∧ ¬ b.askEscalated n ask ∧
@@ -1133,7 +1133,7 @@ def ExecutableDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
   (∃ id ticket, (timed s).starts id = some ticket ∧ ticket.key = key ∧ (timed s).results id = none ∧
     (world s).daemon.attempts id = some ⟨key, ticket.role, .pending⟩ ∧
     (SettlementDue r b n id ticket → ∃ m ≥ n, StartSettled r b m id ticket)) ∨
-  (∃ ask, CurrentWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
+  (∃ ask, RegisteredWait s key ask ∧ (world s).dispatch.personAnswers ask = some () ∧
     (WakeResponsibilityEnds r n key ask ∨
       (JointWakeAvailability r n key ask → ∃ m ≥ n, ExactNativeWake r n m key ask))) ∨
   (∃ id req, (fleet s).finalRequests id = some req ∧ req.key = key ∧ (fleet s).finalReplies id = none ∧
@@ -1215,9 +1215,9 @@ def PermittedSilentWait {rules : Rules} (r : Runner rules) (b : Boundary) (n : N
   (world (r.state n)).dispatch.obligations id = some owed ∧ owed.key = key ∧
   (world (r.state n)).dispatch.decided id = none ∧
   (fleet (r.state n)).hasAdmittedSlot key ∧ WaitDeliveryDebt r b n key (.work id) ∧
-  ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
+  ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none ∧
     ∀ t, (world (r.state n)).daemon.nudged id = some t →
-      ∀ m ≥ n, CurrentWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
+      ∀ m ≥ n, RegisteredWait (r.state m) key ask → (world (r.state m)).dispatch.personAnswers ask = none →
         (world (r.state m)).daemon.nudged id = some t
 
 /-- Run-key authority is not enough: the attempt that owes a native
@@ -1440,7 +1440,7 @@ def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      (∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
+      (∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
       CutoverOwed r n key ∨ LegacyDeciderOwns r n key) ∧
   KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 

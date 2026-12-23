@@ -30,7 +30,7 @@ private theorem abortConcrete {a b : NativeDrain.State} {s t : TimedFleet.State}
   exact ⟨current, covered, by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put],
     by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put], rfl, rfl, rfl, rfl⟩
 
-private theorem grantAtConclusion (r : Runner Original) (boot : Boots r) (m issue generation : Nat)
+theorem grantAtConclusion (r : Runner Original) (boot : Boots r) (m issue generation : Nat)
     (target : Mode)
     (covered : (r.state m).native.drain.coveredAtSwitch (timed (r.state m)) issue generation)
     (rows : (r.state (m + 1)).native.drain.rows =
@@ -68,6 +68,7 @@ theorem nativeSelectedCutoverRecords (r : Runner Original) (boot : Boots r) (m i
     exact ⟨owner, Or.inl selected, phase, epochEq, covered, active, nextEpoch, held, asks, replies,
       grantAtConclusion r boot m issue (epoch + 1) old covered rows⟩
 
+#print axioms grantAtConclusion
 #print axioms nativeSelectedCutoverRecords
 
 end Engine.V7.Contracts.Proofs.R9

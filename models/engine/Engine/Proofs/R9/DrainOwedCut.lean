@@ -60,9 +60,9 @@ whose first prerequisite already fails at the cut itself. -/
 theorem firstDrainCutFailsOldClassification (r : Runner Original) (b : Boundary)
     (merge : OpaqueMerge.State) (n : Nat) (cut : r.state n = firstDrainCut merge) :
     ¬ (ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) := by
+      ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) := by
   intro classified
-  have noWait : ∀ ask, ¬ CurrentWait (firstDrainCut merge) key ask := by
+  have noWait : ∀ ask, ¬ RegisteredWait (firstDrainCut merge) key ask := by
     rintro _ ⟨_, impossible, _⟩
     cases impossible
   rcases classified with executable | release | ⟨ask, wait, _⟩
@@ -362,6 +362,18 @@ private theorem abortGrantStep (merge : OpaqueMerge.State) :
     (initialGrantDisposed merge 2))
     (by intro i h; cases h) (Or.inr (Or.inr (by intro h; cases h)))
     (Or.inr (Or.inr (noLiveFencedDuties merge)))
+
+def readyDrainCut (merge : OpaqueMerge.State) : RuleRunner.State := completeGrant (firstDrainCut merge)
+
+theorem bootToReadyDrainCut (merge : OpaqueMerge.State) :
+    RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) (readyDrainCut merge) ∧
+    (∃ next, RuleRunner.Step Original (readyDrainCut merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) next) ∧
+    (∃ next, RuleRunner.Step Original (readyDrainCut merge) .dispatch (.drain (.abortSwitch 0 1)) next) :=
+  ⟨(bootToFirstDrainCut merge).next (completeBeforeConclusion merge),
+    ⟨_, finishGrantStep merge⟩, ⟨_, abortGrantStep merge⟩⟩
+
+#print axioms readyDrainCut
+#print axioms bootToReadyDrainCut
 
 /-- From the same admitted drain, the original Dispatch handlers preserve
 the slot on both finish and abort. Finish selects A1 at the fence epoch;
