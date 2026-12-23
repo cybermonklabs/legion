@@ -229,6 +229,33 @@ def DrainConclusionService {rules : Rules} (r : Runner rules) : Prop :=
     ((r.state 0).modeIssue = some issue ∧
       ((∃ target, event = .mode (.finishSwitch epoch target)) ∨ event = .mode (.abortSwitch epoch)))
 
+def ServicesAt {rules : Rules} (r : Runner rules) (p : Part)
+    (selects : RuleRunner.State → RuleRunner.Event → Prop) : Prop :=
+  ∀ n, (∀ k ≥ n, ∃ m ≥ k, ∃ e t, selects (r.state m) e ∧
+      RuleRunner.Step (r.policy m) (r.state m) p e t ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) e) →
+    ∃ m ≥ n, r.owner m = p ∧ selects (r.state m) (r.event m)
+
+def NativeDispositionSelects (issue epoch : Nat) (address : NativeDrain.Addr) (source : OpaqueModeDrain.Effect)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  let ledger := s.native.drain.ledger s.fleet issue
+  (∃ old target, ledger.phase = .draining old target) ∧ ledger.epoch = epoch ∧
+  ledger.effects address = some source ∧ ledger.dispositions address = none ∧
+  (event = .drain (.cancel issue address) ∨ event = .drain (.complete issue address) ∨
+    ∃ id, event = .drain (.transfer issue address id))
+
+def AttachedDispositionSelects (issue epoch : Nat) (source : OpaqueModeDrain.Effect)
+    (s : RuleRunner.State) (event : RuleRunner.Event) : Prop :=
+  s.modeIssue = some issue ∧ (∃ old target, s.mode.phase = .draining old target) ∧
+  s.mode.epoch = epoch ∧ s.mode.effects source.id = some source ∧ s.mode.dispositions source.id = none ∧
+  ∃ disposition, event = .mode (.dispose source.id disposition)
+
+/-- Scope each service opportunity to the actual pending row in the active
+drain. Selection says which handler runs, not what it writes. -/
+def DrainDispositionService {rules : Rules} (r : Runner rules) : Prop :=
+  (∀ issue epoch address source, ServicesAt r .dispatch (NativeDispositionSelects issue epoch address source)) ∧
+  (∀ issue epoch source, ServicesAt r .dispatch (AttachedDispositionSelects issue epoch source))
+
 def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ e, DispatchHandler e → Services r .dispatch fun input => timedEvent input = some e) ∧
   (∀ id, Services r .dispatch (fun e => timedEvent e = some (.base (.engine (.engine (.commitAsk id)))))) ∧
@@ -240,7 +267,7 @@ def DispatchService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ issue, (r.state 0).modeIssue = some issue → Services r .dispatch (· = .mode .boot)) ∧
   (∀ key, Services r .dispatch fun e => ∃ owed, e = .openChoice key owed) ∧
   (∀ issue attempt, Services r .dispatch (· = .drain (.authorizeStartCancellation issue attempt))) ∧
-  DrainConclusionService r
+  DrainConclusionService r ∧ DrainDispositionService r
 
 def EnvoyService {rules : Rules} (r : Runner rules) : Prop :=
   (∀ id, Services r .daemon (· = .request (.receive id))) ∧
