@@ -1507,12 +1507,7 @@ private theorem unchangedEnqueueCapture (s : State) (key : ParentDutyKey)
   · intro i a written
     rw [noCommit] at written
     cases written
-  · have frame (event : TimedFleet.Event)
-        (q : ∀ i a, NativeDrain.captureQueue s.native.drain s.fleet s.fleet event i a = none)
-        (c : ∀ i a, NativeDrain.captureCommit s.fleet s.fleet event i a = false) :
-        s.native.drain.afterFleet s.fleet event s.fleet = s.native.drain := by
-      simp [NativeDrain.State.afterFleet, q, c]
-    exact (frame e noQueue noCommit).symm
+  · exact (NativeDrain.afterFleetUnchanged (fun i a => ⟨noQueue i a, noCommit i a⟩)).symm
 
 theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
     (step : Step rules s p event t) (configured : s.native.limits.isSome = true)

@@ -913,24 +913,7 @@ private theorem blankNativeDrainFrame (d : NativeDrain.State) (f t : TimedFleet.
     (e : TimedFleet.Event) (queues : ∀ i addr, NativeDrain.captureQueue d f t e i addr = none)
     (commits : ∀ i addr, NativeDrain.captureCommit f t e i addr = false) :
     d.afterFleet f e t = d := by
-  have rowsSame : (d.afterFleet f e t).rows = d.rows := by
-    funext i
-    have sameEffects : (fun a => (NativeDrain.captureQueue d f t e i a).orElse (fun _ => (d.rows i).effects a)) =
-        (d.rows i).effects := by
-      funext a
-      simp [queues]
-    have sameReceipts : (fun a => if NativeDrain.captureCommit f t e i a then
-        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a) =
-        (d.rows i).receipts := by
-      funext a
-      simp [commits]
-    change { d.rows i with
-      effects := fun a => (NativeDrain.captureQueue d f t e i a).orElse (fun _ => (d.rows i).effects a)
-      receipts := fun a => if NativeDrain.captureCommit f t e i a then
-        ((d.rows i).effects a).map OpaqueModeDrain.Effect.epoch else (d.rows i).receipts a } = d.rows i
-    rw [sameEffects, sameReceipts]
-  cases d
-  exact congrArg (NativeDrain.State.mk _) rowsSame
+  exact NativeDrain.afterFleetUnchanged (fun i a => ⟨queues i a, commits i a⟩)
 
 private theorem ordinaryUpdateKeepsDrain (s : RuleRunner.State) (e : V6.Event) (w : World)
     (config : s.native.limits = some {}) (queues : ∀ i addr,
