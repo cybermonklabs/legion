@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load(":cluster.bzl", "postgres_cluster")
 load(":defs.bzl", "postgres_server")
 
 alias(
@@ -97,6 +98,20 @@ sh_binary(
     data = [":postgres"],
 )
 
+sh_binary(
+    name = "pg_cluster",
+    srcs = ["pg_cluster.sh"],
+)
+
+sh_binary(
+    name = "pg_cluster_server",
+    srcs = ["pg_cluster_server.sh"],
+    data = [
+        ":locale",
+        ":postgres",
+    ],
+)
+
 postgres_server(
     name = "server",
     visibility = ["//visibility:public"],
@@ -126,6 +141,18 @@ postgres_server(
 postgres_server(
     name = "server_bun",
     scram_iterations = 4096,
+    visibility = ["//visibility:public"],
+)
+
+postgres_cluster(
+    name = "broker_template_cluster",
+    url_variable = "BROKER_TEST_DATABASE_URL",
+    writer = "//packages/envoy/internal/cipher/store/storetest/prebuilt",
+)
+
+postgres_server(
+    name = "server_broker_template",
+    cluster = ":broker_template_cluster",
     visibility = ["//visibility:public"],
 )
 
