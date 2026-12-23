@@ -24,6 +24,8 @@ private theorem readPreTicketCancellation {s t : RuleRunner.State} {p issue succ
   cases move
   cases ‹NativeDrain.Step _ _ _ _ _ _›
   expose_names
+  have sameIssue : issue = issue_1 := Option.some.inj identified
+  subst issue_1
   have enabled : s.native.drain.workerCancellationEnabled s.fleet issue source.decision.work.worker source successor := by assumption
   refine ⟨rfl, enabled, ?_⟩
   cases successor with
@@ -36,14 +38,14 @@ private theorem readPreTicketCancellation {s t : RuleRunner.State} {p issue succ
     refine ⟨rfl, by simp [put], ?_, ?_, ?_⟩
     · simp [world, NativeDrain.writeWorkerRedecision, NativeDrain.writeObligation, NativeDrain.world, put]
     · cases stamp : source.nudge <;>
-        simp [RuleRunner.Rules.afterNativeDutyDrain, configured, Original, NativeDutyDrain.State.seedWorkerNudge,
+        simp [RuleRunner.Rules.afterNativeDutyDrain, configured, NativeDutyDrain.State.seedWorkerNudge,
           NativeDutyDrain.State.inherit, NativeDutyDrain.source, NativeDrain.writeWorkerRedecision,
           NativeDrain.writeObligation, NativeDuties.world, NativeDrain.world, missing, stamp, put]
     · intro pending
       cases stamp : source.nudge with
       | none => rw [stamp] at pending; cases pending
       | some value =>
-        simp [RuleRunner.Rules.afterNativeDutyDrain, configured, Original, NativeDutyDrain.State.seedWorkerNudge,
+        simp [RuleRunner.Rules.afterNativeDutyDrain, configured, NativeDutyDrain.State.seedWorkerNudge,
           stamp, put]
 
 /-- The real Dispatch cancellation of the reserved attempt classifies only
@@ -59,9 +61,30 @@ theorem preTicketCancellationDisposesExactWorker (r : Runner Original) (input : 
   have policy : r.policy n = Original := by simp [Runner.policy]
   rw [policy] at move
   obtain ⟨owner, actual, epoch, written, lineage⟩ := readPreTicketCancellation source limits configured move
-  exact Or.inr (Or.inr ⟨req, rfl, later, owner, source, succ, request, registered,
-    ⟨succ, label, actual⟩, epoch, written, lineage⟩)
+  cases succ <;> exact Or.inr (Or.inr ⟨req, rfl, later, owner, source, _, request, registered,
+    ⟨_, label, actual⟩, epoch, written, lineage⟩)
 
 #print axioms preTicketCancellationDisposesExactWorker
+
+/-- Recurring cancellation service cannot choose a different reservation,
+transfer or nudge. The selected Dispatch edge writes this exact disposition
+and leaves application of an inherited nudge to its own daemon step. -/
+theorem recurringPreTicketCancellationDisposesWorker (r : Runner Original) (input : InputTrace)
+    (service : DispatchService r) (origin start issue : Nat) (req : V3.RequestKey)
+    (source : NativeDrain.CommittedWorker) (later : origin ≤ start) (matches : source.decision.request = req)
+    (registered : (world (r.state origin)).dispatch.work issue req = some source.decision.work)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    (recurs : ∀ k ≥ start, ∃ m ≥ k, ∃ event next,
+      PreTicketCancellationSelects issue source.decision.work.worker source (r.state m) event ∧
+      RuleRunner.Step (r.policy m) (r.state m) .dispatch event next ∧
+      RuleRunner.NativeUrgency.permits (r.policy m) (r.state m) event) :
+    ∃ m ≥ start, DispositionAt r (project r input) origin m issue (.worker req) .cancelled := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, dispositions, _⟩ := service
+  obtain ⟨m, after, _, successor, label, _⟩ :=
+    dispositions.2.2.2 issue source.decision.work.worker source start recurs
+  exact ⟨m, after, preTicketCancellationDisposesExactWorker r input origin m issue req source successor
+    (Nat.le_trans later after) matches registered label ((r.configurationIsImmutable m).trans configured)⟩
+
+#print axioms recurringPreTicketCancellationDisposesWorker
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
