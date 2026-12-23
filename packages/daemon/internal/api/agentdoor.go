@@ -63,8 +63,6 @@ type ClaimRequest struct {
 // each carries its own: a registered agent is one the fresh session suspends and the
 // compaction has no session to ask yet (agentRunning, supervise's onCompact rows), and a
 // sentence that named one set for both doors would be short by `registered` at one of them.
-// TestEachDoorNamesTheStatesItsOwnPredicatesReach holds both fields to the predicates that
-// decide them.
 //
 // No field says which action a paused project refuses: each door that starts a turn refuses it
 // itself, 409 PROJECT_PAUSED with the pause that stands, after the door and before an event for the

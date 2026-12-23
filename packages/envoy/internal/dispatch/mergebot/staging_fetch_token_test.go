@@ -91,7 +91,7 @@ func TestMergeBotStagingARefusedInitialBuildTokenFetchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	pending := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, Members: r.group.Members}
-	if started, err := r.s.StartStaging(t.Context(), pending); err != nil || !started {
+	if started, err := r.s.StartStaging(t.Context(), pending, nil); err != nil || !started {
 		t.Fatalf("start pending build = %t, %v", started, err)
 	}
 	r.tokens.err = errors.New("the broker refused GITHUB_MERGE_BOT_STAGE")

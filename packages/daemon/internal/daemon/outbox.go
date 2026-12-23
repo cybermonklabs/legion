@@ -2269,7 +2269,7 @@ type statusRowRule interface {
 // being judged in silence by whichever rule a default would lend it. An ordinary default reads
 // backwards for every other kind, each queued at or writing a status out of the workflow, and
 // would drop the very row that exists to bring the issue back into one.
-// TestEveryStatusRowKindHasARule holds the list and this switch to each other, and
+// TestEveryStatusRowKindHasAStillWantedRule holds the list and this switch to each other, and
 // TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting holds a row of a kind this switch has
 // no value for to failing on both paths with nothing written.
 func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
@@ -4250,7 +4250,11 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 // failure keeps the ordinary retry.
 func (r *outbox) publishReleaseAsk(ctx context.Context, row record.OutboxRow, payload record.UpdateAsk, asks releaseAskHook, token claim.Token, topic string, fields []any) error {
 	r.log.Info("outbox update ask of the running project release; it is published without the claim's round", fields...)
-	waits := r.now().Before(asks.bound)
+	now := r.now
+	if asks.clockNow != nil {
+		now = asks.clockNow
+	}
+	waits := now().Before(asks.bound)
 	noHolder := "outbox update ask of the running project release finished undelivered: no live session held the role by the release's bound"
 	if waits {
 		noHolder = "outbox update ask of the running project release waits: no live session holds the role yet"
