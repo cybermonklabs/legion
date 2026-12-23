@@ -654,9 +654,9 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	if !ok {
 		return false
 	}
-	token, bearer := strings.CutPrefix(seen.Header.Get("Authorization"), "Bearer ")
-	if !bearer || token == "" {
-		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch takes a bearer token")
+	token, dpop := strings.CutPrefix(seen.Header.Get("Authorization"), "DPoP ")
+	if !dpop || token == "" || seen.Header.Get("DPoP") == "" {
+		dispatchError(w, http.StatusUnauthorized, "UNAUTHENTICATED", "the stand-in Dispatch expects a token and its proof")
 		return true
 	}
 	if kind == dispatchAskRoute {

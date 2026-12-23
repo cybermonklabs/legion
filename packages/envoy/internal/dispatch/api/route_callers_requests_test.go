@@ -89,6 +89,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
 		})
 	})
+	add(http.MethodGet+" /api/v2/projects/{key}/labels", callerGET(rowDrive{target: "/api/v2/projects/$project/labels"}))
 	mounted := map[string]bool{}
 	var missing []string
 	for _, mount := range mounts {
