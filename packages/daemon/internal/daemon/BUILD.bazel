@@ -411,6 +411,13 @@ _RACE_PARTS = [
     (9, [0, 3, 8]),
 ]
 
+_RACE_ISOLATED = {
+    # This test waits out the real boot bound. Run it apart so it doesn't serially
+    # hold the other Go cases while its orphan reconciliation's timer runs.
+    3: "TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps",
+    4: "TestIdleWakesAfterTreeClose",
+}
+
 [
     go_test_part(
         name = "daemon_group%d%s_test" % (group + 1, "_part%d" % (part + 1) if part else ""),
@@ -426,7 +433,7 @@ _RACE_PARTS = [
         tools = ["tmux"],
     )
     for group, (count, split) in enumerate(_RACE_PARTS)
-    for part, tests in enumerate(race_parts(GROUPS[group], count, split))
+    for part, tests in enumerate(race_parts(GROUPS[group], count, split, _RACE_ISOLATED.get(group)))
 ]
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads

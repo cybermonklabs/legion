@@ -6,13 +6,23 @@ groups and runs the last group plus any new tests. Each part runs four tests at 
 deal_test_groups.py redeals GROUPS[2:] from the test logs; GROUPS[0] and GROUPS[1] keep their tests.
 """
 
-def race_parts(group, count, split):
-    """Split only the slow parts again; the other targets keep their membership and names."""
+def race_parts(group, count, split, isolate = None):
+    """Split slow parts without changing other targets' membership or names."""
     parts = [group[n::count] for n in range(count)]
     for n in split:
         names = parts[n]
         parts[n] = names[::2]
         parts.append(names[1::2])
+    if isolate != None:
+        if isolate not in group:
+            fail("cannot isolate %s: not in this group" % isolate)
+        for n, names in enumerate(parts):
+            if isolate in names:
+                if len(names) < 2:
+                    fail("cannot isolate %s: its part is already dedicated" % isolate)
+                parts[n] = [name for name in names if name != isolate]
+                break
+        parts.append([isolate])
     return parts
 
 GROUPS = [
@@ -1540,6 +1550,7 @@ GROUPS = [
         "TestTheDaemonsListenerTokenIsItsOwnDaemonToken",
         "TestTheDaemonsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
         "TestTheExperimentSetsHowEachIssueIsDone",
+        "TestIdleWakesAfterTreeClose",
     ],
     [
         "TestA200SecondaryLimitHoldsTheInstallationBeforeAnySplit",

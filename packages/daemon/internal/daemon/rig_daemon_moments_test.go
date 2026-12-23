@@ -403,6 +403,7 @@ func testRigMoments(t *testing.T) {
 		{"child-in-merging", phase.Merging},
 	} {
 		t.Run(tc.world, func(t *testing.T) {
+			t.Parallel()
 			r, file := newFakeMoment(t, tc.world)
 			replaced := r.transfer(file, nil)
 			if file.paneStartsFirst() && tc.at == phase.Implementing {
@@ -453,6 +454,7 @@ func testRigCaseSteps(t *testing.T) {
 		{"notice-merging", []string{"implementer", "tester", "reviewer"}, phase.Merging},
 	} {
 		t.Run(tc.moment, func(t *testing.T) {
+			t.Parallel()
 			r, file := newFakeMoment(t, tc.moment, tc.steps...)
 			replaced := r.transfer(file, nil)
 			r.wantPhaseAfter(tc.moment+"'s moment", tc.at)
