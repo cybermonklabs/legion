@@ -26,9 +26,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// Every refusal the shipped command makes before it dials or spawns (worker-shim.ts:630-676,
-// 590-620), each naming the flag or path at fault: the daemon's pane has nothing to show but
-// this line, and a shim that dialled first would register a pane that can never start OMP.
 func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -108,10 +105,6 @@ func TestWorkerShimRefusesBeforeDialOrSpawn(t *testing.T) {
 	}
 }
 
-// The command end to end: the hello carries the file's token, the providers directory reaches
-// the child's environment only, and the shim's exit status is the child's — which is what the
-// pane, and the runtime watching it, see.
-//
 //nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	dir := t.TempDir()
@@ -155,12 +148,6 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	}
 }
 
-// A tmux pane's shim is started with --path and --dir, and sets both before anything else it
-// does: the agent it spawns runs in that directory under that PATH, and so does every child of
-// the agent. The pane's command exports the same PATH for the pane's shell, and the flag sets it
-// again inside the shim because a switch to the pane's own Unix user replaces it (sudo's
-// secure_path); --dir stands where the pane's command used to `cd`. Each is refused before
-// anything is dialled or spawned when it names what the shim cannot use.
 func TestWorkerShimSetsPathAndDirectoryBeforeTheAgent(t *testing.T) {
 	// Not parallel: it sets this process's PATH and working directory, which the shim changes; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -241,12 +228,6 @@ func acceptShimHello(ln net.Listener, token string) error {
 	return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
 }
 
-// With --warm-codegraph (the Sandbox runtime passes it for a role in an issue pod; a pane never
-// does) and LEGION_WORKSPACE set, the shim starts and, once the agent has written its first line,
-// builds that workspace's CodeGraph index in the background: `codegraph status --json` on the
-// workspace, then `init` on one never initialized. The agent's own exit status is still the
-// shim's, and the build never holds it up — here the agent waits for the build, since a warm-up
-// ends with the agent (the test below), and the shim returns the moment both are done.
 func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -289,24 +270,6 @@ func TestWorkerShimWarmsTheWorkspacesCodegraphIndexOnceTheAgentStarts(t *testing
 	}
 }
 
-// A role's stop is one SIGTERM to every process of the role (internal/launcher: `kill(-1)` in a
-// gVisor role's PID namespace, signalGeneration, and in a microVM pod one signal through a pidfd
-// to each descendant of role-init's, signalDescendants): Oh My Pi exits at once on its own
-// SIGTERM, the shim follows its child, and the `codegraph init` the warm-up still has in flight
-// dies with them. That build's lease, `.codegraph/legion-warm.lock`, is released by the warm-up
-// once its dead child is
-// reaped — which can only happen while the shim process is still alive. So the command returns
-// only once an in-flight warm-up has let go, with the agent's exit status as before: a shim that
-// exits the moment the agent does leaves the lease behind, and the role's relaunch within
-// warmLeaseStale (60 s) reads it as a live build elsewhere and skips its own warm-up, so the
-// issue's index stays partial until a launch a minute later takes the lease over. Measured in the
-// LEGION-629 tester pod with the branch's `legion worker-shim --warm-codegraph` wrapping the real
-// Oh My Pi: `kill -TERM -- -<shim pgid>` twelve seconds into the build left the lease, with no
-// `[legion]` line logged, and the next launch logged `skipped: another process holds`.
-//
-// Here the agent exits the moment the lease exists, and the fake `codegraph init` ends half a
-// second later, as the real one does when the group signal reaches it; at the command's return the
-// lease must be gone.
 func TestWorkerShimLetsAnInFlightWarmUpReleaseItsLeaseBeforeItExits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -361,19 +324,6 @@ esac
 	}
 }
 
-// A shim killed outright mid-build — at its stop grace, by the kernel's out-of-memory kill, with
-// its pod — is the one end of a warm-up build that nothing of the warm-up sees: no line, no
-// release, and the index the build left reads `indexing`. The record the warm-up wrote before the
-// build, `.codegraph/legion-warm.build`, still says `running`, and the next shim's warm-up,
-// once it holds the lease, reads that as a build that died unseen and builds nothing: before, it
-// repaired the index with `codegraph index` at once, the loop that took INFRA-3080's pod down at
-// every role start on 2026-11-24.
-//
-// The first shim runs as a process of its own (TestMain's rig) so it can be killed outright, and
-// its stand-in `init` is killed with it, as role-init's kill of the role's namespace ends it. The
-// lease the killed shim leaves is backdated past its stale bound, as a minute's wait would leave
-// it, so the second shim, run here, takes it over and reads the workspace. Its agent stays up
-// until that warm-up has released the lease after its `status`.
 func TestWorkerShimDoesNotRepairAfterAShimKilledMidBuild(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (PATH, LEGION_WORKSPACE); it runs the second `legion worker-shim` in this process, which points the process's standard logger at that shim's stderr.
 	dir := t.TempDir()
@@ -484,15 +434,6 @@ exit 7`
 	}
 }
 
-// With --pod-safety (the Sandbox runtime passes it; a pane never does) the shim starts the agent on
-// the pod's baseline: PI_CONFIG_FILES as the pod carries it, the operator's overlays and the
-// role's own and no overlay of Legion's, the two session-placing variables where the pod
-// leaves them unset, Oh My Pi's profile directory made under the role's XDG_STATE_HOME, and every
-// directory the role is told to scratch in (podsafety.ScratchVariables) made on the role's own
-// scratch — its TMPDIR above all, which no tool makes for itself and whose absence fails a role's
-// first mktemp. Without it the agent starts on the environment it always had, and nothing is made:
-// not under its state home, not on its scratch. With --pod-safety and a state home whose profile
-// directory cannot be made, the shim refuses naming it, before anything is dialled or spawned.
 func TestWorkerShimStartsAPodsAgentOnTheBaselineAndAPanesAsBefore(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	dir := t.TempDir()
@@ -607,20 +548,6 @@ func acknowledgeHello(ln net.Listener) chan error {
 	return daemon
 }
 
-// A tmux pane's server gives every process of the pane SIGHUP when the pane is killed
-// (internal/runtime/tmux's stop, which ends a pane with `kill-pane`), and `legion worker-shim`
-// runs on it the stop it runs for SIGTERM: Oh My Pi is SIGTERMed, the shim exits with its
-// status, and the git and jj the shim has running end with it, each of them in a process group
-// of its own the pane's signal never reaches (internal/procgroup, internal/shim's Run, whose
-// context every command site builds from). Before, the hangup's default action killed the shim
-// outright: the agent was never told, and a save's or an adoption's jj ran on against the clone
-// every role of the issue shares until its own budget ended it, up to five minutes after the
-// pane was gone.
-//
-// Each signal runs a real `legion worker-shim` of its own (TestMain's rig), because what is
-// under test is this process's disposition for the signal, and reads the same three things of
-// both: the line the stop logs to the pane, the agent's own SIGTERM, and the agent's status as
-// the command's.
 func TestWorkerShimStopsOnSIGHUP(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -687,13 +614,6 @@ exit 9
 	}
 }
 
-// The shim's lines and its refusals pass the URL rule. An Oh My Pi extension that failed on a
-// URL carrying a user name and a token in its query is shown on the pane as the shim summarizes
-// an extension_error event (internal/shim's summarize), and a --connect the shim refuses is
-// quoted in its refusal: each shows the URL as the URL rule writes it (redact.URLCredentials, read
-// from the rule, never written out here), and neither the user name nor the token reaches the
-// pane.
-//
 //nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 	dir := t.TempDir()
@@ -756,11 +676,6 @@ func TestWorkerShimWritesNoURLCredentials(t *testing.T) {
 	}
 }
 
-// A line the daemon's side sends before its hello_ack is logged cut to 80 runes ("ignoring a frame
-// received before hello_ack"). A cut made before the URL rule would stop inside a URL's userinfo,
-// before its "@", where the rule finds no userinfo in what is left and keeps the start of the user
-// name and the password as the URL's host. The shim writes no part of either.
-//
 //nolint:paralleltest // it runs `legion worker-shim` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 func TestWorkerShimWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	const user, pass = "legion-reader", "demopass-not-a-secret-48c1-48c1-48c1-48c1-48c1-48c1"

@@ -78,10 +78,6 @@ func (g *standInGiveUps) made() []string {
 	return slices.Clone(g.calls)
 }
 
-// `legion intake replay` prints one line per record the replay took, how it ended and, for one
-// that failed, its error, then how many open give-ups of the selection are left; it exits 1 when a
-// record failed, since that give-up is still open, and 0 when none did. A refusal of the daemon is
-// printed as every operator command prints one, and exits 1.
 func TestIntakeReplayPrintsEachOutcomeAndExitsOneOnAFailure(t *testing.T) {
 	t.Parallel()
 	const consumer = "legion-go-LEGION-dispatch"
@@ -131,8 +127,6 @@ func TestIntakeReplayPrintsEachOutcomeAndExitsOneOnAFailure(t *testing.T) {
 	})
 }
 
-// A discard names why its records are let go, which each record keeps: `legion intake discard`
-// without --reason is a usage error, exit 2, and nothing reaches the daemon.
 func TestIntakeDiscardRefusesAMissingReason(t *testing.T) {
 	t.Parallel()
 	stand := &standInGiveUps{}
@@ -146,11 +140,6 @@ func TestIntakeDiscardRefusesAMissingReason(t *testing.T) {
 	}
 }
 
-// Each command posts its selection to the operator's route under the operator's bearer: --give-up
-// as one id, --consumer and --through-seq as a consumer's records at or below that sequence, and
-// the discard's --reason beside it; the daemon hands the give-ups that selection with the operator
-// as the caller. A selection of neither form, of both, or of half the second is a usage error, exit
-// 2, that sends nothing.
 func TestIntakeCommandsSendTheirSelector(t *testing.T) {
 	t.Parallel()
 	const consumer = "legion-go-LEGION-dispatch"

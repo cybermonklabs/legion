@@ -1,11 +1,3 @@
-// results_branch_newest_test.go holds GET /api/v1/issues/{key}/results to R19 for a check compared
-// with a branch, an `after_merge` or a `default_branch` check: the newest result that counts
-// decides, at a commit that holds the merge of the work. A pass and a fail that count at one
-// commit make the answer not known, in either order, and a later pass there does not end it;
-// across commits the newest result decides by its verdict; a newest result Dispatch could not
-// place makes the answer not known. The answer names the results that decide it and their commit.
-// The test reads the route's answer as JSON into the types of results_after_merge_rig_test.go, so
-// it builds at a commit before the rule and fails there on its own assertion.
 package api
 
 import (
@@ -62,9 +54,6 @@ func (r branchNewestRig) stands(t *testing.T, check string) branchNewestStands {
 	return read.PassStands
 }
 
-// TestTheNewestResultDecidesACheckComparedWithABranch: R19 and R30. The newest result that counts
-// decides a check compared with a branch, and the answer names the results that decide it and
-// their commit.
 func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 	t.Parallel()
 	t.Run("a pass then two fails", func(t *testing.T) {

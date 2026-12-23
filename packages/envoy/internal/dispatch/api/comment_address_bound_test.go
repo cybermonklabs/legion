@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestACommentOwnedByALongRefKeyLeavesOutItsTuple is this change's R2 at the bound for a
-// comment's relations. An artifact's ref_key is bounded only by its own key's index, at
-// maxNewArtifactKeyBytes (2,692), which is wider than a tuple key holds beside the comment's own
-// address: a comment owned by such a document would key a graph_tuples entry past the roughly 2,704
-// bytes a btree entry holds. commentStored now leaves such a comment whole out of the store - no
-// node, no tuples, its row's node columns null - so the write goes on and the old comments arm of
-// graph_edges answers its owned_by edge, rather than the tuple arm answering it short that edge.
-// The write leaves no node and no tuple end past the bound anywhere in the store either.
 func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -90,10 +82,6 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 	requireGraphEdge(t, database, graphstore.KindComment, commentID, graphstore.TupleOwnedBy, refKey)
 }
 
-// TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode is this change's R2 at
-// the bound for a comment's author. A session id carries no length bound, so a comment whose author
-// is a session past the store's address bound names an author the store cannot key: AuthorFacts
-// writes no session node, no authored_by tuple and no alias, and the comment keeps its own row.
 func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

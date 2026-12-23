@@ -180,18 +180,6 @@ func abbreviated(commits []string) []string {
 	return short
 }
 
-// TestAFormerHeadIsAHeadAPushEventNamed holds which heads become former heads of an open pull
-// request: the head a delivered `synchronize` names as its `before`, and nothing else. A push
-// records its `before` and not the head stored before it; a push delivered after the
-// delivery reconcile learned a newer head records its `before` alone, and the push's own head is
-// never one; a same-second force push back keeps both heads it replaced, also once the reconcile
-// reads the head back; a duplicate delivery records once and marks nothing more; a head the
-// reconcile learns records none; a force push back to a head leaves that head both the open head
-// and one former head; and a result's commit alone makes none. Each record of a former head marks
-// the pull request's issue, and the settler computes and publishes the issue's states at exactly
-// the open head and the former heads, a head both being one subject. Each case runs in a rig of
-// its own, so no case's heads are another's. Each fails where no write records a former head, and
-// each case that waits for a state fails at a settler that appends no check.state_changed.
 func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -299,16 +287,6 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 	})
 }
 
-// TestAPullRequestsFormerHeadsEndWithItsOpenLifetime holds the end of a pull request's former
-// heads to its open lifetime: a merge and a close end them, a reopen ends those of the lifetime
-// before it, and a push belongs to the lifetime only when it is strictly after the
-// later of the close and the reopen, in whatever order the events arrive. A reopen that ends a
-// former head another pull request's open head shares marks the issue from the reopen alone, and a
-// close of a pull request an issue links marks that issue; each publishes the head's new state
-// from that write alone. The settler computes and publishes states at exactly the heads each
-// write leaves. Each case runs in a rig of its own. Each fails where no write records a former head
-// or bounds a lifetime, and each case that waits for a state fails at a settler that appends no
-// check.state_changed.
 func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	t.Parallel()
 	const repo = marksOwnRepo
@@ -551,43 +529,6 @@ func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo
 	}
 }
 
-// TestAFormerHeadOfAnOpenPullRequestKeepsItsStates: #70 moves from H1 to H2 while the tester tests
-// H1, and the tester's results at H1 still publish its states there.
-//
-// In the first case the implementer passes k1 and k2 at H1, a push moves #70 to H2, and the tester
-// records a fail of k2 at H1: one event, naming #70, k2 at H1 unknown for pass_and_fail, the state
-// of a commit holding a pass and a fail, as at an open head. Its retraction publishes k2 at H1
-// back to yes. Once #70 is closed no state of H1 or H2 is published any more, and a later result
-// at H1 publishes nothing. In the second case nobody passed before the move, and the tester's
-// passes of k1 and k2 at H1 after it publish yes at H1, from the tester. In the third, H1's record
-// holds k3's run in progress when #70 moves; the run at H2 concludes with success, and k3 at H2 is
-// published yes while k3 at H1 stays no for not_completed: a later head's result never counts at a
-// former head. One pass of the CI reconcile then asks GitHub nothing about H1 and leaves its
-// record as it was, since H1 is no open pull request's head. It fails where no settler keeps a
-// former head, and its cases that wait for a state fail at a settler that appends no
-// check.state_changed.
-//
-// With the delivery intake and the listener running, the rows after them hold the CI reconcile to
-// the former head too:
-//
-//   - 3, with verification on: the move reaches the intake, a read request of H1 is written after
-//     it, and the listener's settlement of the verified success at H2 marks ACME-1. One pass and
-//     the verify passes delete the read request unread, ask neither stand-in anything about H1
-//     and leave its record as it was, and k3 at H2 is yes while k3 at H1 stays no.
-//   - 3b: a move that commits while a pass reads another head it listed before H1 (i), or while a
-//     pass's, a read request's or a verify request's read of H1 waits on GitHub (ii), leaves H1's
-//     record as it was and H1 unverified; a move that comes while the pass writes what it read of
-//     H1 waits for that write to end (iii).
-//   - 4: H1's record holds job A's run in progress and no run of job B, whose success only GitHub
-//     holds, when #70 moves. Job A's late success at H1 is published yes, with verification off
-//     (the listener's settlement marks ACME-1) and on (the verify pass marks ACME-1 and deletes the
-//     request, verifying nothing), while k4 stays no, absent, with no request about H1.
-//   - 5a: the record of the former head H1, published yes, expires with no other write: the mark
-//     the settler scheduled at its expiry plus a second publishes k3 at H1 unknown for read_failed.
-//   - 5b: #70, moved away from H1, holds k3's success there in a key that expires before the key of
-//     #71, open at H1, which holds another job: the settler schedules a mark at #70's key's expiry,
-//     and once it expires k3 at H1 is no longer yes.
-//
 // If this test fails because it is brittle, delete it.
 func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	t.Parallel()
@@ -868,13 +809,6 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 	})
 }
 
-// TestARepositoryChangeAloneAdmitsALinkedHead: the rig's issue links acme/gadgets#71, open at H7
-// and credited to no issue, while the issue resolves to acme/gadgets, so the link makes no head of
-// it (the attribution alone decides an issue's own repository's pull requests). A write that
-// changes only the repository the issue resolves to, to acme/widgets, marks the issue, and the
-// settler publishes its states at (acme/gadgets, H7), k3's from #71's record among them: through
-// the issue's own repo, its parent, its project and its project's default repository. It fails at a
-// settler that appends no check.state_changed.
 func TestARepositoryChangeAloneAdmitsALinkedHead(t *testing.T) {
 	t.Parallel()
 	const linked, h7 = "acme/gadgets", "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"

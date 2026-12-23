@@ -1,13 +1,3 @@
-// advances_relation_test.go drives the `advances` relation an issue states on a priority
-// (issue_advances.go), on the database store/storetest's Open clones from the server's
-// migrated template, through the handler the neighbouring tests drive
-// (newTestHandlerWithStore, dispatchRequest).
-//
-// The relation crosses projects, so the issues here are of two of them. It is stated in a log
-// nothing updates and nothing deletes, so a retraction is read as a row appended beside the one
-// that stated it, and the history of one issue's relation holds both acts with their moments and
-// their writers. The refusals are read by their code, and the last reading is that a write of
-// this field alone moves no other field of the issue and says so in the event it writes.
 package api
 
 import (
@@ -228,17 +218,6 @@ func TestAdvancesRelation(t *testing.T) {
 	}
 }
 
-// TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites reads the two halves of the
-// revision rule that a reading of "below the revision this issue holds" would have left open.
-//
-// The revision is a seq of `priority_tuples`, which is one `bigserial` the whole store draws
-// from, so a revision read off another issue stands above this issue's own however stale it is
-// as an answer about this issue. Such a write is refused, and so is one carrying a number no
-// tuple ever drew.
-//
-// The refusal is decided before the handler writes anything, so a refused write that also
-// carried a title, a status and labels leaves every one of them, and the issue's updated_at,
-// exactly as they were.
 func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

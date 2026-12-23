@@ -33,7 +33,6 @@ func (s *observingSource) State(context.Context, pgx.Tx) (State, []supervise.Cla
 	return State{}, nil, nil
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (s *observingSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
 	return s.State(ctx, tx)
 }
@@ -46,7 +45,6 @@ func (s *observingSource) ObservedState(_ context.Context, tx pgx.Tx) (State, []
 	return s.observed, nil, s.err
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (*observingSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -85,11 +83,6 @@ func observedViewFixture() ObservedState {
 	}
 }
 
-// `GET /legion/v1/state?view=observed` is served from the source's observed read, and from it
-// alone: in a repeatable-read, read-only transaction whose statements the route has bound before
-// the read runs, committed before the body is written, and with the observed view of what the
-// source read, byte for byte, which carries none of the whole state's other keys and none of the
-// other members of an issue.
 func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing.T) {
 	t.Parallel()
 	src := &observingSource{observed: observedFixture()}
@@ -140,10 +133,6 @@ func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing
 }
 
 // If this test fails because it is brittle, delete it.
-// Any `view` but `observed` gets the whole state, as a request with no `view` does, and the daemon
-// logs one warning for it that names the values given and the one view the route serves, and says
-// that a later version may refuse such a request. A request with no `view` and a request for the
-// observed view log no such warning.
 func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
 	t.Parallel()
 	serveLogged := func(t *testing.T, query string) (*httptest.ResponseRecorder, *observingSource, []map[string]any) {
@@ -216,8 +205,6 @@ func warnRecords(t *testing.T, logged string) []map[string]any {
 	return found
 }
 
-// An observed read that fails is answered 500 with nothing of the view, and its transaction is
-// rolled back rather than committed.
 func TestTheObservedViewReportsASourceFailure(t *testing.T) {
 	t.Parallel()
 	var logged strings.Builder

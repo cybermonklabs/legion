@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Under a pane user the daemon takes no lock on a file of that user's: a pane that holds the flock
-// of a shared clone's git directory (workspace.CloneLock) holds none of the daemon's acts on the
-// clone. The holder here is a CloneLock of this process, which a flock excludes as another
-// process's would, and the row first reads that it holds: a second CloneLock of the clone cannot
-// take it. Then the outbox makes one review preparation of the repository after the other
-// (ensureReviewObjects) as the pane user, each helper a stand-in that asks for the store lock, lets
-// it go and answers. Each takes its store lock at once and answers within its own short context
-// with no error. A store lock that took the clone's flock itself waits in flock(2), which no
-// context ends: each act then fails at its context's end. With no pane user the store lock still
-// takes the clone's flock (TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses).
 func TestAPaneHoldingAClonesFlockHoldsNoThreadOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	const preparations = 12

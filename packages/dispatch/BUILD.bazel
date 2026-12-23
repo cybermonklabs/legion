@@ -283,6 +283,7 @@ bun_script_test(
     data = _BUILD_DATA,
     script = "build:web",
     tags = ["resources:memory:3400"],
+    tools = ["node"],
 )
 
 bun_build(
@@ -295,7 +296,10 @@ bun_build(
     memory = 5600,
     out_dir = "web/dist",
     script = "build:web",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//docs/site:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
 )
 
 # keep
@@ -462,6 +466,7 @@ _CI_IDENTITY = ["LEGION_BROWSER_IDENTITY_FILE"]
 _HOST_BROWSER_BEFORE = "cd packages/dispatch && bun run build:contracts\n"
 
 _HOST_BROWSER_TOOLS = [
+    "node",
     "playwright_chromium",
     "postgresql_server",
 ]
@@ -668,9 +673,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        } if group["mode"] == "real" else {}) | (
-            _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {}
-        ),
+        } if group["mode"] == "real" else {}),
         env_inherit = _CI_IDENTITY + [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
             "DISPATCH_E2E_PG_CONNECTIONS",
@@ -686,7 +689,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
         ],
-        tools = ["postgresql"] if group["mode"] == "real" else [],
+        tools = ["node"] + (["postgresql"] if group["mode"] == "real" else []),
     )
     for group in _BROWSER_GROUPS_RUN
 ]
@@ -806,7 +809,10 @@ bun_script_test(
         "e2e-project:firefox-alone",
         "exclusive-if-local",
     ],
-    tools = ["postgresql_server"],
+    tools = [
+        "node",
+        "postgresql_server",
+    ],
 )
 
 bun_script_test(
@@ -834,7 +840,10 @@ bun_script_test(
         "e2e-project:webkit-alone",
         "exclusive-if-local",
     ],
-    tools = ["postgresql_server"],
+    tools = [
+        "node",
+        "postgresql_server",
+    ],
 )
 
 bun_script_test(
@@ -1092,7 +1101,11 @@ bun_script_test(
         "exclusive-if-local",
         "x86_64",
     ],
-    tools = ["postgresql_server"],
+    tools = [
+        "node",
+        "postgresql_server",
+        "tar",
+    ],
 )
 
 _LAYOUT_DATA = _BUILT_DATA + [
@@ -1183,6 +1196,7 @@ filegroup(
         exclude = [
             "**/*.test.ts",
             "**/*.test.tsx",
+            "e2e/**/*.e2e.ts",
             "e2e/playwright-report/**",
             "e2e/test-results/**",
         ],

@@ -221,7 +221,6 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
     shards = 8,  # keep

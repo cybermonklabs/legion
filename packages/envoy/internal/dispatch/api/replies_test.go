@@ -75,9 +75,6 @@ func countEvents(t *testing.T, database *store.Store, eventType string) int {
 	return count
 }
 
-// A comment thread Alice wrote in reaches her Replies page once a session replies there: one row
-// naming the thread's root, its subject and the reply, and a total of one. Bob, who wrote nothing
-// there, sees none of it.
 func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -112,9 +109,6 @@ func TestMyRepliesListsACommentThreadASessionRepliedIn(t *testing.T) {
 	}
 }
 
-// A Reply row's subject and its reply's first line are cut at 160 runes where no reference crosses
-// the cut (refs.FirstLine): a key or a link the bound falls inside is left out whole, rather than
-// shown as `CORE-12`, a working link to another issue, or as a link's opening drawn raw.
 func TestMyRepliesCutsNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -137,11 +131,6 @@ func TestMyRepliesCutsNoReferenceInHalf(t *testing.T) {
 	}
 }
 
-// What the page leaves out and what it keeps: an open ask the Inbox lists in Waiting on you is
-// left out, since its row there already shows the reply, and that is an open ask on an open issue
-// assigned to the caller; an open ask on a closed issue, which the Inbox hides, stays; so do an
-// answered ask's later reply and a resolved comment thread, until read. The four sides of the
-// assignee rule are TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers.
 func TestMyRepliesKeepsWhatTheInboxDoesNotShow(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -198,9 +187,6 @@ func TestMyRepliesKeepsWhatTheInboxDoesNotShow(t *testing.T) {
 	}
 }
 
-// An answer is a write like a reply: when Bob answers the ask Alice asked, her row reads as his
-// answer (who answered, the chosen option and the answer's text), naming the ask. A mark through
-// the answer's own time, which carries nanoseconds, clears it, as the ask's card sends it.
 func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -243,9 +229,6 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 	}
 }
 
-// A comment on a passage of an issue's document, a comment on a project document and an issue
-// message thread each reach the page, each linking to its root; ?issue= and ?artifact= narrow the
-// rows to one owner.
 // If this test fails because it is brittle, delete it.
 func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	t.Parallel()
@@ -320,8 +303,6 @@ func TestMyRepliesListsDocumentAndMessageThreads(t *testing.T) {
 	}
 }
 
-// Authorship is the author's kind: a session running under Alice's own personal token is still a
-// session, so its reply reaches her page. And one person is one login however it is cased.
 func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -354,9 +335,6 @@ func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	replyRow(t, getMyReplies(t, handler, "ALICE", ""), cased)
 }
 
-// Marking a thread read clears its row and announces itself once, on a never-notifying event the
-// viewer's other tabs hear; a repeat writes nothing. A later reply brings the row back, and a thread
-// on a closed issue can still be marked.
 func TestMarkThreadReadClearsTheRowUntilTheNextReply(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -462,10 +440,6 @@ func readThrough(t *testing.T, database *store.Store, threadID string) (time.Tim
 	return through, replied
 }
 
-// A mark and a session's reply in the same thread, at once: neither waits on the other forever, the
-// mark is never lost, and the reply's time is never lost either. One variant is a comment thread,
-// the other an issue message thread answered through the session's message reply route
-// (POST /api/v1/messages/{id}/reply), which locks the issue before it inserts.
 // If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	t.Parallel()
@@ -532,15 +506,6 @@ func TestMarkThreadReadRacingASessionReply(t *testing.T) {
 	})
 }
 
-// A mark racing an answer to a block ask, whose attribute write refreshes a comment's anchor and so
-// appends that event before the answer moves Alice's row (docs/anchor_refresh.go's refreshAnchors,
-// then ask_transitions.go's update asks): the mark takes the issue before Alice's row, so it never
-// holds the row the answer's trigger waits on while waiting for the event lock the answer holds.
-// The answer writes its block's attributes (docs.KeepAskBlockInStep): while another build serves,
-// the ones that build's pages read, its words among them, and on a fleet of one build the ones a
-// version keeps, since an answer writes one version that changes only the server-owned attributes
-// of the ask's block (R3). The test registers a process of each of two builds, whose write holds
-// the most.
 // If this test fails because it is brittle, delete it.
 func TestMarkThreadReadRacingABlockAskAnswerThatRefreshesAnAnchor(t *testing.T) {
 	t.Parallel()
@@ -615,8 +580,6 @@ func requireThreadLogins(t *testing.T, database *store.Store, eventType, id stri
 	}
 }
 
-// A comment, message or ask event names the people with a Replies row in its thread once the write
-// is in - the people whose Replies count it can move - and nobody who never wrote there.
 func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -668,10 +631,6 @@ func TestReplyEventsNameTheThreadsParticipants(t *testing.T) {
 	requireThreadLogins(t, database, "ask.resolved", bobsAsk.ID, "bob")
 }
 
-// A direct conversation keeps no Replies row, so its messages name the Inbox the Agent row of
-// that conversation sits in: the canonical login of the person who opened the thread, and nobody
-// when no person opened it. A session's reply to an issue message through the same reply route
-// still names the issue thread's writers.
 func TestDirectMessagesNameTheThreadRootsAuthor(t *testing.T) {
 	t.Parallel()
 	handler, database, root, reply, _ := directConversationFrom(t, "Alice")

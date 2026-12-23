@@ -54,28 +54,6 @@ func (r *waitRig) readOfAnotherMerge() {
 	r.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitLaterMerge)))
 }
 
-// A next change of a closed issue whose work merged, which opened no pull request of its own, ends
-// once each reason it carries is resolved, also where the withdrawal of its last reported defect
-// comes while the change stands in a phase of its own: here implementing, with the implementer's
-// task queued. The change ends only at a fresh read of its checks (changeUnresolved), and the newest
-// read is one the close cannot count, so the withdrawal alone ends nothing. It asks for a read of
-// the checks now (defectWithdrawal), whose landing judges the change again (closeChecksRead,
-// judgeOpenChange) and ends it: the issue stands in verifying at the change's generation, and the
-// implementer's queued task is no longer the work of the issue, so no task of the ended change is
-// sent. Without that ask the change waits for the read again on the backoff of the read it could
-// not count (closeReadAgain), up to an hour out, or for another event that reads its checks. The
-// withdrawal of one of two reported defects leaves the change open in its phase, carrying the
-// other, whether or not a read lands after it. A change a person parked stays as the park left it
-// (R2): the issue is at done, which works no change (worksOpenChange), so neither the withdrawal of
-// its last defect nor a new version of the Verification document asks for a read of its checks
-// (checksJudged), the withdrawal judges no change but its stored wait names it (waitNamesDefects),
-// and a read queued before the park judges nothing when it lands (judgeOpenChange). Without that
-// guard the change ends over the park: the issue moves to verifying, a write of testing is queued
-// over the person's backlog, and the next passing read fails its fact.
-// Tick and boot recovery also cover a held/task-stopped change whose last reason was already
-// withdrawn, with no queued or countable read. Only a read recovery queues can answer. A stale
-// answer reaches the existing backoff before a fresh one ends the change and marks its stopped
-// task done. Another open reason preserves the hold. Parked changes stay parked through both entries.
 func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -366,14 +344,6 @@ func parkedChangeStands(t *testing.T, rig *waitRig, defect int64) {
 	}
 }
 
-// A read of an open next change's checks that the close cannot count is read again on the backoff
-// the close in verifying reads it on (judgeOpenChange, readAgainSince, closeReadAgain), since the
-// change ends with no pull request only at a fresh read (changeUnresolved). Here the change stands in
-// implementing, and its one reported defect is withdrawn while the newest read could not be
-// counted. The read the withdrawal asks for comes back one the close cannot count again, so a read
-// stands due on the backoff, which counts from the first read the close could not count. That read
-// lands fresh and passing, and the change ends. Without the read again nothing reads the checks
-// after the second read, and a change whose last reason is resolved stays open.
 func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -413,12 +383,6 @@ func TestAnOpenChangeReadsItsChecksAgainAfterAReadItCannotCount(t *testing.T) {
 	}
 }
 
-// A new version or a person's approval of the Verification document the newest read names asks
-// for a read of the checks of an issue whose next change is open, as it does in verifying
-// (verificationChanged): a version can reword or drop a check whose fail is a reason the change
-// carries, and that reason resolves only at a fresh read (changeUnresolved). Here the change carries
-// check c-after's fail and stands in implementing, and after each event a close_read row stands due
-// now. Without the read the change waits for another event that reads its checks.
 func TestAVerificationChangeReadsTheChecksOfAnOpenChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -476,10 +440,6 @@ var removalBaselines = []struct {
 	approved int
 }{{"a_person_approved_the_checks", 77}, {"no_person_approved_a_version", 0}}
 
-// A version of the Verification document that no person approved changes no check, so its removal
-// of the checks an open next change carries resolves none of their reasons, whether or not a person
-// approved an earlier version: the read it asks for leaves the change open in implementing and the
-// implementer's queued task standing.
 func TestAnUnapprovedVersionThatRemovesTheCarriedChecksLeavesTheChangeRunning(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range removalBaselines {
@@ -503,10 +463,6 @@ func TestAnUnapprovedVersionThatRemovesTheCarriedChecksLeavesTheChangeRunning(t 
 	}
 }
 
-// A person's approval of the version that removes the checks an open next change carries asks for a
-// read, and that read, whose approved version no longer holds them, resolves their reasons with no
-// result recorded, whether or not a person approved an earlier version: the change ends with no pull
-// request, and no worker gets its queued task.
 func TestAnApprovedVersionThatRemovesTheCarriedChecksEndsTheChange(t *testing.T) {
 	t.Parallel()
 	for _, baseline := range removalBaselines {

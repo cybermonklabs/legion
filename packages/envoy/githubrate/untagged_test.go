@@ -90,9 +90,6 @@ func readPullThroughAWrapper(t *testing.T, client *http.Client, base string) {
 	call(t, client, base+"/repos/acme/widgets/pulls/3", "Bearer ghs_first", "")
 }
 
-// Where the Counter's transport is not the outermost one, the untagged-path line still leaves out
-// every transport frame, the wrapper's RoundTrip and net/http's frames above it as well as the
-// Counter's own, so its frames start at the code that made the call.
 func TestAnUntaggedLineSkipsAWrappingTransport(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -113,9 +110,6 @@ type funcTransport func(*http.Request) (*http.Response, error)
 
 func (f funcTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
-// Where a closure wraps the Counter's transport, the untagged-path line leaves out the closure's
-// frame with the RoundTrip that runs it: every frame inside the outermost RoundTrip runs the call
-// and none makes it, so the line's first frame is the function that sent the request.
 func TestAnUntaggedLineSkipsAClosureTransport(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -184,10 +178,6 @@ func TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes(t *testing.T) {
 	wantUntaggedLine(t, got[0], fakePath(t, server.URL)+path, "101", "TestAnUntaggedPathIsLoggedOnceAcrossTransportOutcomes")
 }
 
-// A call that carries no caller kind still counts under Other, and the Counter logs one WARN line
-// for its code path, naming the request and the frames that made it: the first call of each path
-// alone, so a path that calls often logs once, and a tagged call logs nothing. A call the App's
-// JWT signs with no caller kind is a path like any other.
 func TestAnUntaggedCallLogsItsPathOnce(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))
@@ -234,9 +224,6 @@ func nestedUntagged(t *testing.T, client *http.Client, url string, path, bits in
 	}
 }
 
-// A Counter holds at most UntaggedPathLimit untagged paths: the call that finds the limit reached
-// logs one line that says so, and no later path logs anything, so a caller that makes a new path
-// on every call cannot grow the Counter or the log without bound.
 func TestUntaggedPathsStopAtTheirLimit(t *testing.T) {
 	reset := time.Now().Add(time.Hour).Truncate(time.Second)
 	_, server := newLimitServer(t, byPath(reset))

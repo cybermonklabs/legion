@@ -34,26 +34,6 @@ func requirementsVersion(blocks int, word, last string) string {
 	return text.String()
 }
 
-// The change set leaves out every typed block whose id its stored version does not write
-// (cutTypedBlocks), and one version may hold as many typed blocks as a mebibyte
-// (pmdoc.MaxDocumentBytes) and 65,536 elements (pmdoc.MaxDocumentElements) allow. Any caller who
-// may read a document may ask for its change set again and again, and the daemon asks for it at
-// each reconcile, so the cut's work grows with the text's size and never with its size times its
-// blocks.
-//
-// The work is counted, not timed (writtenIDs' reads): each step of the cut tells the bytes it
-// reads to the counter this test hands that cut alone (compareVersions' reads), the scan of each
-// stored text one search at a time, and this test bounds the total of those counted steps. The
-// searches of one scan read its text exactly once, so the count of two versions is at least the
-// length of the two texts, and the test fails below that: a cut whose steps tell the counter
-// nothing would pass any bound on growth. A version at both caps, the requirements
-// as many as its elements allow and each as long as fills the mebibyte, is compared with the same
-// version with its last requirement reworded, and so is a version of an eighth of the
-// requirements. The larger pair's counted reads may grow at most workLinearSlack times as much as
-// its text does, the bound pmdoc's countedVerdict (pmdoc/counted_verdict_test.go) puts on the
-// statements and the bytes a parse counts. So a cut whose counted steps read the text again for
-// each block fails. The cut of the larger version keeps each of its requirements, and both change
-// sets name the reworded requirement and no other block.
 func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	t.Parallel()
 	one := pmdoc.MeasureDocument(requirementsVersion(1, "a", "a"))
@@ -100,11 +80,6 @@ func TestACutReadsAVersionsBlockIDsInWorkLinearInItsSize(t *testing.T) {
 	}
 }
 
-// The cut keeps a typed block exactly when a search of its stored text for the block's id, written
-// as the block's opening line writes it (pmdoc.TypedBlockIDAttribute), finds it: reading the text
-// once changes the work of that answer and not the answer. Each case is a text and the ids looked
-// up in it, among them an id that only begins the text after a `#`, an `id="` whose value ends at
-// the `"` of the next `id="`, and ids written `id="…"` because they hold a space, a `"` or an `&`.
 // If this test fails because it is brittle, delete it.
 func TestAWrittenIDIsFoundWhereASearchOfTheTextFindsIt(t *testing.T) {
 	t.Parallel()
