@@ -17,8 +17,8 @@
 # 48,000 characters taken whole, a paragraph over the block bound refused by name, and
 # `dispatch limits` (A8); a passage only at the end of a block longer than 32,000 characters
 # found by meaning, and a one-line ask option found by its text, each hit naming the block (A9);
-# and a question of 2,001 characters taken by the server's ask route and by a document's
-# decision block (A14).
+# and the boundary for questions submitted to the ask route, distinct from the combined limit
+# on a question and its options in a document's ask block (A14).
 #
 # Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
 # here and never printed), PROJECT (an existing project key), and optionally COMPONENT_SOURCE
@@ -133,7 +133,7 @@ cleanup() {
     close_written "$key"
   fi
   if [[ -n "$source_path" ]]; then
-    send DELETE "$source_path" "$(jq -cn --arg s "$session" '{actor: {kind: "session", id: $s}}')"
+    person_send DELETE "$source_path"
     [[ "$status" == 2?? ]] ||
       printf 'block-graph.sh: could not remove the architecture source %s: HTTP %s: %s\n' \
         "$source_path" "$status" "$(body)" >&2
@@ -183,6 +183,17 @@ body() { head -c 600 "$work/body"; }
 # want_status CODE SECTION WHAT: the last answer's status is CODE.
 want_status() {
   [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
+}
+
+dev_signin() {
+  [[ ! -s "$work/jar" ]] || return 0
+  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
+    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
+    status="curl failed: $(<"$work/curl")"
+  want_status 302 "$1" "dev sign-in as $dev_login"
+  grep -q $'\tdsession\t' "$work/jar" ||
+    fail "$1" "dev sign-in as $dev_login" "the answer set no session cookie"
+  pass "$1" "signed in as $dev_login"
 }
 
 # expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
@@ -724,6 +735,9 @@ component_node() {
 # Components, from the source COMPONENT_SOURCE names.
 case "$component_source" in
   fixture)
+    [[ -n "$dev_login" ]] || fail R12 component \
+      "COMPONENT_SOURCE=fixture adds an architecture source, a write of a setting, which needs the settings scope: set DEV_SIGNIN_LOGIN, whose person holds it"
+    dev_signin R12
     arch_repo="acme/r12-arch"
     jq -cn --arg repo "$arch_repo" '{($repo): {contents: "read", installation_id: 367, files: {
       "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
@@ -735,8 +749,7 @@ case "$component_source" in
       status="curl failed: $(<"$work/curl")"
     want_status 200 R12 "seed the fake GitHub with $arch_repo"
     source_path="/api/v1/projects/$project/architecture-sources/$arch_repo"
-    send PUT "$source_path" \
-      "$(jq -cn --arg s "$session" '{branch: "main", actor: {kind: "session", id: $s}}')"
+    person_send PUT "$source_path" '{"branch": "main"}'
     want_status 200 R12 "add $arch_repo as an architecture source of $project"
     send POST "$source_path/sync"
     want_status 200 R12 "sync $arch_repo"
@@ -965,13 +978,7 @@ node_line A11 "dispatch read --ref <M#b-b1> prints its facts" \
 # A13 and A15 edit comments a person wrote: PATCH /api/v1/comments/{id} is a person's write, by its
 # author alone. DEV_SIGNIN_LOGIN signs the person in once, the session cookie kept in $work/jar.
 if [[ -n "$dev_login" ]]; then
-  status="$(curl -sS -o "$work/body" -w '%{http_code}' -c "$work/jar" \
-    "$base/auth/_dev/signin?login=$(q "$dev_login")" 2>"$work/curl")" ||
-    status="curl failed: $(<"$work/curl")"
-  want_status 302 A13 "dev sign-in as $dev_login"
-  grep -q $'\tdsession\t' "$work/jar" ||
-    fail A13 "dev sign-in as $dev_login" "the answer set no session cookie"
-  pass A13 "signed in as $dev_login"
+  dev_signin A13
 fi
 
 # person_comment SECTION WHAT BODY: the person writes a comment of BODY on $key; sets $posted to
@@ -1653,8 +1660,8 @@ pelicans hum beneath a frosted chapel."
     --reason "block-graph.sh read this ask by meaning; nothing waits on a person."
 fi
 
-# A14 drives the server's ask route directly so the separate CLI question limit does not
-# prevent this check of what the server stores.
+# A14 sends a question at the route's limit and a longer one, then writes the longer
+# question in a document's ask block to check that it keeps its separate limit.
 a14_head="The quarry crew raises one signal at the end of a shift, and this question carries the \
 whole case so a reader decides from it alone. "
 a14_tail=" Which day does the crew raise it? Recommendation: Monday, so the week opens with it."
@@ -1667,13 +1674,20 @@ pass A14 "the question is 2,001 characters"
 
 send POST "/api/v1/issues/$child/asks" \
   "$(jq -cn --arg q "$a14_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
-want_status 201 A14 "open an ask whose question is 2,001 characters"
+want_status 400 A14 "refuse a route question of 2,001 characters"
+expect A14 "the refusal tells the caller to shorten the question" '[true,true]' \
+  '[.code == "CAP_EXCEEDED", (.error | contains("Shorten the question to 1,000 characters or fewer"))]'
+
+a14_route_question="$a14_head${a14_filler:0:$((1000 - ${#a14_head} - ${#a14_tail}))}$a14_tail"
+send POST "/api/v1/issues/$child/asks" \
+  "$(jq -cn --arg q "$a14_route_question" --argjson a "$agent_actor" '{question: $q, actor: $a}')"
+want_status 201 A14 "open an ask whose question is 1,000 characters"
 a14_ask="$(jq -er '.id' "$work/body")" ||
-  fail A14 "an ask whose question is 2,001 characters" "no ask id in: $(body)"
+  fail A14 "an ask whose question is 1,000 characters" "no ask id in: $(body)"
 get "/api/v1/asks/$a14_ask"
-want_status 200 A14 "read the 2,001-character question back"
-expect A14 "the ask holds the question whole" '[2001,true]' \
-  --arg want "$a14_question" '[(.ask.question | length), (.ask.question == $want)]'
+want_status 200 A14 "read the 1,000-character question back"
+expect A14 "the ask holds the question whole" '[1000,true]' \
+  --arg want "$a14_route_question" '[(.ask.question | length), (.ask.question == $want)]'
 
 doc_edit A14 "a decision block whose question is 2,001 characters" changes.md \
   "$(jq -cn --arg q "$a14_question" \
@@ -1691,7 +1705,7 @@ wait_until A14 "the decision block becomes an ask holding the 2,001-character qu
   60 a14_block_ask_written
 run A14 "resolve the decision block's ask" resolve-ask --ask "$a14_block_ask" --kind resolved \
   --reason "block-graph.sh read this question's length; nothing waits on a person."
-run A14 "resolve the 2,001-character ask" resolve-ask --ask "$a14_ask" --kind resolved \
+run A14 "resolve the 1,000-character ask" resolve-ask --ask "$a14_ask" --kind resolved \
   --reason "block-graph.sh read this question's length; nothing waits on a person."
 
 run A6 "resolve the ask whose parts the check read" resolve-ask --ask "$parts_ask" --kind resolved \

@@ -15,11 +15,8 @@
 // main's statements of the block texts at e4cb76f8, frozen (main_e4cb76f8_block_texts.go).
 package refstest
 
-// BacklinkKinds is every node kind refs.BacklinkCounts answers for, sorted, a fresh slice for each
-// caller: a copy of the keys of refs's arm table, which is what the count refuses a kind for not
-// holding, held equal to them by refs's TestRefstestBacklinkKindsAreTheArmTablesKinds. A test
-// outside refs counts the same kinds the count itself declares rather than keeping a list of its
-// own (docs.TestGraphEdgesLosesEveryArmOverAMovedKind).
+// BacklinkKinds returns a fresh, sorted copy of the keys of refs' arm table
+// for tests in packages that cannot import that table.
 func BacklinkKinds() []string {
 	return []string{"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 		"constraint", "interaction", "issue", "lens", "lens_block", "lens_kind", "message", "message_block",

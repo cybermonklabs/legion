@@ -9,17 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// rebuild-refs (refs.RebuildAll) and a document's settlement leave a retired document as it is
-// (artifact_retirements, RetireDocument): a retired document keeps its versions and its blocks
-// readable as they stood when it was retired, and neither writes its refs, block_refs,
-// document_blocks, document_block_texts or document_block_spans rows. The rebuild reads the
-// retirement in its read of the document's text under the document's owner lock
-// (refs' replaceInTx), the lock RetireDocument takes too, so that read is the one that decides;
-// its listing of the documents, read before any lock, leaves the retired ones out and decides
-// nothing. A settlement reads the retirement beside the owner lock it takes (lockArtifactOwner,
-// artifactOwner.Retired), and opens no ask for a new ask block of a retired document, whose ties
-// would be block_refs rows of it (reconcileAskBlocks).
-
 // A rebuild that waited on a document's owner lock while the document was retired writes nothing
 // of it: its refs rows stand as they stood before the run, and the rebuild counts no document.
 //
@@ -131,8 +120,6 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	// typeAskBlock writes document slug and types its ask block, q-<slug>, which it answers with
-	// the document.
 	typeAskBlock := func(slug string) (string, string) {
 		t.Helper()
 		document := writeDocumentThroughTheRequestPath(t, service, database, slug, "# Ties\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
@@ -185,11 +172,6 @@ func TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock(t *testing.T) {
 	}
 }
 
-// documentCitingWhatItsTextDoesNot is a document of issue CORE-1, slug, written through the request
-// path (writeDocumentThroughTheRequestPath) from its nested text (nestedSpec), which cites CORE-2:
-// the request indexes its references, its blocks, its block references and its block texts. Its
-// refs rows then gain an edge to CORE-1, which its text does not cite, as an index of an older
-// text would have left one, so a rebuild of the text deletes it.
 func documentCitingWhatItsTextDoesNot(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	document := writeDocumentThroughTheRequestPath(t, service, database, slug, nestedSpec(slug))
