@@ -61,7 +61,7 @@ private theorem sameRowKeepsGrantDisposition {s : NativeDrain.State} {row : Nati
     KeepsGrantDisposition s (s.setRows owner row) issue id epoch := by
   by_cases owns : issue = owner
   · subst issue
-    simpa only [KeepsGrantDisposition, NativeDrain.State.setRows, ite_eq_left rfl] using same
+    simpa [KeepsGrantDisposition, NativeDrain.State.setRows] using same
   · simp [KeepsGrantDisposition, NativeDrain.State.setRows, owns]
 
 private theorem nativeKeepsHeldDisposition {s t : NativeDrain.State} {f g p event owner issue id epoch}
@@ -72,7 +72,6 @@ private theorem nativeKeepsHeldDisposition {s t : NativeDrain.State} {f g p even
   by_cases other : issue = owner
   · subst owner
     cases move <;> try rfl
-    case fleet => cases scope
     case authorizeStartCancellation => exact sameRowKeepsGrantDisposition rfl
     case cancelStart => exact sameRowKeepsGrantDisposition (by simp [NativeDrain.Rows.dispose, put])
     case cancel =>
@@ -127,6 +126,7 @@ private theorem heldDispositionStep {s t : RuleRunner.State} {p event issue id e
       (fun e eq => noExit (Or.inr (Or.inl ⟨e, congrArg RuleRunner.Event.drain eq⟩)))
   case ingress => cases ‹RuleRunner.Ingress› <;> rfl
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl
+  all_goals exact afterFleetKeepsGrantDisposition _ _ _ _ _ _ _
 
 /-- A held grant's exact address cannot be cancelled or transferred, and an
 unanswered grant cannot be completed. Only the same-issue compare-and-set

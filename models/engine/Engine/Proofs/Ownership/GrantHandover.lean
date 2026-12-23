@@ -101,7 +101,7 @@ private theorem nativeFinishConclusion {s t : RuleRunner.State} {p issue epoch t
   cases edge
   cases ‹NativeDrain.Step _ _ _ _ _ _›
   expose_names
-  exact ⟨rfl, Or.inl ⟨_, _, rfl, rfl⟩, Nat.le_of_eq (by assumption), by assumption,
+  refine ⟨rfl, Or.inl ⟨_, _, rfl, rfl⟩, Nat.le_of_eq (by assumption), by assumption,
     rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
   simp [NativeDrain.State.setControl, NativeDrain.State.ledger, put]
 
@@ -111,7 +111,7 @@ private theorem nativeAbortConclusion {s t : RuleRunner.State} {p issue epoch}
   cases edge
   cases ‹NativeDrain.Step _ _ _ _ _ _›
   expose_names
-  exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl, rfl⟩),
+  refine ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl, rfl⟩),
     Nat.le_trans (Nat.le_of_eq (by assumption)) (Nat.le_succ _), by assumption,
     rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
   simp [NativeDrain.State.setControl, NativeDrain.State.ledger, put]

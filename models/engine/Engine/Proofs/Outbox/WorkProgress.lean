@@ -82,7 +82,7 @@ private theorem recurringWorkReply (r : Runner Original) (boot : Boots r) (servi
   obtain ⟨issue, scope⟩ := fixedReplyIssue r j duty (ready j after quiet).1
   obtain ⟨m, bound, unbuffered, live⟩ := quietLiveIssueRecurs r boot service limits configured j issue (by
     intro m bound
-    exact keeps m (by omega)
+    exact keeps m (by omega))
   have past : k ≤ m := by omega
   have lower := Nat.le_trans later past
   exact ⟨m, past, workReadyOnQuietIssue r boot limits (configured 0) m id issue duty (stored m lower)

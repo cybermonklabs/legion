@@ -6,7 +6,7 @@ namespace Engine.V7.Contracts.Proofs.Outbox
 
 open Engine.V6 TimedFleet
 
-private theorem lastBefore (p : Nat → Prop) (first last : Nat) :
+theorem lastBefore (p : Nat → Prop) (first last : Nat) :
     (∀ j, first ≤ j → j < last → ¬ p j) ∨
       ∃ j, first ≤ j ∧ j < last ∧ p j ∧ ∀ k, j < k → k < last → ¬ p k := by
   classical
@@ -27,7 +27,7 @@ private theorem lastBefore (p : Nat → Prop) (first last : Nat) :
           exact new ⟨by omega, selected⟩
         · exact rest k lo (by omega) selected
 
-private theorem exitHasInstalledEpoch {s : RuleRunner.State} {event : RuleRunner.Event} {issue : IssueId}
+theorem exitHasInstalledEpoch {s : RuleRunner.State} {event : RuleRunner.Event} {issue : IssueId}
     (exit : DrainExitLabel s event issue) : ∃ generation, Ownership.Concludes s event issue generation := by
   rcases exit with ⟨epoch, target, label⟩ | ⟨epoch, label⟩ | ⟨attached, ⟨epoch, target, label⟩ | ⟨epoch, label⟩⟩
   · exact ⟨epoch, Or.inl ⟨epoch, target, label, rfl⟩⟩
@@ -104,6 +104,7 @@ theorem successfulGrantEnabledAtActiveCut (r : Runner Original) (boot : Boots r)
   have policy : r.policy m = Original := by simp [Runner.policy]
   exact ⟨event, next, selected, policy.symm ▸ step, policy.symm ▸ urgency⟩
 
+#print axioms exitHasInstalledEpoch
 #print axioms successfulGrantWindowAtActiveCut
 #print axioms successfulGrantEnabledAtActiveCut
 

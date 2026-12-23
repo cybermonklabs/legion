@@ -46,10 +46,11 @@ theorem coveredDrainGetsConclusion (r : Runner Original) (boot : Boots r) (servi
     (duties : ∀ m ≥ k, (r.state m).native.dutyDrain.covered (timed (r.state m)) issue old (epoch-1))
     (keeps : ∀ m ≥ k, (r.state m).keepsMode (r.state m).fleet) :
     ∃ m ≥ k, r.owner m = .dispatch ∧ DrainExitLabel (r.state m) (r.event m) issue := by
+  have fullService := service
   obtain ⟨_, _, _, _, _, _, _, _, _, _, conclusions, _⟩ := service
   obtain ⟨m, later, owner, selected⟩ := conclusions issue epoch k (by
     intro n prior
-    obtain ⟨j, after, quiet, live⟩ := quietLiveIssueRecurs r boot service limits configured n issue
+    obtain ⟨j, after, quiet, live⟩ := quietLiveIssueRecurs r boot fullService limits configured n issue
       (fun j past => keeps j (Nat.le_trans prior past))
     have far := Nat.le_trans prior after
     obtain ⟨event, next, selection, step, urgency⟩ := coveredDrainOffersAbort r boot limits (configured 0) j issue epoch

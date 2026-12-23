@@ -63,7 +63,11 @@ private theorem trainKeepsStamp {s t : NativeFinalization.State} {f next p e sel
 
 private def LocalPhaseMove (s t : RuleRunner.State) (e : RuleRunner.Event) (i : IssueId) : Prop :=
   (Stamps s.fleet t.fleet i ∧ ¬ (s.modeIssue = some i ∧ ∃ epoch target, e = .mode (.finishSwitch epoch target))) ∨
-  (∃ old target, (t.native.drain.ledger t.fleet i).phase = .draining old target) ∨
+  (∃ old target,
+    (e = .drain (.fence i target) ∨ (s.modeIssue = some i ∧ e = .mode (.fence target))) ∧
+    (t.native.drain.ledger t.fleet i).phase = .draining old target ∧
+    ∃ row, (world t).dispatch.issues i = some row ∧
+      row.modeEpoch = (t.native.drain.ledger t.fleet i).epoch) ∨
   ∃ generation, Concludes s e i generation
 
 private theorem noPhaseMove {s t : RuleRunner.State} {e : RuleRunner.Event} {i : IssueId}
@@ -77,7 +81,8 @@ private def NativeExit (e : NativeDrain.Event) (i : IssueId) : Prop :=
 
 private def NativePhase (t : NativeDrain.State) (f g : TimedFleet.State) (e : NativeDrain.Event) (j : IssueId) : Prop :=
   Stamps f g j ∨
-    (∃ old target, (t.ledger g j).phase = .draining old target) ∨ NativeExit e j
+    (∃ old target, e = .fence j target ∧ (t.ledger g j).phase = .draining old target ∧
+      ∃ row, (NativeDrain.world g).dispatch.issues j = some row ∧ row.modeEpoch = (t.ledger g j).epoch) ∨ NativeExit e j
 
 private theorem fencePhase (s : NativeDrain.State) (f : TimedFleet.State) (i j : IssueId)
     (x : Issue) (old target : OpaqueModeDrain.Mode) :
@@ -85,7 +90,11 @@ private theorem fencePhase (s : NativeDrain.State) (f : TimedFleet.State) (i j :
       f (NativeDrain.reflect f i x old (x.modeEpoch + 1)) (.fence i target) j := by
   by_cases same : j = i
   · subst j
-    exact Or.inr (Or.inl ⟨old, target, by simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]⟩)
+    refine Or.inr (Or.inl ⟨old, target, rfl, ?_,
+      { x with stepless := decide (old = .a2), modeEpoch := x.modeEpoch + 1 }, ?_, ?_⟩)
+    · simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
+    · simp [NativeDrain.reflect, NativeDrain.world, put]
+    · simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put]
   · exact Or.inl (unchangedStamp (by simp [NativeDrain.reflect, NativeDrain.world, put, same]))
 
 private theorem exitPhase {t : NativeDrain.State} {e : NativeDrain.Event} (f : TimedFleet.State) (i j : IssueId)
@@ -104,6 +113,19 @@ private theorem nativeLedgerPhase {s t : NativeDrain.State} {f g p e i}
   case fence => exact fencePhase _ _ _ _ _ _ _
   case finishSwitch => exact exitPhase _ _ _ _ _ _ (Or.inl ⟨_, _, rfl⟩)
   case abortSwitch => exact exitPhase _ _ _ _ _ _ (Or.inr ⟨_, rfl⟩)
+
+private theorem attachedFenceRow {s : RuleRunner.State} {i : IssueId} {next : OpaqueModeDrain.State}
+    (observes : RuleRunner.observeMode s.fleet i s.mode) (configured : s.native.limits = some limits)
+    (target : OpaqueModeDrain.Mode) :
+    ∃ row, (NativeDrain.world (RuleRunner.reflectMode s.fleet i next)).dispatch.issues i = some row ∧
+      row.modeEpoch = ((s.native.afterAttachedMode s.fleet i next (.fence target)).drain.ledger
+        (RuleRunner.reflectMode s.fleet i next) i).epoch := by
+  obtain ⟨x, found, _, _⟩ := observes
+  refine ⟨{ x with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next }, ?_, ?_⟩
+  · change put (world s).dispatch.issues i ((world s).dispatch.issues i |>.map _) i = _
+    simp [found, put]
+  · simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
+      NativeDrain.State.ledger, NativeDrain.State.setControl, configured, put]
 
 private def AttachedPhaseInput (s t : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) : Prop :=
   (s.phase = t.phase ∧ s.epoch = t.epoch ∧ ∀ epoch target, event ≠ .finishSwitch epoch target) ∨
@@ -171,7 +193,7 @@ private theorem localPhaseMove {s t : RuleRunner.State} {p e limits}
       · refine Or.inl ⟨reflectSameStamp observes phase epoch, ?_⟩
         rintro ⟨_, epoch, target, falseFinish⟩
         exact stable epoch target (RuleRunner.Event.mode.inj falseFinish)
-      · refine Or.inr (Or.inl ⟨old, target, ?_⟩)
+      · refine Or.inr (Or.inl ⟨old, target, Or.inr ⟨bound, rfl⟩, ?_, attachedFenceRow observes configured target⟩)
         simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
           NativeDrain.State.ledger, NativeDrain.State.setControl, configured, put, enters]
       · rcases exits with ⟨epoch, target, rfl⟩ | ⟨epoch, rfl⟩
@@ -192,7 +214,8 @@ private theorem localPhaseMove {s t : RuleRunner.State} {p e limits}
     have data := nativeLedgerPhase (‹NativeDrain.Step _ _ _ _ _ _›) (by assumption) i
     rcases data with stable | draining | finished
     · exact noPhaseMove stable (by intro _ bad; cases bad)
-    · exact Or.inr (Or.inl draining)
+    · obtain ⟨old, target, label, phase, row⟩ := draining
+      exact Or.inr (Or.inl ⟨old, target, Or.inl (congrArg RuleRunner.Event.drain label), phase, row⟩)
     · rcases finished with ⟨epoch, target, label⟩ | ⟨epoch, label⟩
       · exact Or.inr (Or.inr ⟨epoch, Or.inl ⟨_, _, congrArg RuleRunner.Event.drain label, rfl⟩⟩)
       · exact Or.inr (Or.inr ⟨epoch+1, Or.inr (Or.inl ⟨_, congrArg RuleRunner.Event.drain label, rfl⟩)⟩)
@@ -218,7 +241,7 @@ private theorem localPhaseMove {s t : RuleRunner.State} {p e limits}
     exact noPhaseMove (trainKeepsStamp (by assumption) i) (by intro _ bad; cases bad)
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
-private theorem runPhaseMove (r : Runner Original) (n i : Nat)
+theorem runPhaseMove (r : Runner Original) (n i : Nat)
     (configured : (r.state n).native.limits = some limits) :
     LocalPhaseMove (r.state n) (r.state (n+1)) (r.event n) i := by
   cases tag : r.senderEvent n with
@@ -240,7 +263,7 @@ theorem activeStampStepWithoutConclusion (r : Runner Original) (n i : Nat) (x y 
     (active : ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) i).phase = .active mode)
     (notConcluded : ∀ generation, ¬ Concludes (r.state n) (r.event n) i generation) :
     x.modeEpoch = y.modeEpoch ∧ x.stepless = y.stepless := by
-  rcases runPhaseMove r n i configured with stable | ⟨old, target, draining⟩ | ⟨generation, ended⟩
+  rcases runPhaseMove r n i configured with stable | ⟨old, target, _, draining, _⟩ | ⟨generation, ended⟩
   · exact stable.1 x y before after
   · rw [active] at draining
     cases draining
@@ -254,7 +277,7 @@ theorem noControlStampStep (r : Runner Original) (n i : Nat) (x y : Issue)
     (before : (world (r.state n)).dispatch.issues i = some x)
     (after : (world (r.state (n+1))).dispatch.issues i = some y) :
     x.modeEpoch = y.modeEpoch := by
-  rcases runPhaseMove r n i configured with stable | ⟨old, target, draining⟩ | ⟨generation, ended⟩
+  rcases runPhaseMove r n i configured with stable | ⟨old, target, _, draining, _⟩ | ⟨generation, ended⟩
   · exact (stable.1 x y before after).1
   · exact (noControlNoDraining (r.state (n+1)) i uncontrolled old target draining).elim
   · have written := conclusionStoresControl r n i generation configured ended
@@ -278,7 +301,7 @@ theorem cutoverCoverage (r : Runner Original) (input : InputTrace) (n i : Nat) (
   have remains : (r.state (n+1)).native.limits = some limits := by
     rw [r.configurationIsImmutable, ← r.configurationIsImmutable n]
     exact configured
-  rcases track with ⟨unchanged, noFinish⟩ | ⟨old, target, draining⟩ | ⟨generation, ended⟩
+  rcases track with ⟨unchanged, noFinish⟩ | ⟨old, target, _, draining, _⟩ | ⟨generation, ended⟩
   · obtain ⟨sameEpoch, sameMode⟩ := unchanged x y before after
     rcases changed with bad | bad | forced
     · exact (bad sameEpoch).elim
@@ -287,6 +310,7 @@ theorem cutoverCoverage (r : Runner Original) (input : InputTrace) (n i : Nat) (
   · exact (outOfDrain old target (by simpa [project, ProjectedModeLedger, remains] using draining)).elim
   · exact coveredDispositionAtConclusion r input boot n i generation configured ended
 
+#print axioms runPhaseMove
 #print axioms cutoverCoverage
 
 end Engine.V7.Contracts.Ownership
