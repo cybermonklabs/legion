@@ -3,6 +3,7 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual` too, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)); the rest of this page describes the pod of a checkout.
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
@@ -834,6 +835,8 @@ A new clone runs these steps, in this order:
 
 - where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
+
+- where the cache is a git cache, which only a virtual workspace's checkout instead reads ([A virtual workspace](a-virtual-workspace.md#the-cache)), `git-cache-fetch` in place of the steps above: one `git fetch` of the default branch from the git cache, under the provisioning token as HTTP Basic auth;
 
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;
 

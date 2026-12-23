@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -70,6 +71,8 @@ type SandboxConfig struct {
 	// microVM (AnyMicroVM), which every project whose controller's pod runs in one has: its type is
 	// microvm.
 	MicroVM *MicroVM
+	// Virtual is runtime.kubernetes.sandbox.virtual; nil when the configuration names none.
+	Virtual *Virtual
 }
 
 // MicroVM is runtime.kubernetes.sandbox.microvm: the GKE ComputeClass whose nodes run the microVM
@@ -100,6 +103,30 @@ type MicroVM struct {
 // exchanges for a Google one (workloadIdentityVolumes), and the cluster's identity provider.
 type MetadataEndpoint struct {
 	WorkloadPool, IdentityProvider string
+}
+
+// Virtual is runtime.kubernetes.sandbox.virtual: which microVM issue pods mount a virtual
+// workspace (VirtualWorkspace), the size of each such pod's raw block device, which the microVM
+// block's StorageClass provisions, whether its lower layer lists each directory on its first
+// lookup rather than the whole tree when it mounts, and the git cache's base URL its vws sidecar
+// and workspace-init read the repository from (DefaultGitCache unless the block names another).
+type Virtual struct {
+	Issues, Repositories []string
+	DiskSize             resource.Quantity
+	LazyListing          bool
+	GitCache             string
+}
+
+// VirtualWorkspace reports whether issue's pod, of repository repo, mounts a virtual workspace:
+// the block names the issue's exact key or the repository in any case, and the pod runs in a
+// microVM (Of), the one sandbox whose kernel the vws sidecar can mount in.
+func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
+	v := c.Virtual
+	if v == nil || c.Of(issue) != SandboxMicroVM {
+		return false
+	}
+	return slices.Contains(v.Issues, issue) ||
+		slices.ContainsFunc(v.Repositories, func(named string) bool { return strings.EqualFold(named, repo) })
 }
 
 // Of is the sandbox issue's pod runs in: Type, or the other one when CanaryIssues names the
