@@ -1,4 +1,11 @@
-import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  infiniteQueryOptions,
+  queryOptions,
+  replaceEqualDeep,
+  skipToken,
+  useInfiniteQuery,
+} from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { api, isNotOfferedYet } from "../../api/client";
@@ -12,18 +19,76 @@ import {
   conversationCommentsQuery,
   useCommentRows,
 } from "./conversation-comments";
+import type { ConversationFilter } from "./conversation-model";
+
+type AskThread = IssueAskThreadRow & {
+  readonly last_activity_at?: string;
+  readonly carried?: true;
+};
 
 interface AskPage {
   readonly before: string | null;
   readonly remaining: number;
-  readonly threads: readonly (IssueAskThreadRow & { readonly last_activity_at?: string })[] | null;
+  readonly threads: readonly AskThread[] | null;
 }
+
+function shareAskPages(previous: unknown, next: unknown): unknown {
+  const before = previous as InfiniteData<AskPage> | undefined;
+  const after = next as InfiniteData<AskPage>;
+  const last = after.pages.at(-1);
+  if (before === undefined || last === undefined || before === after) return after;
+
+  const present = new Set<string>();
+  for (const page of after.pages) {
+    for (const ask of page.threads ?? []) {
+      if (!ask.carried) present.add(ask.id);
+    }
+  }
+  const carried = new Map<string, AskThread>();
+  for (const page of before.pages) {
+    for (const ask of page.threads ?? []) {
+      if (!present.has(ask.id)) carried.set(ask.id, ask.carried ? ask : { ...ask, carried: true });
+    }
+  }
+
+  const pages = after.pages.map((page, index) => {
+    const held = page.threads ?? [];
+    const fresh = held.some((ask) => ask.carried) ? held.filter((ask) => !ask.carried) : held;
+    if (index === after.pages.length - 1 && carried.size > 0) {
+      return { ...page, threads: [...fresh, ...carried.values()] };
+    }
+    return fresh === held ? page : { ...page, threads: fresh };
+  });
+  return replaceEqualDeep(before, { ...after, pages });
+}
+
+export const conversationAskThreadsKey = (issueKey: string) =>
+  ["asks", issueKey, "threads", { view: "conversation" }] as const;
+
+export const conversationUnreadQuery = (
+  issueKey: string,
+  since: string | undefined,
+  filter: ConversationFilter
+) =>
+  queryOptions({
+    ...EVENT_FRESH,
+    queryKey: ["comments", issueKey, "conversation-unread", since, filter],
+    queryFn:
+      since === undefined
+        ? skipToken
+        : () =>
+            api.get(
+              "/api/v1/issues/{key}/conversation-unread",
+              { key: issueKey },
+              { since, filter }
+            ),
+  });
 
 export const conversationAsksQuery = (issueKey: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
-    queryKey: ["asks", issueKey, "thread"],
+    queryKey: conversationAskThreadsKey(issueKey),
     queryFn: async ({ pageParam }): Promise<AskPage> => {
       try {
         return await api.listAskThreads(issueKey, {
@@ -43,6 +108,7 @@ export const conversationAsksQuery = (issueKey: string) =>
     },
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,
+    structuralSharing: shareAskPages,
   });
 
 export function newestFrontier(comments: string | undefined, asks: string | undefined) {
@@ -76,7 +142,7 @@ export function useConversationThreadPages(issueKey: string) {
   }, [asks.data]);
   const commentFrontier = activityFrontier(comments.data, false);
   const askFrontier = asks.hasNextPage
-    ? asks.data?.pages.at(-1)?.threads?.at(-1)?.last_activity_at
+    ? asks.data?.pages.at(-1)?.threads?.findLast((ask) => !ask.carried)?.last_activity_at
     : undefined;
   const frontier = newestFrontier(
     comments.isFetchNextPageError ? undefined : commentFrontier,
@@ -102,9 +168,11 @@ export function useConversationThreadPages(issueKey: string) {
     hasOlder: next !== undefined,
     isFetchingNextPage,
     loadOlder,
+    olderBusy: isFetching,
     olderError: isFetchNextPageError,
     olderKind: next === "asks" ? "question" : "comment",
     olderLeft: olderRead.data?.pages.at(-1)?.remaining ?? 0,
     threadsFetched: asks.isFetched && comments.isFetched,
+    unreadFrontier: newestFrontier(commentFrontier, askFrontier),
   };
 }

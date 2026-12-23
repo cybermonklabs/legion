@@ -173,13 +173,27 @@ function drawnTurns(page: Page): Promise<{ at: number; ids: string[] }> {
 }
 
 async function loadAllOlder(page: Page, maximum: number): Promise<void> {
-  const traffic = watchApiRequests(page);
   const older = page.getByRole("button", { name: "Load older conversations" });
   for (let index = 0; index < maximum; index += 1) {
-    await expectQueriesSettled(page, traffic, async () => {});
+    await expect
+      .poll(() =>
+        older.evaluateAll((buttons) =>
+          buttons.some((button) => (button as HTMLButtonElement).disabled)
+        )
+      )
+      .toBe(false);
     if ((await older.count()) === 0) return;
-    await expect(older).toBeEnabled();
+    const answer = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        response.request().method() === "GET" &&
+        /\/api\/v1\/issues\/[^/]+\/(?:comments|asks)$/u.test(url.pathname) &&
+        url.searchParams.get("order") === "activity" &&
+        url.searchParams.has("before")
+      );
+    });
     await older.evaluate((button: HTMLButtonElement) => button.click());
+    expect((await answer).ok()).toBe(true);
   }
   await expect(older).toHaveCount(0);
 }

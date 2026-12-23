@@ -65,7 +65,11 @@ import {
   listedReplies,
   matchesFilter,
 } from "./conversation-model";
-import { useConversationThreadPages } from "./conversation-pages";
+import {
+  conversationAskThreadsKey,
+  conversationUnreadQuery,
+  useConversationThreadPages,
+} from "./conversation-pages";
 import {
   redirectedReplyTarget,
   useHeldReplyTo,
@@ -121,10 +125,12 @@ export const ConversationTab = memo(function ConversationTab({
     hasOlder,
     isFetchingNextPage,
     loadOlder,
+    olderBusy,
     olderError,
     olderKind,
     olderLeft,
     threadsFetched,
+    unreadFrontier,
   } = useConversationThreadPages(issueKey);
   const messages = useQuery({
     queryKey: ["issue-messages", issueKey],
@@ -211,7 +217,7 @@ export const ConversationTab = memo(function ConversationTab({
             (conversation) =>
               (revealed.current?.issueKey === issueKey &&
                 revealed.current.ids.has(conversation.id)) ||
-              compareTimestamps(conversation.at, frontier) >= 0
+              compareTimestamps(conversation.at, frontier) > 0
           ),
     [conversations, frontier, issueKey]
   );
@@ -243,7 +249,6 @@ export const ConversationTab = memo(function ConversationTab({
     [filter, heldCardReplies, openThreads, phone.holds, reached]
   );
   const [drawnFocus, setDrawnFocus] = useState<string>();
-  const unreadCount = shown.filter((conversation) => isUnread(conversation.at, unreadFrom)).length;
   useEffect(() => {
     if (focus === undefined || filter === "all") return;
     if (shown.some((conversation) => conversation.id === focus.id)) return;
@@ -380,13 +385,43 @@ export const ConversationTab = memo(function ConversationTab({
   );
   const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
-  const jumpShown =
-    !loading &&
-    visible &&
-    phoneThread === undefined &&
-    !follow.atTop &&
-    !follow.newestCardOnScreen &&
-    shown.length > 0;
+  const awayFromLatest =
+    !loading && visible && phoneThread === undefined && !follow.atTop && !follow.newestCardOnScreen;
+  const needsUnreadCount =
+    awayFromLatest &&
+    hasOlder &&
+    unreadFrom !== undefined &&
+    (unreadFrontier === undefined || compareTimestamps(unreadFrontier, unreadFrom) >= 0);
+  const remoteUnread = useQuery(
+    conversationUnreadQuery(issueKey, needsUnreadCount ? unreadFrom : undefined, filter)
+  );
+  let unreadCount = remoteUnread.data ?? 0;
+  if (!needsUnreadCount) {
+    for (const item of shown) {
+      if (isUnread(item.at, unreadFrom)) unreadCount += 1;
+    }
+  } else if (remoteUnread.data !== undefined) {
+    for (const item of conversations) {
+      if (
+        item.kind !== "comment" &&
+        item.kind !== "ask" &&
+        matchesFilter(item, filter) &&
+        isUnread(item.at, unreadFrom)
+      ) {
+        unreadCount += 1;
+      }
+    }
+    for (const item of shown) {
+      if (
+        item.kind === "comment" &&
+        !matchesFilter(item, filter) &&
+        isUnread(item.at, unreadFrom)
+      ) {
+        unreadCount += 1;
+      }
+    }
+  }
+  const jumpShown = awayFromLatest && (shown.length > 0 || unreadCount > 0);
   const jumpRef = useRef<HTMLButtonElement>(null);
   useFootInset(jumpRef, jumpShown, "top");
   useFloatEdges(jumpRef, jumpShown);
@@ -501,7 +536,7 @@ export const ConversationTab = memo(function ConversationTab({
       isClosed,
       issueArtifacts,
       readAskThreadSeedTime: () =>
-        queryClient.getQueryState(["asks", issueKey, "thread"])?.dataUpdatedAt,
+        queryClient.getQueryState(conversationAskThreadsKey(issueKey))?.dataUpdatedAt,
       viewerLogin,
     }),
     [actions, composerSending, isClosed, issueArtifacts, issueKey, queryClient, viewerLogin]
@@ -642,7 +677,7 @@ export const ConversationTab = memo(function ConversationTab({
               ) : null}
               <button
                 className={`min-h-11 px-3 text-sm ${textMutedOnCanvas}`}
-                disabled={isFetchingNextPage}
+                disabled={olderBusy}
                 onClick={loadOlder}
                 type="button"
               >

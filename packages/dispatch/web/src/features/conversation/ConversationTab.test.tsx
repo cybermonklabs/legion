@@ -16,6 +16,7 @@ import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
@@ -39,6 +40,7 @@ import {
 } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { ownReplies } from "../../__tests__/own-replies";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
@@ -217,6 +219,7 @@ function askRow(overrides: Partial<Ask> = {}, replies: Comment[] = []): IssueAsk
 
 test("the first load reads 25 threads of each and no more", async () => {
   const newest = comment("newest", { created_at: "2026-09-20T01:00:00Z" });
+  const boundary = comment("boundary", { created_at: "2026-09-20T00:30:00Z" });
   const older = comment("older", { created_at: "2026-09-20T00:00:00Z" });
   const question = askRow({
     created_at: "2026-09-20T02:00:00Z",
@@ -231,7 +234,7 @@ test("the first load reads 25 threads of each and no more", async () => {
   const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   comments.mockImplementation(async (_key, options) =>
     options?.before === undefined
-      ? { ...commentThreadPage([newest]), before: "older", remaining: 1 }
+      ? { ...commentThreadPage([newest, boundary]), before: "older", remaining: 1 }
       : commentThreadPage([older])
   );
   const view = render(tab({}, true, newQueryClient()));
@@ -244,6 +247,117 @@ test("the first load reads 25 threads of each and no more", async () => {
   } finally {
     view.unmount();
     asks.mockRestore();
+    stub.restore();
+  }
+});
+
+test("a draft stays mounted when a new question pushes its card off a full page", async () => {
+  const user = userEvent.setup();
+  const oldest = askRow({
+    id: "oldest-question",
+    question: "The question with the draft",
+    state: "answered",
+    answer: { at: baseAsk.created_at, selected: ["Ship"], text: null, user: "alice" },
+  });
+  const newer = Array.from({ length: 24 }, (_, i) =>
+    askRow({ id: `newer-${i}`, created_at: `2026-09-11T${String(23 - i).padStart(2, "0")}:00:00Z` })
+  );
+  const arrived = askRow({
+    id: "arrived-question",
+    created_at: "2026-09-12T00:00:00Z",
+    question: "The question that just arrived",
+  });
+  const rows = (list: readonly IssueAskThreadRow[]) =>
+    list.map((ask) => ({ ...ask, last_activity_at: ask.created_at }));
+  const stub = stubLists();
+  const asks = spyOn(api, "listAskThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: rows([...newer, oldest]),
+  });
+  const client = newQueryClient();
+  const view = render(tab({}, true, client));
+  try {
+    const question = await screen.findByText(oldest.question);
+    const turn = question.closest<HTMLElement>("[data-turn]");
+    if (turn === null) throw new Error("expected the question's card");
+    await user.click(within(turn).getByRole("button", { name: "Write a reply" }));
+    const draft = await within(turn).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.type(draft, "Keep this draft with the question");
+
+    asks.mockImplementation(async (_key, options) =>
+      options?.before === undefined
+        ? { before: "older", remaining: 1, threads: rows([arrived, ...newer]) }
+        : { before: null, remaining: 0, threads: rows([oldest]) }
+    );
+    await act(async () => client.invalidateQueries({ queryKey: ["asks", "CORE-1"] }));
+    await screen.findByText(arrived.question);
+    expect(draft.isConnected).toBe(true);
+    expect(document.activeElement).toBe(draft);
+    expect(draft.value).toBe("Keep this draft with the question");
+
+    const older = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Load older conversations",
+    });
+    await act(async () => older.click());
+    await waitFor(() => expect(older).not.toBeInTheDocument());
+    expect(within(turn).getByRole("textbox", { name: "Reply" })).toBe(draft);
+    expect(draft.value).toBe("Keep this draft with the question");
+  } finally {
+    view.unmount();
+    client.clear();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
+test("threads tied across a page boundary appear together in their original order", async () => {
+  const user = userEvent.setup();
+  const newest = comment("newest", { created_at: "2026-09-21T00:00:00Z" });
+  const firstOnServer = comment("00000000-0000-4000-8000-000000000002");
+  const secondOnServer = comment("00000000-0000-4000-8000-000000000001");
+  const stub = stubLists();
+  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  comments.mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage([newest, firstOnServer]), before: "older", remaining: 1 }
+      : commentThreadPage([secondOnServer])
+  );
+  const view = render(tab({}, true, newQueryClient()));
+  const ids = () =>
+    Array.from(view.container.querySelectorAll("[data-turn]"), (turn) =>
+      turn.getAttribute("data-turn")
+    );
+  try {
+    await screen.findByText(newest.body);
+    expect(ids()).toEqual([`comment:${newest.id}`]);
+    await user.click(screen.getByRole("button", { name: "Load older conversations" }));
+    await screen.findByText(secondOnServer.body);
+    expect(ids()).toEqual([
+      `comment:${newest.id}`,
+      `comment:${secondOnServer.id}`,
+      `comment:${firstOnServer.id}`,
+    ]);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("paged questions do not replace the focused ask's flat-list cache", async () => {
+  const legacy = askRow({ id: "cached-ask" });
+  const drawn = askRow({ id: "paged-ask", question: "Question from the paged read" });
+  const stub = stubLists({ asks: [drawn] });
+  const client = newQueryClient();
+  const legacyKey = ["asks", "CORE-1", "thread"];
+  client.setQueryData(legacyKey, [legacy]);
+  const view = render(tab({}, true, client));
+  try {
+    await screen.findByText(drawn.question);
+    expect(client.getQueryData(legacyKey)).toEqual([legacy]);
+  } finally {
+    view.unmount();
+    client.clear();
     stub.restore();
   }
 });
@@ -2666,6 +2780,55 @@ test(
       await waitFor(() => expect(screen.queryByText("A resolved comment")).not.toBeInTheDocument());
 
       expect(screen.getByTestId("jump-to-latest").textContent).toBe("Jump to latest");
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+test(
+  "Jump to latest counts unread threads beyond the loaded page",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const unreadSince = "2026-09-19T00:00:00Z";
+    const stub = stubLists({ unread: [headEvent(9, unreadSince)] });
+    const roots = Array.from({ length: 25 }, (_, i) =>
+      comment(`unread-${i}`, {
+        created_at: `2026-09-20T00:${String(i).padStart(2, "0")}:00Z`,
+        resolved: i === 24,
+      })
+    );
+    const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+    comments.mockResolvedValue({ ...commentThreadPage(roots), before: "older", remaining: 35 });
+    const reads: string[] = [];
+    answerRequests(
+      http.get("/api/v1/issues/CORE-1/conversation-unread", ({ request }) => {
+        const { searchParams } = new URL(request.url);
+        expect(searchParams.get("since")).toBe(unreadSince);
+        const filter = searchParams.get("filter") ?? "";
+        reads.push(filter);
+        return Response.json(filter === "closed" ? 11 : 60);
+      })
+    );
+    const view = render(tab({ "CORE-1": issueState([], 3) }, true, newQueryClient()));
+    try {
+      await screen.findByText(roots[24]?.body ?? "");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      expect(reads).toEqual([]);
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => window.dispatchEvent(new Event("scroll")));
+      await waitFor(() => expect(screen.getByTestId("jump-to-latest")).toHaveTextContent("60 new"));
+      await user.click(screen.getByRole("button", { name: "Closed" }));
+      await waitFor(() => expect(screen.getByTestId("jump-to-latest")).toHaveTextContent("11 new"));
+      expect(reads).toEqual(["all", "closed"]);
+      expect(comments).toHaveBeenCalledTimes(1);
     } finally {
       view.unmount();
       layout.restore();
