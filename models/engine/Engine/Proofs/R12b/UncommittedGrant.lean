@@ -101,7 +101,6 @@ private theorem commitStart (merge : OpaqueMerge.State) (i id : Nat)
 
 private theorem capturesSend (merge : OpaqueMerge.State) :
     rules.permitsDrainFleet (staged merge) (.send 8) (sentFleet merge) := by
-  let s := staged merge
   refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
     cases kind <;> try cases queued
@@ -112,10 +111,15 @@ private theorem capturesSend (merge : OpaqueMerge.State) :
         have same : (⟨8, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj queued
         subst effect
         exact ⟨rfl, rfl, row, rfl, ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩⟩
-      · have pending : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+      · have pending : (NativeDrain.world (staged merge).fleet).daemon.attempts 8 = some attempt := rfl
+        have wrong : attempt.key.issue ≠ i := Ne.symm atIssue
         simp only [NativeDrain.captureQueue, pending] at queued
-        cases old : (s.native.drain.rows i).effects (.start, 8) <;>
-          simp [old, attempt, key, Ne.symm atIssue] at queued
+        cases old : ((staged merge).native.drain.rows i).effects (.start, 8)
+        · rw [old] at queued
+          cases queued
+        · rw [old] at queued
+          simp only [wrong, false_and, ite_false] at queued
+          cases queued
     · simp [NativeDrain.captureQueue, atId] at queued
   · rintro i ⟨kind, id⟩ wrote
     cases kind <;> try cases wrote
@@ -147,7 +151,9 @@ private def buffered (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def runningWorld (merge : OpaqueMerge.State) : World :=
   let w := sentWorld merge
-  { w with daemon := { w.daemon with attempts := put w.daemon.attempts 8 (some ⟨key, .architect, .running⟩) } }
+  { w with daemon := { w.daemon with
+    attempts := put w.daemon.attempts 8 (some ⟨key, .architect, .running⟩)
+    architectAuthority := put w.daemon.architectAuthority key (some 8) } }
 
 private def readyFleet (merge : OpaqueMerge.State) :=
   NativeTiming.acceptReady (buffered merge).fleet 8 ticket (runningWorld merge)
