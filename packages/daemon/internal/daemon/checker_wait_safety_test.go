@@ -26,14 +26,12 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 	for _, name := range names {
 		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
 	}
-	// Each case starts an independent architect beside the checker in the checker's live pod. The
-	// pod's start gate holds that second start until the checker's session load settles, a timer
-	// stillClock never fires, so the rig runs on the real clock, as the independent-hold proof does.
-	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
+	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, podLoadSettle: tasksRigLoadSettle, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 	}}, plans, names...)
+	run, wait := subtestsAtOnce(t)
 	for _, issue := range rig.issues {
-		t.Run(issue.name, func(t *testing.T) {
+		run(issue.name, func(t *testing.T) {
 			standing, by, _ := strings.Cut(issue.name, "-")
 			holder := supervise.SuspendedByOperator
 			if by == "controller" {
@@ -113,6 +111,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			}
 		})
 	}
+	wait()
 	rig.kube.requireServed(t)
 }
 
