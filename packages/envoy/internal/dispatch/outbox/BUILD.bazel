@@ -158,6 +158,7 @@ go_test(
         "store_claims_test.go",
         "store_tuples_test.go",
         "targeted_message_role_test.go",
+        "thread_audience_test.go",
         "throughput_test.go",
         "unpinned_role_author_double_test.go",
         "unpinned_role_author_past_lease_test.go",

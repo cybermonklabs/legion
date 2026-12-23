@@ -110,6 +110,7 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 		return nil
 	}
 	refusal := &ErrEditLost{
+		ArtifactID:   write.artifactID,
 		Suggestion:   write.loss.suggestion,
 		Rejected:     write.loss.rejected,
 		Participants: s.lostWriteParticipants(room, actor, answers),
@@ -202,6 +203,7 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 // was rendered. The document outcome stands - the other change wins - so the refusal is the whole
 // batch: nothing of it is written, and the caller re-reads the document and decides again.
 type ErrEditLost struct {
+	ArtifactID   string
 	Ops          []int
 	Suggestion   string
 	Rejected     bool

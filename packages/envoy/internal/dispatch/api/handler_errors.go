@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -128,6 +129,56 @@ type editLostError struct {
 	Suggestion   *string       `json:"suggestion,omitempty"`
 }
 
+// Connected readers need not have written anything on the document. A limited caller
+// learns only the actors whose people are already visible in its project.
+func (s *server) visibleLostEdit(r *http.Request, original *docs.ErrEditLost) *docs.ErrEditLost {
+	if r == nil || len(original.Participants) == 0 {
+		return original
+	}
+	ctx := r.Context()
+	viewer, limited := restrictedPersonViewer(ctx)
+	if !limited {
+		return original
+	}
+	filtered := *original
+	filtered.Participants = nil
+	if original.ArtifactID == "" {
+		return &filtered
+	}
+	pool := s.deps.Store.Pool
+	project, _, err := graphstore.ScopeOf(ctx, pool, nil, &original.ArtifactID)
+	if err != nil {
+		slog.Warn("dispatch: read the project of a concurrent edit refusal", "error", err)
+		return &filtered
+	}
+	if project == "" || !viewerReads(viewer, project) {
+		return &filtered
+	}
+	candidates := make([]string, 0, len(original.Participants))
+	for _, participant := range original.Participants {
+		if login, ok := actorPerson(participant); ok {
+			candidates = append(candidates, login)
+		}
+	}
+	if len(candidates) == 0 {
+		return &filtered
+	}
+	names, err := projectNamedPeople(ctx, pool, viewer, project, candidates)
+	if err != nil {
+		slog.Warn("dispatch: read visible participants of a concurrent edit refusal", "error", err)
+		return &filtered
+	}
+	slices.Sort(names)
+	for _, participant := range original.Participants {
+		if login, ok := actorPerson(participant); ok {
+			if _, visible := slices.BinarySearch(names, login); visible {
+				filtered.Participants = append(filtered.Participants, participant)
+			}
+		}
+	}
+	return &filtered
+}
+
 // deletedPostError is the 409 every write that would put text on a post its author withdrew
 // answers, and the one place that names that refusal's code and its words: a reply under the
 // post, an edit or a delete of it, an accept or a reject of its suggestion, a send or a reply
@@ -246,6 +297,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	var lostEdit *docs.ErrEditLost
 	if errors.As(err, &lostEdit) {
+		lostEdit = s.visibleLostEdit(r, lostEdit)
 		code, status := refusalPair(r, apicode.EditLostToConcurrentChange)
 		body := editLostError{
 			Code:         code,

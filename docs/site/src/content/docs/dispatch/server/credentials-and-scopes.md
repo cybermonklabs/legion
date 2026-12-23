@@ -502,6 +502,9 @@ in the event's project now. This also applies to older pages: adding or removing
 evidence can change the people listed on a stored event. Limited feeds are not cached. Mentions
 count only when the write recorded their source; a routing subscription alone does not count.
 
+Dispatch omits the routing list from agent-topic envelopes. It keeps the stored list for
+browser updates and authorized event-log reads.
+
 ## Session scope
 
 The session check holds the rows classed *the calling session's* whose path names a session

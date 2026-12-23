@@ -1,11 +1,13 @@
 package outbox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -2143,6 +2145,43 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
+// The stored audience helps Dispatch refresh browser Inbox rows. Agent topics are not
+// addressed to those people, so their envelopes do not carry the list.
+func topicPayload(payload any) (any, error) {
+	const key = "thread_logins"
+	if fields, object := payload.(map[string]any); object {
+		if _, present := fields[key]; !present {
+			return payload, nil
+		}
+		kept := maps.Clone(fields)
+		delete(kept, key)
+		return kept, nil
+	}
+	// Envelope also accepts a typed or already-encoded event. The stored outbox path
+	// normally takes the decoded object above.
+	raw, encoded := payload.(json.RawMessage)
+	if !encoded {
+		var err error
+		raw, err = json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return payload, nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	if _, present := fields[key]; !present {
+		return payload, nil
+	}
+	delete(fields, key)
+	return fields, nil
+}
+
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
 // event log does not hold: `quiet` (events.Quiet), whether the event carries nothing for a
 // reader following its owner topic. A reader takes it as the whole answer, where `notify` says
@@ -2160,6 +2199,11 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
+	var err error
+	carried.Payload, err = topicPayload(event.Payload)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
+	}
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}
