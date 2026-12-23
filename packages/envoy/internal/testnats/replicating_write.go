@@ -44,9 +44,9 @@ func (c *Cluster) HoldStores(t testing.TB, hooks *Hooks, stream, subject string)
 			hold.Release()
 		}
 	})
-	// The release runs its body once through a sync.Once's Do, not sync.OnceFunc, for the reason
-	// holdReplicatingWrite's release gives: a wait for a hold that reaches its end (Reached,
-	// testDeadline) fails t through t.Fatalf.
+	// The release runs its body once through a sync.Once's Do, not sync.OnceFunc: a wait for a hold
+	// that reaches its end (Reached, testDeadline) fails t through t.Fatalf, whose runtime.Goexit
+	// Once.Do lets through, where sync.OnceFunc turns it into panic(nil).
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -60,7 +60,6 @@ func (c *Cluster) HoldStores(t testing.TB, hooks *Hooks, stream, subject string)
 	}
 }
 
-// holdStores arms HoldStores's holds, one for each running member.
 func (c *Cluster) holdStores(hooks *Hooks, stream, subject string) []*Hold {
 	var holds []*Hold
 	for _, server := range c.Servers {
@@ -71,12 +70,20 @@ func (c *Cluster) holdStores(hooks *Hooks, stream, subject string) []*Hold {
 	return holds
 }
 
-// HoldReplicatingWrite puts a write of subject in stream, a stream of more than one copy on the
+type replicatingHold struct {
+	release func()
+	conn    *natsgo.Conn
+	js      natsgo.JetStreamContext
+	subject string
+	last    *natsgo.RawStreamMsg
+}
+
+// holdReplicatingWrite puts a write of subject in stream, a stream of more than one copy on the
 // cluster, where every running copy holds it in its log and none has stored it, and returns the
-// func that lets it land and returns once every copy has applied it (awaitApplied), which runs once
-// however often it is called and once more when the test ends. While the write is held, the leader
-// answers every other write of subject that names the subject's last sequence (a Create, an
-// Update, a Delete or Purge with nats.LastRevision, a publish with
+// hold, whose release lets it land and returns once every copy has applied it (awaitApplied), and
+// which runs once however often it is called and once more when the test ends. While the write is
+// held, the leader answers every other write of subject that names the subject's last sequence (a
+// Create, an Update, a Delete or Purge with nats.LastRevision, a publish with
 // nats.ExpectLastSequencePerSubject) with JetStream's wrong last sequence as error 10164
 // (nats-server's checkMsgHeadersPreClusteredProposal, its expectedPerSubjectInProcess), the answer
 // such a write meets on a replicated bucket when it loses a race to a write still being replicated:
@@ -98,23 +105,6 @@ func (c *Cluster) holdStores(hooks *Hooks, stream, subject string) []*Hold {
 // logs a change of the lead, and fails by name when the write was refused. The probe fails by name
 // when member leader's own copy stops leading before the write is in process, the one change that
 // keeps the probe from being answered.
-func (c *Cluster) HoldReplicatingWrite(t testing.TB, hooks *Hooks, stream, subject string) func() {
-	t.Helper()
-	return c.holdReplicatingWrite(t, hooks, stream, subject).release
-}
-
-// replicatingHold is a hold HoldReplicatingWrite made: its release, and what a probe of it needs,
-// the connection to the leader's member made as the hold began and the subject's last message,
-// which the held write rewrites.
-type replicatingHold struct {
-	release func()
-	conn    *natsgo.Conn
-	js      natsgo.JetStreamContext
-	subject string
-	last    *natsgo.RawStreamMsg
-}
-
-// holdReplicatingWrite is HoldReplicatingWrite, returning the hold.
 func (c *Cluster) holdReplicatingWrite(t testing.TB, hooks *Hooks, stream, subject string) *replicatingHold {
 	t.Helper()
 	info := AwaitSettledStream(t, c.JetStream(t), stream)
@@ -309,7 +299,7 @@ type RacedKeyValue struct {
 // hold then stands until the leader has answered the second, so the write stays held while the
 // first answer reaches the client.
 //
-// What HoldReplicatingWrite requires holds for each raced write: the key holds a record (a Create
+// What HoldRace requires holds for each raced write: the key holds a record (a Create
 // of a key that has none cannot lose this way), and the write names a revision (an unconditional
 // one is stored behind the held write, and its answer waits for the release). A hold that fails
 // calls t.Fatalf, which ends the test from the test's goroutine and panics the test binary from any
