@@ -13,8 +13,7 @@ open WakeTail (tail tailFrame tailDisjoint)
 private theorem afterTape (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
     (run merge).state n = (tail merge).state (n - 24) := by
   have shift : n = 24 + (n - 24) := by omega
-  conv_lhs => rw [shift]
-  exact suffixState merge (n - 24)
+  exact (congrArg (run merge).state shift).trans (suffixState merge (n - 24))
 
 private theorem keepsWakeDebt (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
     CurrentWait ((run merge).state n) key 2 ∧ (world ((run merge).state n)).dispatch.personAnswers 2 = some () ∧
@@ -30,7 +29,7 @@ private theorem keepsWakeDebt (merge : OpaqueMerge.State) (n : Nat) (late : 24 �
   rw [afterTape merge 24 (by decide)]
   change ((tail merge).state (n - 24)).fleet.fleet.occupied =
     ((tail merge).state 0).fleet.fleet.occupied
-  rw [f.fleet, (tailFrame merge 0).fleet]
+  rw [f.fleet, (tailFrame merge 0).fleet] <;> rfl
 
 private theorem noJointWake (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
     ¬ (RuleRunner.nativeDeciderOwns ((run merge).state n).native.drain (timed ((run merge).state n)) key ∧
@@ -51,8 +50,11 @@ private theorem noReplacement (merge : OpaqueMerge.State) (n : Nat) (late : 24 �
   have f := (tailFrame merge (n - 24)).fleet
   change ∃ row, (NativeDrain.world ((tail merge).state (n - 24)).fleet).dispatch.issues 0 = some row ∧ _
   rw [f]
-  exact ⟨_, WakeBody.bodyRow merge _ _, rfl, by intro impossible; cases impossible,
-    by intro stop impossible; cases impossible⟩
+  refine ⟨_, WakeBody.bodyRow merge _ _, rfl, ?_, ?_⟩
+  · intro impossible
+    cases impossible
+  · intro stop impossible
+    cases impossible
 
 private theorem noLegacy (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
     (((run merge).state n).native.drain.ledger ((run merge).state n).fleet 0).phase ≠ .active .a1 := by
