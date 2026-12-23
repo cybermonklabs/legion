@@ -4,6 +4,7 @@ import { waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError, restoreQuietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -14,16 +15,15 @@ import { cachedReferenceNames } from "./held-text-references";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { resetMermaidDiagrams } from "./mermaid-diagrams";
-import type { MermaidReply, MermaidRequest } from "./mermaid-render.worker";
+import type { DrawnSource, MermaidReply, MermaidRequest } from "./mermaid-render.worker";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** The elements of a formatted body that stand on lines or in boxes of their own: each one bounds
- *  a word, as a line break does, while an inline element (a footnote's number, a link) joins the
- *  words around it. */
+// What a page draws in a box of its own bounds a word: a block, a diagram's text, and each part of
+// a typed block's header, a flex row's item.
 const BLOCKS: Record<string, true> = {
   BLOCKQUOTE: true,
   BR: true,
@@ -52,25 +52,24 @@ const BLOCKS: Record<string, true> = {
   TH: true,
   TR: true,
   UL: true,
+  text: true,
 };
+
+const UNDRAWN: Record<string, true> = { STYLE: true, desc: true, style: true, title: true };
 
 function drawnText(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-  if (!(node instanceof Element)) return "";
+  if (!(node instanceof Element) || UNDRAWN[node.tagName]) return "";
   let text = "";
-  for (const child of node.childNodes) text += drawnText(child);
-  return BLOCKS[node.tagName] ? ` ${text} ` : text;
+  for (const child of (node.shadowRoot ?? node).childNodes) text += drawnText(child);
+  return BLOCKS[node.tagName] || node.parentElement?.tagName === "HEADER" ? ` ${text} ` : text;
 }
 
 function wordsOf(text: string): string[] {
   return text.split(/\s+/u).filter((word) => word !== "");
 }
 
-/** The words the full form shows for `markdown`: Dispatch's renderer with a turn's text props
- *  (`MarkdownText`), formatted, once it has drawn `figures` Mermaid figures. Without `cache` its
- *  references are unread (`resolveReferences: false`), so a reference reads as its written words,
- *  as it does in the held text with no lookup; with `cache` they resolve against what it holds,
- *  as a settled turn's do. */
+// Without `cache`, references read as written, as the held text reads them with no lookup.
 async function fullWords(
   markdown: string,
   { cache, figures = 0 }: { cache?: QueryClient; figures?: number } = {}
@@ -108,11 +107,8 @@ async function fullWords(
   }
 }
 
-/** Each text a held turn may hold, by what it shows: its held words must be the words its full
- *  form shows, in the same order, so the browser's find reaches each one and none appears or
- *  leaves at the swap. */
+// Held words must be the full form's, in order, so find reaches each and none moves at the swap.
 const CASES: readonly (readonly [string, string])[] = [
-  // Comments.
   [
     "an unclosed `<!--` mid-line is text and keeps every later line",
     "Note: <!-- unfinished\nmore words here\n\nA later paragraph.",
@@ -141,7 +137,6 @@ const CASES: readonly (readonly [string, string])[] = [
     "a comment left open in a block of HTML hides the rest of that block only",
     "<div> <!-- x\nline two\n\nafter",
   ],
-  // Underscores and stars.
   ["`__` inside a word stays", "foo__bar__baz and name__icontains"],
   ["`__` inside words of constants stays", "Set APP__DB__HOST and snake__case__name."],
   ["`__` inside a bare address stays", "See https://example.com/pkg/__init__.py now"],
@@ -168,7 +163,6 @@ const CASES: readonly (readonly [string, string])[] = [
     "a bare address leaves its trailing marks and references outside it",
     "**see https://e.x/a_b** and https://e.x/q&amp; next",
   ],
-  // Code.
   ["a fence inside a quote keeps its code as written", "> ```\n> **kw**\n> ```"],
   [
     "a fence in a nested list keeps its code as written",
@@ -197,7 +191,6 @@ const CASES: readonly (readonly [string, string])[] = [
     "marks inside a code span are the code's own characters",
     "`**a**` and `[b](c)` and `\\*` and `&amp;`",
   ],
-  // Links, pictures, footnotes, references.
   ["a link with `]` in its words draws its words", "[a [b] c](u) and [`a]`](u)"],
   ["a link whose address is in angle brackets draws its words", '[x](<a b>) and [y](u "t (x)")'],
   [
@@ -235,7 +228,6 @@ const CASES: readonly (readonly [string, string])[] = [
     "autolinks draw their addresses",
     "<https://example.com> and <a@b.c> and <mailto:x@y.z> and www.example.com and http://a.b/c_d_e",
   ],
-  // Entities and breaks.
   [
     "`&amp;` and other references draw their characters",
     "AT&amp;T and 3 &lt; 4 &copy; 2026 &#x41; &#35; &#0; R&D",
@@ -250,7 +242,6 @@ const CASES: readonly (readonly [string, string])[] = [
   ["a trailing backslash at a paragraph's end stays", "end\\"],
   ["hard breaks with two spaces draw breaks", "line one  \nline two   \nline three"],
   ["a table under a paragraph's line loses its pipes", "Results:\n| a | b |\n|---|---|\n| c | d |"],
-  // Blocks.
   [
     "a heading, a quote and a list item lose their marks",
     "## Why notes/ is skipped ##\n> a quote\n> > nested\n- one\n  * two\n+ three\n- [ ] to do\n- [x] done",
@@ -361,6 +352,46 @@ const CASES: readonly (readonly [string, string])[] = [
     "a reading in a list item draws as its lines, the list item and its words kept",
     "Lead.\n\n- :::reading{#r-1}\n  The **reading**.\n  :::\n\nTail.",
   ],
+  [
+    "a typed block whose content breaks its rule, left open by a quote's end, draws its opening line",
+    "> :::check\n> # Ran\n\nTail.",
+  ],
+  [
+    "a block of HTML that is nothing but a comment is no block of the typed block it stands in",
+    ":::ask\nWhich transport?\n\n- REST\n- gRPC\n\n<!-- legion: note -->\n:::",
+  ],
+  ["a typed block's label draws as its first paragraph", ":::callout[Heads **up**]\nsee\n:::"],
+  [
+    "the label of a typed block drawn as text stands on its opening line alone",
+    ":::check[Ran **now**]\n# Heading\n:::",
+  ],
+  [
+    "a typed block's header draws each attribute's value as the schema reads it",
+    ':::plan_task{size="90m" skills=\'["go", "sql"]\'}\nDo it.\n:::',
+  ],
+  ["an attribute's quoted value may hold a closing brace", ':::callout{title="a}b"}\nsee\n:::'],
+  [
+    "a reading in an ask stays typed",
+    "::::ask\nWhich?\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+  ],
+  [
+    "a reading in a block-level mark span in a decision stays typed",
+    '::::decision{#d-1}\nThe decision.\n\n<span data-dispatch="ask" data-id="x">\n\n:::reading{#r-1}\nThe reading.\n:::\n\n</span>\n::::',
+  ],
+  [
+    "a block-level mark span draws the words it marks and none of its tags",
+    '<span data-dispatch="ask" data-id="x" data-by="user:alice">\n\nMarked **words**.\n\n</span>\n\nTail.',
+  ],
+  [
+    "an inline mark span draws the words it marks and none of its tags",
+    'See <span data-dispatch="ask" data-id="x">*this*</span> now.',
+  ],
+  ["a mark span's closing tag that closes no span draws as written", "Words.\n\n</span>\n\nTail."],
+  [
+    "a whole mark span on a line of its own draws its words",
+    '<span data-dispatch="ask" data-id="x">Q?</span>\n\nTail.',
+  ],
+  ["a line of a tag the grammar refuses opens no block of HTML", "<x\u00a0y>\n**bold**"],
   ["CRLF line ends are line ends", "a\r\n**b**\r\n\r\n- c\r\n```\r\n**d**\r\n```"],
   ["tabs indent code and part words", "\tcode **tab**\n\npara\twith **tab**\n-\titem"],
   [
@@ -414,8 +445,6 @@ for (const [name, markdown] of CASES) {
   });
 }
 
-/** Typed blocks whose content breaks their type's content rule, which the full form draws as
- *  text, and the held text they draw: their fence lines as written around their words. */
 const REFUSED_CONTENT: readonly (readonly [string, string, string])[] = [
   ["a heading in a block of paragraphs", ":::check\n# Ran\n:::", ":::check\nRan\n:::"],
   ["a list in a block of paragraphs", ":::check\n- ran\n:::", ":::check\nran\n:::"],
@@ -445,67 +474,84 @@ const REFUSED_CONTENT: readonly (readonly [string, string, string])[] = [
 ];
 
 for (const [name, markdown, held] of REFUSED_CONTENT) {
-  test(`a typed block whose content breaks its rule draws its fence lines as written: ${name}`, () => {
+  test(`a typed block whose content breaks its rule draws its fence lines as written: ${name}`, async () => {
     expect(heldWords(markdown)).toBe(held);
+    expect(wordsOf(held)).toEqual(await fullWords(markdown));
   });
 }
 
-/** A drawing the diagram renderer could make of any source. */
 const DRAWN_SVG =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/><text x="1" y="4">Start here</text><text x="1" y="8">Stop</text></svg>';
 
-/** Stands in for the diagram renderer's worker, which happy-dom has none of: ready once made, it
- *  answers each source with one drawing, so the full form draws each figure it would in a
- *  browser. Like a worker's messages, each arrives after the call that caused it returns. */
-class DrawingWorker {
-  private readonly listeners: ((event: { data: MermaidReply }) => void)[] = [];
+// happy-dom has no Worker; like a worker's messages, each answer arrives after the call returns.
+function diagramWorker(answer: DrawnSource): typeof Worker {
+  return class {
+    private readonly listeners: ((event: { data: MermaidReply }) => void)[] = [];
 
-  constructor() {
-    queueMicrotask(() => this.emit({ ready: true }));
-  }
+    constructor() {
+      queueMicrotask(() => this.emit({ ready: true }));
+    }
 
-  addEventListener(type: string, listener: (event: { data: MermaidReply }) => void): void {
-    if (type === "message") this.listeners.push(listener);
-  }
+    addEventListener(type: string, listener: (event: { data: MermaidReply }) => void): void {
+      if (type === "message") this.listeners.push(listener);
+    }
 
-  postMessage({ id }: MermaidRequest): void {
-    queueMicrotask(() => this.emit({ id, markup: DRAWN_SVG }));
-  }
+    postMessage({ id }: MermaidRequest): void {
+      queueMicrotask(() => this.emit({ id, ...answer }));
+    }
 
-  terminate(): void {}
+    terminate(): void {}
 
-  private emit(data: MermaidReply): void {
-    for (const listener of this.listeners) listener({ data });
-  }
+    private emit(data: MermaidReply): void {
+      for (const listener of this.listeners) listener({ data });
+    }
+  } as unknown as typeof Worker;
 }
 
-/** Texts with Mermaid fences, and how many figures the full form draws of them. */
-const MERMAID: readonly (readonly [string, string, number])[] = [
+const MERMAID: readonly (readonly [string, string, typeof Worker | undefined, number])[] = [
   [
-    "a Mermaid fence draws its source under the figure's summary",
+    "a Mermaid fence draws its figure's labels and its source under the figure's summary",
     "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+    diagramWorker({ markup: DRAWN_SVG }),
     1,
   ],
   [
-    "a Mermaid fence in a list item draws its source under the figure's summary",
+    "a Mermaid fence in a list item draws its figure's labels and its source under the figure's summary",
     "- Flow:\n  ```mermaid\n  graph TD\n    A --> B\n  ```\n- after",
+    diagramWorker({ markup: DRAWN_SVG }),
     1,
   ],
   [
     "a Mermaid fence still open at the body's end draws its source alone, as it is no figure yet",
     "Flow:\n\n```mermaid\ngraph TD\n  A --> B",
+    diagramWorker({ markup: DRAWN_SVG }),
+    0,
+  ],
+  [
+    "a Mermaid source the renderer refuses draws the refusal above its source's summary",
+    "Flow:\n\n```mermaid\ngraph TD\n  A -->\n```\n\nafter",
+    diagramWorker({ error: "Parse error on line 2" }),
+    1,
+  ],
+  [
+    "a Mermaid fence on a page with no renderer draws its source alone",
+    "Flow:\n\n```mermaid\ngraph TD\n  A --> B\n```\n\nafter",
+    undefined,
     0,
   ],
 ];
 
-for (const [name, markdown, figures] of MERMAID) {
-  test(`held text shows the words of the full form: ${name}`, async () => {
+for (const [name, markdown, worker, figures] of MERMAID) {
+  test(`held text shows the words of the full form this page drew: ${name}`, async () => {
     const pageWorker = globalThis.Worker;
-    globalThis.Worker = DrawingWorker as unknown as typeof Worker;
+    globalThis.Worker = worker as typeof Worker;
     resetMermaidDiagrams();
+    if (worker === undefined) quietConsoleError();
     try {
-      expect(wordsOf(heldWords(markdown))).toEqual(await fullWords(markdown, { figures }));
+      const full = await fullWords(markdown, { figures });
+      expect(wordsOf(heldWords(markdown))).toEqual(full);
     } finally {
+      restoreQuietConsoleError();
       resetMermaidDiagrams();
       globalThis.Worker = pageWorker;
     }
@@ -517,12 +563,9 @@ test("plain prose and its line breaks are kept as written", () => {
   expect(heldWords(prose)).toBe(prose);
 });
 
-/** A read the server has not answered: what a reference whose answer is not cached waits on. */
 const stillOut = () => new Promise<never>(() => {});
 
-/** A person, who reads as their login wherever an actor is named. */
 const ALICE: Actor = { id: "alice", kind: "user" };
-/** A session, whose name is the agent registry's, with the title stamped on its write. */
 const PLANNER: Actor = {
   id: "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d",
   kind: "session",
@@ -532,7 +575,6 @@ const COMMENT_ID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
 const SESSION_COMMENT_ID = "6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c";
 const MISSING_COMMENT_ID = "1d2e3f4a-5b6c-4d7e-8f8a-9b0c1d2e3f4a";
 const DELETED_COMMENT_ID = "8a9b0c1d-2e3f-4a4b-9c5d-6e7f8a9b0c1d";
-/** Who deleted the deleted post and the deleted document. */
 const BOB: Actor = { id: "bob", kind: "user" };
 const ASK_ID = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
 const MESSAGE_ID = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a";
@@ -540,7 +582,6 @@ const DELETED_BLOCK = "dispatch://CORE-1/spec#b-old";
 const SPEC_BLOCK = "dispatch://CORE-1/spec#b-intro";
 const ANSWER_PART = `dispatch://CORE-1/ask/${ASK_ID}#b-a1`;
 
-/** `error` as the last answer of the read under `queryKey`, over whatever it holds. */
 function failRead(cache: QueryClient, queryKey: readonly unknown[], error: ApiError): void {
   cache
     .getQueryCache()
@@ -548,7 +589,6 @@ function failRead(cache: QueryClient, queryKey: readonly unknown[], error: ApiEr
     .setState({ error, errorUpdateCount: 1, isInvalidated: true, status: "error" });
 }
 
-/** A post's read with the fields a reference reads of it: its author, its marks and its words. */
 function post(id: string, author: Actor, edited_at: string | null) {
   return {
     author,
@@ -562,9 +602,6 @@ function post(id: string, author: Actor, edited_at: string | null) {
   };
 }
 
-/** A cache holding what the referenced rows say exists, under the keys their reads cache them;
- *  an issue whose summary is cached from an older answer but which Dispatch last answered does
- *  not exist; and an issue whose summary's last refresh failed with no such answer. */
 function seededCache(): QueryClient {
   const cache = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of ["CORE-1", "CORE-2", "CORE-3"]) {
@@ -690,8 +727,6 @@ function seededCache(): QueryClient {
   return cache;
 }
 
-/** Texts whose references a settled turn resolves, rendered against `seededCache`: the held
- *  text, given the lookup built from that cache, shows the words the full form shows. */
 const REFERENCED: readonly (readonly [string, string])[] = [
   [
     "an issue's address draws as its key once its summary is cached",
@@ -779,9 +814,8 @@ const REFERENCED: readonly (readonly [string, string])[] = [
   ],
 ];
 
-/** References whose names the full form reads from the agent registry, which no query-cache
- *  lookup reads: each stays as written in the held text, so these rows hold only while the
- *  registry has not answered, where the full form keeps the words written too. */
+// The full form names these from the agent registry: the rows hold while it has not answered, as
+// the full form then keeps the words written too.
 const UNNAMED: readonly (readonly [string, string])[] = [
   [
     "a session, a mention of it and a role stay as written",

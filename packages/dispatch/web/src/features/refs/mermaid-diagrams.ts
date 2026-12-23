@@ -37,7 +37,7 @@ export function isMermaidLanguage(language: unknown): boolean {
   return typeof language === "string" && language.trim().toLowerCase() === "mermaid";
 }
 
-export const MERMAID_SOURCE_SUMMARY = "Mermaid source";
+const MERMAID_SOURCE_SUMMARY = "Mermaid source";
 
 function lastLeafBlock(parsed: ProseMirrorNode): ProseMirrorNode | null {
   let node = parsed.lastChild;
@@ -199,6 +199,20 @@ export function requestMermaidDrawing(source: string, draw: LateDraw): () => voi
     () => ({ key: normalised }),
     (drawn) => draw(drawn, normalised)
   );
+}
+
+export function mermaidFigureLines(source: string): string[] {
+  const drawn = drawings.get(sourceKey(source));
+  if (drawn === undefined) {
+    return typeof Worker === "undefined" || mermaidQueue.unavailable
+      ? []
+      : [MERMAID_SOURCE_SUMMARY];
+  }
+  if ("error" in drawn) return [drawn.error, MERMAID_SOURCE_SUMMARY];
+  return [
+    ...Array.from(drawn.svg.querySelectorAll("text"), (label) => label.textContent ?? ""),
+    MERMAID_SOURCE_SUMMARY,
+  ];
 }
 
 function mermaidCodeBlocks(element: HTMLElement): HTMLPreElement[] {

@@ -30,6 +30,13 @@ import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
+import {
+  type DispatchMarkNode,
+  isDispatchHtml,
+  type MdastNode,
+  parseDispatchHtml,
+  parseDispatchSpanToken,
+} from "./dispatch-spans";
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 // ============================================================================
@@ -87,13 +94,6 @@ function parseCommonAttrs(dom: HTMLElement): { id: string | null; by: string } {
     by: dom.getAttribute("data-by") || "unknown",
   };
 }
-
-type DispatchMarkNode = {
-  type?: string;
-  dispatch?: string;
-  attrs?: Record<string, string | null | undefined>;
-  children?: unknown[];
-};
 
 export const dispatchAskAttr = $markAttr("dispatchAsk", () => ({}));
 
@@ -253,153 +253,7 @@ export const dispatchMarkPlugins = [dispatchAskAttr, dispatchAskSchema];
 // content to migrate, so that path is intentionally not ported.
 // ============================================================================
 
-type MdastNode = {
-  type: string;
-  value?: string;
-  children?: MdastNode[];
-  [key: string]: unknown;
-};
 type MdastParent = { children: MdastNode[] };
-
-function isDispatchHtml(value: string): boolean {
-  return value.includes("<span") && value.includes("data-dispatch");
-}
-
-function parseAttributes(input: string): Record<string, string> | null {
-  const attrs: Record<string, string> = {};
-  let i = 0;
-
-  while (i < input.length) {
-    while (i < input.length && /\s/.test(input[i])) i++;
-    if (i >= input.length) break;
-
-    let name = "";
-    while (i < input.length && /[^\s=]/.test(input[i])) {
-      name += input[i];
-      i++;
-    }
-    if (!name) return null;
-
-    while (i < input.length && /\s/.test(input[i])) i++;
-
-    let value = "";
-    if (input[i] === "=") {
-      i++;
-      while (i < input.length && /\s/.test(input[i])) i++;
-      const quote = input[i];
-      if (quote === '"' || quote === "'") {
-        i++;
-        while (i < input.length && input[i] !== quote) {
-          value += input[i];
-          i++;
-        }
-        if (input[i] !== quote) return null;
-        i++;
-      } else {
-        while (i < input.length && /[^\s]/.test(input[i])) {
-          value += input[i];
-          i++;
-        }
-      }
-    }
-
-    attrs[name] = value;
-  }
-
-  return attrs;
-}
-
-function parseDispatchHtml(value: string): MdastNode[] | null {
-  const root: MdastNode[] = [];
-  const stack: (MdastNode & DispatchMarkNode)[] = [];
-
-  const pushNode = (node: MdastNode) => {
-    const parent = stack[stack.length - 1];
-    if (parent) {
-      parent.children = parent.children ?? [];
-      parent.children.push(node);
-    } else {
-      root.push(node);
-    }
-  };
-
-  let i = 0;
-  while (i < value.length) {
-    const nextLt = value.indexOf("<", i);
-    if (nextLt === -1) {
-      const text = value.slice(i);
-      if (text) pushNode({ type: "text", value: text });
-      break;
-    }
-
-    if (nextLt > i) {
-      const text = value.slice(i, nextLt);
-      if (text) pushNode({ type: "text", value: text });
-      i = nextLt;
-    }
-
-    if (value.startsWith("</span", i)) {
-      const end = value.indexOf(">", i);
-      if (end === -1) return null;
-      if (stack.length === 0) return null;
-      stack.pop();
-      i = end + 1;
-      continue;
-    }
-
-    if (value.startsWith("<span", i)) {
-      const end = value.indexOf(">", i);
-      if (end === -1) return null;
-      const attrSource = value.slice(i + 5, end).trim();
-      const attrs = parseAttributes(attrSource);
-      if (!attrs) return null;
-      const dispatch = attrs["data-dispatch"];
-      if (!dispatch) return null;
-
-      const node: MdastNode & DispatchMarkNode = {
-        type: "dispatchMark",
-        dispatch,
-        attrs: { id: attrs["data-id"], by: attrs["data-by"] },
-        children: [],
-      };
-
-      pushNode(node);
-      stack.push(node);
-      i = end + 1;
-      continue;
-    }
-
-    return null;
-  }
-
-  if (stack.length > 0) return null;
-  return root;
-}
-
-type DispatchSpanToken =
-  | { type: "open"; dispatch: string; attrs: Record<string, string | null | undefined> }
-  | { type: "close" };
-
-function parseDispatchSpanToken(value: string): DispatchSpanToken | null {
-  const trimmed = value.trim();
-  if (/^<\/span\s*>$/i.test(trimmed)) {
-    return { type: "close" };
-  }
-
-  const openMatch = trimmed.match(/^<span\b([^>]*)>$/i);
-  if (!openMatch) return null;
-
-  const attrs = parseAttributes(openMatch[1].trim());
-  if (!attrs) return null;
-  const dispatch = attrs["data-dispatch"];
-  if (!dispatch) return null;
-
-  return {
-    type: "open",
-    dispatch,
-    attrs: { id: attrs["data-id"], by: attrs["data-by"] },
-  };
-}
 
 /** Writes `kept` over `children`, each once, in place, so the list stays the one its parent
  *  holds. */

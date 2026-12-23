@@ -1,9 +1,12 @@
+import type { BlockSchema } from "@legion/contracts";
 import {
   MarkType,
   NodeType,
   type Node as ProseMirrorNode,
   type Schema,
 } from "@milkdown/prose/model";
+
+import { standsIn } from "./typed-block-content.js";
 
 export type MdastNode = {
   type: string;
@@ -24,9 +27,8 @@ type TypedBlockDecision = {
   source: string;
   /** Whether `node` may stay a typed block; a refused one is drawn as text. */
   accepts(node: MdastNode): boolean;
-  /** Whether a typed block whose type names its parents stays typed only in a block of one of
-   *  them (`placedIn`). */
-  placed: boolean;
+  /** The block schema by whose parents a typed block is placed (`placedIn`), or none. */
+  placement: BlockSchema | undefined;
 };
 
 type ParseRule = { parseMarkdown?: { match(node: MdastNode): boolean } };
@@ -60,12 +62,9 @@ function defaultAttrs(type: NodeType): Record<string, unknown> {
  * or matches text, which this check does not model.
  */
 function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] | undefined {
-  const targets = [...Object.values(schema.nodes), ...Object.values(schema.marks)];
   const nodes: ProseMirrorNode[] = [];
   for (const child of children) {
-    const target = targets.find((candidate) =>
-      (candidate.spec as ParseRule).parseMarkdown?.match(child)
-    );
+    const target = parseTarget(schema, child);
     if (target instanceof MarkType) {
       const inner = placeholders(schema, child.children ?? []);
       if (inner === undefined) return undefined;
@@ -76,6 +75,13 @@ function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] 
     nodes.push(target.create(defaultAttrs(target)));
   }
   return nodes;
+}
+
+/** The node or mark type of `schema` whose parse rule takes the mdast node `node`. */
+function parseTarget(schema: Schema, node: MdastNode): NodeType | MarkType | undefined {
+  return [...Object.values(schema.nodes), ...Object.values(schema.marks)].find((candidate) =>
+    (candidate.spec as ParseRule).parseMarkdown?.match(node)
+  );
 }
 
 /**
@@ -197,10 +203,11 @@ function decideDirective(node: MdastNode, decision: TypedBlockDecision): MdastNo
  * `nodes` with each container directive, at any depth, decided innermost first: kept a typed
  * block when `accepts` takes it and its processed content fits its ProseMirror content rule, or
  * drawn in place as its literal fence lines around its formatted content, so a drawn block's
- * lines are checked against its parent's rule in turn. `holder` is the typed block the nodes
- * stand in directly, undefined for the document and for any other block, where the decision
- * places blocks by it (`placedIn`). The parse's nodes are left as they are, so a directive drawn
- * later reads its own children rather than the paragraphs drawn in their place.
+ * lines are checked against its parent's rule in turn. `holder` is the directive block the nodes
+ * stand in, directly or through a mark node, whose children Milkdown runs into the block around
+ * it, and undefined for the document and for any other block; the decision places blocks by it
+ * (`placedIn`). The parse's nodes are left as they are, so a directive drawn later reads its own
+ * children rather than the paragraphs drawn in their place.
  */
 function decideTypedBlocks(
   nodes: MdastNode[],
@@ -212,47 +219,47 @@ function decideTypedBlocks(
       return placedIn(decideDirective(node, decision), holder, decision);
     }
     if (node.children === undefined) return [node];
-    return [{ ...node, children: decideTypedBlocks(node.children, decision, undefined) }];
+    const through = parseTarget(decision.schema, node) instanceof MarkType ? holder : undefined;
+    return [{ ...node, children: decideTypedBlocks(node.children, decision, through) }];
   });
 }
 
 /**
- * `nodes`, standing directly in a directive block named `holder` (undefined for anything else),
- * each typed block among them whose type names its parents and not `holder` drawn as text, where
- * the decision places such blocks (`placed`). Milkdown can build such a block nowhere else: at
- * the document's top the parse refuses the whole body, and in a quote, a list item or a footnote
- * it drops the block that holds it with every word in it. A block drawn so leaves the blocks it
- * held to stand where it stood, so they are placed again there.
+ * `nodes`, standing in a directive block named `holder` (undefined for anything else), each typed
+ * block among them that may not stand there (`standsIn`) drawn as text, where the decision places
+ * blocks (`placement`). Milkdown can build such a block nowhere else: at the document's top the
+ * parse refuses the whole body, and in a quote, a list item or a footnote it drops the block that
+ * holds it with every word in it. A block drawn so leaves the blocks it held to stand where it
+ * stood, so they are placed again there.
  */
 function placedIn(
   nodes: MdastNode[],
   holder: string | undefined,
   decision: TypedBlockDecision
 ): MdastNode[] {
-  if (!decision.placed) return nodes;
+  const { placement } = decision;
+  if (placement === undefined) return nodes;
   return nodes.flatMap((node) => {
-    if (node.type !== "containerDirective") return [node];
-    const parents = decision.schema.nodes[node.name ?? ""]?.spec.parents as
-      | readonly string[]
-      | undefined;
-    if (parents === undefined || (holder !== undefined && parents.includes(holder))) return [node];
+    if (node.type !== "containerDirective" || standsIn(placement, node.name ?? "", holder)) {
+      return [node];
+    }
     return placedIn(drawDirective(node, node.children ?? [], decision.source), holder, decision);
   });
 }
 
 /** The parse step that decides each container directive (`decideTypedBlocks`), `accepts` being
- *  the block schema's take on one; with `placed`, a typed block whose type names its parents
- *  stays typed only in a block of one of them (`placedIn`). */
+ *  the block schema's take on one; with a `placement` schema, a typed block whose type names its
+ *  parents stays typed only in a block of one of them (`placedIn`). */
 export function remarkDecideTypedBlocks(
   schema: Schema,
   accepts: (node: MdastNode) => boolean,
-  { placed = false }: { readonly placed?: boolean } = {}
+  { placement }: { readonly placement?: BlockSchema } = {}
 ) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {
       tree.children = decideTypedBlocks(
         tree.children,
-        { accepts, placed, schema, source: markdownSource(file) },
+        { accepts, placement, schema, source: markdownSource(file) },
         undefined
       );
     }

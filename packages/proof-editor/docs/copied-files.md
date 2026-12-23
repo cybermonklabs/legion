@@ -48,7 +48,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/dispatch-marks.ts`'s `MarkAction` carries the `quote-comment` kind.
     `src/tests/dispatch-action-bar-position.test.ts`'s view double declares `editable: true`, its element double declares `hidden`, and it has a case for a touch view that turns read-only with comment access after losing focus.
 
-18. `src/block-schema.ts` exports `typedBlockRefusal`, the refusal `visit` throws, and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
+18. `src/block-schema.ts`'s `visit` throws the refusal `typedBlockRefusal` gives (`./typed-block-attributes`, 94), and `src/lib-headless.ts`'s `readOnly` option reads typed blocks through `remarkReadOnlyDirectives` from `./read-only-directives` in place of `remarkTypedBlocks`, as the `'readOnly'` mode of the parse list's typed-block step (59).
 
 19. `src/lib-headless.ts` takes `renderBlock` and passes it through `createProofSchema` to `blockSchemaPlugins`, as `src/lib.ts` passes it directly, and re-exports `HostBlockRenderer`, with the case in `src/tests/block-schema.test.ts` that a host drawing keeps the block's copy attributes.
 
@@ -345,10 +345,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
-94. `src/block-schema.ts` reads a typed block's attributes and refuses a container directive through `./typed-block-attributes`, legion's own, which loads no editor stack, so the web app's held text decides which directives the read-only parse draws as typed blocks by the parse's own rule.
+94. `src/block-schema.ts` reads a typed block's attributes and refuses a container directive through `./typed-block-attributes`, which loads no editor stack, so the web app's held text decides which directives the read-only parse draws as typed blocks by the parse's own rule.
     `creatable`, `knownNames`, `parseAttribute`, `TypedAttributeValue`, `absentAsNullSince`, `writtenDefault`, `directiveAttrs` and `typedBlockRefusal` moved there whole from the copy, with what the kinds above (18, 26, 27, 53, 77, 78) say of them in `src/block-schema.ts`.
-    `admittedAfterContent` and `typedBlockContent` moved whole from the copy to `./typed-block-content`, legion's own, which loads no editor stack either and reads a typed block's content rule as data, so the held text decides which typed blocks the read-only parse draws as text because their content breaks their rule, with what kind 53 says of them in `src/block-schema.ts`.
+    `admittedAfterContent` and `typedBlockContent` moved whole from the copy to `./typed-block-content`, which loads no editor stack either and reads a typed block's content rule and placement as data, so the held text decides which typed blocks the read-only parse draws as text because their content breaks their rule or they stand where their type may not, with what kind 53 says of them in `src/block-schema.ts`.
+    The code moved from the copy keeps the fork's MIT license, whose notice heads each of the two files; the rest of `./typed-block-content` is legion's own.
     `src/typed-block-commands.ts` imports `creatable` from `./typed-block-attributes`, and `findBlock` and `blockPointerRefusal` from `./block-pointer-targets`, legion's own, which reads the open document, so that `./block-pointers`, through which those values are read, loads no editor stack either.
+
+95. `src/dispatch-marks.ts` reads Dispatch's mark spans through `./dispatch-spans`, which loads no editor stack, so the web app's held text pairs a body's mark spans as the parse does.
+    `DispatchMarkNode`, the span parse's `MdastNode`, `isDispatchHtml`, `parseAttributes`, `parseDispatchHtml`, `DispatchSpanToken` and `parseDispatchSpanToken` moved there whole from the copy, and all but `parseAttributes` are exported.
+    That code keeps the fork's MIT license, whose notice heads `./dispatch-spans`.
 
 ## The two micromark copies
 

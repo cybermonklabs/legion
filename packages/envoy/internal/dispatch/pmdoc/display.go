@@ -490,6 +490,12 @@ var displayFillAttr = []byte("pmdoc-display-fill-paragraph")
 // block conversion has no node for is shown as its own text. Each is decided after the blocks
 // inside it, so a drawn block's lines are weighed against its parent's content rule in turn, and
 // a directive's content rule against the blocks the body reading left it.
+//
+// Placement is not mirrored here. The browser's engine draws a typed block that stands where its
+// type's parents do not hold it as text (placedIn, proof-editor's typed-block-drawing.ts). This
+// read keeps such a block typed: a content rule that refuses it draws the block around it as text
+// instead, and where none does, the read refuses the top-level block it is or stands in, which is
+// shown as the paragraph of its literal text (displayBlockByBlock).
 func drawDisplayBlocks(parent ast.Node, source []byte, mode DisplayMode) {
 	for child := parent.FirstChild(); child != nil; {
 		next := child.NextSibling()

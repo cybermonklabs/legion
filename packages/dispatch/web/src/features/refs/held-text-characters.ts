@@ -1,14 +1,6 @@
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import { classifyCharacter } from "micromark-util-classify-character";
 
-/**
- * What the held text's passes (`held-text.ts`, `held-text-inline.ts`) read a character as, by the
- * rules of the renderer's parser: white space and punctuation as CommonMark classes them, the
- * character a reference names, where a bare address ends as GFM reads it, a tag, and the key of a
- * reference's label.
- */
-
-/** What `classifyCharacter` answers for white space and for punctuation. */
 const WHITE_SPACE = 1;
 const PUNCTUATION = 2;
 
@@ -26,8 +18,6 @@ export function isWhiteSpace(character: string): boolean {
 
 const ENTITY = /&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([A-Za-z][A-Za-z0-9]{1,31}));/y;
 
-/** The character the reference at `at` in `text` names and where the reference ends, or
- *  undefined where none that this reader knows stands there. */
 export function characterReference(
   text: string,
   at: number
@@ -40,14 +30,10 @@ export function characterReference(
 
 const WWW = /www\./iy;
 const SCHEME = /https?:\/\//iy;
-/** What may stand before a bare address: before `www.`, and (any but a letter) before `http`. */
 const BEFORE_WWW = /[\s(*_[\]~]/;
 const LETTER = /[A-Za-z]/;
-/** The characters a bare address's path or domain may end on, when nothing but such characters
- *  stands between them and the address's end. */
 const TRAILING = /[!"')*,.:;?_~]/;
 
-/** The character a character reference names, or undefined for a name no HTML reference has. */
 function referenced(entity: RegExpExecArray): string | undefined {
   const [, hex, decimal, name] = entity;
   if (name !== undefined) return decodeNamedCharacterReference(name) || undefined;
@@ -56,9 +42,6 @@ function referenced(entity: RegExpExecArray): string | undefined {
   return String.fromCodePoint(valid ? point : 0xfffd);
 }
 
-/** Where the bare address that starts at `at` in `text` ends, or -1 where none starts there:
- *  `www.` after a space or one of `(*_[]~`, or `http://` or `https://` after no letter, then a
- *  domain and its path. */
 export function bareAddressEnd(text: string, at: number): number {
   const before = text[at - 1];
   let domain = at;
@@ -77,8 +60,7 @@ export function bareAddressEnd(text: string, at: number): number {
   return path < 0 ? -1 : pathEnd(text, path);
 }
 
-/** Where a bare address's domain from `from` in `text` ends, or -1 where it is no domain: none,
- *  or one with an underscore in either of its last two parts. */
+// GFM takes no domain with an underscore in either of its last two parts.
 function domainEnd(text: string, from: number): number {
   let at = from;
   let seen = false;
@@ -115,8 +97,7 @@ function domainEnd(text: string, from: number): number {
 
 const PATH_TRAILING = /[!"&')*,.:;<?\]_~]/;
 
-/** Where a bare address's path from `from` in `text` ends: at a space, or where only trailing
- *  characters stand before one (`trailStop`), a `)` with no `(` of its own among them. */
+// GFM ends a path before trailing characters, a `)` with no `(` of its own among them.
 function pathEnd(text: string, from: number): number {
   let at = from;
   let opened = 0;
@@ -141,9 +122,7 @@ function pathEnd(text: string, from: number): number {
   }
 }
 
-/** -1 where nothing but trailing characters stand from `from` in `text` to a space, a `<` or the
- *  end, so a bare address ends at `from`; else where the first other character stands. A
- *  character reference and a `]` with no `(`, `[` or space after it are trailing too. */
+// The renderer also trails a character reference and a `]` with no `(`, `[` or space after it.
 function trailStop(text: string, from: number): number {
   let at = from;
   for (;;) {
@@ -166,11 +145,6 @@ function trailStop(text: string, from: number): number {
   }
 }
 
-const ATTRIBUTE = `(?:\\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\\s*=\\s*(?:[^\\s"'=<>\`]+|'[^']*'|"[^"]*"))?)`;
-export const OPEN_TAG = `<[A-Za-z][A-Za-z0-9-]*${ATTRIBUTE}*\\s*/?>`;
-export const CLOSE_TAG = "</[A-Za-z][A-Za-z0-9-]*\\s*>";
-
-/** A label as a reference names it: case and runs of white space do not count. */
 export function labelKey(label: string): string {
   return label.trim().replace(/\s+/gu, " ").toLowerCase();
 }

@@ -1,10 +1,35 @@
-/**
- * A typed block's attributes as markdown writes them, read into the values its node holds, and the
- * block schema's refusal of a container directive, with no editor stack: `./block-schema` builds
- * the editor's typed blocks and reads their openers through this module, and a host that draws a
- * body's words with no parse (the web app's held text) decides through it which directives the
- * read-only parse draws as typed blocks.
+/*
+ * `creatable`, `knownNames`, `parseAttribute`, `TypedAttributeValue`, `absentAsNullSince`,
+ * `writtenDefault`, `directiveAttrs` and `typedBlockRefusal` are moved from `src/block-schema.ts`,
+ * a copy of the `sjawhar/proof-sdk` fork's file at commit
+ * 24a5fc94915cda5704897c497af6312c140db40d, with the edits `docs/copied-files.md` lists (94).
+ *
+ * Under the fork's MIT License (its `LICENSE` file, as this package's `LICENSE`):
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 Every
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
+
+// No editor stack: the web app's held text reads typed blocks' openers through this module.
 import type {
   BlockAttributeSchema,
   BlockElementVersions,
@@ -15,7 +40,6 @@ import type {
 import { assertScalarReference, parseBlockPointers } from "./block-pointers.js";
 import { parseMinutesAttribute, parseWrittenMinutesAttribute } from "./minutes-attribute.js";
 
-/** Whether an editor of schema version `version` may create `element`. */
 export function creatable(version: number, element: BlockElementVersions | undefined): boolean {
   return (element?.creatable_since ?? 1) <= version;
 }
@@ -157,10 +181,6 @@ export function directiveAttrs(
   return parsed;
 }
 
-/**
- * Why the schema refuses the container directive `node`, as `./block-schema`'s `visit` throws it,
- * or undefined when it is accepted. `written` marks a write's parse (`directiveAttrs`).
- */
 export function typedBlockRefusal(
   schema: BlockSchema,
   node: { name?: string; attributes?: Record<string, string> },

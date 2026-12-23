@@ -1,3 +1,5 @@
+import { parseDispatchSpanToken } from "@legion/proof-editor/dispatch-spans";
+
 import { autolinkEnd, constructEnd, type HTMLReader, paragraphHTMLReader } from "./code-ranges";
 import {
   bareAddressEnd,
@@ -9,11 +11,6 @@ import {
 } from "./held-text-characters";
 import { linkDrawn, nameReferences, type ReferenceNaming } from "./markdown-engine";
 
-/** The words `text` shows once its inline marks are read as the renderer reads them: the text of
- *  one paragraph, heading or table cell of a held turn (`heldWords`), `links` and `notes` the keys
- *  of the link definitions and footnote notes its whole body holds. With `naming`, a reference is
- *  drawn by the name it holds, as the full form's link pass draws it outside code and a link's
- *  words, and a link whose words are its address or a mention by its target's name. */
 export function inlineWords(
   text: string,
   links: ReadonlySet<string>,
@@ -27,19 +24,16 @@ export function inlineWords(
   return new InlineScan(text, links, notes, addresses, naming).words(start);
 }
 
-/** `text`, outside code and a link's words, with each reference in it drawn by its name. Only an
- *  address (`://`) can draw as other words than its own: a bare key names its issue by the key
- *  itself, so a run with no address is read for none, which a page of runs would pay for each. */
+// Only an address (`://`) draws as words other than its own, so a run with none skips the read
+// a page of runs would pay for each.
 function namedText(text: string, naming: ReferenceNaming): string {
   if (!text.includes("://")) return text;
   return nameReferences(text, naming, { addresses: [], named: [] }).words;
 }
 
-/** A run of `*`, `_` or `~` that may open or close emphasis or a strikethrough. */
 interface Delimiter {
   piece: number;
   character: string;
-  /** Its marks not yet matched. */
   count: number;
   open: boolean;
   close: boolean;
@@ -47,18 +41,14 @@ interface Delimiter {
   next: Delimiter | undefined;
 }
 
-/** A `[` or `![` that may open a link or a picture. */
 interface Bracket {
   piece: number;
   picture: boolean;
   active: boolean;
-  /** The delimiter last before it. */
   bottom: Delimiter | undefined;
-  /** Where its words start. */
   start: number;
 }
 
-/** The characters the inline scan stops at, by code: a mark, or where a bare address may start. */
 const STOPS = new Uint8Array(128);
 const MARK = 1;
 const ADDRESS_START = 2;
@@ -66,36 +56,28 @@ for (const mark of "\\`<&*_~![]") STOPS[mark.charCodeAt(0)] = MARK;
 for (const start of "hHwW") STOPS[start.charCodeAt(0)] = ADDRESS_START;
 const ADDRESS = /:\/\/|www\./i;
 
-/** Whether the scan stops at the character `code`: an address may start only in a text that
- *  holds one. */
 function isStop(code: number, addresses: boolean): boolean {
   const stop = STOPS[code];
   return stop === MARK || (addresses && stop === ADDRESS_START);
 }
 
-/** The marks of emphasis and strikethrough runs. */
 const RUN_MARKS = "*_~";
 const NOTE_CALL = /\[\^((?:[^\][\\\s]|\\.)+)\]/y;
 const LABEL = /\[((?:[^\\[\]]|\\.){0,999})\]/y;
-/** Link words that carry markup of their own, which the renderer reads as the author's words
- *  rather than as the address or the mention they spell (`referenceReading`). */
+// The renderer reads link words with markup of their own as the author's words, not as the
+// address or the mention they spell.
 const FORMATTED = /[\\`*~&<[\]\n]|(?:^|[^\p{L}\p{N}])_|_(?:[^\p{L}\p{N}]|$)/u;
 
-/** One paragraph's, heading's or cell's text read for the words its inline marks leave: code
- *  spans, autolinks and raw HTML first, as they bind tightest; then links, pictures and footnote
- *  calls by their brackets; then emphasis and strikethrough by CommonMark's delimiter runs. */
+// CommonMark binds code spans, autolinks and raw HTML tightest, then links, then emphasis.
 class InlineScan {
   private readonly pieces: string[] = [];
   private readonly delimiters: Delimiter[] = [];
   private readonly brackets: Bracket[] = [];
   private top: Delimiter | undefined;
-  /** The start of the text not yet kept as a piece. */
   private from = 0;
-  /** The backtick runs with no closer of their length past where they were looked for. */
   private unclosedTicks: Set<number> | undefined;
-  /** The reader of the raw HTML and autolinks the text's `<`s open, made at its first `<`. */
   private html: HTMLReader | undefined;
-  /** The pieces no reference is read in: code, a tag, a footnote's label, a link's words. */
+  private marks = 0;
   private readonly fixed = new Set<number>();
 
   constructor(
@@ -106,7 +88,6 @@ class InlineScan {
     private readonly naming: ReferenceNaming | undefined
   ) {}
 
-  /** The text's words, read from `start`, its first stop. */
   words(start: number): string {
     const { naming, pieces, text } = this;
     let at = start;
@@ -139,8 +120,6 @@ class InlineScan {
     this.from = to;
   }
 
-  /** Keeps `words` as a piece of its own in place of the text from `at` to `end`, one no
-   *  reference is read in where `fixed`. */
   private replace(at: number, end: number, words: string, fixed = false): number {
     this.keepTo(at);
     if (words !== "") {
@@ -151,7 +130,6 @@ class InlineScan {
     return end;
   }
 
-  /** Reads the mark at `at`, and answers where the scan goes on. */
   private at(at: number): number {
     const { text } = this;
     switch (text[at]) {
@@ -192,8 +170,7 @@ class InlineScan {
     }
   }
 
-  /** Past the bare address that starts at `at`, whose characters are all its own, or past `at`
-   *  where none starts there: none after a bracket still open, whose words it may stand in. */
+  // No bare address after a bracket still open, whose link words it may stand in.
   private bareAddress(at: number): number {
     if (this.brackets.length > 0) return at + 1;
     const end = bareAddressEnd(this.text, at);
@@ -223,8 +200,6 @@ class InlineScan {
     return end;
   }
 
-  /** A `<`: an autolink, drawn as its address; a comment, drawn as nothing; or any other inline
-   *  raw HTML, drawn as its characters. */
   private angle(at: number): number {
     const { text } = this;
     const autolink = autolinkEnd(text, at, text.length);
@@ -236,6 +211,11 @@ class InlineScan {
     const end = constructEnd(this.html, at, text.length);
     if (end < 0) return at + 1;
     if (text.startsWith("<!--", at)) return this.replace(at, end, "");
+    const token = parseDispatchSpanToken(text.slice(at, end));
+    if (token?.type === "open" || (token?.type === "close" && this.marks > 0)) {
+      this.marks += token.type === "open" ? 1 : -1;
+      return this.replace(at, end, "");
+    }
     return this.replace(at, end, text.slice(at, end), true);
   }
 
@@ -295,7 +275,6 @@ class InlineScan {
     return this.from;
   }
 
-  /** A footnote's call at `at`, drawn as its label, where the text holds its note. */
   private noteCall(at: number): number | undefined {
     if (this.text[at + 1] !== "^") return undefined;
     NOTE_CALL.lastIndex = at;
@@ -304,7 +283,6 @@ class InlineScan {
     return this.replace(at, NOTE_CALL.lastIndex, call[1], true);
   }
 
-  /** A `]`: the end of the link or picture its bracket opens, or the character itself. */
   private closeBracket(at: number): number {
     const { text } = this;
     const opener = this.brackets.at(-1);
@@ -364,8 +342,6 @@ class InlineScan {
     return end;
   }
 
-  /** What a link to `address` whose plain words are `words` reads as where it is drawn by its
-   *  target's name rather than its words (`linkDrawn`). */
   private linkName(address: string, words: string): string | undefined {
     if (this.naming === undefined) return undefined;
     return linkDrawn(address, words, "plain", this.naming, { addresses: [], named: [] });
@@ -377,9 +353,8 @@ class InlineScan {
     if (delimiter === this.top) this.top = delimiter.previous;
   }
 
-  /** Matches the delimiter runs above `bottom` as the renderer's parser does, GFM's
-   *  strikethrough among them, and leaves the rest as the characters they are. Its rule of three
-   *  weighs what is left of each run, not the run as written as CommonMark's reference does. */
+  // The renderer's parser weighs the rule of three on what is left of each run, not on the run as
+  // written as CommonMark's reference does.
   private emphasis(bottom: Delimiter | undefined): void {
     if (this.top === bottom) return;
     let closer = this.top;
@@ -427,8 +402,6 @@ class InlineScan {
   }
 }
 
-/** Where the address and title of an inline link whose `(` ends before `from` end, past its `)`,
- *  and the address; undefined where none is written there. */
 function inlineLink(
   text: string,
   from: number

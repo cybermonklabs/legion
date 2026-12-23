@@ -1,18 +1,10 @@
-/**
- * The blocks of the open document that a typed block's `block[]` pointers name, which only the
- * editor holds: where a block of it is (`findBlock`), and the refusal of a pointer to a block of
- * it whose type the attribute's `targets` do not allow. The values a pointer may hold are
- * `./block-pointers`', which reads no document.
- */
+// Apart from ./block-pointers, which reads no document, so that module loads no editor stack.
 import { parseCanonicalBlockReference } from "@legion/contracts/dispatch-block-ref";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockTypeSchema } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 
-/**
- * The first block of `doc` whose id is `id`, and its position, or null when no block has it. The
- * first holder of a repeated id is the block, as the document service reads it.
- */
+// The first holder of a repeated id is the block, as the document service reads it.
 export function findBlock(
   doc: ProseMirrorNode,
   id: string
@@ -31,17 +23,8 @@ export function findBlock(
   return found;
 }
 
-/**
- * Why a command may not leave `doc` with a typed block of `type` holding the attribute values
- * `attrs`, or undefined when it may. `prior` is the block the command replaces or changes (null
- * for a new one); its id names the block in the refusal, and its attributes are the pointers
- * already held when it is of `type` too, since a retype from another type that declares the same
- * name may narrow its `targets`. A `block[]` value the command introduces - one the prior block
- * does not already hold in that attribute - is refused when it names a block of `doc` whose type
- * the attribute's `targets` do not allow. A pointer names a block of `doc` when its document is
- * `documentRef`, the document's unversioned reference; without one nothing is refused here. A
- * pointer to a block `doc` lacks is accepted, as the service accepts one to an absent block.
- */
+// A retype from another type may narrow `targets`, so only a value the command introduces is
+// refused; a pointer to a block `doc` lacks is accepted, as the service accepts one.
 export function blockPointerRefusal(
   doc: ProseMirrorNode,
   type: BlockTypeSchema,

@@ -505,73 +505,89 @@ function shape(node: ProseMirrorNode): unknown[] {
   return [node.type.name, ...children];
 }
 
-test("read-only draws a reading that no decision or ask holds as its lines, keeping the quote, the list item or the typed block it stands in and every word in it", async () => {
-  const proof = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
-  const lines = (...texts: string[]) => texts.map((text) => ["paragraph", text]);
-  const cases: [string, unknown[]][] = [
+const lines = (...texts: string[]) => texts.map((text) => ["paragraph", text]);
+
+const PLACED: readonly (readonly [string, string, unknown[]])[] = [
+  [
+    "a decision whose content breaks its rule in a quote draws the reading it holds as its lines, the quote and its words kept",
+    "Lead.\n\n> ::::decision{#d-1}\n> The decision.\n>\n> :::reading{#r-1}\n> The reading.\n> :::\n>\n> After.\n> ::::\n\nTail.",
     [
-      "Lead.\n\n> ::::decision{#d-1}\n> The decision.\n>\n> :::reading{#r-1}\n> The reading.\n> :::\n>\n> After.\n> ::::\n\nTail.",
+      "doc",
+      ["paragraph", "Lead."],
       [
-        "doc",
-        ["paragraph", "Lead."],
-        [
-          "blockquote",
-          ...lines(
-            "::::decision{#d-1}",
-            "The decision.",
-            ":::reading{#r-1}",
-            "The reading.",
-            ":::",
-            "After.",
-            "::::"
-          ),
-        ],
-        ["paragraph", "Tail."],
+        "blockquote",
+        ...lines(
+          "::::decision{#d-1}",
+          "The decision.",
+          ":::reading{#r-1}",
+          "The reading.",
+          ":::",
+          "After.",
+          "::::"
+        ),
+      ],
+      ["paragraph", "Tail."],
+    ],
+  ],
+  [
+    "a reading in a list item draws as its lines, the list item and its words kept",
+    "Lead.\n\n- :::reading{#r-1}\n  The reading.\n  :::\n\nTail.",
+    [
+      "doc",
+      ["paragraph", "Lead."],
+      ["bullet_list", ["list_item", ...lines(":::reading{#r-1}", "The reading.", ":::")]],
+      ["paragraph", "Tail."],
+    ],
+  ],
+  [
+    "a reading at the document's top draws as its lines",
+    ":::reading{#r-1}\nThe reading.\n:::\n\nTail.",
+    ["doc", ...lines(":::reading{#r-1}", "The reading.", ":::", "Tail.")],
+  ],
+  [
+    "a reading in a block whose type it does not name draws as its lines, that block kept typed",
+    "::::check\nRan.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+    ["doc", ["check", ...lines("Ran.", ":::reading{#r-1}", "The reading.", ":::")]],
+  ],
+  [
+    "a reading in a callout inside a decision draws as its lines, the callout and the decision kept typed",
+    ":::::decision{#d-1}\nThe decision.\n\n::::callout\n:::reading{#r-1}\nThe reading.\n:::\n::::\n:::::",
+    [
+      "doc",
+      [
+        "decision",
+        ["paragraph", "The decision."],
+        ["callout", ...lines(":::reading{#r-1}", "The reading.", ":::")],
       ],
     ],
+  ],
+  [
+    "a reading in a decision stays typed",
+    "::::decision{#d-1}\nThe decision.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
     [
-      "Lead.\n\n- :::reading{#r-1}\n  The reading.\n  :::\n\nTail.",
-      [
-        "doc",
-        ["paragraph", "Lead."],
-        ["bullet_list", ["list_item", ...lines(":::reading{#r-1}", "The reading.", ":::")]],
-        ["paragraph", "Tail."],
-      ],
+      "doc",
+      ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
     ],
+  ],
+  [
+    "a reading in a block-level mark span in a decision stays typed",
+    '::::decision{#d-1}\nThe decision.\n\n<span data-dispatch="ask" data-id="x">\n\n:::reading{#r-1}\nThe reading.\n:::\n\n</span>\n::::',
     [
-      ":::reading{#r-1}\nThe reading.\n:::\n\nTail.",
-      ["doc", ...lines(":::reading{#r-1}", "The reading.", ":::", "Tail.")],
+      "doc",
+      ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
     ],
-    [
-      "::::check\nRan.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
-      ["doc", ["check", ...lines("Ran.", ":::reading{#r-1}", "The reading.", ":::")]],
-    ],
-    [
-      ":::::decision{#d-1}\nThe decision.\n\n::::callout\n:::reading{#r-1}\nThe reading.\n:::\n::::\n:::::",
-      [
-        "doc",
-        [
-          "decision",
-          ["paragraph", "The decision."],
-          ["callout", ...lines(":::reading{#r-1}", "The reading.", ":::")],
-        ],
-      ],
-    ],
-    [
-      "::::decision{#d-1}\nThe decision.\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
-      [
-        "doc",
-        ["decision", ["paragraph", "The decision."], ["reading", ["paragraph", "The reading."]]],
-      ],
-    ],
-  ];
-  for (const [markdown, drawn] of cases) {
-    let parsed: unknown;
-    try {
-      parsed = shape(proof.parseMarkdown(markdown));
-    } catch (error) {
-      parsed = `refused: ${(error as Error).message}`;
-    }
-    expect({ markdown, parsed }).toEqual({ markdown, parsed: drawn });
+  ],
+  [
+    "a reading in an ask stays typed",
+    "::::ask\nWhich?\n\n:::reading{#r-1}\nThe reading.\n:::\n::::",
+    ["doc", ["ask", ["paragraph", "Which?"], ["reading", ["paragraph", "The reading."]]]],
+  ],
+];
+
+test.each(PLACED)(
+  "read-only places a reading as Milkdown can build it: %s",
+  async (_, markdown, drawn) => {
+    const proof = await createHeadlessProof({ blockSchema: serverBlockSchema, readOnly: true });
+    expect(shape(proof.parseMarkdown(markdown))).toEqual(drawn);
   }
-});
+);

@@ -70,7 +70,7 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = fals
 export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
   const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema), {
-    placed: true,
+    placement: blockSchema,
   });
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);

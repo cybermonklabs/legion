@@ -1,39 +1,49 @@
-/**
- * Which blocks a typed block's content takes, as data, with no editor stack: the content
- * expression its node spec takes (`typedBlockContent`, which `./block-schema` builds the editor's
- * node from), read as a sequence of node types, and a check of a block's children against it as
- * the editor builds the block (`contentFits`). A host that draws a body's words with no parse
- * (the web app's held text) reads through it which typed blocks the read-only parse draws as text
- * because their content breaks their rule (`remarkReadOnlyDirectives`).
+/*
+ * `admittedAfterContent` and `typedBlockContent` are moved from `src/block-schema.ts`, a copy of
+ * the `sjawhar/proof-sdk` fork's file at commit 24a5fc94915cda5704897c497af6312c140db40d, with the
+ * edits `docs/copied-files.md` lists (94); the rest of this file is legion's own.
+ *
+ * Under the fork's MIT License (its `LICENSE` file, as this package's `LICENSE`):
+ *
+ * MIT License
+ *
+ * Copyright (c) 2026 Every
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
+
+// No editor stack: the web app's held text decides by these which typed blocks the read-only
+// parse draws as text.
 import type { BlockSchema, BlockTypeSchema } from "@legion/contracts";
 
-/**
- * The typed blocks `schema` declares that a block of `parent` admits after its own content: each
- * type whose `parents` name it, in the schema's order (pmdoc's TypedContent). A type naming
- * parents is in no node group, so it stands only there.
- */
+// pmdoc's TypedContent. A type naming parents is in no node group, so it stands only there.
 export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
   return schema.types
     .filter((type) => type.parents?.includes(parent) === true)
     .map((type) => type.name);
 }
 
-/**
- * The ProseMirror content expression of `type`: its own content rule, then any number of each
- * type it admits after that content (`admittedAfterContent`), so `ask`'s `paragraph+ bullet_list?`
- * reads `paragraph+ bullet_list? reading*`.
- */
 export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
   return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
-/**
- * The node types of the editor's `block` group other than the typed blocks, whose nodes the
- * editor's presets declare. A typed block naming no `parents` joins the group too
- * (`typedBlockSpec`). The read-only suite holds this list to the group of the schema the parse
- * builds.
- */
+// The editor's presets declare these nodes; the read-only suite holds the list to the parse's.
 export const BLOCK_GROUP_NODES: readonly string[] = [
   "paragraph",
   "heading",
@@ -47,7 +57,6 @@ export const BLOCK_GROUP_NODES: readonly string[] = [
   "frontmatter",
 ];
 
-/** One term of a content expression: the node types it takes, and how many of them. */
 interface ContentTerm {
   readonly types: ReadonlySet<string>;
   readonly min: number;
@@ -56,7 +65,6 @@ interface ContentTerm {
 
 const TERM = /^([a-z_]+)([+*?]?)$/;
 
-/** The terms of the content expression of the typed block `type` of `schema`. */
 function contentTerms(schema: BlockSchema, type: BlockTypeSchema): ContentTerm[] {
   const expression = typedBlockContent(type, admittedAfterContent(schema, type.name));
   return expression.split(" ").map((token) => {
@@ -84,13 +92,8 @@ function contentTerms(schema: BlockSchema, type: BlockTypeSchema): ContentTerm[]
   });
 }
 
-/**
- * Whether the editor builds the typed block `name` of `schema` around children of the node types
- * `children`, in their order, as `NodeType.createAndFill` builds it (the read-only parse's
- * `fitsContentRule`): the children must follow the block's content expression, though the editor
- * fills the nodes the expression asks for before the first child and after the last, never
- * between two. A type `schema` does not declare takes anything.
- */
+// As NodeType.createAndFill builds a block: the nodes its rule asks for are filled before the first
+// child and after the last, never between two.
 export function contentFits(
   schema: BlockSchema,
   name: string,
@@ -119,8 +122,12 @@ export function contentFits(
   return true;
 }
 
-/** `states` with each state that follows from one of them with no child taken: the next term,
- *  once a term has taken its least. */
+// A type naming parents is in no node group, so the editor builds it only in one of them.
+export function standsIn(schema: BlockSchema, name: string, holder: string | undefined): boolean {
+  const parents = schema.types.find((candidate) => candidate.name === name)?.parents ?? [];
+  return parents.length === 0 || (holder !== undefined && parents.includes(holder));
+}
+
 function closed(
   terms: readonly ContentTerm[],
   states: readonly (readonly [number, number])[]

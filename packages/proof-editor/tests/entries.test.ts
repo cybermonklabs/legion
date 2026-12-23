@@ -49,6 +49,7 @@ const REQUIRED_ENTRIES = [
   "./indexed-db",
   "./typed-block-attributes",
   "./typed-block-content",
+  "./dispatch-spans",
 ];
 
 /** A module of the editor stack, by its resolved path: Milkdown, ProseMirror, Yjs, Hocuspocus or
@@ -175,9 +176,9 @@ test("headless entry (./headless) parses markdown with no DOM global", async () 
   expect(proof.serializeMarkdown(doc)).toBe("# Plan\n\nShip **it** today.\n");
 });
 
-// The web app's held text reads typed blocks through these entries, and it may reach the editor
-// stack only through the editor's own entries.
-for (const entry of ["typed-block-attributes", "typed-block-content"]) {
+// The web app's held text reads typed blocks and mark spans through these entries, and it may
+// reach the editor stack only through the editor's own entries.
+for (const entry of ["typed-block-attributes", "typed-block-content", "dispatch-spans"]) {
   test(`${entry} entry runtime module graph holds no editor stack module`, async () => {
     const inputs = await moduleGraph(`@legion/proof-editor/${entry}`);
     expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);

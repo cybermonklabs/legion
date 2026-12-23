@@ -24,6 +24,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
+- A typed block's attributes and the block schema's refusal of its opener (`./typed-block-attributes`), and its content rule and where it may stand (`./typed-block-content`), as data with no editor stack.
+  The web app's held text decides by them which directives the read-only parse draws as typed blocks, with no parse of its own.
+
+- Dispatch's mark spans as markdown writes them (`./dispatch-spans`), with no editor stack, which the held text pairs as the parse does.
+
 - Smaller entries, each for one need: `./roots` loads no library, `./testing` serves a host's tests, and `./sync-wire` is JavaScript, since the browser suite's Node strips no types under `node_modules`.
 
 ## Invariants

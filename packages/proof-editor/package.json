@@ -95,6 +95,7 @@
     "./textarea-history": "./src/textarea-history.ts",
     "./typed-block-attributes": "./src/typed-block-attributes.ts",
     "./typed-block-content": "./src/typed-block-content.ts",
+    "./dispatch-spans": "./src/dispatch-spans.ts",
     "./style.css": "./src/lib.css"
   },
   "main": "src/lib.ts",

@@ -17,23 +17,25 @@ import {
   type ReferenceNameLookup,
 } from "./markdown-engine";
 import { citesPost } from "./post-citation";
-import { linkTitleMax, NAMES_TEXT } from "./reference-names";
 import {
   authoredText,
   citedPost,
-  citedPostReads,
-  deletionRead,
   goneBlockPost,
   type PartyFacts,
-  postReads,
   type ReadAnswer,
   type ReferenceData,
   referenceData,
   referencedDocumentOf,
   referenceLabel,
+  referenceTarget,
+} from "./reference-answers";
+import { linkTitleMax, NAMES_TEXT } from "./reference-names";
+import {
+  citedPostReads,
+  deletionRead,
+  postReads,
   referenceReads,
   referencesQuery,
-  referenceTarget,
   TITLE_NAMING,
   wholeRouteOf,
 } from "./reference-target";
@@ -41,36 +43,14 @@ import { type DispatchReferenceRoute, issueOfRoute, parseNodeReference, shortFor
 import { WHOLE_TEXT } from "./task-comments";
 import { prefixReference } from "./text-references";
 
-/**
- * The names a held turn draws its references by (`heldWords`), read from the page's query cache
- * as it stands, with no read of its own, by the rule a settled turn's full form names each by
- * (`RefLink`, through `useReferenceTarget` and `useReferenceLabel`): the same steps from the same
- * reads, under their own keys (`referenceReads`, `referenceData`, `referenceTarget`,
- * `citedPost`, `referenceLabel`), each read's answer the one the cache holds. A read Dispatch
- * answered with its target's absence names nothing, as it turns the full form's link into its
- * words; a read whose refresh failed otherwise keeps the answer it holds, which the full form
- * goes on drawing.
- *
- * What the full form names from the agent registry, which holds its names outside the query
- * cache, keeps the words its author wrote: a session and a mention of it, a role, and a post or
- * a deleted line whose maker or deleter is a session. So does a block of a document whose read
- * carries no reading of its text, which the full form would parse, and one read before the engine
- * that draws its reading loads. An issue, by its own address or a tab of its page, reads as its
- * title, which the projection draws as the key alone, as the full form draws the key whatever the
- * title says (`standingName`). A post reads only by its address, as its citation: a `#id`, which
- * reads an ask by its question, is never named in a held turn, which reads no document's
- * questions.
- */
+// The full form's names by its own steps over the reads the query cache holds, with no read of
+// its own. What the full form names from the agent registry, which holds its names outside the
+// cache, keeps its author's words here.
 export function cachedReferenceNames(client: QueryClient): ReferenceNameLookup {
   return namesFrom(cacheReader(client, undefined));
 }
 
-/**
- * `cachedReferenceNames` for a component that draws a held turn, while its turn has `settled`
- * (undefined while the session still writes it): the component draws again once a read its names
- * came from answers anew, as the full form's reads do, so a title refetched while the turn stays
- * held reads as it does now. Only the reads the last draw's names took are watched.
- */
+// A title refetched while the turn stays held must read as the full form's would now.
 export function useCachedReferenceNames(settled: boolean): ReferenceNameLookup | undefined {
   const client = useQueryClient();
   const [, drawAgain] = useReducer((count: number) => count + 1, 0);
@@ -94,12 +74,8 @@ export function useCachedReferenceNames(settled: boolean): ReferenceNameLookup |
   return settled ? namesFrom(cacheReader(client, reads)) : undefined;
 }
 
-/** The reads the names of one draw took of the query cache, by each key's hash: the state its
- *  query held then, undefined where the cache held none. */
 type CacheReads = Map<string, QueryState<unknown> | undefined>;
 
-/** Whether a query's state `now` holds another answer or another error than the state `read`
- *  that a draw's names were read from. */
 function answeredAnew(
   read: QueryState<unknown> | undefined,
   now: QueryState<unknown> | undefined
@@ -107,15 +83,12 @@ function answeredAnew(
   return read?.data !== now?.data || read?.error !== now?.error;
 }
 
-/** A read of one query as the cache holds it (`ReadAnswer`), its answer selected as the query
- *  selects it; undefined for no query and for one the cache holds none of. */
 type CacheReader = <TQueryFnData, TData = TQueryFnData>(
   options:
     | { readonly queryKey: QueryKey; readonly select?: (data: TQueryFnData) => TData }
     | undefined
 ) => ReadAnswer<TData> | undefined;
 
-/** Reads the cache of `client`, noting in `reads` each query it read and the state it held. */
 function cacheReader(client: QueryClient, reads: CacheReads | undefined): CacheReader {
   return <TQueryFnData, TData = TQueryFnData>(
     options:
@@ -137,7 +110,6 @@ function cacheReader(client: QueryClient, reads: CacheReads | undefined): CacheR
   };
 }
 
-/** A party's facts where the agent registry is not read: no session or role is named. */
 const NO_PARTY: PartyFacts = {
   missing: false,
   roleKnown: false,
@@ -193,9 +165,6 @@ function cachedName(read: CacheReader, reference: string): ReferenceName | undef
   return { mention, name, pointer: name };
 }
 
-/** What the reads behind a reference to `given` say of it as the cache holds them
- *  (`useReferenceData`), `route` the route with every id whole that `prefix`, the graph read of
- *  its short ids, gives. */
 function cachedData(
   read: CacheReader,
   given: DispatchReferenceRoute,

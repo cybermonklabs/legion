@@ -21,13 +21,13 @@ const BLOCK_IDENTITY_ATTRIBUTE = "blockId";
 
 export const TYPED_BLOCK_TYPE_ATTRIBUTE = "data-proof-block-type";
 
-export const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
+const NAMED_BY_IDENTITY: Readonly<Record<string, true>> = { plan_role: true };
 
 function attributeValue(value: unknown): string {
   return Array.isArray(value) ? JSON.stringify(value) : String(value);
 }
 
-export function pointerWords(
+function pointerWords(
   reference: string,
   route: DispatchReferenceRoute | undefined = parseNodeReference(reference)
 ): string {
@@ -43,16 +43,27 @@ function pointerLink(reference: string): DOMOutputSpec {
     : ["a", { "data-dispatch-href": reference, href }, words];
 }
 
-interface DrawnAttribute {
-  readonly children: readonly (DOMOutputSpec | string)[];
+export type HeaderValue = { readonly text: string } | { readonly pointers: readonly string[] };
+
+export interface HeaderAttribute {
   readonly name: string;
+  readonly value: HeaderValue;
 }
 
-function drawnAttributes(
-  node: ProseMirrorNode,
+export interface TypedBlockHeader {
+  readonly name: string;
+  readonly identity: string | undefined;
+  readonly kind: HeaderAttribute | undefined;
+  readonly title: HeaderAttribute | undefined;
+  readonly others: readonly HeaderAttribute[];
+}
+
+export function typedBlockHeader(
+  typeName: string,
+  attrs: Readonly<Record<string, unknown>>,
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
-): DrawnAttribute[] {
-  return Object.entries(node.attrs).flatMap(([name, value]) => {
+): TypedBlockHeader {
+  const shown = Object.entries(attrs).flatMap(([name, value]): HeaderAttribute[] => {
     if (
       name === BLOCK_IDENTITY_ATTRIBUTE ||
       type?.attributes[name]?.server === true ||
@@ -63,36 +74,61 @@ function drawnAttributes(
       return [];
     }
     if (type?.attributes[name]?.kind !== "block[]") {
-      return [{ children: [attributeValue(value)], name }];
+      return [{ name, value: { text: attributeValue(value) } }];
     }
     const pointers =
       parseBlockPointerValue(Array.isArray(value) ? value.join(" ") : String(value)) ?? [];
-    return pointers.length === 0
-      ? []
-      : [
-          {
-            children: pointers.flatMap((reference, index) =>
-              index === 0 ? [pointerLink(reference)] : [" ", pointerLink(reference)]
-            ),
-            name,
-          },
-        ];
+    return pointers.length === 0 ? [] : [{ name, value: { pointers } }];
   });
+  const identity = attrs[BLOCK_IDENTITY_ATTRIBUTE];
+  return {
+    identity:
+      NAMED_BY_IDENTITY[typeName] === true && typeof identity === "string" && identity !== ""
+        ? identity
+        : undefined,
+    kind: shown.find((attribute) => attribute.name === "kind"),
+    name: typeName.replaceAll("_", " "),
+    others: shown.filter((attribute) => attribute.name !== "title" && attribute.name !== "kind"),
+    title: shown.find((attribute) => attribute.name === "title"),
+  };
+}
+
+function valueWords(value: HeaderValue): string {
+  return "text" in value
+    ? value.text
+    : value.pointers.map((reference) => pointerWords(reference)).join(" ");
+}
+
+export function typedBlockHeaderWords(header: TypedBlockHeader): string[] {
+  return [
+    header.name,
+    ...(header.identity === undefined ? [] : [header.identity]),
+    ...[header.kind, header.title].flatMap((part) =>
+      part === undefined ? [] : [valueWords(part.value)]
+    ),
+    ...header.others.map(({ name, value }) => `${name} ${valueWords(value)}`),
+  ];
+}
+
+function valueChildren(value: HeaderValue): (DOMOutputSpec | string)[] {
+  return "text" in value
+    ? [value.text]
+    : value.pointers.flatMap((reference, index) =>
+        index === 0 ? [pointerLink(reference)] : [" ", pointerLink(reference)]
+      );
 }
 
 export function renderTypedBlock(
   node: ProseMirrorNode,
   type?: Pick<BlockTypeSchema, "attributes"> | undefined
 ): DOMOutputSpec {
-  const shown = drawnAttributes(node, type);
-  const identity = node.attrs[BLOCK_IDENTITY_ATTRIBUTE];
+  const { identity, kind, name, others, title } = typedBlockHeader(
+    node.type.name,
+    node.attrs,
+    type
+  );
   const naming: DOMOutputSpec[] =
-    NAMED_BY_IDENTITY[node.type.name] === true && typeof identity === "string" && identity !== ""
-      ? [["span", { "data-proof-block-title": "" }, identity]]
-      : [];
-  const title = shown.find((attribute) => attribute.name === "title");
-  const kind = shown.find((attribute) => attribute.name === "kind");
-  const rest = shown.filter((attribute) => attribute.name !== "title" && attribute.name !== "kind");
+    identity === undefined ? [] : [["span", { "data-proof-block-title": "" }, identity]];
   const badge: DOMOutputSpec[] =
     kind === undefined
       ? []
@@ -100,7 +136,7 @@ export function renderTypedBlock(
           [
             "span",
             { "data-proof-block-attribute": "kind", "data-proof-block-badge": "" },
-            ...kind.children,
+            ...valueChildren(kind.value),
           ],
         ];
   const heading: DOMOutputSpec[] =
@@ -110,19 +146,23 @@ export function renderTypedBlock(
           [
             "span",
             { "data-proof-block-attribute": "title", "data-proof-block-title": "" },
-            ...title.children,
+            ...valueChildren(title.value),
           ],
         ];
-  const others: DOMOutputSpec[] =
-    rest.length === 0
+  const rest: DOMOutputSpec[] =
+    others.length === 0
       ? []
       : [
           [
             "dl",
             { "data-proof-block-attributes": "" },
-            ...rest.flatMap(({ children, name }) => [
-              ["dt", {}, name],
-              ["dd", { "data-proof-block-attribute": name }, ...children],
+            ...others.flatMap((attribute) => [
+              ["dt", {}, attribute.name],
+              [
+                "dd",
+                { "data-proof-block-attribute": attribute.name },
+                ...valueChildren(attribute.value),
+              ],
             ]),
           ],
         ];
@@ -135,11 +175,11 @@ export function renderTypedBlock(
     [
       "header",
       { contenteditable: "false", "data-proof-block-summary": "" },
-      ["span", { "data-proof-block-name": "" }, node.type.name.replaceAll("_", " ")],
+      ["span", { "data-proof-block-name": "" }, name],
       ...naming,
       ...badge,
       ...heading,
-      ...others,
+      ...rest,
     ],
     ["div", { "data-proof-block-content": "" }, 0],
   ];
