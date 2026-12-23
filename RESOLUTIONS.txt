@@ -1,6 +1,6 @@
 base e6d6f70756 (H10's main base)
 ours fc5bd3b0de0c30b31103526a41c25e36550df155 (trial-6859m3)
-main 2c47286a83a7285baafe55a955bc95924713fbae
+main 7a13f7d5b67c53c8b77b0daf2a29f58032224f20 (files after the first list line refreshed; each line names main's blob it was resolved against)
 rule: main's stripped form + our code; our added comments dropped where main stripped the block; main's deletions of tests we edited taken
 files (path, main's blob when resolved; DELETE = our deletion kept):
 packages/dispatch/e2e/scale-seed.ts 000391c667d1957a07b61a8f35fdda44d3c22db1
@@ -47,4 +47,9 @@ packages/envoy/internal/dispatch/store/storetest/large_arguments.go df143a5c0938
 packages/envoy/internal/dispatch/store/storetest/lockstep/lockstep.go de826f1575acfb054e8163ec6ce055293785ab6c
 packages/envoy/internal/dispatch/store/storetest/server_template.go a2b9c9d227fb23226ab46de8f43745d942cbe6ad
 packages/envoy/internal/dispatch/store/writebatch.go 562255b7ad253c612d7bbd43ee92a9bf324a314c
+packages/envoy/internal/lint/changelocktakers/changelocktakers.go 64995e54f4c40392090005f1a76e35841702edfc
+packages/envoy/internal/lint/eventinsert/eventinsert.go 80e01293cf753f31279864f8d56fe44cf6ed82ed
+packages/envoy/internal/lint/internal/program/program.go 043c968f59f5097d504ae7e691aceadd5e95f69a
+packages/envoy/internal/lint/internal/program/resolve.go 75cfab1f6c1735fa5dd4247e1f106819c0acc385
+packages/envoy/internal/lint/internal/program/summarise.go 8297ee2bb301cbc377c9a083059d63d03c374eb6
 packages/envoy/loadtest/cluster/manifests/dispatch.yaml 893fbb5c84501fb0510628ad3aabd73994cba377

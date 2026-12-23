@@ -1,0 +1,108 @@
+package changelocktakers
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
+
+var Analyzer = &analysis.Analyzer{
+	Name: "changelocktakers",
+	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or the registry's take advisorystore.LockDeliveryChangeLog and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
+	Run:  run,
+}
+
+const (
+	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
+	census          = "changeLockGoTakers"
+)
+
+var lockNames = []string{"queueLockChanges", "LockDeliveryChangeLog"}
+
+type entry struct {
+	taker string
+	at    token.Pos
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	if pass.Pkg.Path() != deliveryPackage {
+		return nil, nil
+	}
+	var source []*ast.File
+	tests := false
+	for _, file := range pass.Files {
+		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			tests = true
+			continue
+		}
+		source = append(source, file)
+	}
+	if !tests {
+		return nil, nil
+	}
+	listed, ok := censusEntries(pass)
+	if !ok {
+		return nil, nil
+	}
+
+	takers := map[string]token.Pos{}
+	var order []string
+	for _, file := range source {
+		name := filepath.Base(pass.Fset.File(file.Pos()).Name())
+		for _, declaration := range file.Decls {
+			function, isFunction := declaration.(*ast.FuncDecl)
+			if !isFunction || function.Body == nil {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				identifier, isIdentifier := node.(*ast.Ident)
+				if !isIdentifier || !slices.Contains(lockNames, identifier.Name) {
+					return true
+				}
+				taker := fmt.Sprintf("%s:%s -> %s", name, function.Name.Name, identifier.Name)
+				if _, seen := takers[taker]; !seen {
+					takers[taker] = function.Pos()
+					order = append(order, taker)
+				}
+				return true
+			})
+		}
+	}
+	for _, taker := range order {
+		if !slices.ContainsFunc(listed, func(e entry) bool { return e.taker == taker }) {
+			report.Reportf(pass, takers[taker], "%s takes the change log's lock and %s does not name it: add it with the test that drives the lock it takes, so the lock order tests cover each taker",
+				taker, census)
+		}
+	}
+	for _, e := range listed {
+		if _, found := takers[e.taker]; !found {
+			report.Reportf(pass, e.at, "%s names %s, which no function of the package's non-test files takes the change log's lock as: drop the entry, or name the taker as it is now",
+				census, e.taker)
+		}
+	}
+	return nil, nil
+}
+
+func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {
+	value := astread.Value(pass.Files, census)
+	if value == nil {
+		report.Absence(pass, token.NoPos, "no test file of package delivery declares %s with a value, so nothing holds the functions that take the change log's lock to the lock order tests", census)
+		return nil, false
+	}
+	literal, isLiteral := astread.Composite(pass, value, census, "the takers it names")
+	if !isLiteral {
+		return nil, false
+	}
+	for _, key := range astread.Keys(pass, literal, census, "a taker and the test that drives it") {
+		listed = append(listed, entry{taker: key.Name, at: key.At})
+	}
+	return listed, true
+}
