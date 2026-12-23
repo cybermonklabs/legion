@@ -85,7 +85,7 @@ func TestReportFramesAndEnds(t *testing.T) {
 
 func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	r := fixture()
-	r.Models[0].Properties = r.Models[0].Properties[2:4] // good, then bad
+	r.Models[0].Properties = r.Models[0].Properties[2:4]
 	good := result("good", "go-tests", verdict.Pass, nil)
 	bad := result("bad", "go-tests", verdict.Fail, nil)
 	badFault, goodFault := bad, good
@@ -133,7 +133,6 @@ func TestFaultStatusCountsTowardPropertyEnd(t *testing.T) {
 	}
 }
 
-// A fault module's one call gives each fault of a property a row with the call's time.
 func TestPropertyEndCountsEachCheckerCallOnce(t *testing.T) {
 	hold, call, other := time.Second, 2*time.Second, 2*time.Second
 	for _, tc := range []struct {

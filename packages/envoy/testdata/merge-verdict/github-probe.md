@@ -66,7 +66,6 @@ The final judge uses the rules-reader credential for the rule read-back, and a s
 
 The evidence directory holds the archived GitHub responses and Dispatch reads and `evidence.json`, the index that connects those records to the arms.
 The index selects capture labels; it does not supply the GitHub observations or the candidate verdicts.
-The offline tests build an example with `github_probe_fixture.py`.
 For the live index, `deployments` records the repository ID, build commit, deployed `image_ids`, URL, identity map and provenance link for each serving route.
 Include `actor_app_ids`, the webhook `app_id`, and `deployment_id` in each deployment record.
 Image and App identity here are attested by the deployment's provenance, not discovered from an HTTP health response.

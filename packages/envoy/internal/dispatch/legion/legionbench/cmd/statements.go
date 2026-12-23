@@ -14,42 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The board's reads of the stored facts as the server ran them, with the arguments each was bound
-// with, taken from Postgres's statement log (log_min_duration_statement 0, in jsonlog), so the
-// facts reads' plans and times are measured on the statements a request of the board ran, with
-// the board's keys and roots, as TestTheBoardsFactsReadUnderAGenericPlanStaysWithinItsBudget takes
-// them from its traced pool.
-
-// factsRead is one of the board's reads of the stored facts as the statement log holds it: its
-// text and its parameters' literals, in order.
 type factsRead struct {
 	SQL    string   `json:"sql"`
 	Params []string `json:"params"`
 }
 
-// factsReads is the board's two reads of the stored facts: of the project's open rows
-// (legionfacts.ReadOpen), and of the closed rows of the trees and the cards it shows
-// (legionfacts.ReadShownClosed).
 type factsReads struct {
 	Open   factsRead `json:"open"`
 	Closed factsRead `json:"closed"`
 }
 
-// openFactsReadStatement and closedFactsReadStatement match the board's two reads of the stored
-// facts: the board's columns (growth the last of them) of the open rows alone, which the facts
-// consumer's own read of the open rows (its issue keys alone) does not match, and of the closed
-// rows of the trees by root and of the cards by key, the two arms of issue_facts keyed on
-// closed_at.
 var (
 	openFactsReadStatement   = regexp.MustCompile(`(?s)\bgrowth\s+from issue_facts\s+where project_key = \$1 and closed_at is null\s*$`)
 	closedFactsReadStatement = regexp.MustCompile(`(?s)\bgrowth\s+from issue_facts\s+where project_key = \$1 and root_key = any\(\$3\) and closed_at is not null\b.*\bunion all\b`)
 )
 
-// executed reads a duration line's statement: an extended-protocol execute or a simple query.
 var executed = regexp.MustCompile(`(?s)^duration: [0-9.]+ ms  (?:execute [^:]*|statement): (.*)$`)
 
-// setStatementLog turns Postgres's log of every statement, with its parameters, on or off. The
-// role must be a superuser.
 func setStatementLog(ctx context.Context, pool *store.Pool, on bool) error {
 	change := `alter system reset log_min_duration_statement`
 	if on {
@@ -64,9 +45,6 @@ func setStatementLog(ctx context.Context, pool *store.Pool, on bool) error {
 	return nil
 }
 
-// captureFactsReads turns the statement log on, has read make the board's request, turns the log
-// off, and answers the two facts reads the log holds from that request, waiting up to a minute for
-// the logging collector to write them.
 func captureFactsReads(ctx context.Context, pool *store.Pool, pgLog string, read func() error) (factsReads, error) {
 	info, err := os.Stat(pgLog)
 	if err != nil {
@@ -76,8 +54,6 @@ func captureFactsReads(ctx context.Context, pool *store.Pool, pgLog string, read
 	if err := setStatementLog(ctx, pool, true); err != nil {
 		return factsReads{}, err
 	}
-	// The reload reaches each backend at its next command; a moment lets the server's pooled
-	// connections take it before the request.
 	time.Sleep(time.Second)
 	readErr := read()
 	if err := setStatementLog(ctx, pool, false); err != nil {
@@ -102,8 +78,6 @@ func captureFactsReads(ctx context.Context, pool *store.Pool, pgLog string, read
 	}
 }
 
-// readFactsReads answers the last of each of the board's two reads of the stored facts the
-// jsonlog file at path holds after offset, nil where it holds no pair of them.
 func readFactsReads(path string, offset int64) (*factsReads, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -148,8 +122,6 @@ func readFactsReads(path string, offset int64) (*factsReads, error) {
 	return &factsReads{Open: *open, Closed: *closed}, nil
 }
 
-// parseParameters reads a statement log's detail, `Parameters: $1 = '…', $2 = NULL`, into the
-// parameters' literals in order, each as SQL writes it: quoted, or NULL.
 func parseParameters(detail string) ([]string, error) {
 	rest, found := strings.CutPrefix(detail, "Parameters: ")
 	if !found {

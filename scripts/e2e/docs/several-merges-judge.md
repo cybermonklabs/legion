@@ -37,4 +37,3 @@ A run passes when:
 An issue with no check, a standing pass whose result the record lacks, and a compare GitHub did not answer are `UNKNOWN`.
 The last line is `PASS: …`, `FAIL: <the first rule the run broke>` (exit 1), or `UNKNOWN: <the record it could not read>` (exit 2).
 `--drop-merge TASK` takes that task's merge out of what it read: the one-merge control, which must fail on the same run's records.
-Run `bun test scripts/e2e/several-merges-judge.test.ts` for its fixture controls, each rule broken once, among them a run with no step of `right`, a third file in `combine`'s merge, a newer pass than the one that stands, a step and a pass later in the same millisecond as the close, and a capture whose index names a failed inventory; `//scripts:bun_test_e2e_drivers` runs them in CI.

@@ -902,7 +902,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A provider a key could turn on, such as `cursor` through a repository's `CURSOR_ACCESS_TOKEN`, belongs on the list when the route does not use it.
 
 - **A key that fails at boot refuses the boot.**
-  The image probe runs every provider key command the agents' models need, at every boot.
+  The image probe runs every provider key command the agents' models need, whether the probe runs at boot or as a deployment preflight.
   A command that fails is "no working credentials", whether the cause is a revoked token or a network blip:
   the gate cannot tell the two apart, and passing on a failed key is the fallback the gate exists to stop.
   The daemon then exits, and whatever started it starts it again: its Deployment in the cluster, or the operator for a daemon off the cluster.

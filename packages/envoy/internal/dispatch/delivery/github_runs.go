@@ -67,20 +67,20 @@ type FetchedRun struct {
 	RunAttempt          *int
 	HeadSHA             string
 	HeadCommitAt        time.Time
-	StartedAt           time.Time // GitHub's run_started_at (created_at when it sends none): a re-run's start
-	CreatedAt           time.Time // GitHub's created_at, which a re-run keeps
+	StartedAt           time.Time
+	CreatedAt           time.Time
 	CompletedAt         *time.Time
 	Conclusion          *string
-	PRNumber            *int // non-nil only when GitHub associates the run with exactly one pull request
+	PRNumber            *int
 	URL                 string
-	HeadBranch          *string // GitHub's head_branch; nil when it sends none or an empty one
-	Event               *string // GitHub's event (push, pull_request, workflow_dispatch, ...); nil likewise
+	HeadBranch          *string
+	Event               *string
 	Path                string
 	Status              string
 	Repository          string
 	ReferencedWorkflows []ReferencedWorkflow
 	DisplayTitle        string
-	Actor               string // GitHub's actor.login, the account whose event started the run; empty where it names none
+	Actor               string
 }
 
 // ReferencedWorkflow is one reusable workflow a run called, as GitHub's referenced_workflows names
@@ -119,19 +119,10 @@ type FetchedStep struct {
 	Conclusion *string
 }
 
-// runJobsPageSize bounds one page of a run's jobs listing, which is a different shape and sized
-// separately: measured live, one job with its steps is at most 12,376 bytes and a run carries
-// 27-33 jobs, so 40 jobs is 33-55 KB in practice and under 500 KB at that worst case -- one
-// request per run, with the same margin under the 1 MiB cap.
 const runJobsPageSize = 40
 
-// artifactsPageSize is one page of a run's artifacts listing: GitHub's most. An artifact is under
-// 1 KB (id, name, size, digest, three URLs, three times and its run's ids), so a page is about
-// 100 KB, far under the 1 MiB cap.
 const artifactsPageSize = 100
 
-// workflowRunsPayload is GET /repos/{owner}/{repo}/actions/workflows/{workflow_path}/runs's
-// answer, limited to the fields ListWorkflowRuns reads.
 type workflowRunsPayload struct {
 	TotalCount   int               `json:"total_count"`
 	WorkflowRuns []workflowRunItem `json:"workflow_runs"`
@@ -164,12 +155,10 @@ type workflowRunItem struct {
 	} `json:"actor"`
 }
 
-// repositoryItem is a repository a run names, as far as the run reads read it.
 type repositoryItem struct {
 	FullName string `json:"full_name"`
 }
 
-// fullName is the repository's owner/name, empty where GitHub names no repository.
 func (r *repositoryItem) fullName() string {
 	if r == nil {
 		return ""
@@ -200,8 +189,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	if item.HeadCommit != nil {
 		run.HeadCommitAt = item.HeadCommit.Timestamp
 	} else {
-		// GitHub's head_commit is nullable; fall back to the run's own creation time rather than
-		// leave the zero time, which would sort before every real commit.
 		run.HeadCommitAt = item.CreatedAt
 	}
 	if item.RunStartedAt != nil {
@@ -218,8 +205,6 @@ func fetchedRunFromItem(item workflowRunItem) FetchedRun {
 	return run
 }
 
-// nonEmpty is s, or nil when GitHub sent an empty string: a stored empty branch or event would
-// match neither a "main" filter nor tell a reader the value was never known.
 func nonEmpty(s string) *string {
 	if s == "" {
 		return nil
@@ -263,8 +248,6 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
 	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), nil, owner, repo, workflowPath, event, githubResultCap)
-	// named is the total GitHub gave for the window being listed. walkWindowed lists a window and
-	// visits it before it lists the next window, so at each visit it is the visited window's own.
 	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		fetch, first := windows(since, until), true
@@ -291,10 +274,6 @@ func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner,
 	return runs, nil
 }
 
-// workflowRunsWindows is walkWindowed's fetcher of the workflow's runs that event started, or of
-// every event where it is empty: each window's first call lists the window through the client's
-// listing helper, and a later call answers nothing. A window holding more runs than walkWindowed
-// visits whole (wholeWindowLimit) stops after its first page, since walkWindowed then halves it.
 func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage githubapp.PageRetry, beforePage func() error, owner, repo, workflowPath, event string, maxRuns int) func(since, until time.Time) func() ([]FetchedRun, int, error) {
 	return func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		splitAt := wholeWindowLimit(since, until, maxRuns)
@@ -348,10 +327,6 @@ func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Cl
 	return fetchedRunFromItem(item), nil
 }
 
-// checkActionsAnswer reads GitHub's answer to a read of a run, a listing of one of its parts or an
-// artifact's download: a 200 is no error; a 404 is notFound and a 403 ErrRunRefused, each beside
-// the *githubapp.StatusError CheckResponse makes of the answer; and any other answer is
-// CheckResponse's error, a rate limit's *githubapp.RateLimitError at a 403 among them.
 func checkActionsAnswer(status int, header http.Header, body []byte, notFound error) error {
 	return classifyActionsRead(githubapp.CheckResponse(status, header, body), status, notFound)
 }
@@ -370,8 +345,6 @@ func classifyActionsRead(err error, status int, notFound error) error {
 	}
 }
 
-// jobsPayload is the answer of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs and of
-// …/attempts/{attempt}/jobs, one shape, limited to the fields DecodeJobsPage reads.
 type jobsPayload struct {
 	TotalCount int       `json:"total_count"`
 	Jobs       []jobItem `json:"jobs"`
@@ -456,8 +429,6 @@ func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
 	return jobs, payload.TotalCount, nil
 }
 
-// checkRunOf is the id a job's check_run_url ends in (`…/check-runs/<id>`), and zero for a URL
-// that ends in no such id.
 func checkRunOf(checkRunURL string) int64 {
 	const segment = "/check-runs/"
 	at := strings.LastIndex(checkRunURL, segment)
@@ -485,8 +456,6 @@ type FetchedArtifact struct {
 	RunID       int64
 }
 
-// artifactsPayload is GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts's answer, limited
-// to the fields decodeArtifactsPage reads. A null digest or workflow_run decodes as its zero value.
 type artifactsPayload struct {
 	TotalCount int `json:"total_count"`
 	Artifacts  []struct {
@@ -513,8 +482,6 @@ func ListWorkflowRunArtifacts(ctx context.Context, waits pageClock, client *gith
 	})
 }
 
-// decodeArtifactsPage decodes one page of a run's artifacts listing: its artifacts, and how many
-// the listing has in all.
 func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
 	var payload artifactsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -655,8 +622,6 @@ func downloadArtifactZip(ctx context.Context, waits pageClock, client *githubapp
 	return zipped, what, nil
 }
 
-// sha256Digest is the sum a digest of GitHub's names, `sha256:<64 hex>`, and false for any other
-// digest, an empty one among them.
 func sha256Digest(digest string) (sum [sha256.Size]byte, ok bool) {
 	hexed, ok := strings.CutPrefix(digest, "sha256:")
 	if !ok || len(hexed) != hex.EncodedLen(sha256.Size) {
@@ -666,8 +631,6 @@ func sha256Digest(digest string) (sum [sha256.Size]byte, ok bool) {
 	return sum, err == nil
 }
 
-// zipFile is the file name inside zipped, what's zip, read whole within limit: the zip holds one
-// entry, that regular file, whose bytes match its length and its checksum.
 func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, error) {
 	archive, err := zip.NewReader(bytes.NewReader(zipped), int64(len(zipped)))
 	if err != nil {
@@ -692,8 +655,6 @@ func zipFile(what string, zipped []byte, name string, limit int64) ([]byte, erro
 	if _, err := io.ReadFull(opened, content); err != nil {
 		return nil, fmt.Errorf("%s: %w: read %q: %w", what, ErrArtifactShape, name, err)
 	}
-	// The read past the file's last byte is where the zip reader checks the file's length and
-	// checksum.
 	var past [1]byte
 	if n, err := opened.Read(past[:]); n != 0 || !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("%s: %w: %q does not end as its zip entry says: %v", what, ErrArtifactShape, name, err)
