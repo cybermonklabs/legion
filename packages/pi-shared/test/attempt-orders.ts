@@ -1333,6 +1333,8 @@ export interface HostDriver {
   /** Restart as `restartWithinBound` does, where the restore's read of the host's transcript
    *  fails and the next read succeeds. A named event. */
   restartReadFails?(): Promise<void>;
+  /** Put the host's line of the Send out of a Stop's reach. A named event. */
+  lineUnreached?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1502,6 +1504,11 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
             throw new Error("The host has no restart whose read fails");
           dispatch.restartProcess();
           await driver.restartReadFails();
+          break;
+        case "line-unreached":
+          if (driver.lineUnreached === undefined)
+            throw new Error("The host has no line out of a Stop's reach");
+          await driver.lineUnreached();
           break;
         case "stop":
           dispatch.pressStop();

@@ -223,6 +223,8 @@ export const ATTEMPT_EVENTS = {
     "The disk takes the turn file's saves again, and the next save of a Stop's records lands.",
   "restart-read-fails":
     "The process dies and a new process restores the same directory before any Send's bound has passed, and its read of Claude Code's transcript fails; the next read, which a recovery pass makes first, succeeds.",
+  "line-unreached":
+    "The bridge's line of the plain Send is out of a Stop's reach: still on its way to the bridge, or being taken by Claude Code as the cancel comes, so the next Stop's cancel withdraws nothing of it.",
 } as const;
 
 export type AttemptState = keyof typeof ATTEMPT_STATES;
@@ -1701,6 +1703,7 @@ export const ORDER_EVENTS = [
   "stop-save-fails",
   "saves-land",
   "restart-read-fails",
+  "line-unreached",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
 /**
@@ -1762,6 +1765,7 @@ export const ORDER_DRIVERS = {
       "stop-save-fails",
       "saves-land",
       "restart-read-fails",
+      "line-unreached",
     ],
     stops: 1,
     redeliveriesPerGeneration: [1, 1],
@@ -1962,6 +1966,10 @@ export interface AttemptModel {
   /** Beside the mod, the frames of new deliveries queued while the Send is `covered`, each of which
    *  asks nothing at its turn. */
   waitingDeliveries: number;
+  /** A Stop covered the Send while its host still held it unanswered, so its cancel withdrew
+   *  nothing (`coverHanded`): its write's answer decides it, and a restart before that answer
+   *  leaves it unknown (`marked`). */
+  stopCovered: boolean;
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -2019,6 +2027,8 @@ export interface OrderModelState extends AttemptModel {
   /** Claude Code's bridge: the restore's read of the transcript failed (`restart-read-fails`), so a
    *  frame of a restored Send waits for a later read, which a recovery pass makes first. */
   restoreReadPending: boolean;
+  /** Claude Code's bridge: the line of attempt 1 is out of a Stop's reach (`line-unreached`). */
+  lineUnreached: boolean;
   commandRuns: 0 | 1;
   replyPosts: number;
   requests: ModelRequest[];
@@ -2056,6 +2066,7 @@ function initialAttempt(): AttemptModel {
     cannotTell: false,
     restoredHanding: "none",
     waitingDeliveries: 0,
+    stopCovered: false,
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2074,6 +2085,7 @@ export function initialOrderState(): OrderModelState {
     unansweredWrites: 0,
     savesRefused: false,
     restoreReadPending: false,
+    lineUnreached: false,
     commandRuns: 0,
     replyPosts: 0,
     requests: [],
@@ -2854,6 +2866,19 @@ export function nextOrderSteps(
     candidates.push({ event: "stop-save-fails", generation, occurrence: state.stops.length + 1 });
   }
   if (state.savesRefused) candidates.push({ event: "saves-land", generation, occurrence: 1 });
+  if (
+    variant.host === "claude" &&
+    variant.mode === "bridge" &&
+    variant.kind === "plain" &&
+    heldAttempt(state) === state &&
+    state.ready &&
+    state.frameHolds &&
+    !state.written &&
+    !state.withdrawn &&
+    !state.lineUnreached &&
+    !state.stops.includes(generation)
+  )
+    candidates.push({ event: "line-unreached", generation, occurrence: 1 });
   for (const event of ["write", "command-start", "command-result"] as const) {
     if ((state.used & gateBits[event]) === 0) candidates.push({ event, generation, occurrence: 1 });
   }
@@ -2940,14 +2965,19 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant, withinBoun
     attempt.stored === "none";
   // Past the bound, which a restart passes unless it comes within it, a write the restart cut
   // short reads unknown, and its Send gets the cannot-tell (`pastBoundAfterUnseenWrite`).
+  // A Stop's cover of a write the restart cut short leaves the Send unknown (`coverUnanswered`).
   attempt.restoredHanding = !handedUnanswered
     ? "none"
-    : !withinBound
-      ? "untold"
-      : variant.mode === "mod-prompt"
-        ? "covered"
-        : "restored";
-  if (attempt.restoredHanding === "untold") attempt.cannotTell = true;
+    : attempt.stopCovered
+      ? "marked"
+      : !withinBound
+        ? "untold"
+        : variant.mode === "mod-prompt"
+          ? "covered"
+          : "restored";
+  if (attempt.restoredHanding === "untold" || attempt.restoredHanding === "marked")
+    attempt.cannotTell = true;
+  attempt.stopCovered = false;
   attempt.queue = [];
   attempt.waitingDeliveries = 0;
   attempt.owner = false;
@@ -3002,6 +3032,7 @@ function restartProcess(state: OrderModelState, variant: OrderVariant, withinBou
   state.stopAnswerPending = false;
   state.boundPassed = !withinBound;
   state.restoreReadPending = false;
+  state.lineUnreached = false;
   for (const attempt of attemptsOf(state)) restartAttempt(attempt, variant, withinBound);
   if (state.retry !== null) {
     state.retry.behind = 0;
@@ -3044,6 +3075,16 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       variant.mode === "mod-prompt" &&
       variant.kind === "plain" &&
       attempt.ready;
+    // The bridge's line out of the cancel's reach is withdrawn by nothing either.
+    const liveLine = variant.mode === "bridge" && attempt === state && state.lineUnreached;
+    if (
+      (livePrompt || liveLine) &&
+      attempt.ready &&
+      !attempt.written &&
+      !attempt.withdrawn &&
+      !attempt.hostHandoffComplete
+    )
+      attempt.stopCovered = true;
     // A Send handed over before a restart within its bound that no frame has decided since may
     // have been written: the Stop leaves it unknown (`coverHanded`) and withdraws nothing.
     if (attempt.restoredHanding === "covered" || attempt.restoredHanding === "restored") {
@@ -3060,7 +3101,8 @@ function stopSession(state: OrderModelState, variant: OrderVariant): void {
       !attempt.cannotTell &&
       unstarted &&
       attempt.stored === "none" &&
-      !livePrompt
+      !livePrompt &&
+      !liveLine
     ) {
       attempt.withdrawn = true;
       attempt.hostHandoffComplete = true;
@@ -3157,6 +3199,9 @@ export function advanceOrderState(
       restartProcess(state, variant, true);
       state.restoreReadPending = true;
       break;
+    case "line-unreached":
+      state.lineUnreached = true;
+      break;
     case "clock":
       passBound(state, variant);
       break;
@@ -3199,6 +3244,7 @@ export function advanceOrderState(
       const held = heldAttempt(state);
       if (held.ready && !held.withdrawn && !held.written) {
         held.written = true;
+        held.stopCovered = false;
         // Claude Code's router holds a prompt's row that comes before the mod answers the write,
         // and its receipt posts only at the answer "prompt" (`handoff-complete`). A row of the words
         // of a Send whose write cannot be told is no row of that Send alone, so it posts none.
@@ -3223,6 +3269,7 @@ export function advanceOrderState(
       const held = heldAttempt(state);
       held.frameHolds = false;
       held.hostHandoffComplete = true;
+      held.stopCovered = false;
       if (held.rowHeld) {
         held.rowHeld = false;
         held.queue.push("written");
@@ -3802,6 +3849,8 @@ const effects: Record<OrderEvent, string> = {
   "saves-land": "Land the next save of the Stop's records, and send the Stop's answer then.",
   "restart-read-fails":
     "Start a new process from saved state within the bound, keeping the failed read of the transcript to make again: a frame of a restored Send asks nothing and hands nothing over until a recovery pass reads the transcript first, and a Stop withdraws by record only a reservation no write of which may have run.",
+  "line-unreached":
+    "Withdraw nothing of a line the Stop's cancel cannot reach, and cover its Send: the line's answer decides it, and a restart before that answer leaves it unknown.",
 };
 /** An `/order` cell's state and event, `state/event`, as `modelStateEvents` pairs them. */
 type OrderCellKey = {
