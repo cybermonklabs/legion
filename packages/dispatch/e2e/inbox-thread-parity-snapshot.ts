@@ -61,6 +61,7 @@ import {
   verifyPaintWitnessPNG,
   withPaintDeadline,
 } from "./acceptance/inbox-thread-parity-compare";
+import { MARK_PRESSED_SINCE_SCRIPT } from "./inbox-open-press-record";
 import type {
   OpenStages,
   StageCapture,
@@ -103,6 +104,8 @@ interface SnapshotWindow extends Window {
     selector: string;
     /** The row whose press this watch is armed for. */
     row: string | null;
+    /** When the watch was armed, on the page's clock: the open it captures was pressed after. */
+    armedAt: number;
     /** How many reads the page had started when the watch was armed. */
     armedReads: number;
     captured: Surface | null;
@@ -151,6 +154,7 @@ export async function enableOpenMarks(page: Page): Promise<void> {
       site: "us3.datadoghq.com",
     }
   );
+  await page.addInitScript(MARK_PRESSED_SINCE_SCRIPT);
 }
 
 /**
@@ -179,7 +183,10 @@ function readRumState(page: Page): Promise<PairRumState> {
 /**
  * Watches the result `selector` names. With `stages`, the watch is armed for the press on
  * `stages.row`: `settle` captures the result once its placement settles, and with
- * `stages.marks` the result is captured where the page makes its completed-result mark.
+ * `stages.marks` the result is captured where the page makes the completed-result mark of an open
+ * pressed since the watch was armed. The open of the row pressed before it, whose watch took its
+ * frame estimate, ends there when this press stops that watch, so its mark can come after this
+ * press, under this row (`markPressedSince`).
  *
  * The capture at the mark is taken inside the page's own `addAction` call for the mark, in the
  * task that decided the open completed: an observer's callback runs later, by which time the
@@ -352,6 +359,7 @@ async function watchThreadSurface(
         };
       };
       const state: NonNullable<SnapshotWindow["__threadParity"]> = {
+        armedAt: performance.now(),
         armedReads: 0,
         captured: null,
         mark: null,
@@ -362,6 +370,11 @@ async function watchThreadSurface(
         waiting: "the placement is not watched",
         onMark: (context) => {
           if (state.mark !== null) return;
+          const fields =
+            typeof context === "object" && context !== null
+              ? (context as Record<string, unknown>)
+              : {};
+          if (!host.__markPressedSince(performance.now(), fields, state.armedAt)) return;
           const selected = document.querySelector('[data-inbox-selected="true"]');
           // Another row's open can still complete after this watch is armed.
           if (selected?.getAttribute("data-inbox-row") !== state.row) return;
@@ -519,6 +532,9 @@ async function watchThreadSurface(
         }, window.fetch);
       }
       state.armedReads = host.__parityReads?.started ?? 0;
+      if (stages?.marks === true && typeof host.__markPressedSince !== "function") {
+        throw new Error("the page's mark rule is not installed (`enableOpenMarks`)");
+      }
       if (stages?.marks === true && host.__parityMarks === undefined) {
         const rum = host.DD_RUM;
         if (rum === undefined) throw new Error("the page's RUM has not loaded");

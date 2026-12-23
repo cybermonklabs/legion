@@ -52,6 +52,7 @@ import {
 } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { nextFrames } from "./frames";
+import { markPressedSince } from "./inbox-open-press-record";
 import { inboxPane, paneScroller, readingView } from "./inbox-pane";
 import { runOutPlacement } from "./inbox-pane-scroll";
 import { enableOpenMarks } from "./inbox-thread-parity-snapshot";
@@ -2327,9 +2328,12 @@ const PAST_EARLY_GRACE_MS = 400;
  *  are still out is built. */
 const PAST_SETTLE_AND_GRACE_MS = 1_000;
 
-/** What the column showed as the page sent an open's measured mark, and the row then selected. */
+/** What the column showed as the page sent an open's measured mark, the row then selected, and
+ *  the moment of the mark (`at`, page clock) with its context. */
 interface OpenMark {
+  readonly at: number;
   readonly buttons: string[];
+  readonly context: Readonly<Record<string, unknown>>;
   readonly notice: boolean;
   readonly questions: string[];
   readonly radios: string[];
@@ -2339,14 +2343,17 @@ interface OpenMark {
 
 /** Records each Inbox open's measured mark (`TIMING_MARK.inboxOpen` with its `duration_ms`) the
  *  page sends from now, with what the column shows, read inside the page's own `addAction` call;
- *  answers the read of those sent while a given row was selected, which names the mark's open.
- *  The page must have loaded with RUM configured (`enableOpenMarks`). */
+ *  answers the read of those sent while a given row was selected, of opens pressed since the
+ *  watch began (`markPressedSince`). The selected row does not name a mark's open: an open pressed
+ *  before, whose watch took its frame estimate, ends there when the next press stops that watch,
+ *  so its mark can come after that press, under the pressed row. The page must have loaded with
+ *  RUM configured (`enableOpenMarks`). */
 async function watchMarks(page: Page): Promise<(row: string) => Promise<OpenMark[]>> {
   await page.waitForFunction(() => {
     const rum: DatadogRum | undefined = Reflect.get(window, "DD_RUM");
     return rum?.getInitConfiguration() !== undefined;
   });
-  await page.evaluate((mark) => {
+  const since = await page.evaluate((mark) => {
     const rum: DatadogRum | undefined = Reflect.get(window, "DD_RUM");
     if (rum === undefined) throw new Error("the page's RUM has not loaded");
     const marks: unknown[] = [];
@@ -2361,11 +2368,14 @@ async function watchMarks(page: Page): Promise<(row: string) => Promise<OpenMark
         "duration_ms" in context &&
         typeof context.duration_ms === "number"
       ) {
+        const at = performance.now();
         const pane = document.querySelector('[data-testid="inbox-pane"]');
         const shown = (selector: string) =>
           [...(pane?.querySelectorAll(selector) ?? [])].filter((node) => node.checkVisibility());
         marks.push({
+          at,
           buttons: shown("button").map((node) => node.getAttribute("aria-label") ?? words(node)),
+          context: JSON.parse(JSON.stringify(context)),
           notice: words(pane).includes("This document is retired."),
           questions: shown("[data-ask-question]").map(words),
           radios: shown('input[type="radio"]').map((node) => words(node.closest("label"))),
@@ -2378,10 +2388,11 @@ async function watchMarks(page: Page): Promise<(row: string) => Promise<OpenMark
       }
       addAction(name, context);
     };
+    return performance.now();
   }, TIMING_MARK.inboxOpen);
   return async (row) =>
     (await page.evaluate(() => Reflect.get(window, "__placeMarks") as OpenMark[])).filter(
-      (mark) => mark.row === row
+      (mark) => mark.row === row && markPressedSince(mark.at, mark.context, since)
     );
 }
 
