@@ -5,7 +5,6 @@ import Engine.Proofs.Outbox.DrainAlignment
 import Engine.Proofs.R9.NativeStampFrame
 import Engine.Proofs.R9A.DutyClockFrame
 import Engine.Proofs.R9A.CurrentRunFrame
-import Engine.Proofs.R9A.NativeLeaseFrame
 import Engine.Proofs.R9ADelivery.FirstFence
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
@@ -256,7 +255,26 @@ theorem nativeDeliveryOrActualInterruption (r : Runner Original) (input : InputT
     obtain ⟨fence, when, _, target, actual, _⟩ := firstFenceAfterNativeWindow r configured n m key.issue
       initial.modeEpoch later window ⟨row, found, changed⟩
     exact neverFenced ⟨fence, when, target, epoch.symm ▸ actual⟩
-  have native := R9A.stableModeEpochKeepsNativeOwnership r configured n key initial owned activeIssue unchanged
+  have native (m : Nat) (later : n ≤ m) : RuleRunner.nativeDeciderOwns
+      (r.state m).native.drain (timed (r.state m)) key := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+    induction k with
+    | zero => exact owned
+    | succ k prior =>
+      obtain ⟨old, found, _, stepless, wasActive, wasAligned⟩ := prior
+      have actual := activeIssue (n + k + 1) (by omega)
+      obtain ⟨row, stored, sameKey, _⟩ := actual
+      have sameEpoch := (unchanged _ (by omega) row stored).trans (unchanged _ (by omega) old found).symm
+      obtain ⟨kept, keptMode⟩ := R9.composedWindow configured (.start, attempt) .a2
+        (by intro _ h; cases h) wasActive found stored sameEpoch
+      have nativeMode : row.stepless = true := by
+        unfold NativeDrain.issueMode at keptMode
+        rw [stepless] at keptMode
+        split at keptMode
+        · assumption
+        · cases keptMode
+      exact ⟨row, stored, sameKey, nativeMode, kept.1.trans wasActive,
+        kept.2.1.trans (wasAligned.trans sameEpoch.symm)⟩
   have stillRunning (m : Nat) (later : n ≤ m) : (world (r.state m)).currentArchitect key attempt := by
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
     induction k with

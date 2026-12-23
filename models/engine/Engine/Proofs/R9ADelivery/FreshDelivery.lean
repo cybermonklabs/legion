@@ -312,7 +312,8 @@ private theorem nativeStartEffectKeepsWindow (r : Runner Original) {limits : Lim
     (label : (r.event n).capturedFleet = some e)
     (effect : ((r.state n).native.drain.rows issue).effects (kind, id) = some ⟨id, kind, .a2, old⟩)
     (consumed : NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e issue (kind, id) = true) :
-    NativeWindowAt (r.state (n + 1)) issue old := by
+    NativeWindowAt (r.state (n + 1)) issue old ∧
+    ∀ row, (world (r.state (n + 1))).dispatch.issues issue = some row → row.stepless = true := by
   have config := (r.configurationIsImmutable n).trans configured
   have enabled : (r.state n).native.limits.isSome = true := by rw [config]; rfl
   have edge := r.nativeStepAt n _ rfl (by intro _ sender; rw [sender] at label; cases label)
@@ -321,10 +322,20 @@ private theorem nativeStartEffectKeepsWindow (r : Runner Original) {limits : Lim
   have gate := (edge.captureEdge enabled label).1
   obtain ⟨row, found, normal, _, _, _⟩ := (gate.2.2 issue (kind, id) consumed).1 _ effect
   have active := normal.resolve_right (by intro mutant; cases mutant.1)
-  obtain ⟨after, published, same, _⟩ := gate.1 issue row found
+  obtain ⟨after, published, same, keptMode⟩ := gate.1 issue row found
   have window := (R9.composedWindow configured (kind, id) .a2 notGrant active.2.1 found published same).1
-  exact ⟨⟨after, published, same.trans active.2.2.2.1⟩, window.1.trans active.2.1,
-    window.2.1.trans active.2.2.1⟩
+  have nativeRow : row.stepless = true := by
+    have mode := active.2.2.2.2
+    unfold NativeDrain.issueMode at mode
+    split at mode
+    · assumption
+    · cases mode
+  refine ⟨⟨⟨after, published, same.trans active.2.2.2.1⟩, window.1.trans active.2.1,
+    window.2.1.trans active.2.2.1⟩, ?_⟩
+  intro observed saved
+  have eq := Option.some.inj (published.symm.trans saved)
+  subst observed
+  exact keptMode.trans nativeRow
 
 /-- A mode invalidation of a sent architect ticket traces to an actual
 intervening fence of that ticket's native generation. The exact sent
@@ -355,11 +366,46 @@ theorem freshReadyOrExactNativeFence (r : Runner Original) (input : InputTrace)
   rw [← authorMode] at changed
   obtain ⟨fence, lower, _, target, exactFence, next⟩ :=
     firstFenceAfterNativeWindow r configured (send + 1) m ticket.key.issue old (Nat.succ_le_of_lt later)
-      window ⟨row, rowAt, changed⟩
+      window.1 ⟨row, rowAt, changed⟩
   exact Or.inr (Or.inr ⟨old, fence, target, lower, exactFence, next,
     R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id) ⟨id, .executionGrant, .a2, old⟩
       execution fence lower⟩)
 
 #print axioms freshReadyOrExactNativeFence
+
+/-- An accepted native ready frame installs the exact sent reader.
+The execution receipt and original start stamp belong to the same
+active native generation. -/
+theorem acceptedSentAttemptIsAccountable (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) {send accepted id : Nat} {ticket : StartClock}
+    (after : send < accepted) (role : ticket.role = .architect)
+    (stored : (timed (r.state send)).starts id = some ticket) (sent : StartSent r send id ticket.key)
+    (received : Seen r accepted (.connected id)) (current : (timed (r.state (accepted + 1))).current ticket.key) :
+    (world (r.state (accepted + 1))).currentArchitect ticket.key id ∧
+    ActiveDeliveryReader (r.state (accepted + 1)) ticket.key id := by
+  obtain ⟨old, _, startStamp, execution⟩ := sentAttemptUsesOwnedMode r input boot causal send id ticket stored sent
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  have config := configuredFromCausal r input causal accepted
+  have ticketAt := R9A.startTicketPersists r send id ticket stored accepted (Nat.le_of_lt after)
+  obtain ⟨seenTicket, pending, _⟩ := Ownership.configuredReadyTicket r accepted id config received
+  have same := Option.some.inj (pending.1.symm.trans ticketAt)
+  subst seenTicket
+  have recorded := R9.queuedEffectPersists r (send + 1) ticket.key.issue (.executionGrant, id)
+    ⟨id, .executionGrant, .a2, old⟩ execution accepted (Nat.succ_le_of_lt after)
+  have paid := Ownership.readyAppliedHasCapture r accepted ticket.key.issue id config received ⟨_, pending.2.2, rfl⟩
+  obtain ⟨⟨⟨row, present, rowMode⟩, active, epoch⟩, stepless⟩ :=
+    nativeStartEffectKeepsWindow r configured accepted ticket.key.issue id old .executionGrant (.connected id)
+      (by intro _ h; cases h) (Ownership.observedReadyCaptured r accepted id received) recorded paid
+  obtain ⟨other, known, sameKey, _⟩ := current
+  have exactRow := Option.some.inj (known.symm.trans present)
+  subst other
+  have stillStamped := R9.queuedEffectPersists r send ticket.key.issue (.start, id)
+    ⟨id, .start, .a2, old⟩ startStamp (accepted + 1) (by omega)
+  refine ⟨configuredConnectionMakesExactArchitect r accepted id input.limits config ticket ticketAt role received,
+    Or.inr ⟨⟨row, present, sameKey, stepless row present, active, epoch.trans rowMode.symm⟩, Or.inl ?_⟩⟩
+  rw [epoch]
+  exact stillStamped
+
+#print axioms acceptedSentAttemptIsAccountable
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
