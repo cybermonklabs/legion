@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -31,13 +32,22 @@ type bootConfig struct {
 	// the boot makes the owner of every project with no owner (projectowners.EnsureProjectOwners); empty
 	// gives none, and the boot then refuses to serve while a project has no owner.
 	ProjectOwnerFallback string
+	// Admins is DISPATCH_ADMINS: the lowercase emails of the people who list the deployment's
+	// members and set a member's kind (api.Deps.Admins), and who read and change every project's
+	// access record, though not its content. Empty names nobody, and the member routes then admit
+	// no caller.
+	Admins []string
+	// AccessAccounts is DISPATCH_ACCESS_ACCOUNTS, its comma-separated entries, each a subject bound
+	// to one of OIDCIssuers (serviceSubjects): the verified service-account tokens that read the
+	// project and person access answers (api.Deps.AccessAccounts). Empty names none, and those
+	// routes then admit no caller.
+	AccessAccounts []api.ServiceSubject
 	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
 	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
 	// (api.NewParentStatusRule), which refuses a key that no project has, and builds the server with
 	// it; its repair (api.RunParentStatusRepairAtBoot) runs before a release serves and once a
 	// step-on process is ready. Empty is the rule off.
 	ParentStatusRuleProjects []string
-	WriteCIAbsenceResults    bool
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
 	// words carries, and the session that issue is routed to and its first message is sent to.
@@ -48,9 +58,10 @@ type bootConfig struct {
 	// SpecRoots is DISPATCH_SPEC_ROOTS: the issue keys of the roots of The Spec, separated by
 	// commas (specRootsSetting), which main builds the form of The Spec from (api.NewSpecForm).
 	// Empty names no root.
-	SpecRoots     string
-	EnvoyURL      string
-	GitHubAPIBase string
+	SpecRoots                string
+	EnvoyURL                 string
+	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	// GitHubLink is the GitHub account link's settings (readGitHubLink): the App's client id
 	// (DISPATCH_APP_CLIENT_ID), its OAuth client secret (DISPATCH_GITHUB_LINK_CLIENT_SECRET),
 	// the GitHub web origin (DISPATCH_GITHUB_WEB_ORIGIN) and the one callback the App registers
@@ -89,8 +100,6 @@ type bootConfig struct {
 	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
 	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
 	MergeBotStacks mergebot.Stacks
-	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
-	MergeBotRetryRecord string
 	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
 	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
 	// none.
@@ -335,6 +344,11 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// DeliveryCommit is what every write that makes a delivery does inside its transaction,
+	// after its write batch and before its commit: "hold", which logs one line and blocks until
+	// the request ends, "rollback", which fails there, and "" for the commit every deployment
+	// makes. Only DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks, sets it.
+	DeliveryCommit string
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
 	MergeBotFast bool
@@ -352,13 +366,17 @@ type bootConfig struct {
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
-	// Kubernetes ServiceAccount token (required when AgentSecretsURL is set). The file is read
-	// by the broker client on each call, never here: a projected token rotates.
+	// Kubernetes ServiceAccount token (required when AgentSecretsURL is set). The client reads
+	// the current projection when it needs it, not just at boot.
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE=on. Unset or off leaves issue creation
 	// unchanged; on requires person or issue-create (api.Deps.IssueCreateScope).
 	IssueCreateScope bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS read (outageIssueProjects): the
+	// project keys whose proven daemon opens its outage issue while IssueCreateScope is on
+	// (api.Deps.OutageIssueProjects); none when unset.
+	OutageIssueProjects []string
 	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
 	// read-only bearers the Legion state intake's whole reads present, a file per project key
 	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole
@@ -475,6 +493,8 @@ type bootConfig struct {
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
+	// Decision is the separate provider for typed command-bar decisions.
+	Decision decisionConfig
 	// Writing is Rewrite and Define (DISPATCH_REVIEWER_RULES, the DISPATCH_REWRITE_DEFINE_MODEL_*
 	// settings and DISPATCH_MODEL_DEPLOYMENT_QUOTAS), the command bar's model group
 	// (DISPATCH_COMMAND_BAR_MODEL_*), and a test process's stand-in model and test models

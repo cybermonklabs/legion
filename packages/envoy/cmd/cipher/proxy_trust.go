@@ -61,8 +61,6 @@ import (
 // Nothing here opens a named pipe, a device or a socket that is one when it looks
 // (readRegularFile): a pipe's bytes can be read once, and the bundle writer reads them afterwards.
 func proxyRootsTrusted(environ []string, caPEM string, system func() *x509.CertPool) bool {
-	// The command's environment first: it alone answers most commands, and then the system
-	// bundle is not read.
 	if !proxyClientsReadTheStore(environ) || envHas(environ, "SSL_CERT_DIR") {
 		return false
 	}
@@ -70,7 +68,6 @@ func proxyRootsTrusted(environ []string, caPEM string, system func() *x509.CertP
 	if len(roots) == 0 || !poolTrustsEvery(system(), roots) || !wgetTrusts(environ, roots) {
 		return false
 	}
-	// One file is often named by several of these, as the system bundle is, and is read once.
 	named := make([]string, 0, len(airlockBundleVars))
 	for _, key := range airlockBundleVars {
 		named = append(named, envValue(environ, key))
@@ -163,8 +160,6 @@ func wgetTrusts(environ []string, roots []*x509.Certificate) bool {
 	if !set {
 		return true
 	}
-	// An empty value is still a ca_directory: wget keeps it, loads no directory from it, and so
-	// loads no system store either.
 	return filepath.IsAbs(directory) && certDirTrustsEvery(directory, roots)
 }
 

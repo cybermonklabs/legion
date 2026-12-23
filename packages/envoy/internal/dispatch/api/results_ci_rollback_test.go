@@ -13,7 +13,7 @@ func TestTheCIRollbackArchivesTheEvidenceAndOwesCheckStates(t *testing.T) {
 	const repo = "acme/widgets"
 	listener := &listenerBridgeFixture{}
 	listener.set(settledBridgeFixture(""), true, nil)
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: listener, writeCIAbsenceResults: true})
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: listener})
 	issue := issueInRepository(t, handler, "CIROLL", repo, "Roll back without losing check evidence")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	const control = `negative_control="Make the fixture fail."`
@@ -64,8 +64,8 @@ func TestTheCIRollbackArchivesTheEvidenceAndOwesCheckStates(t *testing.T) {
 	}
 	listener.set(settledBridgeFixture(""), true, nil)
 	response := recordResult(t, handler, issue.Key, resultBody("fallback", "pass", headCommit, nil))
-	if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != "FEATURE_OFF" {
-		t.Fatalf("write during rollback: %d %s, want 404 FEATURE_OFF", response.Code, response.Body.String())
+	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "CHECK_CI_UNDECIDED" {
+		t.Fatalf("write during rollback quarantine: %d %s, want 503 CHECK_CI_UNDECIDED", response.Code, response.Body.String())
 	}
 	var anyFallback bool
 	if err := pool.QueryRow(t.Context(), `select exists(select 1 from check_results where issue_key = $1 and ci_absent)`, issue.Key).Scan(&anyFallback); err != nil || anyFallback {

@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,9 +75,6 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
 		return resolution, err
 	}
-	if !s.deps.WriteCIAbsenceResults {
-		return resolution, ciFallbackWritesOff()
-	}
 	// A live older build would treat a fallback as an ordinary result and remove ci_check.
 	live, err := processes.Live(ctx, s.deps.Store.Pool)
 	if err != nil {
@@ -92,10 +88,6 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	resolution.commitRepo = &tested.repo
 	resolution.ciAbsent = true
 	return resolution, nil
-}
-
-func ciFallbackWritesOff() error {
-	return errorf(apicode.FeatureOff, "Dispatch does not accept agent results for absent CI jobs until deployment operators confirm the configured rollback build supports them")
 }
 
 func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {

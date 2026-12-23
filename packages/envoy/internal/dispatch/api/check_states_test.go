@@ -150,10 +150,9 @@ type checkStatesRig struct {
 // (newCIRecordRigOf). noSummaryLoop is the settlement rig's (newCISettlementRigWith): the listener
 // runs no summary loop, so a test makes the listener's claims and settlements itself.
 type checkStatesRigOptions struct {
-	currentHeadExpiry     bool
-	ciVerify              bool
-	noSummaryLoop         bool
-	writeCIAbsenceResults bool
+	currentHeadExpiry bool
+	ciVerify          bool
+	noSummaryLoop     bool
 }
 
 func newCheckStatesRig(t *testing.T, verification string) *checkStatesRig {
@@ -166,7 +165,7 @@ func newCheckStatesRigWith(t *testing.T, verification string, options checkState
 	t.Helper()
 	ci := newCIRecordRigOf(t, options.ciVerify)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		ciRecords: ci.reader, writeCIAbsenceResults: options.writeCIAbsenceResults,
+		ciRecords: ci.reader,
 	})
 	// The settler's reader of the record reads each head under every case spelling of its
 	// repository's name, as the process's own does (cmd/dispatch, cistore.WithSettlerLookup).

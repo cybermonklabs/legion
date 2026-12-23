@@ -23,6 +23,8 @@ func init() {
 // refuses it before it converts a message. Control: openai-chat, which runs on neither SDK, runs
 // in the same binary, and its call reaches the endpoint.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // nor are its rows: it takes out the SDKs init registered and puts them back when it ends, and every other row on anthropic-messages, azure-anthropic or openai-responses needs them. go test starts the body of a test that calls t.Parallel only once every test that does not has returned, so none of those rows runs beside it.
 func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 	anthropic, responses := anthropicUsed.Load(), responsesUsed.Load()
@@ -65,6 +67,7 @@ func TestARequestOnAProtocolWhoseSDKNoPackageRegisteredIsRefused(t *testing.T) {
 
 // The models that answer a forced tool choice with a 400 are those Anthropic's tool docs name,
 // each as a whole version of the model id: Fable and Mythos 5.1 and 5.2, not 5 or 5.10.
+// If this test fails because it is brittle, delete it.
 func TestTheModelsThatRefuseAForcedToolChoiceAreAnthropicsList(t *testing.T) {
 	t.Parallel()
 	for id, refuses := range map[string]bool{

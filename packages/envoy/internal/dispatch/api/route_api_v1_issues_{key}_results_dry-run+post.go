@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/issues/{key}/results/dry-run",
 	Auth:    authAny,
 	Sight:   sightPath,
-	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 503 CHECK_CI_UNDECIDED, 404 FEATURE_OFF, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone." +
+	Description: "The dry run of a result's record: the record's body, refused as the record refuses it before it writes (400 RESULT_INPUT, 400 RESULT_CONTRADICTS, 400 UNKNOWN_CHECK, 409 CHECK_AMBIGUOUS, 409 CHECK_PROVED_BY_CI, 503 CHECK_CI_UNDECIDED, 400 RESULT_COMMIT_UNKNOWN, 502 GITHUB_UNREADABLE, 400 NEGATIVE_CONTROL_REQUIRED), and otherwise answered {line}, the result line the record would answer, with nothing recorded and no event appended. " + resultLineMarksText + " The dry run does not test the record's write-time guards for a closed issue, a screenshot, a check reworded during the write, or rollback quarantine." +
 		"\n\n" +
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
 		"refusals. On success it gives 200 {line} using the session's current role. It writes no result row " +

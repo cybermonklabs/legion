@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -73,7 +72,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	github.set(headCommit, completedRun(1, "other", "failure"))
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
-	options.ciRecords, options.writeCIAbsenceResults = f, true
+	options.ciRecords = f
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CIREC", repo, "Record tests when the named job did not run")
 	writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
@@ -265,7 +264,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	}
 }
 
-func TestCIAbsenceWritesWaitForARollbackCompatibleDeployment(t *testing.T) {
+func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
@@ -273,21 +272,20 @@ func TestCIAbsenceWritesWaitForARollbackCompatibleDeployment(t *testing.T) {
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
-	issue := issueInRepository(t, handler, "CIOFF", repo, "Fallback writes cannot precede compatible readers")
+	issue := issueInRepository(t, handler, "CIREADY", repo, "Record a result once the listener verifies job absence")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, nil))
-	code, detail := refusalOf(t, response)
-	if response.Code != http.StatusNotFound || code != "FEATURE_OFF" || !strings.Contains(detail, "rollback build") {
-		t.Errorf("the rollout gate returned %d %s; want FEATURE_OFF naming the rollback build", response.Code, response.Body.String())
-	}
-	if count := resultEventsOn(t, database, issue.Key); count != 0 {
-		t.Errorf("the deployment with writes disabled recorded %d results", count)
+	holdRole(t, handler, issue.Key, "tester", "ses-tester")
+	response := recordResult(t, handler, issue.Key, resultBody("fixture", "pass", headCommit, map[string]any{"role": "tester"}))
+	if response.Code != http.StatusCreated {
+		t.Fatalf("settled absent job: %d %s; want 201 without a rollout setting", response.Code, response.Body.String())
 	}
 	var rows int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results where issue_key = $1`, issue.Key).Scan(&rows); err != nil || rows != 0 {
-		t.Errorf("the deployment with writes disabled stored %d result rows, err=%v; want none", rows, err)
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from check_results
+		where issue_key = $1 and ci_absent and commit_repo = $2 and commit_sha = $3`,
+		issue.Key, repo, headCommit).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("stored %d fallback rows at the tested repository and commit, err=%v; want one", rows, err)
 	}
 }
 
@@ -308,7 +306,7 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 	state := cistore.State{Owner: "acme", Repo: "widgets", Number: "70", SHA: headCommit}
 	state.SettledHash = state.Hash()
 	f.set(state, true, nil)
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
 	issue := issueInRepository(t, handler, "CIREWORD", repo, "Reword a check while writing a result")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	const controls = `negative_control="Make the fixture fail."`
@@ -355,7 +353,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			f := &listenerBridgeFixture{}
 			absent := settledBridgeFixture("")
 			f.set(absent, true, nil)
-			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
 			issue := issueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
 			writeHeadOf(t, database, repo, 70, issue.Key, prEventOf("opened", headCommit, 0))
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -472,7 +470,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 			f := &listenerBridgeFixture{}
 			absent := settledBridgeFixture("")
 			f.set(absent, true, nil)
-			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+			handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
 			issue := issueInRepository(t, handler, "CIWORDS", repo, "Keep CI authority through a branch-only edit")
 			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
 				Repo: repo, Number: 70, HeadRef: partRef, HeadSHA: headCommit, BaseRef: "main",
@@ -529,7 +527,7 @@ func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) 
 	const repo = "acme/widgets"
 	f := &listenerBridgeFixture{}
 	f.set(settledBridgeFixture("skipped"), true, nil)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
 	issue := issueInRepository(t, handler, "CISNAP", repo, "Do not treat a neutral check run as absent")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -560,7 +558,7 @@ func TestLegionCIRunLeavesTheAgentResultInCharge(t *testing.T) {
 	github := newCheckRunsFake()
 	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
-	options.ciRecords, options.writeCIAbsenceResults = f, true
+	options.ciRecords = f
 	handler, database, deps, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "CIROLLUP", repo, "Record the check's own result when the whole-suite job ran")
 	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
@@ -643,35 +641,30 @@ func settledBridgeFixture(conclusion string) cistore.State {
 
 func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
 	t.Parallel()
-	for _, writes := range []bool{false, true} {
-		t.Run(strconv.FormatBool(writes), func(t *testing.T) {
-			t.Parallel()
-			const repo = "acme/widgets"
-			f := &listenerBridgeFixture{}
-			f.set(settledBridgeFixture("skipped"), true, nil)
-			github := newCheckRunsFake()
-			github.set(headCommit, completedRun(23, "runme", "skipped"))
-			options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
-			options.ciRecords, options.writeCIAbsenceResults = f, writes
-			handler, database, deps, _ := newRegisteredTestServer(t, options)
-			issue := issueInRepository(t, handler, "CISKIP", repo, "An ordinary check still has a skipped CI verdict")
-			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
-			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-				ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
-			check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
-			if check.CI == nil || check.CI.Case != "skipped" {
-				t.Errorf("result reader's CI: %+v; want skipped", check.CI)
-			}
-			settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
-			computed, err := settler.compute(t.Context(), issue.Key)
-			if err != nil || len(computed.heads) != 1 || len(computed.heads[0].states) != 1 {
-				t.Fatalf("settler: %+v, err=%v", computed, err)
-			}
-			if got := computed.heads[0].states[0].ciCase; got != "skipped" {
-				t.Errorf("settler classified the job %q with fallback writes=%t; result reader says skipped", got, writes)
-			}
-		})
+	const repo = "acme/widgets"
+	f := &listenerBridgeFixture{}
+	f.set(settledBridgeFixture("skipped"), true, nil)
+	github := newCheckRunsFake()
+	github.set(headCommit, completedRun(23, "runme", "skipped"))
+	options := resultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	options.ciRecords = f
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	issue := issueInRepository(t, handler, "CISKIP", repo, "An ordinary check still has a skipped CI verdict")
+	writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+	check := checkOf(t, readResults(t, handler, issue.Key), "fixture")
+	if check.CI == nil || check.CI.Case != "skipped" {
+		t.Errorf("result reader's CI: %+v; want skipped", check.CI)
+	}
+	settler := checkStatesSettler{pool: database.Pool, docs: deps.Docs, heads: deps.Attributor, ciRecords: f}
+	computed, err := settler.compute(t.Context(), issue.Key)
+	if err != nil || len(computed.heads) != 1 || len(computed.heads[0].states) != 1 {
+		t.Fatalf("settler: %+v, err=%v", computed, err)
+	}
+	if got := computed.heads[0].states[0].ciCase; got != "skipped" {
+		t.Errorf("settler classified the job %q; result reader says skipped", got)
 	}
 }
 
@@ -683,7 +676,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			const repo = "acme/widgets"
 			listener := &listenerBridgeFixture{}
 			listener.set(settledBridgeFixture(""), true, nil)
-			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: listener, writeCIAbsenceResults: true})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{ciRecords: listener})
 			issue := issueInRepository(t, handler, "CIRO", repo, "Read-only access must not supersede a stored result")
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
@@ -770,7 +763,7 @@ func TestRetainedCIAtAMergedHeadDecidesAnEarlierFallbackAfterEviction(t *testing
 			const repo = "acme/widgets"
 			f := &listenerBridgeFixture{}
 			f.set(settledBridgeFixture(""), true, nil)
-			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f, writeCIAbsenceResults: true})
+			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{ciRecords: f})
 			issue := issueInRepository(t, handler, "CIMERGE", repo, "Judge a final merged head after CI retention expires")
 			writeHead(t, database, repo, 70, headCommit, "open", issue.Key)
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",

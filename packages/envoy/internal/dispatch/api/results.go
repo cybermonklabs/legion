@@ -376,14 +376,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// commit no repository the result may name holds. That refusal answers the linked repository
 	// the commit is taken to be of, if any, and the read-through of the pull requests GitHub
 	// names for that commit reads after the write through it, or through this one. It is
-	// nil when there is nothing to ask GitHub about — a deployment with no App key, an issue that
-	// resolves to no repository, and a read of Dispatch's own row of the issue's repository that
-	// failed, which is logged; with no repository to ask about, none of the refusals below is
-	// asked, and the result is stored, as with no App key. A failed read of Dispatch's own rows of
-	// the issue's links is another read, which the
-	// refusal below makes where there is a repository to ask about and GitHub does not say it
-	// holds the commit, and it refuses the record with 500 and stores nothing
-	// (refuseUnknownCommit, results_linked.go).
+	// nil when there is nothing to ask GitHub about — a deployment with no results reader, an
+	// issue that resolves to no repository, or a failed read of Dispatch's own repository row.
+	// In those cases the result can be stored without a GitHub read.
+	// A failed read of the issue's links when GitHub has not confirmed the commit refuses the
+	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
 	//
 	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
@@ -392,9 +389,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
 	// repository the read reads the commit from.
 	//
-	// The App key is checked here and not in the helper: every use of the answer below is a
-	// GitHub round trip, while the results read needs the repository even with no App key, for
-	// the default-branch answers it reads from Dispatch's own stored rows.
+	// The reader is checked here and not in the helper: every use of the answer below is a
+	// GitHub round trip, while the results read needs the repository even without GitHub access,
+	// to read default-branch answers from Dispatch's own stored rows.
 	//
 	// The helper says whether its resolve answered at all, which the results read needs to tell
 	// a check that compares with nothing from one it could not compare (results_comparison.go,
@@ -403,10 +400,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// earn one answer here anyway. Only GitHub's proof that the repository holds no such commit,
 	// a read of a linked repository that did not answer and a failed read of the issue's links
 	// refuse a record, and none of them is asked of a nil repository, so a resolve that did not
-	// answer stores the result, exactly as a deployment with no App key and an issue with no
-	// repository do.
+	// answer stores the result as it would with no repository to read.
 	var checkRepo *string
-	if s.deps.GitHub != nil {
+	if s.deps.resultsGitHub() != nil {
 		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
 	}
 
@@ -643,7 +639,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	result.EventSeq = &seq
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		if failure := store.ReadSQLState(err).PgError(); failure != nil && failure.ConstraintName == "check_results_ci_absence_rollback" {
-			return recordedCheckResult{}, indexedCheck{}, ciFallbackWritesOff()
+			return recordedCheckResult{}, indexedCheck{}, errorf(apicode.CheckCIUndecided, "Dispatch CI absence results are quarantined for rollback. Nothing was recorded: retry after the rollback quarantine is removed")
 		}
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
@@ -793,7 +789,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	var reader *comparisonReader
 	ciHeads := 0
 	if !atCut {
-		if s.deps.GitHub != nil {
+		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
 				return issueCheckResults{}, nil, 0, err
 			}
@@ -1423,9 +1419,8 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 // (results_linked.go), and else the repository the check's issue resolves to. So the pull
 // request of a linked repository is learned from that repository, not from the one the issue
-// resolves to, which does not hold the commit. A nil repo — a deployment with no App key, an
-// issue resolving to no repository, or a resolve that failed — leaves nothing to read through,
-// and it is answered before the database is read, since no head this read found could be used.
+// resolves to, which does not hold the commit. A nil repo — no results reader, no issue repository,
+// or a resolve that failed — leaves nothing to read through and returns before reading the database.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
 // the result read exactly as it would have been without the call.
@@ -1442,7 +1437,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		return
 	}
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}
