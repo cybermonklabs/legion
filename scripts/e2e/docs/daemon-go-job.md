@@ -98,15 +98,16 @@ If preparation as a whole exceeds the limit, the Job runs no Go tests and the cl
 To choose the commit Bazel compares with, pass `--env LEGION_BASE_SHA=<full commit id>`.
 Otherwise, the Job uses the merge base with the fetched `origin/main`.
 Without a caller-supplied base, the Job passes `CI_COMPARISON_KIND=none` when the tested commit is on main or no merge base is available.
-Fixture commands and the Envoy database-skip query share these settings, but the Go tests do not receive them.
-The Job does not run a test if all its selected Bazel targets require Docker, an unprivileged user namespace, or a service the Job does not provide.
-It uses the targets' `requires-docker` and `requires-userns` tags and their declared Bazel service labels.
-The Job provides `postgres`, `postgres_pg_stat`, and `postgres_bun`.
-It also provides the ordinary NATS services unless you pass `--no-nats`.
-It does not provide `seaweedfs`, `nats_event_store`, `clickhouse`, `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
-Tests in `packages/envoy/internal/dispatch/files` are CI only when their Bazel targets require `seaweedfs`.
-This includes pure tests when their only target declares one of those services.
-Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
+Fixture commands, service-input commands, and the Envoy database-skip query share these settings, but the Go tests do not receive them.
+The Job does not run a test if every selected Bazel target has a requirement the Job cannot meet.
+It checks the `requires-docker` and `requires-userns` tags and each target's Bazel service labels.
+The Job provides `postgres` and `postgres_pg_stat` in its PostgreSQL sidecars.
+`--no-nats` disables `nats`, `nats_jetstream`, `nats_jetstream_pool`, and `nats_event_store`.
+When a test needs `clickhouse`, `nats_event_store`, `postgres_bun`, or `seaweedfs`, the Job starts those services before the test and stops them afterward.
+It builds the executables from Bazel targets in the code under test.
+It runs the service launch scripts from that checkout on the pod's local network address, `127.0.0.1`, with fresh data for each Go test invocation.
+The Job does not start the service configurations `clickhouse_claims`, `clickhouse_replicas`, or `clickhouse_volume`.
+On older checkouts, `TestDaemonPermissionsOnRealServers` is also CI only when its Bazel target requires Docker.
 The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.
 If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.
 If a Go test rule in a step's package declares a fixture incorrectly, the Job records that step as `setup_failed` and runs the other steps.
@@ -116,6 +117,7 @@ The client exits 3 and prints the affected step, the fixture labels or setup fil
 The client prints the run's bucket output path.
 The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.
 It does not publish an overall test verdict.
+If a required service cannot start, the Job stops without a test verdict.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -231,6 +233,9 @@ An unexpected test or subtest skip makes the verdict skip, even when Go reported
 If every checked test in a package skipped, the checker cannot prove a pass.
 The client prints `UNVERIFIED SKIP` for those tests and returns the skip verdict if nothing else failed.
 The Job records one disposition per skip in `run.json` under `database_skip_checks` and saves the checker's usual output in the step's stderr log.
+For a completed Job, read the service logs under `artifacts/services/`.
+If a service fails to start, the client reports the service name and the location of its logs in the build bucket.
+It exits 3 without a test verdict.
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that skipped: `VERDICT skip tests=<comma-separated names>`.

@@ -56,7 +56,8 @@ daemon_go_tools_tar() {
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     .github/scripts/ci-targets/targets.py .github/actions/setup-bazel/home-rc.sh \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
-    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
+    scripts/e2e/lib/daemon-go-job-envoy.py scripts/e2e/lib/daemon-go-job-event-store.py \
+    packages/envoy/scripts/database-skips.sh
 }
 daemon_go_database_metadata() {
   python3 -c 'import ast, json, re, sys

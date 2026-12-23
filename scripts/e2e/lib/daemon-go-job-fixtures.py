@@ -1,10 +1,12 @@
 """Prepare the Bazel inputs and capability limits of the Job's Go test steps."""
 
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
@@ -12,7 +14,7 @@ from typing import NamedTuple
 TOOLS = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
 from bazel_patterns import QueryFailed, RuleGraph, values  # noqa: E402
-from daemon_go_job_test_selection import select, selectors  # noqa: E402
+from daemon_go_job_test_selection import EVENT_NATS, select, selectors  # noqa: E402
 from go_name_lists import GO_BINARY_TEST_KINDS  # noqa: E402
 
 CLI = "//packages/daemon/cmd/legion"
@@ -22,6 +24,20 @@ RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGB
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 RUNFILE = re.compile(r"\$\(rlocationpath ([^\s)]+)\)")
+SERVICE_INPUTS = {
+    "//bazel/clickhouse:server": ("//bazel/clickhouse:clickhouse",),
+    EVENT_NATS: ("//bazel/tools:nats_server_2_15_4", "//bazel/redpanda:connect"),
+    "//bazel/postgres:server_bun": ("//bazel/postgres:bin_postgres", "//bazel/postgres:bin_pg_isready",
+                                    "//bazel/postgres:locale_ctype"),
+    "//bazel/seaweedfs:server": ("//bazel/seaweedfs:weed", "//packages/envoy/internal/tests3/cmd/masterget"),
+}
+VERSION_FLAGS = {
+    "//bazel/clickhouse:clickhouse": "--version",
+    "//bazel/tools:nats_server_2_15_4": "--version",
+    "//bazel/redpanda:connect": "--version",
+    "//bazel/postgres:bin_postgres": "--version",
+    "//bazel/seaweedfs:weed": "version",
+}
 
 
 def step_packages(steps):
@@ -121,6 +137,38 @@ def build_outputs(bazel, config, targets):
     return paths, output_base
 
 
+def service_inputs(cache, services):
+    """Read configured outputs only when a selected invocation first needs them."""
+    inputs = json.loads(cache.read_text()) if cache.exists() else {}
+    missing = set(services) - inputs.keys()
+    if not missing:
+        return
+    started = time.monotonic()
+    targets = sorted({target for service in missing for target in SERVICE_INPUTS[service]})
+    bazel = [os.environ.get("BAZEL", "bazel")]
+    graph = RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, sorted(missing))) + ")")
+    paths, root = build_outputs(bazel, [], targets)
+    for service in sorted(missing):
+        files = {}
+        for target in SERVICE_INPUTS[service]:
+            path = paths.get(target)
+            if path is None or not path.is_file() or (
+                    target != "//bazel/postgres:locale_ctype" and not os.access(path, os.X_OK)):
+                raise ValueError(f"{service}: Bazel did not produce a usable file for {target}.")
+            files[target] = str(path)
+            with path.open("rb") as binary:
+                digest = hashlib.file_digest(binary, "sha256").hexdigest()
+            version = ""
+            if target in VERSION_FLAGS:
+                version = subprocess.check_output([path, VERSION_FLAGS[target]], text=True, timeout=15).strip()
+            print(f"{service}: {target} at {path}, sha256={digest} {version}", file=sys.stderr, flush=True)
+        rule = graph.rules[service]
+        env = {entry["key"]: entry["value"] for entry in rule.attrs["env"]["stringDictValue"]}
+        inputs[service] = {"root": str(root), "files": files, "env": env, "prepare_started": started}
+    cache.write_text(json.dumps(inputs))
+    print(f"Bazel service input preparation: {time.monotonic() - started:.3f} seconds.", file=sys.stderr)
+
+
 class FixtureBinding(NamedTuple):
     variables: dict[str, tuple[str, ...]]
     targets: list[str]
@@ -163,7 +211,7 @@ def fixture_batches(bindings):
     return batches
 
 
-def step_env(step, paths, root, errors, daemon_helper):
+def step_env(step, paths, root, errors):
     env = {}
     for key, labels in step.items():
         outputs = [paths.get(label) for label in labels]
@@ -179,8 +227,6 @@ def step_env(step, paths, root, errors, daemon_helper):
             env["RUNFILES_DIR"] = root
         else:
             env[key] = os.pathsep.join(map(str, outputs))
-    if daemon_helper and "RUNFILES_DIR" in env:
-        env["LEGION_TEST_NATS_IMAGE_HELPER"] = os.path.relpath(daemon_helper, env["RUNFILES_DIR"])
     return b"".join(f"{key}={value}\0".encode() for key, value in env.items())
 
 
@@ -191,7 +237,7 @@ def downloader_config(directory):
                                    text=True).strip()
 
 
-def prepare(directory, config, daemon_helper):
+def prepare(directory, config):
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)
@@ -229,9 +275,8 @@ def prepare(directory, config, daemon_helper):
     for n, binding in enumerate(bindings, start=1):
         errors = binding.errors + list(dict.fromkeys(failed[label] for label in binding.targets if label in failed))
         if not errors:
-            helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""
             try:
-                env = step_env(binding.variables, paths, root, errors, helper)
+                env = step_env(binding.variables, paths, root, errors)
                 if not errors:
                     (directory / f"{n}.env").write_bytes(env)
             except OSError as error:
@@ -245,9 +290,15 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "--select":
             print(json.dumps(select(json.loads(Path(sys.argv[2]).read_text()), json.load(sys.stdin), sys.argv[3:])))
+        elif sys.argv[1] == "--service-inputs":
+            try:
+                service_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
+            except (ValueError, KeyError, OSError, subprocess.SubprocessError, QueryFailed) as error:
+                print(f"The Job could not prepare the Bazel services {sys.argv[3]}: {error}", file=sys.stderr)
+                sys.exit(3)
         else:
             print("Preparing Go test fixtures and reading Bazel test rules.", file=sys.stderr)
-            prepare(Path(sys.argv[1]).resolve(), json.loads(Path(sys.argv[2]).read_text()), sys.argv[3])
+            prepare(Path(sys.argv[1]).resolve(), json.loads(Path(sys.argv[2]).read_text()))
             print("Go test fixture preparation finished.", file=sys.stderr)
     except QueryFailed as error:
         print(error.stderr, file=sys.stderr, end="")

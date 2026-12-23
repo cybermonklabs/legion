@@ -13,6 +13,13 @@ CI_ONLY = set(JOB_HOST_NEEDS)
 
 POSTGRES_SERVICES = {"//bazel/postgres:server", "//bazel/postgres:server_pg_stat", "//bazel/postgres:server_bun"}
 NATS_SERVICES = {"//bazel/nats:server", "//bazel/nats:server_jetstream", "//bazel/nats:server_jetstream_pool"}
+EVENT_NATS = "//bazel/nats:server_event_store"
+JOB_SERVICES = {
+    "//bazel/clickhouse:server",
+    "//bazel/postgres:server_bun",
+    "//bazel/seaweedfs:server",
+    EVENT_NATS,
+}
 
 
 @cache
@@ -20,21 +27,27 @@ def tests_in_source(path):
     return {name for _, name in tests_of(go_code_only(Path(path).read_text(errors="replace")))}
 
 
-def missing_requirements(graph, label, provided):
-    tags = CI_ONLY.intersection(graph.values(label, "tags"))
-    service = label
+def declared_services(graph, label):
     if graph.rules[label].kind == "timed_service_test":
-        service, = graph.values(label, "service")
-    services = set(graph.values(service, "services")) - provided
-    return {"tags": sorted(tags), "services": sorted(services)}
+        label, = graph.values(label, "service")
+    return set(graph.values(label, "services"))
+
+
+def missing_requirements(graph, label, services, provided):
+    tags = CI_ONLY.intersection(graph.values(label, "tags"))
+    return {"tags": sorted(tags), "services": sorted(services - provided)}
 
 
 def selectors(graph, *, nats):
-    provided = POSTGRES_SERVICES | (NATS_SERVICES if nats else set())
+    provided = POSTGRES_SERVICES | JOB_SERVICES
+    provided = provided | NATS_SERVICES if nats else provided - {EVENT_NATS}
     by_package = defaultdict(list)
     tests = go_tests(graph=graph)
-    missing = {label: missing_requirements(graph, label, provided) for label in tests}
-    affected = {test.package for label, test in tests.items() if any(missing[label].values())}
+    services_by_target = {label: declared_services(graph, label) for label in tests}
+    missing = {label: missing_requirements(graph, label, services, provided)
+               for label, services in services_by_target.items()}
+    affected = {test.package for label, test in tests.items()
+                if any(missing[label].values()) or JOB_SERVICES.intersection(services_by_target[label])}
     for label, test in tests.items():
         if test.package not in affected:
             continue
@@ -51,6 +64,7 @@ def selectors(graph, *, nats):
             "run": flag_value(test.args, "-test.run"),
             "skip": flag_value(test.args, "-test.skip"),
             "tests": declared,
+            "declared_services": sorted(services_by_target[label]),
             "requires": missing[label],
         })
     if problems:
@@ -77,6 +91,7 @@ def validate_routes(routes, packages):
         for rule in rules:
             if (not isinstance(rule, dict) or not isinstance(rule.get("label"), str) or not rule["label"]
                     or not strings(rule.get("tests"))
+                    or not strings(rule.get("declared_services"))
                     or any(key not in rule or (rule[key] is not None and not isinstance(rule[key], str))
                            for key in ("run", "skip"))
                     or not isinstance(requires := rule.get("requires"), dict)
@@ -88,10 +103,11 @@ def validate_routes(routes, packages):
 def select(routes, names, packages):
     validate_routes(routes, packages)
     candidates = set(names)
-    groups = defaultdict(list)
+    ordinary = defaultdict(list)
+    groups = []
     ci_only = defaultdict(list)
     for package, rules in routes.items():
-        runnable, denied = set(), defaultdict(list)
+        runnable, denied = defaultdict(list), defaultdict(list)
         for rule in rules or ():
             selected = candidates.intersection(rule["tests"])
             selected = select_go_names(selected, rule["run"], rule["skip"])
@@ -99,10 +115,23 @@ def select(routes, names, packages):
                 for test in selected:
                     denied[test].append({"label": rule["label"], "requires": rule["requires"]})
             else:
-                runnable.update(selected)
-        blocked = denied.keys() - runnable
+                services = tuple(sorted(JOB_SERVICES.intersection(rule["declared_services"])))
+                for test in selected:
+                    runnable[test].append(services)
+        blocked = denied.keys() - runnable.keys()
         for name in sorted(blocked):
             ci_only[name].append({"package": package, "targets": denied[name]})
-        groups[tuple(name for name in names if name not in blocked)].append(package)
-    return {"groups": [{"packages": packages, "tests": tests} for tests, packages in groups.items()],
-            "ci_only": ci_only}
+        batch = []
+        for name in names:
+            if name in blocked:
+                continue
+            services = min(runnable.get(name, [()]), key=lambda s: (len(s), s))
+            if services:
+                groups.append({"packages": [package], "tests": [name], "declared_services": services})
+            else:
+                batch.append(name)
+        if batch:
+            ordinary[tuple(batch)].append(package)
+    groups.extend({"packages": packages, "tests": tests, "declared_services": []}
+                  for tests, packages in ordinary.items())
+    return {"groups": groups, "ci_only": ci_only}
