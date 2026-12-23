@@ -141,7 +141,7 @@ func (b *readSize) singleAsk(call askSizeCall) {
 	b.askCountsAndParts(call, ids)
 	sql := fmt.Sprintf(replyChainQuery, "ask_id")
 	b.stage(call, "replyChainQuery(ask_id)", sql, id)
-	b.stage(call, "askEditsAndRewriteStatement", askEditsAndRewriteStatement, id, intervalOf(askRewriteBound()))
+	b.stage(call, "askEditsAndRewriteStatement", askEditsAndRewriteStatement, id)
 	b.stage(call, "askAnswersStatement", askAnswersStatement(ctx), ids)
 	var followers pgx.Batch
 	asks.QueueFollowers(&followers, id, nil)

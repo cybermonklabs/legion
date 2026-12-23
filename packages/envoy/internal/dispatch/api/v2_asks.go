@@ -823,16 +823,6 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where("a.created_at < " + read.argument(*query.To))
 	}
 
-	// The asks of the projects the caller reads. The counts and rows statements resolve the
-	// credential themselves, in the transaction's snapshot (access.ResolveArgumentSQL), so the
-	// visibility costs no exchange of its own; a source's asks are held to the grants its question
-	// map is read under, in the same snapshot (below).
-	credential, err := access.CredentialArgument(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-
 	answer := askListV2{}
 	var questions *referenceQuestions
 	var rows []askV2
@@ -856,8 +846,8 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			if err := readSnapshotTime(tx.QueryRow(ctx, askSnapshotV2Query)); err != nil {
 				return err
 			}
-			// The source's question map is read in this snapshot and held to the grants just read
-			// in it, the ones the asks are held to below: a caller who lost the map's project after
+			// The source's question map is read in this snapshot and held to the grants read in it
+			// here, the ones the asks are held to below: a caller who lost the map's project after
 			// the sight gate's read is answered the 404 of a source on no document, and the request
 			// reads what its caller sees twice in all, the gate's read and this snapshot's.
 			viewer, err := access.Resolve(ctx, tx, actor)
@@ -879,6 +869,12 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			// As text: the batch binds a []byte as bytea (store.Pool.SendTxBatchInOneTrip).
 			read.where(inboxsql.InboxAskVisible(read.argument(string(access.VisibilityArgument(viewer)))))
 		} else {
+			// The counts and rows statements resolve the credential themselves, in the
+			// transaction's snapshot, so the visibility costs no exchange of its own.
+			credential, err := access.CredentialArgument(actor)
+			if err != nil {
+				return err
+			}
 			read.where(inboxsql.InboxAskVisible(access.ResolveArgumentSQL(read.argument(string(credential)))))
 			b.Queue(askSnapshotV2Query).QueryRow(readSnapshotTime)
 		}
