@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"golang.org/x/sys/unix"
 )
 

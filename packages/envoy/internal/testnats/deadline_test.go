@@ -77,9 +77,14 @@ func TestSharedCleanupKeepsTheRealDeadlineAfterTests(t *testing.T) {
 	if testwait.Margin() <= 0 {
 		t.Fatal("the test binary has no cleanup margin")
 	}
-	outer := time.Now().Add(time.Minute).Unix()
-	t.Setenv("LEGION_DEADLINE_END", fmt.Sprint(outer))
-	actual := time.Unix(outer, 0)
+	// The outer deadline must come before the binary's own (go test's alarm, which Bazel sets at a
+	// small target's 60 s), or that is the real deadline; LEGION_DEADLINE_END is whole seconds.
+	outer := time.Now().Add(time.Minute)
+	if own, bounded := testwait.Deadline(t); bounded && own.Add(-2*time.Second).Before(outer) {
+		outer = own.Add(-2 * time.Second)
+	}
+	t.Setenv("LEGION_DEADLINE_END", fmt.Sprint(outer.Unix()))
+	actual := time.Unix(outer.Unix(), 0)
 	held := &sharedTB{TB: deadlineTB{TB: t, end: actual.Add(time.Minute)}}
 	if deadline, bounded := held.Deadline(); !bounded || !deadline.Equal(actual) {
 		t.Fatalf("setup deadline = %s (%t), want outer deadline %s", deadline, bounded, actual)

@@ -402,9 +402,6 @@ func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 }
 
 func MainGiveUpAt() (time.Time, bool) {
-	if !flag.Parsed() {
-		flag.Parse()
-	}
 	return lessMargin(MainDeadline())
 }
 

@@ -97,6 +97,11 @@ func replayDatabase(t *testing.T) *store.Store {
 	return database
 }
 
+// unavailable marks err, an error of the replay's own read or control of PostgreSQL, so that the
+// models command reads the run as no result: no fault of the fence's code makes such a call fail,
+// and a run it ends compared nothing at that state.
+func unavailable(err error) error { return fmt.Errorf("model replay unavailable: %w", err) }
+
 // modelBounds is the replay's seeds and traces per seed: the depth's that the models command
 // passes, else defaultSeed and defaultTraces.
 func modelBounds(t *testing.T) ([]string, int) {
@@ -577,7 +582,7 @@ func (r *replay) compare(state modelreplay.State) error {
 		var stored bool
 		if err := r.database.Pool.QueryRow(r.ctx,
 			`select exists (select from fence_model_writes where project_key = $1 and epoch = $2)`, r.project, epoch).Scan(&stored); err != nil {
-			return fmt.Errorf("read whether the write at epoch %d stored its row: %w", epoch, err)
+			return unavailable(fmt.Errorf("read whether the write at epoch %d stored its row: %w", epoch, err))
 		}
 		if stored != (w.phase == "committed") {
 			return fmt.Errorf("the write at epoch %d is %s, and its row stored is %t", epoch, w.phase, stored)
@@ -676,7 +681,7 @@ func (r *replay) probeRaise(epoch int64, holder string) error {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s left %+v waiting for the gate, want its one exclusive request", epoch, holder, waiters)
 	}
 	if _, err := r.database.Pool.Exec(r.ctx, `select pg_cancel_backend($1)`, waiters[0].pid); err != nil {
-		return fmt.Errorf("cancel the probe's RaiseFence to %d: %w", epoch, err)
+		return unavailable(fmt.Errorf("cancel the probe's RaiseFence to %d: %w", epoch, err))
 	}
 	if err := testwait.Receive(r.t, fmt.Sprintf("the probe's RaiseFence to %d to end once cancelled", epoch), done); err == nil {
 		return fmt.Errorf("the probe's RaiseFence to %d behind %s answered no error once cancelled", epoch, holder)
@@ -749,7 +754,7 @@ func (r *replay) queueWrite(epoch int64) error {
 	q := &queuedWrite{epoch: epoch, done: make(chan error, 1)}
 	if err := tx.QueryRow(r.ctx, `select pg_backend_pid()`).Scan(&q.pid); err != nil {
 		_ = tx.Rollback(r.ctx)
-		return fmt.Errorf("read the backend of the probe's write at epoch %d: %w", epoch, err)
+		return unavailable(fmt.Errorf("read the backend of the probe's write at epoch %d: %w", epoch, err))
 	}
 	if _, err := tx.Exec(r.ctx, `insert into fence_model_probes (project_key, epoch) values ($1, $2)`, r.project, epoch); err != nil {
 		_ = tx.Rollback(r.ctx)
@@ -832,14 +837,14 @@ func (r *replay) untilWaiters(what string, holds func([]gateWaiter) bool) []gate
 				and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
 			legion.FenceGateNamespace, r.project)
 		if err != nil {
-			r.t.Fatalf("%s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
+			r.t.Fatalf("model replay unavailable: %s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
 		}
 		waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (gateWaiter, error) {
 			var w gateWaiter
 			return w, row.Scan(&w.pid, &w.mode)
 		})
 		if err != nil {
-			r.t.Fatalf("%s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
+			r.t.Fatalf("model replay unavailable: %s: read who waits for the gate of %s, for %s: %v", r.at, r.project, what, err)
 		}
 		return waiters, holds(waiters)
 	})
@@ -856,7 +861,7 @@ func (r *replay) gate() (int, bool, error) {
 			and database = (select oid from pg_database where datname = current_database())
 			and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)`,
 		legion.FenceGateNamespace, r.project).Scan(&shared, &exclusive); err != nil {
-		return 0, false, fmt.Errorf("read the gate of %s: %w", r.project, err)
+		return 0, false, unavailable(fmt.Errorf("read the gate of %s: %w", r.project, err))
 	}
 	return shared, exclusive, nil
 }
@@ -864,7 +869,7 @@ func (r *replay) gate() (int, bool, error) {
 func (r *replay) fence() (int64, error) {
 	fence, err := legion.ReadFence(r.ctx, r.database.Pool, r.project)
 	if err != nil {
-		return 0, err
+		return 0, unavailable(fmt.Errorf("read the fence of %s: %w", r.project, err))
 	}
 	return fence.Epoch, nil
 }

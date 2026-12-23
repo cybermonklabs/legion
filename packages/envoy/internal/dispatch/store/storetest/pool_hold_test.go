@@ -23,11 +23,16 @@ import (
 
 const poolHoldEnv = "STORETEST_POOL_HOLD"
 
+// hangGuardReport is how long past the connect end these tests report that Empty has not
+// returned: half testwait's margin, before the hang guard (hangGuardPast), so a row can still
+// release what Empty waits for and join it.
+func hangGuardReport(margin time.Duration) time.Duration { return margin / 2 }
+
 func TestTheHangGuardComesAfterTheReportAndBeforeTheDeadline(t *testing.T) {
 	t.Parallel()
 	for _, margin := range []time.Duration{time.Second, 8750 * time.Millisecond, 10 * time.Second, 30 * time.Second} {
 		past := hangGuardPast(margin)
-		if report := margin / 2; report >= past || past >= margin {
+		if report := hangGuardReport(margin); report >= past || past >= margin {
 			t.Errorf("with a %s margin: failure report at %s, hang guard at %s, deadline at %s past the connect end; want them in that order", margin, report, past, margin)
 		}
 	}
@@ -147,7 +152,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failed, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(hangGuardReport(testwait.Margin()))))
 	defer giveUp.Stop()
 	select {
 	case <-done:
@@ -253,7 +258,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		defer close(done)
 		Empty(stopsOnFatal{T: t, failed: failure, returned: done})
 	}()
-	giveUp := time.NewTimer(time.Until(end.Add(testwait.Margin() / 2)))
+	giveUp := time.NewTimer(time.Until(end.Add(hangGuardReport(testwait.Margin()))))
 	defer giveUp.Stop()
 	select {
 	case <-done:

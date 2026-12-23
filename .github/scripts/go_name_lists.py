@@ -339,13 +339,15 @@ def label_of(word: str, package: str):
 
 
 def models_leg_inners(args: list, package: str, held: list, wrapped: str):
-    """For a model's leg (a step whose command in the checkout is tests/models/matrix-leg.sh, its
-    last word the model's id), the problems of the inners it holds: each must be a go_tests package
-    of that model's manifest entry, which the models command runs; None for any other wrapper.
+    """For a model's leg (a step whose command in the checkout is `bash tests/models/matrix-leg.sh
+    run ...`, its last word the model's id), the problems of the inners it holds: each must be a
+    go_tests package of that model's manifest entry, which the models command runs; None for any
+    other wrapper, such as one that passes bash an option before the leg, which runs no model.
     The checkout runner may be named in args or wrapped (LEGION_WRAPPED_TEST); step_test
     shell-quotes each command word ('tests/models/matrix-leg.sh')."""
     words = [word.strip("'") for word in args]
-    if (MODELS_LEG not in words
+    runs_leg = any(words[i:i + 3] == ["bash", MODELS_LEG, "run"] for i in range(len(words)))
+    if (not runs_leg
             or (label_of(wrapped, package) != CHECKOUT_RUNNER
                 and CHECKOUT_RUNNER not in (label_of(word, package) for word in args))):
         return None

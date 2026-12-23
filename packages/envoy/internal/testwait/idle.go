@@ -15,7 +15,7 @@ func Idle(t testing.TB, d time.Duration, why string) {
 
 func Bubble(t *testing.T, f func(t testing.TB)) {
 	t.Helper()
-	deadline, bounded := t.Deadline()
+	deadline, bounded := Deadline(t)
 	left := time.Until(deadline)
 	synctest.Test(t, func(t *testing.T) {
 		f(bubbled{T: t, deadline: time.Now().Add(left), bounded: bounded})

@@ -43,6 +43,10 @@ const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
 const marginChildReport = "testwait margin child: "
 
+// marginChildLaunched names when the parent launched the child, in Unix nanoseconds: the child's
+// budget runs from its start, after that and before its test runs, to its deadline.
+const marginChildLaunched = "TESTWAIT_MARGIN_LAUNCHED"
+
 func TestAWaitOfABinaryUnderA60SecondTimeoutGivesUp15SecondsBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
 	if os.Getenv(marginChildEnv) != "" {
@@ -100,14 +104,19 @@ func TestMarginChild(t *testing.T) {
 	giveUp, _ := GiveUpAt(t)
 	fmt.Printf("%s%d %d\n", marginChildReport, deadline.Sub(giveUp), Margin())
 	if raw := os.Getenv("LEGION_DEADLINE_END"); raw != "" {
-		var seconds int64
+		var seconds, launched int64
 		if _, err := fmt.Sscan(raw, &seconds); err != nil {
 			t.Fatal(err)
 		}
-		want := time.Unix(seconds, 0).Add(-Margin())
+		if _, err := fmt.Sscan(os.Getenv(marginChildLaunched), &launched); err != nil {
+			t.Fatalf("%s: %v", marginChildLaunched, err)
+		}
+		outer := time.Unix(seconds, 0)
+		margin := outer.Sub(giveUp)
+		low, high := min(30*time.Second, time.Until(outer)/4), min(30*time.Second, outer.Sub(time.Unix(0, launched))/4)
 		mainGiveUp, mainBounded := MainGiveUpAt()
-		if !giveUp.Equal(want) || !mainBounded || !mainGiveUp.Equal(want) {
-			t.Fatalf("outer deadline: GiveUpAt=%s, MainGiveUpAt=%s (%t), want %s", giveUp, mainGiveUp, mainBounded, want)
+		if margin < low || margin > high || !mainBounded || !mainGiveUp.Equal(giveUp) {
+			t.Fatalf("outer deadline %s: GiveUpAt=%s (margin %s), MainGiveUpAt=%s (%t), want a margin from %s to %s, a quarter of the budget from the child's start", outer, giveUp, margin, mainGiveUp, mainBounded, low, high)
 		}
 	}
 }
@@ -116,7 +125,8 @@ func TestTheOuterDeadlineBoundsSetupAndWaitsBeforeRun(t *testing.T) {
 	t.Parallel()
 	outer := time.Now().Add(40 * time.Second).Unix()
 	child := exec.CommandContext(Context(t), os.Args[0], "-test.run=^TestMarginChild$", "-test.timeout=60s", "-test.v")
-	child.Env = append(withoutOuterDeadline(os.Environ()), marginChildEnv+"=1", fmt.Sprintf("LEGION_DEADLINE_END=%d", outer))
+	child.Env = append(withoutOuterDeadline(os.Environ()), marginChildEnv+"=1", fmt.Sprintf("LEGION_DEADLINE_END=%d", outer),
+		fmt.Sprintf("%s=%d", marginChildLaunched, time.Now().UnixNano()))
 	child.WaitDelay = childWaitDelay
 	if output, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("the child did not use its outer deadline before Run: %v\n%s", err, output)
