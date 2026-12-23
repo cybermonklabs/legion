@@ -9,18 +9,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// requestAskerVersion is the version of the migration this file tests.
 const requestAskerVersion = 20261207090000
 
-// requestAskerRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const requestAskerRelease = "the release whose request on a closed issue starts one next change"
 
-// requestAskerColumn reads the person each request keeps, which only the migration adds.
 const requestAskerColumn = `select person from defects order by id`
 
-// ownWriteAskersRows reads each fenced status write of the daemon's that the migration's table
-// holds, with who asked for it and its operation.
 const ownWriteAskersRows = `select row(issue, reading_seq, status, requester, person, operation)::text from own_write_askers order by issue, reading_seq`
 
 // The migration adds defects.person, the person who asked for a request of a person, which every
@@ -140,8 +134,6 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 		if _, err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
-		// A release rollback removes the fence, after the triggers that call it, before dropping
-		// the table it protects.
 		rollBackFlowFences(t, store)
 		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
 			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
@@ -217,8 +209,6 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 			t.Fatalf("the askers of own status writes stand after the way back, want the table dropped")
 		}
 
-		// Run again, the drop of a table and of a column that are gone prints the server's own
-		// notice that it skips each.
 		again, err := openWayBackConn(t, store).run(t, block, "")
 		if err != nil {
 			t.Fatalf("run the way back a second time: %v", err)

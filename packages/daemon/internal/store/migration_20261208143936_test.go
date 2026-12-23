@@ -14,21 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// stepCommitsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const stepCommitsVersion = 20261208143936
 
-// stepCommitsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const stepCommitsRelease = "the release that names the commits of each step's run"
 
-// stepCommitsAddedFields are the fields this migration's release added to the step record the
-// release before decodes: the commits its run started and ended at (record.StepRecord.StartCommit
-// and EndCommit).
 var stepCommitsAddedFields = []string{"StartCommit", "EndCommit"}
 
-// storedCommits is the start and the end commit of the issue's latest run of place as the record
-// reads them (record.Run.StartCommit and EndCommit).
 func storedCommits(t *testing.T, store *Store, place record.StepPlace) (string, string) {
 	t.Helper()
 	var run record.Run
@@ -79,8 +70,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 	)
 	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
-	// The release before's start names each column it writes, and none of the new ones is among
-	// them.
 	exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run, record, entry, branch, role)
 		values ('LEGION-208', 1, 'default', 'step', 3, 1, $1, $2, 'open', $3, 0, 'legion/LEGION-208', 'tester')`, tester, started,
 		`{"id":"`+recordID+`","task":"default","step":3,"kind":"step","role":"tester","type":"testing","agent":"`+tester+`","generation":1}`)
@@ -99,9 +88,6 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 		t.Fatalf("the start of the release before names the commits %q and %q, want none", start, end)
 	}
 
-	// The start and the end of the tester's run as this release writes them: the start keeps its
-	// commit on the row and in its kept write, the end its own on the row, and the queued end names
-	// both. Beside it stands an end that names no commit.
 	exec(`update step_starts set start_commit = $1, end_commit = $2, run = 'ended',
 		record = record || jsonb_build_object('startCommit', $1::text) where issue = 'LEGION-208'`, startCommit, endCommit)
 	end := `{"id":"` + recordID + `","task":"default","step":3,"kind":"step","role":"tester","type":"testing","agent":"` + tester + `",` +
@@ -216,9 +202,6 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	started := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	testing3 := record.StepPlace{Task: "default", Kind: "step", Place: 3}
 	reviewing4 := record.StepPlace{Task: "default", Kind: "step", Place: 4}
-	// The issue reviews as main's release left it, with no plan rows: its tester's run ended,
-	// naming the commits its start and its end named, its reviewer's run open, naming its start's
-	// commit alone, and the issue's own pull request on its branch.
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('LEGION-208', 'LEGION-208', 'LEGION', 'reviewing', 'reviewing', 1, 'in_progress', 'A', 1)`)
 	exec(`insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record, start_commit, end_commit)
