@@ -93,7 +93,10 @@ private theorem nativeSlotChange {s t : RuleRunner.State} {p e} (move : RuleRunn
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact .unchanged rfl rfl
   case drain =>
     have addressed := ‹NativeDrain.Event.cutoverIssue _ = _›
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact .unchanged rfl rfl | cases addressed
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | exact .unchanged rfl rfl | cases addressed
+    case cancelWorkerReservation =>
+      expose_names
+      cases successor <;> exact .unchanged rfl rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact .unchanged rfl rfl
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
