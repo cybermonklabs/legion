@@ -187,8 +187,7 @@ theorem firstSilentReaderInterruption (r : Runner Original) (input : InputTrace)
   · exact Or.inr (Or.inr (Or.inl ordinary))
   · exact Or.inr (Or.inr (Or.inr replaced))
   · exact (stampedReaderCannotRetireOlder r m key id present running retired).elim
-  · exact (lost (currentReaderCannotEndByCausalStop r input boot causal limits configured m key id receipt
-      present running.1 stop)).elim
+  · exact (lost (currentReaderCannotEndByCausalStop r input boot causal m key id receipt present running.1 stop)).elim
 
 #print axioms firstSilentReaderInterruption
 
