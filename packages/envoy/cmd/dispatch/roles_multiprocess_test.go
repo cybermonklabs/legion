@@ -3936,11 +3936,36 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return sent == attempts
 	})
-	deliveries := make([]deliveryUnderTest, 0, attempts)
+	// Each owed attempt reaches the session once: attempt 1 alone, sent, with one receipt, and one
+	// send the listener answers as new. A relay batch whose held sends outlast the publisher hold's
+	// deadline is left unrecorded and sent again under the same keys by the hold's next term
+	// (internal/dispatch/outbox), which the listener answers as repeats, so a repeat is counted and
+	// not refused.
+	repeats := 0
 	for _, id := range ids {
-		deliveries = append(deliveries, messageDelivery("owed message "+id, id+":steer"))
+		delivery := messageDelivery("owed message "+id, id+":steer")
+		if states := delivery.attempts(t, pair.database); !slices.Equal(states, []string{"1:sent"}) {
+			t.Errorf("%s reads %v; want attempt 1 alone, sent", delivery.what, states)
+		}
+		if receipts := delivery.receipts(t, pair.database); receipts != 1 {
+			t.Errorf("%s: attempt 1 has %d delivery receipts, want one", delivery.what, receipts)
+		}
+		fresh := 0
+		for _, send := range listener.sendsUnder(delivery.key) {
+			switch {
+			case send.Recipient != resumeSession.SessionID:
+				t.Errorf("%s: the listener sent to %s under %s, want %s", delivery.what, send.Recipient, delivery.key, resumeSession.SessionID)
+			case send.Duplicate:
+				repeats++
+			default:
+				fresh++
+			}
+		}
+		if fresh != 1 {
+			t.Errorf("%s: the listener answered %d new sends under %s, want one", delivery.what, fresh, delivery.key)
+		}
 	}
-	requireDeliveredOnce(t, pair, listener, 0, deliveries...)
+	t.Logf("the listener answered %d repeats among the sends of the %d owed attempts", repeats, attempts)
 	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
 	var doubled int
 	if err := pair.database.Pool.QueryRow(ctx, `
