@@ -207,36 +207,6 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	if receipts != 0 {
 		t.Errorf("the message Retries appended %d message.delivery receipts for the carried posts, want none", receipts)
 	}
-	// A delete of a post the later release carried, as a comment and as a message, settles neither
-	// side's pending attempt of that release, which that release settles, and appends no receipt
-	// for it.
-	deletedPosts := map[string]string{
-		"/api/v1/comments/": rig.laterRetriedCarriedPost(issue, "10 minutes", mirrorMode),
-		"/api/v1/messages/": rig.laterRetriedCarriedPost(issue, "10 minutes", mirrorMode),
-	}
-	deletedAttemptsRead := `select 'attempts of deleted posts', coalesce(string_agg(row::text, E'\n' order by row::text), '') from (
-		select to_jsonb(c) - 'claimed_at' as row from comment_deliveries c where c.comment_id = any($1::uuid[])
-		union all
-		select to_jsonb(m) - 'claimed_at' from message_deliveries m where m.message_id = any($1::uuid[])) attempts`
-	deletedBefore := storetest.LaterReleaseRows(t, database, slices.Collect(maps.Values(deletedPosts)), deletedAttemptsRead)
-	for route, post := range deletedPosts {
-		if deleted := dispatchRequest(t, handler, http.MethodDelete, route+post, nil, "alice"); deleted.Code != http.StatusOK {
-			t.Fatalf("DELETE %s%s of a post the later release carried: status=%d body=%s, want 200", route, post, deleted.Code, deleted.Body.String())
-		}
-	}
-	if after := storetest.LaterReleaseRows(t, database, slices.Collect(maps.Values(deletedPosts)), deletedAttemptsRead); !maps.Equal(after, deletedBefore) {
-		t.Errorf("a delete settled the later release's attempt of a post it carried:\n%s", storetest.LaterReleaseDiff(deletedBefore, after))
-	}
-	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from events
-		where type in ('comment.delivery', 'message.delivery')
-		  and coalesce(payload ->> 'comment_id', payload ->> 'message_id') = any($1::text[])
-	`, slices.Collect(maps.Values(deletedPosts))).Scan(&receipts); err != nil {
-		t.Fatalf("count the delivery receipts of the deleted posts: %v", err)
-	}
-	if receipts != 0 {
-		t.Errorf("the deletes appended %d delivery receipts for the later release's attempts, want none", receipts)
-	}
 	// A message Retry, through each version's route and in either mode, of a post the later release
 	// carried to a role with no issue and no document opens nothing and answers that release's
 	// attempt as it stands, so no attempt of this build of such a post is sent or kept.

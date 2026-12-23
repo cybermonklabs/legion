@@ -261,7 +261,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	held, err := laterReleasePending(r.Context(), tx, "comment_deliveries", "comment_id", commentAttemptsLaterRelease, comment.ID)
+	laterRelease, err := commentPostAttempts.laterReleasePending(r.Context(), tx, comment.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -270,7 +270,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	var receipts []model.Event
 	for index := range answer.Deliveries {
 		attempt := &answer.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending || held[pendingAttemptKey{attempt.Target, attempt.Attempt}] {
+		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
 			continue
 		}
 		pending = append(pending, *attempt)

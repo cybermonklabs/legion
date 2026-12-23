@@ -299,7 +299,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	held, err := laterReleasePending(r.Context(), tx, "message_deliveries", "message_id", messageAttemptsLaterRelease, message.ID)
+	laterRelease, err := messagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -308,7 +308,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 	var receipts []model.Event
 	for index := range message.Deliveries {
 		attempt := &message.Deliveries[index]
-		if attempt.State != model.DeliveryStatePending || held[pendingAttemptKey{"", attempt.Attempt}] {
+		if attempt.State != model.DeliveryStatePending || laterRelease(*attempt) {
 			continue
 		}
 		pending = append(pending, *attempt)

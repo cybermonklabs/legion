@@ -1,10 +1,9 @@
 package api
 
 import (
-	"bytes"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
@@ -51,83 +50,80 @@ func (s *server) refuseOwnerlessComment(route apiRoute, handler http.HandlerFunc
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		s.refuseIfOwnerless(w, r, handler)
+		if refusal := s.ownerlessRefusal(r); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
+		handler(w, r)
 	}
 }
 
-// browserOnABearerRoute reports whether r is a browser's sign-in on a route only a bearer may call,
-// which both runs pass on unread for the route to refuse, as it does for any id.
-func (s *server) browserOnABearerRoute(route apiRoute, r *http.Request) bool {
-	presented, _ := s.credentialOf(r)
-	return route.Auth == authBearer && presented == credentialSignIn
-}
-
-// refuseOwnerlessCommentAfterBody is the second run of the refusal, on a write: once the request's
-// body is read and before the authority gates, the keyed layer and the handler. The later build
-// copies each message into a comment with no issue and no document under the message's own id, so
-// a caller that knows a message's id could start a write under it, which the first run passes as an
-// id no comment holds, hold back its body until the copy commits, and then send it. This run
-// refuses that request before the keyed layer, so no key keeps an answer. A message's id that no
-// comment holds passes both runs and gets the answer of an id that no row holds, from the same
-// layers, so neither run tells a caller whether a message exists.
-//
-// A route the decoder reads (apiRoute.decoded) runs it just inside the decoder, which has read the
-// body and put it back. Every other route's body is read later, by the keyed layer or the handler,
-// so readsBody has this run read it here, within the route's BodyLimit, and put it back as it came:
-// a body past the bound is passed on whole, for the layer that refuses it to answer.
-func (s *server) refuseOwnerlessCommentAfterBody(route apiRoute, readsBody bool, handler http.HandlerFunc) http.HandlerFunc {
+// A write can wait on its body while the later release copies a message into comments under the
+// message's id. Recheck after that wait, but do not read a body the route would ignore or refuse
+// before reading: its consumer retains the body limit, Expect handling and read-error policy.
+// Decoded routes have already read their body here. Other routes defer to the JSON reader or
+// keyed layer, before either uses the body to write or claim a key.
+func (s *server) refuseOwnerlessCommentAfterBody(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	if route.IDs == nil || route.IDs.Kind != "comment" || route.Method == http.MethodGet {
 		return handler
 	}
-	limit := route.BodyLimit.Bytes
+	decoded := route.decoded()
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.browserOnABearerRoute(route, r) {
 			handler(w, r)
 			return
 		}
-		if readsBody && r.Body != nil {
-			read, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-			rest := r.Body
-			if err != nil {
-				rest = io.NopCloser(errorReader{err})
+		if decoded {
+			if err := s.ownerlessRefusal(r); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
-			r.Body = readCloser{io.MultiReader(bytes.NewReader(read), rest), r.Body}
+		} else {
+			r = r.WithContext(context.WithValue(r.Context(), commentBodyCheckKey{}, &commentBodyCheck{server: s}))
 		}
-		s.refuseIfOwnerless(w, r, handler)
+		handler(w, r)
 	}
 }
 
-// refuseIfOwnerless answers 403 THREAD_FORBIDDEN where the comment the path's {id} names has no
-// issue and no document, and runs handler otherwise. An id that is no uuid and an id no comment
-// holds go on to the route, which answers them as it does any other. Nothing moves a comment to
-// another owner, so the owner this reads is the one the route reads. It reads public's table, so a
-// read at a cut reads the present row, as the project check does.
-func (s *server) refuseIfOwnerless(w http.ResponseWriter, r *http.Request, handler http.HandlerFunc) {
+// ownerlessRefusal is the refusal of the comment r's {id} names where it has no issue and no
+// document, 403 THREAD_FORBIDDEN, and nil for an id that is no uuid, an id no comment holds and a
+// comment of an issue or a document, which the route answers as it does any other. Nothing moves a
+// comment to another owner, so the owner this reads is the one the route reads. It reads public's
+// table, so a read at a cut reads the present row, as the project check does.
+func (s *server) ownerlessRefusal(r *http.Request) error {
 	id, ok := postgresUUID(r.PathValue("id"))
 	if !ok {
-		handler(w, r)
-		return
+		return nil
 	}
 	var ownerless bool
 	err := s.deps.Store.Pool.QueryRow(r.Context(),
 		`select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`, id).Scan(&ownerless)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows), err == nil && !ownerless:
-		handler(w, r)
+		return nil
 	case err != nil:
-		s.writeHandlerError(w, r, fmt.Errorf("read the owner of comment %s: %w", id, err))
-	default:
-		writeError(w, r, apicode.ThreadForbidden, "comment "+id+" has no issue and no document, and no route of this server answers such a comment")
+		return fmt.Errorf("read the owner of comment %s: %w", id, err)
 	}
+	return errorf(apicode.ThreadForbidden, "comment %s has no issue and no document, and no route of this server answers such a comment", id)
 }
 
-// errorReader answers err to every read: the rest of a body whose read failed, so the layer that
-// reads it next meets the failure the read met.
-type errorReader struct{ err error }
+type commentBodyCheckKey struct{}
 
-func (reader errorReader) Read([]byte) (int, error) { return 0, reader.err }
+type commentBodyCheck struct {
+	server  *server
+	checked bool
+}
 
-type readCloser struct {
-	io.Reader
-	io.Closer
+// A keyed write checks before claiming its key, then decodes the saved bytes in its handler.
+// That second read must not introduce a refusal whose answer the key would keep.
+func checkCommentAfterBody(r *http.Request) error {
+	check, _ := r.Context().Value(commentBodyCheckKey{}).(*commentBodyCheck)
+	if check == nil || check.checked {
+		return nil
+	}
+	if err := check.server.ownerlessRefusal(r); err != nil {
+		return err
+	}
+	check.checked = true
+	return nil
 }

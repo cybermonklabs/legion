@@ -537,6 +537,14 @@ func holdsEveryCaller(route apiRoute) bool {
 	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
 }
 
+// browserOnABearerRoute reports whether r is a browser's sign-in on a route only a bearer may call,
+// which the route refuses whatever row its path names: the gate and the refusal of a comment with
+// no issue and no document (refuseOwnerlessComment) pass it on unread.
+func (s *server) browserOnABearerRoute(route apiRoute, r *http.Request) bool {
+	presented, _ := s.credentialOf(r)
+	return route.Auth == authBearer && presented == credentialSignIn
+}
+
 // holdToSightClass is the hold route's sight class states, for every caller holdToSight does not
 // leave to the project check.
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -578,9 +586,8 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 		}
 		notFound, noun := sightNotFound(route)
-		bearerOnly := route.Auth == authBearer
 		return func(w http.ResponseWriter, r *http.Request) {
-			if presented, _ := s.credentialOf(r); bearerOnly && presented == credentialSignIn {
+			if s.browserOnABearerRoute(route, r) {
 				// The route refuses a browser whatever row its path names, so the gate answers
 				// it no row's sight: a refusal of its own would tell a hidden row from a missing
 				// one.

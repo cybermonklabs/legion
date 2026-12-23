@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -291,6 +294,124 @@ func ownerlessV1Requests() map[string]func(*testing.T, *routeTour) tourRequest {
 	}
 }
 
+// requireBodyPolicy sends each write of walk that no decoder reads, an /api/v1 route file's, on a
+// comment on an issue with a body its route cannot take, and fails where the answer is not the one
+// the route's body policy gives (drainBeforeAnswer), whichever layer reads the body:
+//   - a JSON body that runs one byte and more past the route's limit answers the route's 413;
+//   - over a connection, a body that ends before its declared length, its sender's side then
+//     closed, answers 400 INVALID_JSON where the route reads its body;
+//   - over a connection, a body announced with Expect: 100-continue and never sent gets the
+//     route's final answer first, with no 100 Continue, where the route reads no body.
+func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) {
+	t.Helper()
+	unread := map[string]bool{}
+	for _, name := range []string{"PUT /api/v1/comments/{id}/followers/{session_id}", "DELETE /api/v1/comments/{id}/followers/{session_id}"} {
+		if !slices.ContainsFunc(walk, func(step ownerlessWalkStep) bool { return step.route.Method+" "+step.route.Pattern == name }) {
+			t.Fatalf("the walk holds no %s, whose handler reads no body", name)
+		}
+		unread[name] = true
+	}
+	served := httptest.NewServer(tour.handler)
+	defer served.Close()
+	// overTheWire sends sending's request line and headers with Content-Length declared, then
+	// sent, and answers the status and body of the first response the server writes; closed closes
+	// the sending side after sent, and expect announces the body with Expect: 100-continue. It
+	// closes the connection before it answers, so a server still waiting on the body sees it end.
+	overTheWire := func(sending *http.Request, declared int, sent string, closed, expect bool) (int, []byte) {
+		t.Helper()
+		connection, err := net.Dial("tcp", served.Listener.Addr().String())
+		if err != nil {
+			t.Fatalf("dial the tour's server: %v", err)
+		}
+		defer connection.Close()
+		if err := connection.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		head := fmt.Sprintf("%s %s HTTP/1.1\r\nHost: %s\r\nContent-Length: %d\r\n", sending.Method, sending.URL.RequestURI(), sending.Host, declared)
+		if expect {
+			head += "Expect: 100-continue\r\n"
+		}
+		var header strings.Builder
+		if err := sending.Header.Write(&header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(connection, head+header.String()+"\r\n"+sent); err != nil {
+			t.Fatalf("send %s %s: %v", sending.Method, sending.URL.Path, err)
+		}
+		if closed {
+			if err := connection.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		answer, err := http.ReadResponse(bufio.NewReader(connection), sending)
+		if err != nil {
+			t.Fatalf("read the answer to %s %s: %v", sending.Method, sending.URL.Path, err)
+		}
+		defer answer.Body.Close()
+		if answer.StatusCode < http.StatusOK {
+			return answer.StatusCode, nil
+		}
+		body, err := io.ReadAll(answer.Body)
+		if err != nil {
+			t.Fatalf("read the answer to %s %s: %v", sending.Method, sending.URL.Path, err)
+		}
+		return answer.StatusCode, body
+	}
+	for _, step := range walk {
+		if step.route.columns || step.route.Method == http.MethodGet {
+			continue
+		}
+		request := step.setup(t, tour)
+		request.Key = ""
+		limit, tooLarge := step.route.BodyLimit.Bytes, step.route.BodyLimit.TooLarge.code
+		oversized := tour.request(t, step.route, request, "")
+		// A string that never closes, so a route that decodes the body reads on to its limit.
+		oversized.Body = io.NopCloser(io.MultiReader(strings.NewReader(`{"body":"`), endlessBody(limit+1)))
+		oversized.ContentLength = -1
+		if answer := tour.serve(oversized); answer.Code != tooLarge.V1Status() || decodeBody[refusedAnswer](t, answer).Code != tooLarge.V1Name() {
+			t.Errorf("%s of a comment on an issue with a body past its limit: status=%d body=%s, want %d %s",
+				step.name, answer.Code, answer.Body.String(), tooLarge.V1Status(), tooLarge.V1Name())
+		}
+		if unread[step.route.Method+" "+step.route.Pattern] {
+			status, _ := overTheWire(tour.request(t, step.route, request, ""), 1, "", false, true)
+			if status != http.StatusNoContent {
+				t.Errorf("%s of a comment on an issue with an Expect: 100-continue body never sent: first answer %d, want final 204",
+					step.name, status)
+			}
+			continue
+		}
+		status, body := overTheWire(tour.request(t, step.route, request, ""), 100, `{"body":"x"`, true, false)
+		var refused refusedAnswer
+		if err := json.Unmarshal(body, &refused); status != http.StatusBadRequest || err != nil || refused.Code != apicode.InvalidJSON.V1Name() {
+			t.Errorf("%s of a comment on an issue with a body cut short of its declared length: status=%d body=%s, want 400 %s",
+				step.name, status, body, apicode.InvalidJSON.V1Name())
+		}
+		if step.route.Method != http.MethodPatch || step.route.Pattern != "/api/v1/comments/{id}" {
+			continue
+		}
+		for _, early := range []struct {
+			key    string
+			status int
+			code   string
+		}{
+			{key: "invalid/key", status: http.StatusBadRequest, code: apicode.KeyInvalid.V1Name()},
+			{key: "ownerless-body-in-flight-" + uuid.NewString(), status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight},
+		} {
+			if early.status == http.StatusConflict {
+				held := tour.request(t, step.route, request, early.key)
+				held.SetPathValue("id", request.Path["id"])
+				holdRequestKey(t, tour.database, heldKey{login: "alice", key: early.key, request: held, pattern: step.route.Pattern})
+			}
+			status, body := overTheWire(tour.request(t, step.route, request, early.key), 100, "", false, true)
+			var refused refusedAnswer
+			if err := json.Unmarshal(body, &refused); status != early.status || err != nil || refused.Code != early.code {
+				t.Errorf("%s with key %q and an unsent Expect body: first answer %d %s, want %d %s",
+					step.name, early.key, status, body, early.status, early.code)
+			}
+		}
+	}
+}
+
 // ownerlessWalkStep is one request of the walk: a route of a comment, a name that tells two
 // requests of one route apart, the setup that makes the request on an issue comment, and the
 // request it made.
@@ -479,6 +600,7 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 			}
 		}
 	}
+	requireBodyPolicy(t, tour, walk)
 
 	keyed := slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
 		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v2/comments/{id}"
@@ -708,11 +830,9 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 	}
 	answeredAsMissing("")
 
-	// A write held at its body read while the message's copy commits meets the second run of the
-	// refusal, after the body and before the keyed layer: 403 THREAD_FORBIDDEN, no text, and no key
-	// keeps an answer. The /api/v2 state write's body is read by its decoder; the /api/v1 edit has
-	// none, so the second run reads its body itself. Under a project-naming credential the project
-	// check refuses the id before the body, as it refuses any id no comment holds.
+	// The body consumer must recheck before acting on a copy that committed during its read.
+	// The keyed edit checks before claiming its key; the unkeyed edit checks after JSON decoding.
+	// A project-naming credential still meets the project refusal before any body read.
 	v1Edit := walk[slices.IndexFunc(walk, func(step ownerlessWalkStep) bool {
 		return step.route.Method+" "+step.route.Pattern == "PATCH /api/v1/comments/{id}"
 	})]
@@ -728,13 +848,18 @@ func TestEveryCommentRouteRefusesAnOwnerlessComment(t *testing.T) {
 		as     tourCaller
 		status int
 		code   string
+		keyed  bool
 	}{
-		{stateWrite, `{"state":"open"}`, "a person's credential", tourPerson("alice"), http.StatusForbidden, "THREAD_FORBIDDEN"},
-		{stateWrite, `{"state":"open"}`, "a session's token that names a project", scoped, http.StatusForbidden, "PROJECT_SCOPE"},
-		{v1Edit.route, string(editBody), "a person's credential", tourPerson("alice"), http.StatusForbidden, "THREAD_FORBIDDEN"},
+		{route: stateWrite, body: `{"state":"open"}`, under: "a person's credential", as: tourPerson("alice"), status: http.StatusForbidden, code: "THREAD_FORBIDDEN", keyed: true},
+		{route: stateWrite, body: `{"state":"open"}`, under: "a session's token that names a project", as: scoped, status: http.StatusForbidden, code: "PROJECT_SCOPE", keyed: true},
+		{route: v1Edit.route, body: string(editBody), under: "a person's credential with a key", as: tourPerson("alice"), status: http.StatusForbidden, code: "THREAD_FORBIDDEN", keyed: true},
+		{route: v1Edit.route, body: string(editBody), under: "a person's credential without a key", as: tourPerson("alice"), status: http.StatusForbidden, code: "THREAD_FORBIDDEN"},
 	} {
 		id := directMessage()
-		key := "ownerless-guard-held-" + uuid.NewString()
+		key := ""
+		if held.keyed {
+			key = "ownerless-guard-held-" + uuid.NewString()
+		}
 		sending := tour.request(t, held.route, tourRequest{Path: map[string]string{"id": id}, As: held.as}, key)
 		body := &heldBody{reached: make(chan struct{}), release: make(chan struct{}), rest: strings.NewReader(held.body)}
 		sending.Body, sending.ContentLength = io.NopCloser(body), int64(len(held.body))

@@ -557,6 +557,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
+		if err := checkCommentAfterBody(r); err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
 		r.Body = io.NopCloser(replayable)
 
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
@@ -1437,6 +1441,10 @@ func (s *server) answerFromKeyAlone(
 		return
 	}
 	lift()
+	if err := checkCommentAfterBody(r); err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
+		return
+	}
 	w.Header().Set(contracts.IdempotencyKeyHeader, key)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), keyedBookkeeping)
 	defer cancel()

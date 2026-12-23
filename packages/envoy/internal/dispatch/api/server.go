@@ -1615,10 +1615,11 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	}
 	if decoder == nil {
 		// The second run of the refusal of a comment with no issue and no document, outside the
-		// keyed layer, on a write whose body no decoder reads: it reads the body itself, so a
-		// copy of a message that committed while the caller held the body is refused, and no key
-		// keeps an answer (refuseOwnerlessCommentAfterBody).
-		handler = s.refuseOwnerlessCommentAfterBody(route, true, handler)
+		// keyed layer, on a write whose body no decoder reads: it checks where the keyed layer or
+		// the handler reads the body to its end, so a copy of a message that committed while the
+		// caller held the body is refused and no key keeps an answer, and a body no layer reads
+		// is answered as before (refuseOwnerlessCommentAfterBody).
+		handler = s.refuseOwnerlessCommentAfterBody(route, handler)
 	}
 	if decoder != nil {
 		// After the decoder has read the body and outside the keyed layer, so a value the
@@ -1634,7 +1635,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// the decoder read: a copy of a message that committed while the caller held the body is
 		// refused before the state gates, the authority gate and the keyed layer
 		// (refuseOwnerlessCommentAfterBody).
-		handler = s.refuseOwnerlessCommentAfterBody(route, false, handler)
+		handler = s.refuseOwnerlessCommentAfterBody(route, handler)
 		// After the project, session and login checks and before the state check, the authority
 		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
@@ -3498,6 +3499,9 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 	}
 	if decoder.More() {
 		return nil, errorf(apicode.InvalidJSON, "request body must contain one JSON value")
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		return nil, err
 	}
 	return read.Bytes(), nil
 }
