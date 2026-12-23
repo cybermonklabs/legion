@@ -49,7 +49,7 @@ private theorem ordinaryEndKeepsDispatch {s t : Fleet.State} {p reader}
   cases ‹Engine.V7.Step _ _ _ _›
   cases ‹Move _ _ _ _›
   expose_names
-  have same := Option.some.inj (current.symm.trans running.2)
+  have same := Option.some.inj (current_1.symm.trans running.2)
   subst a
   exact ⟨rfl, by simp [put]⟩
 
@@ -80,13 +80,18 @@ theorem actualOrdinaryEndKeepsSilentDebt (r : Runner Original) (input : InputTra
     rcases route with label | label <;> rw [label] <;> rfl
   have step := ordinaryEndTimed actual selected
   obtain ⟨dispatch, ended⟩ := ordinaryEndKeepsDispatch (TimedFleet.projectsFleet step) owed.key running.1
+  change (world (r.state (n+1))).dispatch = (world (r.state n)).dispatch at dispatch
   have writes := (actual.captureEdge (by rw [config]; rfl) captured).2.1
   have control : (r.state (n+1)).native.drain.control = (r.state n).native.drain.control := by
     rw [writes]
     rfl
   have ledger : ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) owed.key.issue).toControl =
       ((r.state n).native.drain.ledger (timed (r.state n)) owed.key.issue).toControl := by
-    unfold timed NativeDrain.State.ledger
+    simp only [timed, NativeDrain.State.ledger]
+    change ((r.state (n+1)).native.drain.control owed.key.issue).getD
+        (((world (r.state (n+1))).dispatch.issues owed.key.issue).map _ |>.getD _) =
+      ((r.state n).native.drain.control owed.key.issue).getD
+        (((world (r.state n)).dispatch.issues owed.key.issue).map _ |>.getD _)
     rw [control, dispatch]
   have current := nativeSilentReaderHasCurrentRun r boot n reader owed.key running
   have currentNext : (timed (r.state (n+1))).current owed.key := by
@@ -94,7 +99,8 @@ theorem actualOrdinaryEndKeepsSilentDebt (r : Runner Original) (input : InputTra
     exact ⟨row, by rwa [dispatch], names, active⟩
   have nativeNext : RuleRunner.nativeDeciderOwns (r.state (n+1)).native.drain (timed (r.state (n+1))) owed.key := by
     obtain ⟨row, found, names, stepless, active, epoch⟩ := running.2.1
-    exact ⟨row, by rwa [dispatch], names, stepless, (congrArg NativeDrain.Control.phase ledger).trans active,
+    exact ⟨row, by change (world (r.state (n+1))).dispatch.issues owed.key.issue = some row; rwa [dispatch],
+      names, stepless, (congrArg NativeDrain.Control.phase ledger).trans active,
       (congrArg NativeDrain.Control.epoch ledger).trans epoch⟩
   have unhandled : (world (r.state (n+1))).dispatch.decided id = none := by rwa [dispatch]
   have lost : ¬ (world (r.state (n+1))).currentArchitect owed.key reader := by

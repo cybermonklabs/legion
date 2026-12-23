@@ -70,15 +70,17 @@ private theorem admissionRunEpochKeeps (old new : V3.IssueRow) (basis : V3.Basis
     (written : V3.grantAdmission old basis true = some (new, grant)) : old.basis.epoch ≤ new.basis.epoch := by
   unfold V3.grantAdmission at written
   split at written
-  · have same := congrArg Prod.fst (Option.some.inj written)
-    rw [← same]
+  · have same : old.edit .in_progress false = new := congrArg Prod.fst (Option.some.inj written)
+    subst new
     exact Nat.le_refl _
   · cases written
 
 private theorem worldAges {s t : World} {p e} (move : Move s p e t)
     (prior : AgedRows s.dispatch.issues) : AgedRows t.dispatch.issues := by
   cases move <;> try exact prior
-  case create => exact putAgedRow prior ⟨by intro _ bad; cases bad, by intro _ bad; cases bad⟩
+  case create =>
+    apply putAgedRow prior
+    constructor <;> intro _ bad <;> cases bad
   case admit =>
     expose_names
     exact preserveAgedRow prior current rfl rfl (admissionRunEpochKeeps _ _ _ _ committed)
@@ -101,7 +103,8 @@ private theorem worldAges {s t : World} {p e} (move : Move s p e t)
   case stop =>
     expose_names
     have scope := congrArg EscalationKey.issue epoch
-    exact stopFamilyAged _ _ _ _ (by rwa [scope]) (by simpa only [scope] using epoch) prior
+    have scope' : key.issue = i := scope
+    exact stopFamilyAged _ _ _ _ (by rwa [scope']) (epoch.trans (congrArg x.key scope'.symm)) prior
   case fenceMode => expose_names; exact preserveAgedRow prior found rfl rfl (Nat.le_refl _)
 
 private theorem answerAges (s : Admission.State) (res : Admission.Reservation) (prior : AgedRows s.world.dispatch.issues) :
@@ -199,14 +202,14 @@ private theorem nativeAges {s t : RuleRunner.State} {p e} (move : RuleRunner.Ste
     case cancelWorkerReservation => expose_names; cases successor <;> exact prior
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try exact prior
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _ _›
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
     cases ‹NativeDuties.Duty› <;> exact prior
   case trainInput =>
     rcases (‹NativeFinalization.Intake _ _ _ _ _ _›).effectOrUnchanged with actual | ⟨_, rfl⟩
     · exact finalizationAges actual prior
     · exact prior
   case duties =>
-    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _ _› <;> try exact prior
+    cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact prior
     case delivery => contradiction
     case check => expose_names; exact preserveAgedRow prior found rfl rfl (Nat.le_refl _)
     case finalized =>
