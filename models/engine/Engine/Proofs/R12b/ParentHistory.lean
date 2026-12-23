@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b.ParentFork
 import Engine.Proofs.R12b.ReplayHistory
+import Engine.Proofs.FairContinuation.Prefix
 
 namespace Engine.V7.Proofs.R12b.ParentTrace
 
@@ -230,6 +231,114 @@ theorem configuredOneSlotParentFork (merge : OpaqueMerge.State) :
     · rintro i ⟨kind, id⟩ effect captured; cases kind <;> cases captured
     · rintro i ⟨kind, id⟩ fired; cases kind <;> cases fired
   exact nativeParentEnqueueFork duty rfl rfl rfl rfl {} rfl rfl actual envelope drain
+
+private theorem liftBootFleet (v : ParentCapacityControls.Variant) {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p (.fleet e) t) (kept : v.keeps e) :
+    RuleRunner.Step (rules v) s p (.fleet e) t := by
+  cases move with
+  | fleet native mode gap guard _ allow drain => exact .fleet _ native mode gap guard kept allow drain
+  | admission observed mode gap guard _ allow drain => exact .admission _ observed mode gap guard kept allow drain
+  | parent native mode gap guard allow drain =>
+    cases native with
+    | native actual _ => exact .parent _ (.native actual kept) mode gap guard allow drain
+    | observed observed => exact .parent _ (.observed observed) mode gap guard allow drain
+    | dropsOverdueChildDuty _ _ fault => cases fault
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem liftBootEligibility (v : ParentCapacityControls.Variant)
+    {s t : RuleRunner.State} {verdict : RuleRunner.EligibilityVerdict}
+    (edge : RuleRunner.Step Original s .dispatch (.eligibility verdict) t) :
+    RuleRunner.Step (rules v) s .dispatch (.eligibility verdict) t := by
+  cases edge
+  exact .eligibility _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+    (by assumption) (by assumption)
+
+private def bootSample (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 7 => configuredReady merge
+  | 8 => configuredArchitect merge
+  | 9 => created merge
+  | 10 => published merge
+  | 11 => declared merge
+  | 12 => waiting merge
+  | 13 => eligible merge
+  | 14 => due merge
+  | n => RuleRunner.grantLaunchState merge n
+
+private def bootOwner : Nat → Part
+  | 0 | 1 | 3 | 8 | 9 => .dispatch
+  | 10 => .agent
+  | _ => .daemon
+
+private def bootEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 => RuleRunner.grantLaunchEvent n
+  | 6 => .ingress (.ready 3)
+  | 7 => .acceptReady 3
+  | 8 => .fleet createLabel
+  | 9 => .eligibility verdict
+  | 10 => .fleet declareLabel
+  | 11 => .fleet acceptLabel
+  | 12 => .fleet eligibleLabel
+  | _ => .fleet .tick
+
+private theorem keepsBootFleet (v : ParentCapacityControls.Variant) (e : TimedFleet.Event)
+    (ordinary : ¬ ParentCapacityControls.removedRule e)
+    (notFailure : ¬ ParentCapacityControls.childFailureEnqueue e)
+    (notRearm : match e with | .base (.engine (.rearmDuty _)) => False | _ => True) :
+    v.keeps e := by
+  cases v
+  · exact Or.inl rfl
+  · exact Or.inr ordinary
+  · exact Or.inr notRearm
+  · exact Or.inr notFailure
+
+private theorem bootStep (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) (n : Nat)
+    (prior : n < 14) :
+    RuleRunner.Step (rules v) (bootSample merge n) (bootOwner n) (bootEvent n) (bootSample merge (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 0 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+  · exact liftBootEligibility v (RuleRunner.grantLaunchStep merge 1 (by decide))
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 2 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 3 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 4 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+  · exact liftBootFleet v (RuleRunner.grantLaunchStep merge 5 (by decide))
+      (keepsBootFleet v _ (fun h => h) (fun h => h) trivial)
+  · exact .ingress _ _ rfl
+  · have move := (configuredArchitectStarts merge).2
+    cases move
+    exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption)
+  · exact createChild merge v
+  · exact publishChild merge v
+  · exact declareWait merge v
+  · exact acceptWait merge v
+  · exact markEligible merge v
+  · exact waitUntilDue merge v
+  · omega
+
+/-- The common one-slot history includes the actual configured boot and the
+entire accepted wait; both parent variants reach the identical due cut. -/
+def configuredParentDuePrefix (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    FairContinuation.Prefix (rules v) 14 where
+  state := bootSample merge
+  sender _ := {}
+  owner := bootOwner
+  event := bootEvent
+  senderEvent _ := none
+  valid n prior := by
+    refine ⟨bootStep merge v n prior, rfl, ?_⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩) | omega
+
+theorem configuredParentDuePrefixEnds (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    (configuredParentDuePrefix merge v).state 14 = due merge := rfl
+
+#print axioms configuredParentDuePrefix
+#print axioms configuredParentDuePrefixEnds
 
 #print axioms configuredOneSlotParentWait
 #print axioms configuredOneSlotParentFork
