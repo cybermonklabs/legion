@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -566,8 +567,14 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // sessionForms is every form of session's agent subject a build records (subjectnames.AgentForms):
 // the old form, the form under no project and the form under each project the projects table
 // holds, read once for the read that binds them, through db: List's pool, or an after read's
-// transaction (Changes).
+// transaction (Changes). A session whose old form, the shortest, is longer than
+// contracts.SubjectMaxBytes has no copy under any form, since the bus publishes on no longer
+// subject, so it reads its old form alone: the id comes from a request's path, and one form per
+// project would multiply it by the projects.
 func sessionForms(ctx context.Context, db store.Queryer, session string) ([]string, error) {
+	if old := contracts.LegacyAgentSubject(session); len(old) > contracts.SubjectMaxBytes {
+		return []string{old}, nil
+	}
 	rows, err := db.Query(ctx, `select key from projects order by key`)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects: %w", err)
