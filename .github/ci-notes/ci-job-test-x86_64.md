@@ -26,7 +26,7 @@ The [release workflow notes](release-envoy-listener.md#why-release_publish-dispa
 ## Why the legs restore go-envoy-test after go-daemon
 
 Several x86_64 tests run the host go outside the sandbox, so that go reads the leg's restored caches: setup-bazel's `export-go-env` exports their paths, and the `test:ci` lines of `.bazelrc` pass `GOCACHE` and `GOMODCACHE` to the tests.
-`forced_order_daemon_test` runs `go test -C packages/daemon` (go-daemon).
+`legion_test` runs the host go in packages/daemon: `TestTheReleaseListNamesWhatLegionIsBuiltFrom` runs `go list -deps` of `./cmd/legion` for each release target over the leg's module cache (go-daemon).
 `forced_order_intake_test` uses the declared Go tool and caches of its own.
 The two-build wrappers build earlier Dispatch releases with the host go (go-envoy-test).
 pi-legion's lanes read none of these caches: `bun_test` and `bun_test_controller_p0` run the declared go, with a build cache of the test's own, and Bazel's builds of the Dispatch server and the rig's programs; `bun_test_replay` runs no go and reads Bazel's builds of the parsers; `bun_test_plugin`, `bun_test_score` and `bun_test_judge_docker` run no go.
