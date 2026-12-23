@@ -96,7 +96,7 @@ test "$n" -ne 5 || { printf '%s\n' "$state"; exit 0; }
 printf '%s\n' "${state%\}},\"intakeGiveUps\":{\"consumers\":[{\"name\":\"legion-go-ACME-dispatch\",\"open\":1,\"newestSeq\":9}],\"newest\":[]}}"
 STANDIN
 chmod +x "$scratch/legion"
-LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+7 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
+LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" --reads 6 --every 0 --out "$scratch/samples.jsonl"
 consumers='[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"lastHandledAt":"2026-01-01T00:00:03Z","stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]'
 first=$(sed -n 1p "$scratch/samples.jsonl" | jq -c 'del(.at)')
 want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":'"$consumers"',"intakeGiveUps":[{"name":"legion-go-ACME-dispatch","open":1}]}'
@@ -121,16 +121,16 @@ echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unrea
 
 cat >"$scratch/slow-legion" <<'STANDIN'
 #!/usr/bin/env bash
-sleep 90
+sleep 30
 printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"2026-01-01T00:00:00Z"},"consumers":[],"intakeGiveUps":{"consumers":[],"newest":[]}}'
 STANDIN
 chmod +x "$scratch/slow-legion"
 began=$(date -u +%s)
-LEGION="$scratch/slow-legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+1 second' +%Y-%m-%dT%H:%M:%SZ)" --every 60 --out "$scratch/slow.jsonl"
+LEGION="$scratch/slow-legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+1 hour' +%Y-%m-%dT%H:%M:%SZ)" --reads 1 --limit 1 --every 0 --out "$scratch/slow.jsonl"
 took=$(($(date -u +%s) - began))
-test "$(wc -l <"$scratch/slow.jsonl")" -eq 1 && test "$(jq -r '.error' "$scratch/slow.jsonl")" = 'legion state ran longer than 60 s' ||
+test "$(wc -l <"$scratch/slow.jsonl")" -eq 1 && test "$(jq -r '.error' "$scratch/slow.jsonl")" = 'legion state ran longer than 1 s' ||
   { echo "FAIL slow read: the sampler wrote $(cat "$scratch/slow.jsonl")" >&2; exit 1; }
-test "$took" -ge 60 && test "$took" -lt 75 || { echo "FAIL slow read: the sampler took ${took}s, want 60 s and a little" >&2; exit 1; }
+test "$took" -lt 10 || { echo "FAIL slow read: the sampler took ${took}s, want it cut at its 1 s limit, well before the stand-in's 30 s" >&2; exit 1; }
 echo "PASS slow read: after ${took}s, $(cat "$scratch/slow.jsonl")"
 
 test "$count" -gt 0 || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }
