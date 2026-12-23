@@ -119,6 +119,7 @@
 # expect: //packages/envoy/agentloop:agentloop_test
 # expect: //packages/envoy/awsbody:awsbody_test
 # expect: //packages/envoy/cipheraddr:cipheraddr_test
+# expect: //packages/envoy/clitest:clitest_test
 # expect: //packages/envoy/cmd/architecture-check:architecture-check_test
 # expect: //packages/envoy/cmd/ci-report:ci-report_test
 # expect: //packages/envoy/cmd/cipher-devrelay:cipher-devrelay_test
@@ -728,6 +729,7 @@
 //packages/envoy/cipherclient:cipherclient
 //packages/envoy/ciphertest:ciphertest
 //packages/envoy/clitest:clitest
+//packages/envoy/clitest:clitest_test
 //packages/envoy/cmd/architecture-check:architecture-check
 //packages/envoy/cmd/architecture-check:architecture-check_lib
 //packages/envoy/cmd/architecture-check:architecture-check_test
