@@ -514,7 +514,6 @@ filegroup(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -537,7 +536,9 @@ sh_binary(
         commit = PINS[pin],
         source = "@dispatch_%s_release_source//:release" % build,
         tags = ["manual"],
-        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+            ["//packages/dispatch:__pkg__"] if build == "previous" else []
+        ),
     )
     for build, pin in [
         ("base", "BASE_COMMIT"),

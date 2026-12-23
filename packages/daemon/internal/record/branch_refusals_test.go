@@ -12,6 +12,7 @@ import (
 )
 
 func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -61,6 +62,7 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 }
 
 func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

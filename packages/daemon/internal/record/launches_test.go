@@ -108,6 +108,7 @@ func assertLaunches(t *testing.T, what string, launches []Launch, want ...Launch
 }
 
 func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-implementer"
@@ -138,6 +139,7 @@ func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 }
 
 func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-tester"
@@ -176,6 +178,7 @@ func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 }
 
 func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent, other, unlaunched claim.Token = "legion-legion-legion-209-reviewer", "legion-legion-legion-210-reviewer",
@@ -243,6 +246,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 }
 
 func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
 	read := launchRead(3, at, opus(2))
 	for _, tc := range []struct {
@@ -273,6 +277,7 @@ func TestAgentLaunchesGiveTheStartTotalsAndTheirFirstLaunchFromZero(t *testing.T
 }
 
 func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const tester = "legion-legion-legion-1-tester"
@@ -326,6 +331,7 @@ func TestANewStartClearsTheStartTotalsOfTheRunBefore(t *testing.T) {
 }
 
 func TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
