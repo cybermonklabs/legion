@@ -47,6 +47,22 @@ type embedderConfig struct {
 	AzureTenantID        string
 	AzureClientID        string
 	AzureTokenFile       string
+	// key is DISPATCH_AZURE_EMBED_KEY as resolveEmbedder read it, once, where the place is azure
+	// or left open; every judgment of the key reads it here, so a file that changes between reads
+	// cannot give one run two answers. Nil where the place reads no key.
+	key *azureKeyRead
+}
+
+// azureKeyRead is DISPATCH_AZURE_EMBED_KEY as fileSetting read it: its value, or the refusal of
+// the file DISPATCH_AZURE_EMBED_KEY_FILE names.
+type azureKeyRead struct {
+	value string
+	err   *settingFileError
+}
+
+func readAzureEmbedKey(env settingValues) *azureKeyRead {
+	value, err := fileSetting(env, "DISPATCH_AZURE_EMBED_KEY")
+	return &azureKeyRead{value: value, err: err}
 }
 
 // resolveEmbedder reads DISPATCH_DEV_EMBEDDER, DISPATCH_EMBEDDER and the DISPATCH_AZURE_EMBED_*
@@ -96,12 +112,10 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 		if !devRefused {
 			return collectAzureEmbedder(env, problems)
 		}
-		refuseAzureEmbedValues(env, problems)
-		return embedderConfig{}
+		return refuseAzureEmbedValues(env, problems)
 	default:
 		problems.invalid("DISPATCH_EMBEDDER", fmt.Errorf("DISPATCH_EMBEDDER=%q (expected bedrock or azure)", place))
-		refuseAzureEmbedValues(env, problems)
-		return embedderConfig{}
+		return refuseAzureEmbedValues(env, problems)
 	}
 	if set := settingsSet(env, azureEmbedSettingPrefix); len(set) > 0 {
 		chosen := "DISPATCH_EMBEDDER is bedrock"
@@ -115,35 +129,39 @@ func resolveEmbedder(env settingValues, problems *settingProblems) embedderConfi
 
 // refuseAzureEmbedValues names, beside a refused setting under which a fix may make the place
 // azure or another, what every fix refuses among the DISPATCH_AZURE_EMBED_* settings that are
-// set: an endpoint or a quota of the wrong shape, and a key every fix leaves (azureEmbedKey)
-// beside a set row of the shared Azure sign-in, which the azure place refuses since it takes one
-// credential, and which every other place refuses as set. Whether any other setting is read or
-// needed waits for the fix, so none is named as missing or as set beside a place that does not
-// read it. A key file that cannot be read is collectConfig's to name.
-func refuseAzureEmbedValues(env settingValues, problems *settingProblems) {
+// set: an endpoint or a quota of the wrong shape, a key file that cannot be read or is empty, and
+// a key every fix leaves (azureEmbedKey) beside a set row of the shared Azure sign-in, which the
+// azure place refuses since it takes one credential, and which every other place refuses as set.
+// Whether any other setting is read or needed waits for the fix, so none is named as missing or
+// as set beside a place that does not read it. It returns the place left open, with the key it
+// read.
+func refuseAzureEmbedValues(env settingValues, problems *settingProblems) embedderConfig {
 	_, err := azureEmbedEndpoint(env)
 	problems.invalid(azureEmbedEndpointSetting, err)
 	_, err = tokensPerMinute(env, azureEmbedQuotaSetting)
 	problems.invalid(azureEmbedQuotaSetting, err)
-	if key, set := azureEmbedKey(env); set {
+	key := readAzureEmbedKey(env)
+	if key.err != nil {
+		problems.file(key.err)
+	}
+	if name, set := azureEmbedKey(env, key); set {
 		if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
-			problems.add(key, "conflict", fmt.Errorf("%s set beside the keyless Azure sign-in (%s set): DISPATCH_EMBEDDER=azure takes one credential, and every other place reads no key", key, strings.Join(signIn.set, ", ")))
+			problems.add(name, "conflict", fmt.Errorf("%s set beside the keyless Azure sign-in (%s set): DISPATCH_EMBEDDER=azure takes one credential, and every other place reads no key", name, strings.Join(signIn.set, ", ")))
 		}
 	}
+	return embedderConfig{key: key}
 }
 
 // azureEmbedKey is the setting that holds DISPATCH_EMBEDDER=azure's key, its _FILE form where that
-// is set, and whether every fix of the two leaves a key. A key file fileSetting refuses is refused
-// itself, and its fix to unset leaves DISPATCH_AZURE_EMBED_KEY's own value, so it counts only
-// beside one. It reads the key file, so only the judgments beside a refused embedder setting or a
-// key file fileSetting refuses call it.
-func azureEmbedKey(env settingValues) (string, bool) {
+// is set, and whether every fix of the two leaves a key, judged from key, the one read of it. A
+// key file fileSetting refuses is refused itself, and its fix to unset leaves
+// DISPATCH_AZURE_EMBED_KEY's own value, so it counts only beside one.
+func azureEmbedKey(env settingValues, key *azureKeyRead) (string, bool) {
 	const name = "DISPATCH_AZURE_EMBED_KEY"
-	key, err := fileSetting(env, name)
 	if strings.TrimSpace(env.get(name+"_FILE")) != "" {
-		return name + "_FILE", err == nil || strings.TrimSpace(env.get(name)) != ""
+		return name + "_FILE", key.err == nil || strings.TrimSpace(env.get(name)) != ""
 	}
-	return name, key != ""
+	return name, key.value != ""
 }
 
 // azureEmbedEndpoint is DISPATCH_AZURE_EMBED_ENDPOINT trimmed, or why its value is refused: one
@@ -268,20 +286,20 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	if problems.stop() {
 		return cfg
 	}
-	key, keyErr := fileSetting(env, keySetting)
-	if keyErr != nil {
-		problems.file(keyErr)
+	cfg.key = readAzureEmbedKey(env)
+	if cfg.key.err != nil {
+		problems.file(cfg.key.err)
 		// Which credential is set waits for the file's fix, unless every fix leaves a key: its fix
 		// to unset leaves DISPATCH_AZURE_EMBED_KEY's own value, so each set row of the keyless
 		// sign-in is beside a key whatever the file is fixed to.
-		if _, keySet := azureEmbedKey(env); keySet {
+		if _, keySet := azureEmbedKey(env, cfg.key); keySet {
 			if signIn := readAzureSignIn(env); len(signIn.set) > 0 {
 				problems.group("conflict", fmt.Errorf("DISPATCH_EMBEDDER=azure takes one credential, and both are set: the key (%s) and the keyless sign-in (%s set)", azureKeyNames, strings.Join(signIn.set, ", ")), signIn.set...)
 			}
 		}
 		return cfg
 	}
-	cfg.AzureKey = key
+	cfg.AzureKey = cfg.key.value
 	signIn := readAzureSignIn(env)
 	cfg.AzureTenantID, cfg.AzureClientID, cfg.AzureTokenFile = signIn.TenantID, signIn.ClientID, signIn.TokenFile
 	switch {

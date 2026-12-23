@@ -48,7 +48,7 @@ var _ = declareSettingGroup(settingGroup{
 				"route alone: every other route of the API, public ones and the test hooks included, and `GET " +
 				"/ws/live` answer a listed entry's token `401 UNAUTHORIZED` before anything is read, as a bearer " +
 				"Dispatch does not know, and so does every route, that one included, for a token no entry " +
-				"names. The paths that read no credential (`/healthz`, `/livez`, `/metrics`, `/auth/*`, the " +
+				"names. The paths that read no credential (`/healthz`, `/livez`, `/readyz`, `/metrics`, `/auth/*`, the " +
 				"dashboard's files) answer such a token as they answer any request. Unset, it narrows no " +
 				"token of one bare issuer URL; beside named issuers, a token is admitted only as a listed entry, " +
 				"so with no entry listed no token of them is: an actor a write records names its subject " +

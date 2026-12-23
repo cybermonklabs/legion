@@ -437,7 +437,7 @@ func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
 		"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_CLIENT_ID": "c",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_GROUP": "g",
 	}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
+	if err == nil || !strings.Contains(err.Error(), "but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset") {
 		t.Fatalf("dev sign-in with the sign-in settings: err = %v, want a refusal", err)
 	}
 	// A complete domain set passes every sign-in check, and the fence refuses it.
@@ -445,7 +445,7 @@ func TestDevSignInRefusesTheSignInSettings(t *testing.T) {
 		"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com", "DISPATCH_SIGNIN_CLIENT_ID": "c",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "s", "DISPATCH_SIGNIN_DOMAIN": "example.com",
 	}))
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_* must be unset") {
+	if err == nil || !strings.Contains(err.Error(), "but DISPATCH_SIGNIN_WORKSPACE_DOMAINS must be unset") {
 		t.Fatalf("dev sign-in with the domain sign-in settings: err = %v, want the fence's refusal", err)
 	}
 	// A domain on its own is a partial set, refused before the fence.

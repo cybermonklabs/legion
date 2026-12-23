@@ -16,10 +16,11 @@ import (
 
 // The credential every bus connection presents is the one its environment names: an nkey seed, by
 // file or by value with the file winning as it always has, or a service's platform token, by file
-// or as this VM's Google identity token. A service token beside any other credential is refused
-// naming both, since a process connects as one identity; none set is no credential. The Google
-// row's token is asked of a refused loopback port (googleidentity.MetadataHostVar), never of the
-// metadata server's own name.
+// or as this VM's Google identity token. A credential whose own value is refused is refused naming
+// it alone, since unsetting it may leave one credential; a service token beside any other
+// credential whose own value is taken is refused naming both, since a process connects as one
+// identity; none set is no credential. The Google row's token is asked of a refused loopback port
+// (googleidentity.MetadataHostVar), never of the metadata server's own name.
 func TestCredentialResolution(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv
 	// (googleidentity.MetadataHostVar).
@@ -34,12 +35,13 @@ func TestCredentialResolution(t *testing.T) {
 	seedFile := write("seed", seed)
 	tokenFile := write("token", "a.b.c")
 	for _, row := range []struct {
-		name    string
-		env     map[string]string
-		user    string // the CONNECT user the options give, ServiceUser for a service
-		nkey    bool
-		none    bool
-		refuses []string
+		name      string
+		env       map[string]string
+		user      string // the CONNECT user the options give, ServiceUser for a service
+		nkey      bool
+		none      bool
+		refuses   []string
+		withholds []string // the names a refusal leaves out
 	}{
 		{name: "none", env: map[string]string{}, none: true},
 		{name: "a seed file", env: map[string]string{natscred.NkeySeedFileEnvVar: seedFile}, nkey: true},
@@ -57,6 +59,12 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "a token file that is not there", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing")},
 			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"}},
 		{name: "an empty audience", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " "}, refuses: []string{natscred.ServiceGoogleAudienceEnvVar}},
+		{name: "a token file that is not there beside an audience", env: map[string]string{natscred.ServiceTokenFileEnvVar: filepath.Join(dir, "missing"), natscred.ServiceGoogleAudienceEnvVar: "envoy-nats"},
+			refuses: []string{natscred.ServiceTokenFileEnvVar, "could not be read"}, withholds: []string{natscred.ServiceGoogleAudienceEnvVar}},
+		{name: "a seed file that is not there beside an audience", env: map[string]string{natscred.NkeySeedFileEnvVar: filepath.Join(dir, "missing"), natscred.ServiceGoogleAudienceEnvVar: "envoy-nats"},
+			refuses: []string{natscred.NkeySeedFileEnvVar, "could not be read"}, withholds: []string{natscred.ServiceGoogleAudienceEnvVar}},
+		{name: "an empty audience beside a token file", env: map[string]string{natscred.ServiceGoogleAudienceEnvVar: " ", natscred.ServiceTokenFileEnvVar: tokenFile},
+			refuses: []string{natscred.ServiceGoogleAudienceEnvVar}, withholds: []string{natscred.ServiceTokenFileEnvVar}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			option, keeper, err := natscred.FromEnvironment(func(name string) (string, bool) {
@@ -67,6 +75,9 @@ func TestCredentialResolution(t *testing.T) {
 				require.Error(t, err)
 				for _, name := range row.refuses {
 					require.Contains(t, err.Error(), name)
+				}
+				for _, name := range row.withholds {
+					require.NotContains(t, err.Error(), name)
 				}
 				require.NotContains(t, err.Error(), seed)
 				return

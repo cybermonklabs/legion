@@ -78,7 +78,12 @@ func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, 
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
+	// Before the flight, not only inside it: a request that finds the token gone, as a retirement
+	// leaves it, must not join and take the answer of a refresh that began before that.
+	if !found || membership.RefreshToken == "" {
+		return 0, ErrNoIdentity
+	}
+	if m.fresh(membership) {
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	// The refresh belongs to the person, not to the request that found it due: a browser

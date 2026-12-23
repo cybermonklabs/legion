@@ -65,27 +65,35 @@ func signInSettingNames() string {
 // checkSignInSettings refuses the sign-in settings identityMode (DISPATCH_IDENTITY) cannot take.
 // Any of them beside header identity, which is only for tests and local harnesses, is refused
 // first. IAP identity takes DISPATCH_SIGNIN_DOMAIN alone (checkIAPSignInSettings). Then the first
-// of these refuses: a group and a domain both set; some of the settings but not the issuer, client
-// ID, client secret and one of the group or domain; a domain under an issuer other than Google's,
-// whose tokens carry no `hd`; a domain that is not a lowercase DNS name; a group under Google's
-// issuer, whose tokens carry no `cognito:groups`. A deployment with the issuer, client ID, client
-// secret and group of a Cognito pool reaches none of them. Beside an identityMode resolveIdentity
-// refuses, which a fix may make any identity, it refuses only what every identity refuses
-// (checkSignInSettingsBesideRefusedIdentity).
+// of these refuses: a group and a domain both set; some of the settings, one of them taken on its
+// own value, but not the issuer, client ID, client secret and one of the group or domain; a domain
+// under an issuer other than Google's, whose tokens carry no `hd`; a domain that is not a lowercase
+// DNS name; a group under Google's issuer, whose tokens carry no `cognito:groups`. A deployment
+// with the issuer, client ID, client secret and group of a Cognito pool reaches none of them.
+// Beside an identityMode resolveIdentity refuses, which a fix may make any identity, it refuses
+// only what every identity refuses (checkSignInSettingsBesideRefusedIdentity).
 func checkSignInSettings(boot bootConfig, identityMode string, problems *settingProblems) {
 	const issuer = "DISPATCH_SIGNIN_ISSUER"
 	const group = "DISPATCH_SIGNIN_GROUP"
 	const domain = "DISPATCH_SIGNIN_DOMAIN"
-	problems.invalid(issuer, oidc.IssuerRefusal(issuer, boot.SignInIssuer))
+	issuerRefusal := oidc.IssuerRefusal(issuer, boot.SignInIssuer)
+	problems.invalid(issuer, issuerRefusal)
 	if identityModeRefusal(identityMode) != nil {
 		checkSignInSettingsBesideRefusedIdentity(boot, problems)
 		return
 	}
-	var set []string
+	// A set setting whose own value is refused counts toward no partial set: its fix to unset may
+	// leave no sign-in setting set, which needs none of the others.
+	var set, taken []string
 	for _, setting := range signInSettings(boot) {
-		if setting.value != "" {
-			set = append(set, setting.name)
+		if setting.value == "" {
+			continue
 		}
+		set = append(set, setting.name)
+		if setting.name == issuer && issuerRefusal != nil || setting.name == domain && checkDomainShape(setting.value) != nil {
+			continue
+		}
+		taken = append(taken, setting.name)
 	}
 	if strings.HasPrefix(identityMode, "header:") && len(set) > 0 {
 		problems.group("conflict", fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", ")), set...)
@@ -105,7 +113,7 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		}
 		problems.add(domain, "conflict", err)
 	}
-	if len(set) > 0 {
+	if len(taken) > 0 {
 		var missing []string
 		for _, setting := range signInClientSettings(boot) {
 			if setting.value == "" {
