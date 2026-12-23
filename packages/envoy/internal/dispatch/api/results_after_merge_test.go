@@ -347,8 +347,8 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 	}); err != nil {
 		t.Fatalf("store the merge of #5: %v", err)
 	}
-	for _, id := range []string{"k5", "k6"} {
-		pass := rig.record(t, issue, id, "tester", "pass", onMain)
+	wantLandingPass := func(t *testing.T, id, pass string) {
+		t.Helper()
 		check := rig.read(t, issue)[id]
 		basis := branchBasis("main", m2)
 		wantBases(t, id+" after #5 merged", check, basis)
@@ -357,6 +357,35 @@ func TestAnIntegrationBranchReachesTheDefaultBranchThroughItsLanding(t *testing.
 		}
 		wantStands(t, id+" at a commit of main that holds M2", check.PassStands, "yes", "", []string{pass}, onMain)
 	}
+	afterPass := rig.record(t, issue, "k5", "tester", "pass", onMain)
+	wantLandingPass(t, "k5", afterPass)
+	wantLandingPass(t, "k6", rig.record(t, issue, "k6", "tester", "pass", onMain))
+
+	t.Run("a later side merge does not replace the landing", func(t *testing.T) {
+		mergedLater := mergedAt.Add(time.Hour)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: 71, HeadRef: "work/later",
+			HeadSHA: "b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4", BaseRef: integration, State: "merged",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, MergedAt: &mergedLater,
+			MergeCommitSHA: "b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5",
+		}); err != nil {
+			t.Fatalf("store the later side merge: %v", err)
+		}
+		wantLandingPass(t, "k5", afterPass)
+	})
+
+	t.Run("a later landing on another side branch does not replace the default landing", func(t *testing.T) {
+		const head = "b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6"
+		rig.github.hold(m1, head)
+		mergedLater := mergedAt.Add(2 * time.Hour)
+		if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+			Repo: "acme/widgets", Number: 6, HeadSHA: head, HeadRef: integration, BaseRef: "release", State: "merged",
+			MergedAt: &mergedLater, MergeCommitSHA: "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+		}); err != nil {
+			t.Fatalf("store the later landing on release: %v", err)
+		}
+		wantLandingPass(t, "k5", afterPass)
+	})
 }
 
 // TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull

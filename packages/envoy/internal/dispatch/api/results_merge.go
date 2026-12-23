@@ -18,10 +18,7 @@ import (
 // they make are results_comparison.go's (branchBases, branchesIn) and results_linked.go's
 // (linkedBranchBases).
 
-// mergeLandings is the most pull requests mergeOn follows from the branch an issue's pull request
-// merged into to the branch it is asked about, each one landing the branch before it on its own
-// base: an integration branch and a release branch on the way to the trunk are two, and eight
-// leaves room for a deeper chain while bounding what one branch's merge can cost a read.
+// mergeLandings bounds the depth of a proof through successive landing pull requests.
 const mergeLandings = 8
 
 // mergeState is what a branch basis of a check compared with a branch asks of a result's commit.
@@ -258,55 +255,34 @@ func (c *comparisonReader) selectAfterMerge(ctx context.Context, issueKey, repo 
 	return afterMergeSelection{branch: branch, merge: c.newestAfterMerge(ctx, repo, branch, set.pulls)}
 }
 
+type afterMergeStep struct {
+	pull  delivery.MergedPullRequest
+	depth int
+}
+
 func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch string, pulls []delivery.MergedPullRequest) mergeAnswer {
 	unknown := mergeAnswer{state: mergeUnknown}
 	var first [1]delivery.MergedPullRequest
 	candidates := first[:0]
-	var otherBases map[string][]delivery.MergedPullRequest
-	var bases []string
+	var sideMerges []afterMergeStep
 	for _, pull := range pulls {
 		if !strings.EqualFold(pull.Repo, repo) {
 			continue
 		}
-		if pull.BaseRef == noMergedBranch {
-			learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
-			if !learned.found || learned.pull.BaseRef == noMergedBranch {
-				return unknown
-			}
-			pull = learned.pull
+		pull, known := c.afterMergePullBase(ctx, pull)
+		if !known {
+			return unknown
 		}
 		if pull.BaseRef == branch {
 			candidates = append(candidates, pull)
 			continue
 		}
-		if otherBases == nil {
-			otherBases = make(map[string][]delivery.MergedPullRequest)
-		}
-		if _, seen := otherBases[pull.BaseRef]; !seen {
-			bases = append(bases, pull.BaseRef)
-		}
-		otherBases[pull.BaseRef] = append(otherBases[pull.BaseRef], pull)
+		sideMerges = append(sideMerges, afterMergeStep{pull: pull})
 	}
-	for _, base := range bases {
-		landings := c.landingsFrom(ctx, repo, base)
-		if !landings.read {
-			return unknown
-		}
-		// If the branch has not landed, its merge times cannot affect the selection.
-		if len(landings.pulls) == 0 {
-			continue
-		}
-		onBase := otherBases[base]
-		if !c.inMergeOrder(ctx, onBase) {
-			return unknown
-		}
-		landing, state := c.followMerge(ctx, repo, branch, onBase[0])
-		switch state {
-		case mergeHeld:
-			if !slices.ContainsFunc(candidates, func(pull delivery.MergedPullRequest) bool { return pull.Number == landing.Number }) {
-				candidates = append(candidates, landing)
-			}
-		case mergeUnknown:
+	if len(sideMerges) != 0 {
+		var complete bool
+		candidates, complete = c.afterMergeLandings(ctx, repo, branch, sideMerges, candidates)
+		if !complete {
 			return unknown
 		}
 	}
@@ -321,6 +297,74 @@ func (c *comparisonReader) newestAfterMerge(ctx context.Context, repo, branch st
 		return unknown
 	}
 	return mergeAnswer{state: mergeHeld, commit: commit}
+}
+
+func (c *comparisonReader) afterMergePullBase(ctx context.Context, pull delivery.MergedPullRequest) (delivery.MergedPullRequest, bool) {
+	if pull.BaseRef != noMergedBranch {
+		return pull, true
+	}
+	learned := c.server.refreshMerge(ctx, c.fills, pull.Repo, pull.Number)
+	return learned.pull, learned.found && learned.pull.BaseRef != noMergedBranch
+}
+
+// A pull request advances the work if its final head contains any merge already reached.
+// Walk in depth order so the first proof of each merge leaves the most room to follow it.
+// Only the candidates on the default branch need merge times.
+func (c *comparisonReader) afterMergeLandings(ctx context.Context, repo, branch string, queue []afterMergeStep, candidates []delivery.MergedPullRequest) ([]delivery.MergedPullRequest, bool) {
+	states := make(map[int]mergeState, len(queue)+len(candidates))
+	for _, step := range queue {
+		states[step.pull.Number] = mergeHeld
+	}
+	for _, pull := range candidates {
+		states[pull.Number] = mergeHeld
+	}
+	for index := 0; index < len(queue); index++ {
+		step := &queue[index]
+		set := c.landingsFrom(ctx, repo, step.pull.BaseRef)
+		if !set.read {
+			return nil, false
+		}
+		depth := step.depth + 1
+		var source string
+		var sourceRead bool
+		for _, landing := range set.pulls {
+			if states[landing.Number] == mergeHeld ||
+				depth == mergeLandings && landing.BaseRef != branch && landing.BaseRef != noMergedBranch {
+				continue
+			}
+			if !sourceRead {
+				source, _ = c.mergeCommitOf(ctx, step.pull)
+				sourceRead = true
+			}
+			if source == "" {
+				states[landing.Number] = mergeUnknown
+				continue
+			}
+			switch c.holds(ctx, repo, landing.HeadSHA, source) {
+			case delivery.DoesNotHold:
+				continue
+			case delivery.HoldUnknown:
+				states[landing.Number] = mergeUnknown
+				continue
+			}
+			landing, known := c.afterMergePullBase(ctx, landing)
+			if !known {
+				return nil, false
+			}
+			states[landing.Number] = mergeHeld
+			if landing.BaseRef == branch {
+				candidates = append(candidates, landing)
+			} else if depth < mergeLandings {
+				queue = append(queue, afterMergeStep{pull: landing, depth: depth})
+			}
+		}
+	}
+	for _, state := range states {
+		if state == mergeUnknown {
+			return nil, false
+		}
+	}
+	return candidates, true
 }
 
 // mergeOn is the merge of issueKey's work on branch of repo, the issue's own repository or, where
