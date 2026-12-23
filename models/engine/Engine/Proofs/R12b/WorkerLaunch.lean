@@ -91,12 +91,11 @@ private theorem capturesSend : unsolicitedRules.permitsDrainFleet workerStaged (
           Option.some.inj queued
         subst effect
         exact ⟨rfl, rfl, activeIssue, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
-      · change (match (workerStaged.native.drain.rows i).effects (.start, 9) with
-          | some entry => if 0 = i ∧ sentWorkerFleet.sent 9 = some () then
-              some { entry with kind := .executionGrant } else none
-          | none => none) = some effect at queued
+      · have pending : (NativeDrain.world workerStaged.fleet).daemon.attempts 9 =
+            some ⟨startKey, .worker, .pending⟩ := rfl
+        simp only [NativeDrain.captureQueue, workerId, ite_eq_left rfl, pending] at queued
         cases old : (workerStaged.native.drain.rows i).effects (.start, 9) <;>
-          simp [old, Ne.symm atIssue] at queued
+          simp [old, startKey, Ne.symm atIssue] at queued
     · simp [NativeDrain.captureQueue, workerId, atId] at queued
   · rintro i ⟨kind, id⟩ recorded
     cases kind <;> try cases recorded
@@ -129,7 +128,7 @@ theorem unauthorizedNativeSend :
     have same : (⟨startKey, .worker, .pending⟩ : Attempt) = attempt := Option.some.inj found
     subst attempt
     exact ⟨Or.inl ⟨activeIssue, rfl, rfl, Or.inl rfl⟩, unsolicitedRules.permitsEpochZero _ _ rfl⟩
-  exact .fleet _ (.native workerSend) (by intro _ attached; cases attached) rfl trivial (Or.inl rfl)
+  exact .fleet _ (.native workerSend) (by intro _ attached; cases attached) rfl (Or.inl rfl) (Or.inl rfl)
     authorized capturesSend
 
 #print axioms unauthorizedNativeSend
