@@ -203,7 +203,7 @@ export function ShortRowFrame({
           data-inbox-row-context=""
         >
           {approval}
-          <PriorityTag priority={priority} />
+          <PriorityTag priority={priority} tooltip />
           <UrgencyBadge urgency={urgency} />
           <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
         </div>
