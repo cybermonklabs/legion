@@ -69,4 +69,7 @@ func TestRemovedHoldRetryDoesNotReadOrMutate(t *testing.T) {
 	if !strings.Contains(message, "/legion/v1/phase/retry") {
 		t.Errorf("removal refusal %q does not name the removed route", message)
 	}
+	if !strings.Contains(message, "call escalate") || !strings.Contains(message, "the controller then retries the worker") {
+		t.Errorf("removal refusal %q does not point at escalate and the controller's retry, which replace the route", message)
+	}
 }
