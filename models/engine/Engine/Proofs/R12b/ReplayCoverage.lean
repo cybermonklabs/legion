@@ -419,6 +419,12 @@ private theorem scopedQuiet (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat
   case attachedDisposition issue epoch source =>
     have impossible : (none : Option IssueId) = some issue := selected.1
     cases impossible
+  case dutyDisposition issue epoch duty =>
+    obtain ⟨_, _, allowed⟩ := selected
+    obtain ⟨_, _, _, _, _, draining, _⟩ := allowed
+    obtain ⟨⟨_, active⟩, _⟩ := activeLedger merge n issue
+    rw [active] at draining
+    cases draining
 
 private theorem senderTables (req : RequestRef) :
     mailboxSettled.offered req = none ∧ mailboxSettled.expired req = none := by

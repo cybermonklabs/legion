@@ -247,6 +247,50 @@ theorem originalReleaseHasNativeReason (r : Runner Original) (boot : Boots r) (n
     exact (released after).elim
   · exact releaseReason step (accountedAt r boot n).2.2.1 res held released
 
+private theorem insertedRequestWasHeld {s t : Admission.State} {p e target res}
+    (step : Admission.Step s p e t) (fresh : s.requests target = none) (recorded : t.requests target = some res) :
+    res ∈ t.occupied ∧ ∃ row, t.world.dispatch.issues res.key.issue = some row ∧
+      row.key res.key.issue = res.key ∧ res.basis = row.row.basis := by
+  cases step <;> try (rw [fresh] at recorded; cases recorded)
+  case reserve =>
+    expose_names
+    by_cases exactId : target = id
+    · subst target
+      simp [put] at recorded
+      subst res
+      exact ⟨List.mem_cons_self .., x, eligible.1.1, rfl, rfl⟩
+    · have old : s.requests target = some res := by simpa [put, exactId] using recorded
+      rw [fresh] at old
+      cases old
+
+theorem originalRequestBornHeld (r : Runner Original) (boot : Boots r) (n id : Nat) (res : Admission.Reservation)
+    (recorded : (fleet (r.state n)).grants id = some res) :
+    ∃ m ≤ n, res ∈ (fleet (r.state m)).occupied ∧
+      ∃ row, (world (r.state m)).dispatch.issues res.key.issue = some row ∧
+        row.key res.key.issue = res.key ∧ res.basis = row.row.basis := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change (r.state 0).fleet.fleet.grants id = some res at recorded
+    rw [empty] at recorded
+    cases recorded
+  | succ n prior =>
+    rcases ledgerAt r n with frame | ⟨_, step⟩
+    · have before := (congrFun frame.2.2.1 id).symm.trans recorded
+      obtain ⟨m, earlier, held, found⟩ := prior before
+      exact ⟨m, Nat.le_trans earlier (Nat.le_succ n), held, found⟩
+    · cases previous : (fleet (r.state n)).grants id with
+      | none => exact ⟨n + 1, Nat.le_refl _, insertedRequestWasHeld step previous recorded⟩
+      | some old =>
+        have ledgerBefore := accountedAt r boot n
+        have keep := nativeAdmissionKeepsHistory step ledgerBefore.1 ledgerBefore.2.1
+        have same := Option.some.inj ((keep.2.2 id old previous).symm.trans recorded)
+        subst old
+        obtain ⟨m, earlier, held, found⟩ := prior previous
+        exact ⟨m, Nat.le_trans earlier (Nat.le_succ n), held, found⟩
+
+#print axioms originalRequestBornHeld
+
 #print axioms originalGrantCommitHasBasis
 #print axioms originalReleaseHasNativeReason
 

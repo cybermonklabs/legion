@@ -44,7 +44,7 @@ structure CutQuiet (s : RuleRunner.State) (mail : SenderState) : Prop where
   notExpired : ∀ req, mail.expired req = none
 
 private theorem impossible {α : Type} {value : Option α} {x : α} (empty : value = none) (found : value = some x) : False :=
-  Option.noConfusion (empty.symm.trans found)
+  by cases empty.symm.trans found
 
 private theorem noPending {s mail} (q : CutQuiet s mail) (id : SessionId) (ticket : StartClock) :
     ¬ s.fleet.pending id ticket := by
@@ -112,7 +112,8 @@ private theorem noDaemonBase {s mail action next} (q : CutQuiet s mail)
         cases move
         cases ‹V7.Step _ _ _ _›
         cases ‹Move _ _ _ _›
-        exact noArchitect q (by assumption)
+        expose_names
+        cases q.ended _ _ live
 
 private theorem noDaemonTimed {s mail e t} (q : CutQuiet s mail)
     (move : TimedFleet.Step s.fleet .daemon e t) (selected : daemonTimed e) : False := by
@@ -208,13 +209,13 @@ private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQu
     subst e
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact noNativeTimed q (by assumption) selected
-      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim)
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [wanted] at selected)
       | cases profile <;> contradiction
   case parent =>
     subst e
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
       | exact noNativeTimed q (by assumption) selected
-      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact selected.elim)
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp [wanted] at selected)
       | cases profile <;> contradiction
   case gap =>
     have tracked : ∃ cursor, s.gap = some cursor := ⟨_, by assumption⟩
@@ -340,7 +341,11 @@ private theorem scopedQuiet {s mail} {profile : Profile} (q : CutQuiet s mail) {
 private theorem senderQuiet {s mail p action} {profile : Profile} (q : CutQuiet s mail) (need : SenderNeed p action) :
     ¬ SenderOffer profile.rules ⟨s, mail⟩ p action := by
   rintro ⟨next, edge, _⟩
-  cases need <;> cases edge <;> first
+  have handled : match action with
+      | .offer _ | .arrive _ | .receive _ | .retry _ => True
+      | _ => False := by cases need <;> trivial
+  cases edge <;> try cases handled
+  all_goals first
     | exact q.mailReceived _ (by assumption) (by assumption)
     | exact impossible (q.notOffered _) (by assumption)
     | exact impossible (q.notExpired _) (by assumption)
@@ -379,7 +384,7 @@ def policy {s mail} (q : CutQuiet s mail) (profile : Profile) : Policy profile.r
     subst m
     refine ⟨?_, rfl, ?_⟩
     · exact nextClock s profile.rules (s.fleet.now + n) q.unattached q.ungapped q.unbuffered q.unqueued q.ended
-    · cases profile <;> exact Or.inr (Or.inl (by simpa only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]))
+    · cases profile <;> exact Or.inr (Or.inl (by simp only [RuleRunner.Rules.allowsNormal, atClock, q.unbuffered]))
   native need := ⟨1, fun _ offer => (nativeQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
   stateService need := ⟨1, fun _ offer => (scopedQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩
   sender need := ⟨1, fun _ offer => (senderQuiet (quietAtClock q _) need offer).elim, fun _ _ _ served => by cases served.1⟩

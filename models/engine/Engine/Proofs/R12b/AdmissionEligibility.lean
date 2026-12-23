@@ -18,11 +18,12 @@ private theorem timedCacheFrame {s t : TimedFleet.State} {p e} (step : TimedFlee
     (ordinary : ¬ IsEligibility e) : t.fleet.eligibility = s.fleet.eligibility := by
   apply fleetCacheFrame (TimedFleet.projectsFleet step)
   intro i projected
-  cases e <;> try cases projected
-  case base a =>
-    change a = .admission (.eligibility i) at projected
-    subst a
+  cases e
+  case base =>
+    simp only [TimedFleet.Event.project] at projected
+    subst_vars
     exact ordinary trivial
+  all_goals cases projected
 
 private theorem cacheTrain {allow s f p e next t}
     (step : NativeFinalization.StepWith allow s f p e next t) : t.fleet.eligibility = f.fleet.eligibility := by
@@ -65,9 +66,8 @@ private theorem configuredGapCache {s : RuleRunner.State} {before after : GapCon
   cases step <;> try exact congrArg (fun f : TimedFleet.State => f.fleet.eligibility) source
   case native =>
     expose_names
-    have gate : Original.permitsNativeFleet s _ _ := by
-      simpa only [RuleRunner.Rules.permitsNativeGap, configured] using native
-    exact (timedCacheFrame actual (configuredNoRawVerdict configured gate)).trans
+    simp only [RuleRunner.Rules.permitsNativeGap, configured] at native
+    exact (timedCacheFrame actual (configuredNoRawVerdict configured native)).trans
       (congrArg (fun f : TimedFleet.State => f.fleet.eligibility) source)
   case retire =>
     exact (timedCacheFrame (by assumption) (fun h => by cases h)).trans
@@ -111,7 +111,7 @@ private theorem configuredCacheFrame {s t : RuleRunner.State} {p e limits}
     have wrong := ‹Original.creditsWrongDelivery _ _ _›
     simp [RuleRunner.Rules.creditsWrongDelivery] at wrong
 
-private theorem timedVerdictWrites {s t : TimedFleet.State} {p verdict}
+private theorem timedVerdictWrites {s t : TimedFleet.State} {p} {verdict : RuleRunner.EligibilityVerdict}
     (step : TimedFleet.Step s p verdict.event t) (payload : t.fleet.eligibility verdict.issue = some verdict.eligibility) :
     t.fleet.eligibility = put s.fleet.eligibility verdict.issue (some verdict.eligibility) := by
   have native := Fleet.stepProjectsAdmission (TimedFleet.projectsFleet step)
@@ -168,7 +168,7 @@ private theorem cacheAtStep (r : Runner Original) (input : InputTrace) (fits : F
     rw [composed.2.1.1]
     cases actual : input.at n with
     | none => simp [replayVerdict, actual]
-    | some value => cases value <;> first | simp [replayVerdict, actual] | exact (noInput _ actual).elim
+    | some value => cases value <;> first | exact (noInput _ actual).elim | simp [replayVerdict, actual]
   | none =>
     rw [sender] at composed
     have rule : r.policy n = Original := by simp [Runner.policy]
@@ -201,6 +201,63 @@ theorem originalEligibilityFromScript (r : Runner Original) (boot : Boots r) (in
   | succ n prior =>
     rw [cacheAtStep r input fits n i, prior]
     rfl
+
+private def blockerBit (entry : Admission.Eligibility) : Nat × Bool :=
+  (entry.basis.revision, entry.blockersHold)
+
+private theorem projectedHistoryFirst (r : Runner Original) (input : InputTrace) (i : IssueId) :
+    (project r input).blockers 0 i = (replayVerdict input i 0).map blockerBit := by
+  change ((match input.at 0 with
+    | some (.eligibility q) =>
+      if q.issue = i then some (blockerBit q.eligibility, q.source) else none
+    | _ => none).orElse (fun _ => none)).map Prod.fst = _
+  cases arrived : input.at 0 with
+  | none => simp [replayVerdict, arrived]
+  | some value =>
+    cases value <;> try simp [replayVerdict, arrived]
+    case eligibility q =>
+      by_cases same : q.issue = i <;> simp [replayVerdict, arrived, same]
+
+private theorem projectedHistoryNext (r : Runner Original) (input : InputTrace) (i n : Nat) :
+    (project r input).blockers (n + 1) i =
+      ((replayVerdict input i (n + 1)).map blockerBit).orElse (fun _ => (project r input).blockers n i) := by
+  change ((match input.at (n + 1) with
+    | some (.eligibility q) =>
+      if q.issue = i then some (blockerBit q.eligibility, q.source) else none
+    | _ => none).orElse (fun _ => _)).map Prod.fst = _
+  cases arrived : input.at (n + 1) with
+  | none => simp [replayVerdict, arrived] <;> rfl
+  | some value =>
+    cases value <;> try (simp [replayVerdict, arrived] <;> rfl)
+    case eligibility q =>
+      by_cases same : q.issue = i <;> simp [replayVerdict, arrived, same] <;> rfl
+
+private theorem projectedHistory (r : Runner Original) (input : InputTrace) (i n : Nat) :
+    (project r input).blockers n i = (lastPublished input i (n + 1)).map blockerBit := by
+  induction n with
+  | zero =>
+    rw [projectedHistoryFirst]
+    change (replayVerdict input i 0).map blockerBit = ((replayVerdict input i 0).orElse fun _ => none).map blockerBit
+    cases replayVerdict input i 0 <;> rfl
+  | succ n prior =>
+    rw [projectedHistoryNext, prior]
+    change ((replayVerdict input i (n + 1)).map blockerBit).orElse _ =
+      ((replayVerdict input i (n + 1)).orElse (fun _ => lastPublished input i (n + 1))).map blockerBit
+    cases replayVerdict input i (n + 1) <;> rfl
+
+/-- At a step other than a typed eligibility publication, the authoritative
+boundary and the daemon's old cache agree on the exact revision and bit. -/
+theorem originalBlockerCacheBefore (r : Runner Original) (boot : Boots r) (input : InputTrace)
+    (fits : FitsInputs r input) (n : Nat) (i : IssueId) (ordinary : ∀ q, r.event n ≠ .eligibility q) :
+    (project r input).blockers n i = ((fleet (r.state n)).eligibility i).map blockerBit := by
+  rw [projectedHistory, ← originalEligibilityFromScript r boot input fits (n + 1) i, cacheAtStep r input fits n i]
+  cases arrived : input.at n with
+  | none => simp [replayVerdict, arrived]
+  | some value =>
+    cases value <;> try simp [replayVerdict, arrived]
+    case eligibility q => exact (ordinary q ((fittedEligibility r input fits n q).mp arrived)).elim
+
+#print axioms originalBlockerCacheBefore
 
 #print axioms originalEligibilityFromScript
 
