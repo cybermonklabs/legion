@@ -574,6 +574,7 @@ exports_files(
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
         "fixtures/priority-ids.json",
+        "fixtures/references-sections.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__pkg__",
