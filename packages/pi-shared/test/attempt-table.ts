@@ -2913,13 +2913,11 @@ export function nextOrderSteps(
     if (variant.mode === "mod-prompt" && state.restoredHanding === "none")
       candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
   }
-  // A Stop's cover leaves the Send's write request open, so it may still go unsent. While the
-  // disk refuses saves the plugin can record no refusal, which the orders leave out.
+  // A Stop's cover leaves the Send's write request open, so it may still go unsent.
   if (
     variant.mode === "mod-prompt" &&
     variant.kind === "plain" &&
     state.stopCovered &&
-    !state.savesRefused &&
     state.restoredHanding === "none"
   )
     candidates.push({ event: "request-not-sent", generation, occurrence: 1 });
@@ -3317,6 +3315,13 @@ export function advanceOrderState(
         state.restoredHanding = unknownHanding(state, variant, !state.boundPassed);
         if (state.restoredHanding !== "covered") state.cannotTell = true;
         state.stopCovered = false;
+      } else if (state.stopCovered && state.savesRefused) {
+        // The disk refuses the save of the refusal, which leaves the record as the Stop's cover
+        // made it, unknown: no frame hands the Send over again, and it gets the cannot-tell reply
+        // at its bound, as a Stop's mark does.
+        state.restoredHanding = "marked";
+        state.cannotTell = true;
+        state.stopCovered = false;
       } else if (state.stopCovered) {
         // The Stop's answer has gone out and named nothing of the covered Send, so its refusal
         // comes after that answer: the Send settles failed once and is handed over no more.
@@ -3705,7 +3710,9 @@ export function modelStateName(state: OrderModelState): AttemptState {
   if (state.command === "unknown") return "command-interrupted";
   if (state.command === "not-sent") return "command-not-started-at-restart";
   if (state.command === "ran") return "command-result-held";
-  if (state.ready) return "accepted";
+  // A live Send whose refusal the disk refused to save stays accepted and undecided.
+  if (state.ready || (state.generation === 0 && state.restoredHanding === "marked"))
+    return "accepted";
   return state.generation === 1 ? "restored-unwritten-no-live-hold" : "accept-open";
 }
 
