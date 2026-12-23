@@ -31,18 +31,39 @@ func TestTmuxGitHubBrokerRequiresExplicitOptIn(t *testing.T) {
 	}
 }
 
-func TestTmuxGitHubBrokerOptInRequiresDistinctPaneUser(t *testing.T) {
+func TestTmuxGitHubBrokerOptInAllowsTheDaemonAccount(t *testing.T) {
 	t.Parallel()
-	reads := tmuxReads{environ: []string{"LEGION_TMUX_GITHUB_BROKER_URL=https://broker.example"}}
-	_, _, _, err := tmuxGitHubBroker(config.Config{}, reads, quietLogger())
-	if err == nil || !strings.Contains(err.Error(), "pane user distinct from the daemon") {
-		t.Fatalf("boot opted in with no pane user: got %v, want a refusal naming the distinct pane user", err)
+	cfg := config.Config{StateDir: t.TempDir(), Project: "demo"}
+	tools := t.TempDir()
+	binary := filepath.Join(tools, "agent-secrets")
+	if err := execfile.Write(binary, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-
-	reads.pane = paneUserOf(t, paneuser.Account{Name: "same-uid", UID: os.Geteuid(), GID: os.Getegid(), Home: t.TempDir()}, &answeringSwitch{})
-	_, _, _, err = tmuxGitHubBroker(config.Config{}, reads, quietLogger())
-	if err == nil || !strings.Contains(err.Error(), "pane user distinct from the daemon") {
-		t.Fatalf("boot opted in with the daemon UID as pane user: got %v, want a refusal naming the distinct pane user", err)
+	reads := tmuxReads{environ: []string{
+		"PATH=" + tools,
+		"AGENT_SECRETS_MACHINE_IDENTITY=metadata",
+		"AGENT_SECRETS_MACHINE_AUDIENCE=https://broker.example",
+		"LEGION_TMUX_GITHUB_BROKER_URL=https://broker.example",
+	}}
+	var firstKey []byte
+	for _, name := range []string{"implicit daemon account", "explicit same Unix account"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "explicit same Unix account" {
+				reads.pane = paneUserOf(t, paneuser.Account{Name: "pane", UID: os.Geteuid(), GID: os.Getegid(), Home: t.TempDir()}, &answeringSwitch{})
+			}
+			client, tool, login, err := tmuxGitHubBroker(cfg, reads, quietLogger())
+			if err != nil || client == nil || client.MachineLauncher == nil || tool != binary || login == nil {
+				t.Fatalf("same-account launch could not configure broker enrollment: %v", err)
+			}
+			key, err := os.ReadFile(filepath.Join(cfg.StateDir, "tmux-github-launcher.pem"))
+			if err != nil || len(key) == 0 {
+				t.Fatalf("launcher did not retain the key Cipher must pin: %v", err)
+			}
+			if firstKey != nil && !bytes.Equal(firstKey, key) {
+				t.Fatal("the same daemon booted with a different launcher key")
+			}
+			firstKey = key
+		})
 	}
 }
 

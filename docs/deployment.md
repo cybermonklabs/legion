@@ -241,9 +241,10 @@ A script found by the `PATH` lookup is refused.
 
 An enrolled pod or tmux pane runs stock `gh` against a Unix socket for its session.
 [Opt in to tmux enrollment](#running-panes-as-their-own-user) in the daemon's environment.
-The daemon uses its own Cipher machine login to bind a per-launch signing key to the current
-claim generation. It never gives a pane its launcher credential. Panes that run under the same
-Unix account can access one another's launch keys and sockets; these are not isolation boundaries.
+The daemon uses its own Cipher machine login to bind a per-launch signing key to the current claim generation.
+The pane receives the launch file, not a copy of the daemon credential.
+Panes under one Unix account can read each other's launch keys and use each other's sockets.
+If the daemon uses that account too, the panes can also read its launcher key.
 The worker starts its socket only after Cipher has authorized the daemon's current role step.
 An earlier launch, missing or ended step, or missing socket does not fall back to an operator's account or a Git credential.
 Retire and relaunch a pane that predates its required enrollment.
@@ -1418,9 +1419,9 @@ The daemon logs one warning at every boot that says so and names this key.
 
 To enable Cipher GitHub enrollment for tmux:
 
-1. Run the daemon and panes as different Unix users. Set `runtime.tmux.pane_user` to the
-   non-root pane account and install `agent-secrets` on the daemon's `PATH` where that account
-   can execute it.
+1. Install `agent-secrets` on the daemon's `PATH` where the pane's Unix account can execute it.
+   The default pane account is the daemon's account.
+   Set `runtime.tmux.pane_user` only if the deployment uses a separate account for its panes.
 2. Set `LEGION_TMUX_GITHUB_BROKER_URL` in the daemon's environment to the broker's HTTPS origin,
    without credentials, a path, query or fragment. Leave it unset to keep tmux enrollment off.
    `AGENT_SECRETS_URL` does not enable this feature; configure it separately for any existing use,

@@ -377,9 +377,6 @@ func tmuxGitHubBroker(cfg config.Config, reads tmuxReads, log *slog.Logger) (*ci
 		address.Path != "" || strings.ContainsAny(origin, "?#") {
 		return nil, "", nil, errors.New(tmuxGitHubBrokerURLVar + " must be an HTTPS origin without credentials")
 	}
-	if reads.pane == nil || reads.pane.Account().UID == os.Geteuid() {
-		return nil, "", nil, errors.New("tmux GitHub enrollment requires a pane user distinct from the daemon")
-	}
 	switch getenv(cipherclient.IdentityVar) {
 	case cipherclient.IdentityMetadata, cipherclient.IdentityPool:
 	default:
