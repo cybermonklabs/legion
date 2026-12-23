@@ -25,7 +25,7 @@ theorem AttemptsEnded.fleetOffers {f : TimedFleet.State} (ended : AttemptsEnded 
       ⟨_, _, by assumption⟩
     cases ended attempt _ running
 
-def EmptyDialogue (f : TimedFleet.State) : Prop × Prop :=
+abbrev EmptyDialogue (f : TimedFleet.State) : Prop × Prop :=
   ((∀ issue, f.fleet.engine.world.daemon.personWaits issue = none),
    (∀ id, f.fleet.engine.world.agents.personAskIntents id = none))
 
