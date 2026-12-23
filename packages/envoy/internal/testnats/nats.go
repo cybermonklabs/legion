@@ -547,6 +547,28 @@ func (s *Server) Stop(t testing.TB) {
 // test that has ended.
 func (s *Server) stop(t testing.TB) {
 	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
+}
+
+func (s *Server) cleanup(t testing.TB) {
+	t.Helper()
+	if _, shared := t.(*sharedTB); shared {
+		s.stop(t)
+		return
+	}
+	end := time.Now().Add(testwait.CleanupShare)
+	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare)
+		if latest.Before(end) {
+			end = latest
+		}
+	}
+	s.stopBy(t, end, true, "when its cleanup allowance ended")
+}
+
+func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
+	t.Helper()
 	srv := s.detach()
 	if srv == nil {
 		return
@@ -559,7 +581,7 @@ func (s *Server) stop(t testing.TB) {
 	}()
 	began := time.Now()
 	var expired <-chan time.Time
-	if end, bounded := testwait.GiveUpAt(t); bounded {
+	if bounded {
 		timer := time.NewTimer(time.Until(end))
 		defer timer.Stop()
 		expired = timer.C
@@ -582,8 +604,8 @@ func (s *Server) stop(t testing.TB) {
 		stacks := make([]byte, size)
 		n := runtime.Stack(stacks, true)
 		if n < len(stacks) {
-			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, when every wait for a fact gives up; every goroutine:\n%s",
-				name, s.store, time.Since(began).Round(time.Millisecond), stacks[:n])
+			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s; every goroutine:\n%s",
+				name, s.store, time.Since(began).Round(time.Millisecond), cutoff, stacks[:n])
 			return
 		}
 	}
@@ -1057,7 +1079,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		server.stop(t)
+		server.cleanup(t)
 		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
