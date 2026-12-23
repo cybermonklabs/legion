@@ -179,6 +179,15 @@ func TestFollowerTopicVisibilityUsesPublicProjectsAndRetriesUnansweredChecks(t *
 	t.Parallel()
 	f := followerProjectionFixture(t)
 	visible := f.server.background().FollowerTopicVisible
+	// Check an unanswered read before the successful request fills the stopped-role cache.
+	f.registryUnavailable.Store(true)
+	if got, err := visible(t.Context(), stoppedFollower); got || err == nil {
+		t.Errorf("public view with an unanswered registry = (%t, %v), want a retry", got, err)
+	}
+	if got, err := visible(t.Context(), privateFollower); got || err != nil {
+		t.Errorf("private role known from the roster = (%t, %v), want a known denial", got, err)
+	}
+	f.registryUnavailable.Store(false)
 	for _, row := range []struct {
 		session string
 		want    bool
@@ -191,13 +200,6 @@ func TestFollowerTopicVisibilityUsesPublicProjectsAndRetriesUnansweredChecks(t *
 		if got, err := visible(t.Context(), row.session); got != row.want || err != nil {
 			t.Errorf("public view of %s = (%t, %v), want (%t, nil)", row.session, got, err, row.want)
 		}
-	}
-	f.registryUnavailable.Store(true)
-	if got, err := visible(t.Context(), stoppedFollower); got || err == nil {
-		t.Errorf("public view with an unanswered registry = (%t, %v), want a retry", got, err)
-	}
-	if got, err := visible(t.Context(), privateFollower); got || err != nil {
-		t.Errorf("private role known from the roster = (%t, %v), want a known denial", got, err)
 	}
 }
 
