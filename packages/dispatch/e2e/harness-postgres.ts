@@ -7,15 +7,15 @@
  *  - `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest the caller names: a
  *    developer's path on a machine with Docker and no Postgres binaries, and the path of every
  *    CI job that runs the suite on the runner rather than in the browser image and declares no
- *    Postgres of its own - the `visual`, `multiprocess` and `embedder` jobs of
- *    `.github/workflows/dispatch-browser.yaml`, and the cross-build target of ci.yaml's
- *    test-x86_64 legs (//packages/dispatch:e2e_cross_build_previous) - since the binaries of
- *    an image a job does not run in are no route for it.
+ *    Postgres of its own: the `visual` and `embedder` jobs of
+ *    `.github/workflows/dispatch-browser.yaml` and `//packages/dispatch:e2e_cross_build_previous`
+ *    in ci.yaml's test-x86_64 legs. They cannot use the PostgreSQL binaries in a different image.
  *  - `DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`, which is the `shard`
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
  *    no Docker socket, and they name that installation's directory. It is also the path of the
- *    host browser targets (//packages/dispatch:e2e_verified_github and :e2e_multiprocess_witness),
+ *    host browser targets (//packages/dispatch:e2e_multiprocess, :e2e_verified_github and
+ *    :e2e_multiprocess_witness),
  *    which name the bin/ of the PostgreSQL 18 tree they declare (//bazel/postgres, with pgvector
  *    and pg_textsearch), so their stacks read no image and no Docker.
  *

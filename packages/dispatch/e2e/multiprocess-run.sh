@@ -1,50 +1,50 @@
 #!/usr/bin/env bash
-# //packages/dispatch:e2e_multiprocess: Playwright runs against the harness's Postgres in
-# Docker. First the two-builds rows, with Dispatch B serving the previous release's dashboard and
-# the retention build on DISPATCH_E2E_RETENTION_BUILD (no DISPATCH_E2E_PG_STALL_DIR: only the stall
-# row reads it); then two independent one-worker shards of the dashboard against two server
-# processes, both serving this tree's dashboard; then a sign-in across them, which names its one spec: the same OIDC profile also
-# selects the verified GitHub specs, which //packages/dispatch:e2e_verified_github runs with the
-# webhook listener and the signed-IAP server they need. e2e/playwright.config.ts runs the
-# two-builds spec only in a run that names a B.
+# //packages/dispatch:e2e_multiprocess runs the two-builds rows with the pinned release's
+# dashboard as B, two concurrent one-worker dashboard shards, then the cross-process sign-in.
+# Each run starts its own stack, with PostgreSQL from PGBIN and the declared Chromium.
 #
-#   e2e/multiprocess-run.sh
+# The argument is the previous release directory (web/ beside COMMIT), either an absolute
+# path or its path in TEST_SRCDIR. Retention and stall files stay under TEST_TMPDIR.
+# The retention tool compares the declared pair. If that pair requires a walk of older
+# releases, the tool fails: the copy of the target's files has no git history.
 #
-# Where RUNNER_TEMP reaches the target (dispatch-browser.yaml's multiprocess job passes it with
-# --test_env), that job's steps prepared what the runs read: the previous release under
-# $RUNNER_TEMP/dispatch-previous, and the retention build and the stall directory it passes as
-# DISPATCH_E2E_RETENTION_BUILD and DISPATCH_E2E_PG_STALL_DIR. Otherwise the target prepares them
-# itself, under its own $TEST_TMPDIR, computing the same values that job's steps did: the previous
-# release with packages/envoy/scripts/dispatch-build-prepare.sh (the newest legion-envoy-v* release
-# in main's history; a verified copy of a DISPATCH_BUILD_CACHE entry, else the build), the retention
-# pair with e2e/tools/retention-pair.ts (the last line of its report), and a stall directory of
-# its own.
-#
-# Each run writes its Playwright output under e2e/test-results/e2e_multiprocess/<run> (--output,
-# which Playwright resolves from this package): a run empties its output directory when it starts.
-#
-# Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
-# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
+# Each run gets its own Playwright output directory under the test's undeclared outputs.
+# Run from packages/dispatch. DISPATCH_E2E_WEB_DIST names A's dashboard, or use web/dist.
 set -euo pipefail
 
-output=e2e/test-results/e2e_multiprocess
-if [[ -n "${RUNNER_TEMP:-}" ]]; then
-  previous=$RUNNER_TEMP/dispatch-previous
-else
-  : "${TEST_TMPDIR:?e2e/multiprocess-run.sh prepares its builds under TEST_TMPDIR, which Bazel sets}"
-  previous=$TEST_TMPDIR/dispatch-previous
-  ../envoy/scripts/dispatch-build-prepare.sh prepare previous "$previous"
-  report=$TEST_TMPDIR/retention-pair.txt
-  set +o pipefail
-  bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:-web/dist}" --b "$previous/web" \
-    --out "$TEST_TMPDIR/dispatch-retention" | tee "$report"
-  status=${PIPESTATUS[0]}
-  set -o pipefail
-  [[ "$status" -eq 0 ]] || exit "$status"
-  DISPATCH_E2E_RETENTION_BUILD=$(tail -n 1 "$report")
-  export DISPATCH_E2E_RETENTION_BUILD
-  export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
+if (($# != 1)); then
+  echo "usage: e2e/multiprocess-run.sh <previous release: a runfiles path, or an absolute directory>" >&2
+  exit 2
 fi
+case $1 in
+  /*) previous=$1 ;;
+  *)
+    runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
+    [[ -n "$runfiles" ]] || { echo "e2e/multiprocess-run.sh: $1 is a runfiles path, and neither TEST_SRCDIR nor RUNFILES_DIR names the runfiles" >&2; exit 2; }
+    previous=$runfiles/$1
+    ;;
+esac
+[[ -d "$previous/web" && -f "$previous/COMMIT" ]] ||
+  { echo "e2e/multiprocess-run.sh: $previous holds no web/ beside a COMMIT, so it is no build of build-dispatch-build.sh" >&2; exit 2; }
+: "${TEST_TMPDIR:?e2e/multiprocess-run.sh keeps its retention pair and stall directory under TEST_TMPDIR, which Bazel sets}"
+: "${PGBIN:?e2e/multiprocess-run.sh starts each stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
+export DISPATCH_E2E_PG_BIN=$PGBIN
+output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
+output=${output:-e2e/test-results/e2e_multiprocess}
+
+report=$TEST_TMPDIR/retention-pair.txt
+set +o pipefail
+bun e2e/tools/retention-pair.ts --a "${DISPATCH_E2E_WEB_DIST:-web/dist}" --b "$previous/web" \
+  --out "$TEST_TMPDIR/dispatch-retention" | tee "$report"
+status=${PIPESTATUS[0]}
+set -o pipefail
+if [[ "$status" -ne 0 ]]; then
+  echo "e2e/multiprocess-run.sh: retention-pair.ts exited $status: could not pair the pinned previous release $(cat "$previous/COMMIT") with this tree's dashboard; see the report above" >&2
+  exit "$status"
+fi
+DISPATCH_E2E_RETENTION_BUILD=$(tail -n 1 "$report")
+export DISPATCH_E2E_RETENTION_BUILD
+export DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall"
 
 env -u DISPATCH_E2E_PG_STALL_DIR DISPATCH_E2E_WEB_DIST_B="$previous/web" \
   bun run e2e:multiprocess:run -- --output "$output/two-builds" two-builds.multiprocess

@@ -391,12 +391,10 @@ the hook wrote, for the ports and for psql's database alike.
 A stack's Postgres comes from one of two variables, and a run of more than one
 stack that sets neither is refused. On a machine with Docker and no Postgres
 binaries, `DISPATCH_E2E_PG_IMAGE` is a `docker run` of the image digest you
-name. dispatch-browser.yaml's visual, multiprocess and embedder jobs, and the
-Playwright targets that ci.yaml's test-x86_64 legs run on the host, also use
-it because they run on the runner. On a machine
-with a Postgres installation and no Docker, such as an issue pod or CI's shard
-and alone jobs, which run in a container carrying PostgreSQL 18 with `vector`,
-`DISPATCH_E2E_PG_BIN` is a directory holding `initdb` and `pg_ctl`.
+name. The visual and embedder jobs and the previous-release cross-build target also use this provider.
+On a machine with PostgreSQL installed, `DISPATCH_E2E_PG_BIN` names the directory with
+`initdb` and `pg_ctl`. The shard and alone jobs and issue pods use their installed binaries.
+The multiprocess, verified GitHub and two-process witness targets use their declared PostgreSQL.
 Each stack's data lives in its own `worker-<i>` directory under the run's own
 temporary directory and goes with the run. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
@@ -502,7 +500,9 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
   bun run e2e:multiprocess
 ```
 
-CI's multiprocess job runs it on the harness's own Postgres instead, with the disk stall the read-mark row needs, which a run by hand can do the same way:
+CI runs `bazel test --config=ci //packages/dispatch:e2e_multiprocess`. The target declares its
+own PostgreSQL and builds the disk-stall library for the read-marker row. To run the dashboard
+rows by hand using Docker instead:
 
 ```bash
 cd packages/dispatch
@@ -590,7 +590,8 @@ A direction with no witness cannot show that the survivor answered the outgoing 
 `bun e2e/tools/retention-pair.ts --a <A's web dist> --b <B's web dist> --out <dir>` finds that release.
 It prints the pair's verdict, and where a retention pair is needed it builds the release tags newest first with `build-dispatch-build.sh` until one qualifies.
 Its last line is that build's directory, or empty where none is needed, and its header holds the rest of its contract.
-`DISPATCH_E2E_RETENTION_BUILD` names a directory the tool took, as CI's multiprocess job sets it; where it is unset, the retention rows run the tool themselves, into a directory of the run's own.
+`DISPATCH_E2E_RETENTION_BUILD` names the directory the tool selects. The Bazel target reads the
+tool's verdict but has no Git history to walk if the declared pair lacks a witness.
 
 The walk rows also check browser RUM where the run serves it.
 While B runs this tree's server (no `DISPATCH_E2E_BINARY_B`), the harness gives both servers fixture RUM settings that forward to the loopback round-robin proxy's `POST /api/v2/rum` receiver, never Datadog.

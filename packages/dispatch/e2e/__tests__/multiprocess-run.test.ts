@@ -6,6 +6,13 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 
 const makeDirectory = temporaryDirectories("multiprocess-run-");
 
+function previousRelease(root: string): string {
+  const previous = join(root, "previous release");
+  mkdirSync(join(previous, "web"), { recursive: true });
+  writeFileSync(join(previous, "COMMIT"), `${"a".repeat(40)}\n`);
+  return previous;
+}
+
 test.each([
   { web: "/runfiles/dispatch web/dist", expected: "/runfiles/dispatch web/dist" },
   { web: "", expected: "web/dist" },
@@ -13,12 +20,10 @@ test.each([
   const root = makeDirectory();
   const dispatch = join(root, "packages/dispatch");
   const e2e = join(dispatch, "e2e");
-  const builder = join(root, "packages/envoy/scripts");
   const bin = join(root, "bin");
   const temp = join(root, "temp");
-  for (const dir of [e2e, builder, bin, temp]) mkdirSync(dir, { recursive: true });
+  for (const dir of [e2e, bin, temp]) mkdirSync(dir, { recursive: true });
   copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
-  writeFileSync(join(builder, "dispatch-build-prepare.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "bun"),
     '#!/bin/bash\nif [ "$1" = e2e/tools/retention-pair.ts ]; then printf "%s\\n" "$3" > "$RECORD"; printf "\\n"; fi\n',
@@ -26,11 +31,12 @@ test.each([
   );
   writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const record = join(root, "record");
-  const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
+  const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh", previousRelease(root)], {
     cwd: dispatch,
     env: {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       TEST_TMPDIR: temp,
+      PGBIN: join(root, "pgbin"),
       DISPATCH_E2E_WEB_DIST: web,
       RECORD: record,
     },
@@ -47,9 +53,9 @@ test.each([0, 1, 2])(
     const e2e = join(dispatch, "e2e");
     const bin = join(root, "bin");
     const temp = join(root, "temp");
-    const stall = join(root, "stall");
+    const stall = join(temp, "pg-stall");
     const reports = join(root, "reports");
-    for (const dir of [e2e, bin, temp, stall, reports]) mkdirSync(dir, { recursive: true });
+    for (const dir of [e2e, bin, temp, reports]) mkdirSync(dir, { recursive: true });
     copyFileSync(join(import.meta.dir, "../multiprocess-run.sh"), join(e2e, "multiprocess-run.sh"));
     writeFileSync(
       join(bin, "bun"),
@@ -73,12 +79,12 @@ done
       { mode: 0o755 }
     );
     writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
+    const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh", previousRelease(root)], {
       cwd: dispatch,
       env: {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
-        RUNNER_TEMP: temp,
-        DISPATCH_E2E_PG_STALL_DIR: stall,
+        TEST_TMPDIR: temp,
+        PGBIN: join(root, "pgbin"),
         TEST_UNDECLARED_OUTPUTS_DIR: reports,
         FAIL_SHARD: String(fail),
         RECORD: root,

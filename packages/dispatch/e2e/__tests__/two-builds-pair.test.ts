@@ -14,7 +14,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -168,6 +168,30 @@ test("a pair with outgoing-only lazy files both ways needs none, and names each 
   );
   // The stylesheet and the workers are the same file in both, so neither is a witness.
   expect(verdict.aToB).not.toContain("/assets/markdown-parse.worker-CEkQcQ-d.js");
+});
+
+test("a dist with symlinked runfiles gives the same retention verdict", () => {
+  const linked = (name: Captured): string => {
+    const real = distFrom(name);
+    const runfiles = makeDirectory();
+    symlinkSync(join(real, "index.html"), join(runfiles, "index.html"));
+    for (const file of capturedAssets(name)) {
+      mkdirSync(dirname(join(runfiles, file)), { recursive: true });
+      symlinkSync(join(real, file), join(runfiles, file));
+    }
+    return runfiles;
+  };
+  const real = pairVerdict(
+    readDist(distFrom("head")),
+    readDist(distFrom("legion-envoy-v35.106.0"))
+  );
+  const runfiles = pairVerdict(
+    readDist(linked("head")),
+    readDist(linked("legion-envoy-v35.106.0"))
+  );
+  expect(runfiles).toEqual(real);
+  expect(runfiles.aToB).toHaveLength(52);
+  expect(runfiles.needsRetention).toBe(false);
 });
 
 test("a lazy file under one path with other bytes is outgoing-only", () => {
