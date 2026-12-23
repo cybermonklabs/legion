@@ -541,14 +541,15 @@ func wakeOnGiveUps(ctx context.Context, spec ConsumerSpec, given []record.Intake
 		return
 	}
 	dispatch := dispatchConsumerName(spec.Project)
+	privateDispatch := "legion-go-" + spec.Project + "-private-dispatch"
 	var issues []string
 	for _, failure := range given {
 		// The issue an event's subject names, read in both forms by the one reader the decoder reads
 		// a delivery's subject by (subjectforms.IssueEventKey, decodeMessage): the key alone, and the
 		// key under its project. A subject that names no issue, a project's event among them, is no
 		// issue's loss.
-		issue, _, ok := subjectforms.IssueEventKey(failure.Subject)
-		if ok && failure.Consumer == dispatch && !slices.Contains(issues, issue) {
+		issue, _, ok := subjectforms.IssueEventKey(intakeSubject(spec.Project, failure.Subject))
+		if ok && (failure.Consumer == dispatch || failure.Consumer == privateDispatch) && !slices.Contains(issues, issue) {
 			issues = append(issues, issue)
 		}
 	}
@@ -617,14 +618,16 @@ type sweptPass struct {
 	listed map[int64]bool
 }
 
-// failureSweep is the sweep of the three durable consumers.
+// failureSweep checks every intake lane opened at boot.
 func (c *Consumers) failureSweep() *failureSweep {
-	project := c.spec.Project
-	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
-		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project)}}
+	names := make([]string, len(c.lanes))
+	for i := range c.lanes {
+		names[i] = c.lanes[i].progress.name
+	}
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
 }
 
-// sweepFailures runs the sweep of the three durable consumers every sweepEvery until ctx ends.
+// sweepFailures runs the sweep every sweepEvery until ctx ends.
 func (c *Consumers) sweepFailures(ctx context.Context) error {
 	return c.failureSweep().run(ctx, c.sweepEvery)
 }

@@ -79,6 +79,7 @@ func run(args []string) error {
 	introspect := flags.String("introspect", "", "the broker's introspection route, which every session's token is asked of; without it every session is refused")
 	listed := flags.String("services", "", "the services admitted by their token, as BROKER_NATS_SERVICES lists them")
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
+	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
@@ -103,6 +104,25 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	var projectLookup func(string) ([]string, bool)
+	if *daemonProjects != "" {
+		daemonAccount, projectList, ok := strings.Cut(*daemonProjects, "=")
+		if !ok || daemonAccount == "" {
+			return errors.New("-daemon-projects must be account=PROJECT[,PROJECT]")
+		}
+		projects := strings.Split(projectList, ",")
+		for _, project := range projects {
+			if _, err := natsgrant.DaemonConsumers(project); err != nil {
+				return fmt.Errorf("-daemon-projects: %w", err)
+			}
+		}
+		projectLookup = func(caller string) ([]string, bool) {
+			if caller != daemonAccount {
+				return nil, false
+			}
+			return projects, true
+		}
+	}
 	tokens := &serviceTokens{accounts: accounts, refuseFor: *refuseFor}
 	sessions := noIntrospection
 	if *introspect != "" {
@@ -126,6 +146,7 @@ func run(args []string) error {
 		ServiceToken:     tokens.caller,
 		Log:              slog.New(slog.NewTextHandler(os.Stdout, nil)),
 		ClickHouseIssuer: clickHouseIssuer,
+		DaemonProjects:   projectLookup,
 	}, decide)
 	if err != nil {
 		return err

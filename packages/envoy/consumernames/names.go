@@ -245,6 +245,9 @@ type CreateRequest struct {
 	// First is the family's first-create rule, for a key with no record, and for a missing current
 	// under Config.NativeMissingCurrent or with the caller's own start (Lower).
 	First func(ctx context.Context) (Start, error)
+	// ExactFirst does not lower an explicit first start to the enrollment boundary.
+	// It is for a new lane split from a live consumer with its own acknowledgement floor.
+	ExactFirst bool
 	// Lower, when above 0, is the caller's own start, honoured when it is below the saved one. A
 	// missing current starts at the start by sequence First answers for it, rather than at the
 	// start the record proves (missingStart).
@@ -544,7 +547,7 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if n.cfg.NativeFirstCreate && start.Native != "" {
+	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
 		return start, nil
 	}
 	if b := sel.State.Boundary; b > 0 {

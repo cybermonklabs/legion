@@ -320,7 +320,7 @@ notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.rec
 ```
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
-The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, unread mark or list of the issue's events sees it.
+The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
 It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent the issue back to (`returned_to`).

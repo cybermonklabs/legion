@@ -24,13 +24,11 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project-probe"
 	probeSeed, probeKey := testnkeys.User(t)
 	adminSeed, adminKey := testnkeys.User(t)
-	// Allow the three probe requests and nothing else: a whole-stream read, pull on the
-	// real durable, or create with a different name or filter cannot answer.
+	// The probe can create and pull only its own consumer.
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t,
 		testnats.NkeyUser{Public: probeKey, Permissions: `{publish: {allow: [
 			"$JS.API.CONSUMER.CREATE.` + probe + `.` + filter + `",
-			"$JS.API.CONSUMER.MSG.NEXT.` + probe + `",
-			"$JS.API.CONSUMER.DELETE.` + probe + `"
+			"$JS.API.CONSUMER.MSG.NEXT.` + probe + `"
 		]}, subscribe: {allow: ["_INBOX.>"]}}`},
 		testnats.NkeyUser{Public: adminKey})
 	admin := jetStreamAs(t, url, adminSeed, "store fixture")
@@ -45,8 +43,12 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 		t.Fatalf("create the real durable: %v", err)
 	}
 	info := consumer.CachedInfo()
-	for _, subject := range []string{filter, foreign, filter, filter, foreign} {
-		if _, err := admin.Publish(ctx, subject, []byte("only the store keeps this payload")); err != nil {
+	for i, subject := range []string{filter, foreign, filter, filter, foreign} {
+		msg := &nats.Msg{Subject: subject, Data: []byte("only the store keeps this payload")}
+		if i == 2 {
+			msg.Header = nats.Header{"Status": {"503"}}
+		}
+		if _, err := admin.PublishMsg(ctx, msg); err != nil {
 			t.Fatalf("publish %s: %v", subject, err)
 		}
 	}

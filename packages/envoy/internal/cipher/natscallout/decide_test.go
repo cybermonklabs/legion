@@ -328,6 +328,24 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	request.ClientName = "legion-go-ACME-github/*"
 	_, err = Decide(t.Context(), deps, services, request)
 	require.Error(t, err)
+	request.ClientName = ""
+	for _, test := range []struct {
+		name    string
+		resolve func(string) ([]string, bool)
+		want    string
+	}{
+		{"empty exchange list", func(string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
+		{"no resolver", nil, "held to exchange projects"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			against := deps
+			against.DaemonProjects = test.resolve
+			denied, err := Decide(t.Context(), against, services, request)
+			require.ErrorContains(t, err, test.want)
+			require.Empty(t, denied.Grant.Publish)
+			require.Empty(t, denied.Grant.Subscribe)
+		})
+	}
 }
 
 func TestProofFrontierRequiresItsConfiguredServiceAccount(t *testing.T) {

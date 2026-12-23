@@ -18,11 +18,6 @@ const (
 	daemonStreamInfo      = jsAPI + "STREAM.INFO." + bus.Stream
 	daemonStreamGet       = jsAPI + "STREAM.MSG.GET." + bus.Stream
 	daemonFanoutReadiness = jsAPI + "DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"
-
-	// A single filter on each existing durable preserves its cursor across the grant change.
-	// The daemon still decides which Dispatch projects and GitHub repositories to act on.
-	DaemonDispatchFilter = bus.DispatchTopicPrefix + ">"
-	DaemonGitHubFilter   = contracts.GithubTopicPrefix + ">"
 )
 
 var daemonProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -33,6 +28,10 @@ var daemonGeneration = regexp.MustCompile(fmt.Sprintf(`^[a-zA-Z0-9]{%d}$`, consu
 // the subject against the consumer request's filter; a bare create cannot do that.
 type DaemonConsumer struct {
 	Name, Filter string
+	Intake       bool   // Opened by the daemon's shared intake loop.
+	Dispatch     bool   // Its progress counts toward Dispatch admission.
+	Probe        bool   // Intake reads waiting metadata on <Name>-probe.
+	StartsAfter  string // The old durable whose ack floor seeds this new row.
 }
 
 func DaemonConsumers(project string) ([]DaemonConsumer, error) {
@@ -51,14 +50,22 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := daemonConsumerPrefix + project + "-"
+	name := func(kind string) string { return daemonConsumerPrefix + project + "-" + kind }
+	privatePrefix := "private." + project + "."
+	issues := contracts.DispatchIssueTopicPrefix + ">"
+	updated := func(key string) string { return bus.DispatchTopicPrefix + "project." + key + ".project.updated" }
 	return []DaemonConsumer{
-		{name + "dispatch", DaemonDispatchFilter},
-		{name + "github", DaemonGitHubFilter},
-		{name + "wake", bus.LegionWakeTopic},
-		{name + "wake-project", plain},
-		{name + "wake-project", private},
-		{daemonConsumerPrefix + token + "-answers", listenerwire.LegionHandoffSubject(token, ">")},
+		{Name: name("dispatch"), Filter: issues, Intake: true, Dispatch: true, Probe: true},
+		{Name: name("project"), Filter: updated("*"), Intake: true, Dispatch: true, Probe: true, StartsAfter: name("dispatch")},
+		{Name: name("project-access"), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: name("dispatch")},
+		{Name: name("github"), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
+		{Name: name("wake"), Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name("private-dispatch"), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true},
+		{Name: name("private-project"), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true},
+		{Name: name("private-wake"), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name("wake-project"), Filter: plain, Probe: true},
+		{Name: name("wake-project"), Filter: private, Probe: true},
+		{Name: daemonConsumerPrefix + token + "-answers", Filter: listenerwire.LegionHandoffSubject(token, ">")},
 	}, nil
 }
 
@@ -144,12 +151,10 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		if err != nil {
 			return Permissions{}, err
 		}
+		consumers = append(consumers, rows...)
 		for _, row := range rows {
-			consumers = append(consumers, row)
-			switch row.Name {
-			case daemonConsumerPrefix + project + "-dispatch", daemonConsumerPrefix + project + "-github",
-				daemonConsumerPrefix + project + "-wake", daemonConsumerPrefix + project + "-wake-project":
-				probes = append(probes, DaemonConsumer{row.Name + "-probe", row.Filter})
+			if row.Probe {
+				probes = append(probes, DaemonConsumer{Name: row.Name + "-probe", Filter: row.Filter})
 			}
 		}
 	}
@@ -204,9 +209,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 			out.Subscribe = append(out.Subscribe, InboxPrefix(account)+".>")
 		case roleExceptions:
 			out.Subscribe = append(out.Subscribe, entry)
-			for _, project := range projects {
-				out.Subscribe = append(out.Subscribe, "private."+project+"."+entry)
-			}
 		default:
 			return Permissions{}, fmt.Errorf("natsgrant: cannot narrow daemon subscription %q", entry)
 		}
@@ -217,13 +219,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 	for _, project := range projects {
 		for _, name := range DaemonEarlierConsumers(project) {
 			pub(calls("DELETE", name))
-		}
-		for _, private := range []bool{false, true} {
-			subject, err := listenerwire.ProjectWakeSubject(project, private)
-			if err != nil {
-				return Permissions{}, err
-			}
-			pub(jsAPI + "DIRECT.GET." + bus.Stream + "." + subject)
 		}
 	}
 	pub(daemonFanoutReadiness)

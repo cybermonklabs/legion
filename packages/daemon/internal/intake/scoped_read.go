@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
 )
@@ -104,9 +105,10 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 		return nil, fmt.Errorf("create of read probe %s did not confirm its own consumer", name)
 	}
 
-	// FetchNoWait(1) turns both a broker's 404 and a missing reply into an empty batch.
-	// Read the one reply on its own inbox so only a broker's 404 proves there is no message.
-	sub, err := conn.SubscribeSync(inbox)
+	// The synchronous NATS API interprets a stored Status: 503 header as a no-responder
+	// error. Inspect the reply subject on the raw message before interpreting its status.
+	replies := make(chan *nats.Msg, 1)
+	sub, err := conn.ChanSubscribe(inbox, replies)
 	if err != nil {
 		return nil, fmt.Errorf("subscribe for read probe %s: %w", name, err)
 	}
@@ -115,9 +117,11 @@ func (p *scopedReads) firstStoredAfter(ctx context.Context, js jetstream.JetStre
 	if err := conn.PublishRequest(subject, inbox, []byte(`{"batch":1,"no_wait":true}`)); err != nil {
 		return nil, fmt.Errorf("send pull for read probe %s: %w", name, err)
 	}
-	msg, err := sub.NextMsgWithContext(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("read pull reply for probe %s: %w", name, err)
+	var msg *nats.Msg
+	select {
+	case msg = <-replies:
+	case <-ctx.Done():
+		return nil, fmt.Errorf("read pull reply for probe %s: %w", name, ctx.Err())
 	}
 	// A stored message has a reply subject carrying its metadata (even with AckNone).
 	// Only a reply without that subject can carry a broker status instead of a user header.

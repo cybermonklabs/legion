@@ -172,7 +172,7 @@ def prove(args):
     if applied(args, event):
         raise ValueError('the candidate scratch database already contains the proof event')
     peer_event = 'scoped-proof-' + uuid.uuid4().hex
-    publish_wake(args, env, admin, peer, peer_event)
+    peer_seq = publish_wake(args, env, admin, peer, peer_event)
     seq = publish_wake(args, env, admin, own, event)
     stored = API + 'DIRECT.GET.' + STREAM + '.' + peer
     if request(args, env, admin, stored).get('event_id') != peer_event:
@@ -181,10 +181,13 @@ def prove(args):
     refused(args, daemon_env, stored, 'Publish', [*own_inbox, 'request', '--raw', stored, ''])
     unrestricted_get = API + 'STREAM.MSG.GET.' + STREAM
     refused(args, daemon_env, unrestricted_get, 'Publish',
-            [*own_inbox, 'request', '--raw', unrestricted_get, '!'])
-    peer_create = API + f'CONSUMER.CREATE.{STREAM}.legion-go-{args.peer}-wake-project.{peer}'
+            [*own_inbox, 'request', '--raw', unrestricted_get, json.dumps({'seq': peer_seq})])
+    peer_name = f'legion-go-{args.peer}-wake-project'
+    peer_create = API + f'CONSUMER.CREATE.{STREAM}.{peer_name}.{peer}'
+    peer_config = json.dumps({'stream_name': STREAM, 'config': {
+        'durable_name': peer_name, 'filter_subject': peer, 'ack_policy': 'explicit'}})
     refused(args, daemon_env, peer_create, 'Publish',
-            [*own_inbox, 'request', '--raw', peer_create, '!'])
+            [*own_inbox, 'request', '--raw', peer_create, peer_config])
     refused(args, daemon_env, foreign_reply, 'Subscription',
             [*own_inbox, 'subscribe', '--count', '1', '--wait', '2s', foreign_reply])
     deadline = time.monotonic() + ACK_TIMEOUT
@@ -219,9 +222,9 @@ def prove(args):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog='Use a release with per-project wake intake enabled. Configure the candidate as the only '
-               'daemon writing to a disposable PostgreSQL database named after --scratch-name '
-               'with underscores in place of hyphens.')
+        epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+               'Give only the candidate daemon write access to a disposable PostgreSQL database '
+               'named after --scratch-name with underscores in place of hyphens.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--scratch-admin-seed', required=True, type=Path)

@@ -146,6 +146,7 @@ type envoyEnvelope struct {
 // fifth token is `stream`, is decoded from its subject before any webhook's source check, since
 // cipher publishes its own reads with the source envoy (decodeStream).
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
+	subject = intakeSubject(project, subject)
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
 		if rankWatch == nil {

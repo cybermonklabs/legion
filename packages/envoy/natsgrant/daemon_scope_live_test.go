@@ -41,8 +41,12 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			adminSeed, adminKey := testnats.User(t)
 			peerSeed, peerKey := testnats.User(t)
 			noRateSeed, noRateKey := testnats.User(t)
+			wideSeed, wideKey := testnats.User(t)
 			scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"ACME"}, account)
 			require.NoError(t, err)
+			const privateDispatch = "legion-go-ACME-private-dispatch"
+			wide := scoped
+			wide.Publish = append(slices.Clone(scoped.Publish), create+privateDispatch+".private.>")
 			legacy := natsgrant.Daemon()
 			noRate := scoped
 			noRate.Publish = slices.DeleteFunc(slices.Clone(scoped.Publish), func(entry string) bool { return entry == rateFilter })
@@ -57,7 +61,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 				return fmt.Sprintf(`{nkey: %q, permissions: {publish: %s, subscribe: %s}}`, key, quote(grant.Publish), quote(grant.Subscribe))
 			}
 			open := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
-			clients := strings.Join([]string{user(scopedKey, scoped), user(legacyKey, legacy), user(peerKey, open), user(noRateKey, noRate)}, ",")
+			clients := strings.Join([]string{user(scopedKey, scoped), user(legacyKey, legacy), user(peerKey, open), user(noRateKey, noRate), user(wideKey, wide)}, ",")
 			admin := user(adminKey, open)
 			config := "authorization: {users: [" + clients + "," + admin + "]}"
 			if layout == "CLIENTS" {
@@ -98,7 +102,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			js, err := jetstream.New(store)
 			require.NoError(t, err)
 			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream,
-				Subjects: []string{"notifications.>", "private.*.notifications.legion.*.wake"}, AllowDirect: true})
+				Subjects: []string{"notifications.>", "private.*.notifications.>"}, AllowDirect: true})
 			require.NoError(t, err)
 			_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: "OTHER", Subjects: []string{"other.>"}})
 			require.NoError(t, err)
@@ -137,6 +141,16 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			got, err = legacyConn.RequestWithContext(ctx, get, []byte(`{"seq":1}`))
 			require.NoError(t, err)
 			require.Contains(t, string(got.Data), foreign)
+			multi := []byte(`{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"legion-go-ACME-private-dispatch","ack_policy":"explicit","filter_subjects":["private.ACME.notifications.dispatch.issue.>","private.PEER.notifications.dispatch.issue.>"]}}`)
+			const bareCreate = create + "legion-go-ACME-private-dispatch"
+			got, err = legacyConn.RequestWithContext(ctx, bareCreate, multi)
+			require.NoError(t, err)
+			var multiAnswer struct{ Error *jetstream.APIError }
+			require.NoError(t, json.Unmarshal(got.Data, &multiAnswer))
+			require.Nil(t, multiAnswer.Error, "the legacy grant must actually allow a multi-filter create")
+			require.NoError(t, stream.DeleteConsumer(ctx, "legion-go-ACME-private-dispatch"))
+			publish(conn, bareCreate, string(multi))
+			refused(bareCreate)
 			oldJS, err := jetstream.New(legacyConn)
 			require.NoError(t, err)
 			_, err = oldJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: "legion-go-PEER-wake-project", FilterSubject: foreign, AckPolicy: jetstream.AckExplicitPolicy})
@@ -188,12 +202,43 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "own wake body", string(m.Data()))
 			require.NoError(t, m.DoubleAck(ctx))
-			got, err = conn.RequestWithContext(ctx, direct+own, nil)
+			const privateIssue = "private.ACME.notifications.dispatch.issue.ACME-1.issue.updated"
+			const foreignIssue = "private.PEER.notifications.dispatch.issue.PEER-1.issue.updated"
+			_, err = js.Publish(ctx, foreignIssue, []byte("foreign issue"))
 			require.NoError(t, err)
-			require.Equal(t, "own wake body", string(got.Data))
-			got, err = conn.RequestWithContext(ctx, direct+own, []byte(`{"seq":1}`))
+			_, err = js.Publish(ctx, privateIssue, []byte("own issue"))
 			require.NoError(t, err)
-			require.True(t, strings.HasPrefix(got.Header.Get("Status"), "4"), "sequence reads must not work on subject-bound direct get: %s", got.Data)
+			const peerFilter = "private.PEER.notifications.dispatch.issue.>"
+			wideConn, _ := connect(wideSeed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(account)))
+			wideJS, err := jetstream.New(wideConn)
+			require.NoError(t, err)
+			broad, err := wideJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: privateDispatch, FilterSubject: peerFilter, AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			require.NoError(t, err)
+			m, err = broad.Next(jetstream.FetchMaxWait(10 * time.Second))
+			require.NoError(t, err)
+			require.Equal(t, foreignIssue, m.Subject(), "widening only the private create must expose the peer issue")
+			require.NoError(t, stream.DeleteConsumer(ctx, privateDispatch))
+			body := `{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"` + privateDispatch +
+				`","ack_policy":"explicit","filter_subject":"` + peerFilter + `"}}`
+			publish(conn, create+privateDispatch+"."+peerFilter, body)
+			refused(create + privateDispatch + "." + peerFilter)
+			privateConsumer, err := ownJS.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
+				Durable: privateDispatch, FilterSubject: "private.ACME.notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			require.NoError(t, err)
+			m, err = privateConsumer.Next(jetstream.FetchMaxWait(10 * time.Second))
+			require.NoError(t, err)
+			require.Equal(t, privateIssue, m.Subject())
+			require.NoError(t, m.DoubleAck(ctx))
+			publish(conn, direct+own, "")
+			refused(direct + own)
+			const privateRoleExceptions = "private.ACME.notifications.envoy.exceptions.notifications.role.ACME.fixture"
+			_, err = conn.SubscribeSync(privateRoleExceptions)
+			require.NoError(t, err)
+			require.NoError(t, conn.FlushWithContext(ctx))
+			refused(privateRoleExceptions)
 
 			_, err = js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
 				Durable: "clickhouse-notifications", FilterSubject: rateFilter, AckPolicy: jetstream.AckExplicitPolicy,

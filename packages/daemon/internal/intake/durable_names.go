@@ -361,7 +361,15 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 	// Counted first, so its keep or drop closes before the count falls: a reader's close waits
 	// for both (closeRetired).
 	defer d.opened(logical)()
-	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{Create: d.create(config), First: d.first})
+	first := func(context.Context) (consumernames.Start, error) {
+		if config.OptStartSeq != 0 {
+			return consumernames.Start{Seq: config.OptStartSeq}, nil
+		}
+		return consumernames.Start{Native: consumernames.NativeNew}, nil
+	}
+	sel, created, err := d.names.Ensure(ctx, logical, consumernames.CreateRequest{
+		Create: d.create(config), First: first, ExactFirst: config.OptStartSeq != 0,
+	})
 	if err != nil {
 		d.drop(sel.Record)
 		return nil, d.failed(logical, sel, consumernames.OperationCreate, err)
@@ -423,9 +431,9 @@ func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.Con
 	case err != nil:
 		return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 	case sel.Record.Current == "":
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects no consumer", logical))
+		return nil, fmt.Errorf("%w: %s", errNoConsumerSelection, logical)
 	case sel.Missing:
-		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("the selection record of %s selects %s, which the stream does not hold", logical, sel.Record.Current))
+		return nil, d.failed(logical, sel, consumernames.OperationSelect, fmt.Errorf("%w: %s selects %s", errSelectedConsumerMissing, logical, sel.Record.Current))
 	}
 	return sel.Info, nil
 }
@@ -455,15 +463,10 @@ func (d *durableNames) failed(logical string, sel consumernames.Selection, call 
 	return err
 }
 
-// first is the daemon's first-create rule: a durable whose logical name never existed starts at
-// the next message, DeliverNew, as the fixed names start a consumer with no stored position
-// (createConsumer), whatever boundary the sentinel holds, so a new kind of durable is never handed
-// the events since the cutover. It reads nothing: NativeFirstCreate saves the created consumer's
-// own delivered sequence + 1 as the record's start for a recovery, and a create that never
-// reached the server is made natively again, as the fixed names make it a moment later.
-func (d *durableNames) first(context.Context) (consumernames.Start, error) {
-	return consumernames.Start{Native: consumernames.NativeNew}, nil
-}
+var (
+	errNoConsumerSelection     = errors.New("intake: no consumer selected")
+	errSelectedConsumerMissing = errors.New("intake: the selected consumer is missing from the stream")
+)
 
 // errNoStreamID is a sentinel that records no stream identity: a store the operator's convert or
 // enroll did not write, on which a last floor could not be tagged (streamID).
@@ -534,6 +537,7 @@ func (d *durableNames) create(config jetstream.ConsumerConfig) consumernames.Cre
 			return nil, err
 		}
 		physical := d.physicalConfig(config, name)
+		physical.OptStartSeq = 0
 		switch start.Native {
 		case consumernames.NativeNew:
 			physical.DeliverPolicy = jetstream.DeliverNewPolicy

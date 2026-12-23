@@ -112,6 +112,55 @@ func stopped(t *testing.T, calloutd *cmdtest.Process) string {
 	return calloutd.Output.String()
 }
 
+func TestCalloutdUsesTheScopedDaemonExchangeRow(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:envoy:daemon"
+	const token = "fixture-daemon-token"
+	binary := cmdtest.Build(t, "calloutd")
+	entry := "daemon/-/-=" + account
+	entries, err := config.ParseNATSServices(entry, boot.Settings{})
+	require.NoError(t, err)
+	tokens := writeTokens(t, map[string]string{account: token})
+	adminSeed, adminKey := testnats.User(t)
+	h := startHub(t, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
+	admin, err := testnats.ConnectSeed(t, h.url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(admin)
+	require.NoError(t, err)
+	_, err = js.CreateStream(ctx, jetstream.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"private.*.notifications.dispatch.issue.>"},
+	})
+	require.NoError(t, err)
+	connect := func() (*nats.Conn, error) {
+		return connectService(h.url, entries[0], token, natsgrant.InboxPrefix(account), &serverErrors{})
+	}
+	without, _ := h.startCalloutd(t, binary, "-services", entry, "-service-tokens", tokens)
+	failed, err := connect()
+	if failed != nil {
+		failed.Close()
+	}
+	require.ErrorIs(t, err, nats.ErrAuthorization)
+	stopped(t, without)
+
+	h.startCalloutd(t, binary, "-services", entry, "-service-tokens", tokens, "-daemon-projects", account+"=ACME")
+	conn, err := connect()
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	scoped, err := jetstream.New(conn)
+	require.NoError(t, err)
+	consumer, err := scoped.CreateConsumer(ctx, "ENVOY_NOTIFICATIONS", jetstream.ConsumerConfig{
+		Durable: "legion-go-ACME-private-dispatch", FilterSubject: "private.ACME.notifications.dispatch.issue.>",
+	})
+	require.NoError(t, err)
+	_, err = js.Publish(ctx, "private.ACME.notifications.dispatch.issue.ACME-1.issue.updated", []byte("own issue body"))
+	require.NoError(t, err)
+	msg, err := consumer.Next(jetstream.FetchContext(ctx))
+	require.NoError(t, err)
+	require.Equal(t, "own issue body", string(msg.Data()))
+}
+
 // calloutd admits the services -services lists by the tokens the files of -service-tokens hold:
 // the listed jsread account's token is answered with natsgrant.JSRead, which serves the stream's
 // info and refuses a stream create by name; an unlisted account's token, a token no file holds and,

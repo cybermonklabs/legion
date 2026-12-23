@@ -631,6 +631,18 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	return tag.RowsAffected() == 1, nil
 }
 
+// MoveOpenIntakeFailures keeps pending retry records with the consumer that now
+// receives their subjects. Completed give-ups stay under the name that gave up.
+func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to, subjectPattern string, created time.Time) error {
+	_, err := tx.Exec(ctx, `update intake_failures set consumer = $3
+		where project = $1 and consumer = $2 and given_up_at is null and encode(subject, 'escape') ~ $4
+		and stream_created = $5`, project, from, to, subjectPattern, created.Truncate(time.Microsecond))
+	if err != nil {
+		return fmt.Errorf("move open failures from %s to %s: %w", from, to, err)
+	}
+	return nil
+}
+
 // ListPassedFailures is project's open failures of consumer at or below throughSeq, in stream
 // order: what the sweep lists at or below the consumer's ack floor, and, with the highest
 // sequence, every open failure of a consumer made again.

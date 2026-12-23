@@ -101,9 +101,9 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
-// daemonKinds are the kinds of durable a Legion daemon opens for its project,
-// legion-go-<project>-<kind>: its intake's dispatch, github, wake and ready consumers.
-var daemonKinds = []string{"dispatch", "github", "wake", "ready"}
+// Try complete kinds before their shorter suffixes: ACME-private-dispatch
+// belongs to ACME, not the project name ACME-private.
+var daemonKinds = []string{"private-dispatch", "private-project", "private-wake", "wake-project", "project-access", "dispatch", "github", "wake", "ready", "project"}
 
 // checkDispatchKey refuses, as ErrInvalidKey naming it, a key of Dispatch's store that is neither of
 // Dispatch's durables.
@@ -125,9 +125,14 @@ func daemonKey(project string) func(logical string) error {
 		return -1
 	}, strings.ToLower(project))
 	return func(logical string) error {
-		for _, kind := range daemonKinds {
-			if logical == daemonDurablePrefix+project+"-"+kind {
-				return CheckKey(logical)
+		if name, ok := strings.CutPrefix(logical, daemonDurablePrefix); ok {
+			for _, kind := range daemonKinds {
+				if owner, found := strings.CutSuffix(name, "-"+kind); found {
+					if owner == project {
+						return CheckKey(logical)
+					}
+					break
+				}
 			}
 		}
 		if token != "" && logical == daemonDurablePrefix+token+"-answers" {
