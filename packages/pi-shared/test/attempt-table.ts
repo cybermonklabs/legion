@@ -1643,12 +1643,12 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
  * requests, and the agent's own reply, commit and answer at arrival, in arrival order, inside the
  * step that sent them, so only the first attempt's requests interleave with the other events:
  * the retry's own HTTP races are the first attempt's races on another key, and the rules across
- * attempts are judged at commit. Restart, passes, the Stop and the native gates are shared and
- * keep their bounds, since Dispatch accepts one attempt of a message.
+ * attempts are judged at commit. Restart, passes and the native gates are shared and keep their
+ * bounds, since Dispatch accepts one attempt of a message; the model counts Stops, which each
+ * driver bounds (`OrderDriver.stops`).
  */
 export const ORDER_BOUNDS = {
   initialFrames: 1,
-  stops: 1,
   restarts: 1,
   nativeWriteGates: 1,
   commandStarts: 1,
@@ -1695,6 +1695,14 @@ export type OrderEvent = (typeof ORDER_EVENTS)[number];
  */
 export interface OrderDriver<Mode extends AttemptHandoffMode = AttemptHandoffMode> {
   readonly events: readonly OrderEvent[];
+  /**
+   * The events the driver drives in a named order (`labelledOrder`) that the enumeration never
+   * offers, so no cover, shard or seeded order takes them: each is a step of a head class the
+   * named orders pin, whose transitions the reference holds for those orders' paths.
+   */
+  readonly namedEvents: readonly OrderEvent[];
+  /** How many Stops an order presses. */
+  readonly stops: number;
   readonly redeliveriesPerGeneration: readonly [number, number];
   readonly recoveryPassesPerGeneration: readonly [number, number];
   readonly handoffCompletionsPerGeneration: readonly [number, number];
@@ -1729,6 +1737,8 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
+    namedEvents: [],
+    stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
@@ -1759,6 +1769,8 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
+    namedEvents: [],
+    stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
@@ -1788,6 +1800,8 @@ export const ORDER_DRIVERS = {
       "retry",
       "agent-reply",
     ],
+    namedEvents: [],
+    stops: 1,
     redeliveriesPerGeneration: [1, 1],
     recoveryPassesPerGeneration: [1, 2],
     handoffCompletionsPerGeneration: [1, 1],
@@ -1956,6 +1970,9 @@ export interface OrderModelState extends AttemptModel {
   handoffs: [number, number];
   used: number;
   relayAckCommitted: boolean;
+  /** The generation of each Stop the person pressed, within the host driver's bound
+   *  (`OrderDriver.stops`). */
+  stops: OrderGeneration[];
   stopGeneration: number;
   stopAnswerPending: boolean;
   commandRuns: 0 | 1;
@@ -1966,7 +1983,7 @@ export interface OrderModelState extends AttemptModel {
   /** The generation whose process the agent's reply came from, once it came. */
   agentReply: OrderGeneration | null;
 }
-const gateBits = { stop: 1, write: 2, "command-start": 4, "command-result": 8 } as const;
+const gateBits = { write: 2, "command-start": 4, "command-result": 8 } as const;
 function initialAttempt(): AttemptModel {
   return {
     accepted: false,
@@ -2004,6 +2021,7 @@ export function initialOrderState(): OrderModelState {
     passes: [0, 0],
     handoffs: [0, 0],
     used: 0,
+    stops: [],
     relayAckCommitted: false,
     stopGeneration: -1,
     stopAnswerPending: false,
@@ -2709,9 +2727,14 @@ export interface OrderChoices {
 }
 /**
  * All in-bound next controls: the events the variant's host driver declares, within its bounds
- * (`ORDER_DRIVERS`). Bounds are separate from causal exclusions.
+ * (`ORDER_DRIVERS`), and for a named order (`named`) the events it drives in named orders alone
+ * (`OrderDriver.namedEvents`). Bounds are separate from causal exclusions.
  */
-export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): OrderChoices {
+export function nextOrderSteps(
+  state: OrderModelState,
+  variant: OrderVariant,
+  named = false
+): OrderChoices {
   if (!state.framed)
     return { steps: [{ event: "frame", generation: 0, occurrence: 1 }], excluded: [] };
   const driver: OrderDriver = ORDER_DRIVERS[variant.host];
@@ -2725,7 +2748,9 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
     candidates.push({ event: "redeliver", generation, occurrence: 1 });
   if (state.passes[generation] < driver.recoveryPassesPerGeneration[generation])
     candidates.push({ event: "pass", generation, occurrence: state.passes[generation] + 1 });
-  for (const event of ["stop", "write", "command-start", "command-result"] as const) {
+  if (state.stops.length < driver.stops)
+    candidates.push({ event: "stop", generation, occurrence: state.stops.length + 1 });
+  for (const event of ["write", "command-start", "command-result"] as const) {
     if ((state.used & gateBits[event]) === 0) candidates.push({ event, generation, occurrence: 1 });
   }
   if (
@@ -2770,7 +2795,8 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
   const steps: OrderStep[] = [];
   const excluded: RejectedStep[] = [];
   for (const step of candidates) {
-    if (!driver.events.includes(step.event)) continue;
+    if (!driver.events.includes(step.event) && !(named && driver.namedEvents.includes(step.event)))
+      continue;
     const rule = IMPOSSIBLE_ORDERS.find(
       (rule) =>
         rule.hosts.includes(variant.host) &&
@@ -2863,7 +2889,7 @@ function restartProcess(state: OrderModelState, variant: OrderVariant): void {
  * names each withdrawn attempt (`withdrawn_attempts`).
  */
 function stopSession(state: OrderModelState, variant: OrderVariant): void {
-  state.used |= gateBits.stop;
+  state.stops.push(state.generation);
   state.stopGeneration = state.generation;
   // Claude's Stop settles frames still waiting for an earlier frame's preparation. A frame already
   // preparing behind a pass keeps its own recovery step.
@@ -3123,7 +3149,11 @@ export function orderArrivals(state: OrderModelState): string[] {
     }
   }
   if (state.agentReply !== null) arrived.push(`${state.agentReply}/agent-reply/1`);
-  if ((state.used & gateBits.stop) !== 0) arrived.push(`${state.stopGeneration}/stop-answer/1`);
+  for (const generation of [0, 1] as const) {
+    const pressed = state.stops.filter((stop) => stop === generation).length;
+    for (let ordinal = 1; ordinal <= pressed; ordinal++)
+      arrived.push(`${generation}/stop-answer/${ordinal}`);
+  }
   return arrived.sort();
 }
 export function modelAfter(
