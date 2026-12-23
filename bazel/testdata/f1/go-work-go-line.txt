@@ -382,9 +382,7 @@
 # expect: //packages/envoy/internal/session:session_test
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
-# expect: //packages/envoy/internal/stacktest:stacktest_test
 # expect: //packages/envoy/internal/store:store_test
-# expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
 # expect: //packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test
 # expect: //packages/envoy/internal/testnats/hooktest:hooktest_test
@@ -392,6 +390,7 @@
 # expect: //packages/envoy/internal/testpg/testdb:testdb_test
 # expect: //packages/envoy/internal/testport:testport_test
 # expect: //packages/envoy/internal/tests3:tests3_test
+# expect: //packages/envoy/internal/testtmp:testtmp_test
 # expect: //packages/envoy/internal/testwait:testwait_test
 # expect: //packages/envoy/internal/textcheck:textcheck_test
 # expect: //packages/envoy/internal/tlsalert:tlsalert_test
@@ -1312,12 +1311,10 @@
 //packages/envoy/internal/smoke/systemroots:systemroots_lib
 //packages/envoy/internal/smoke:smoke_test
 //packages/envoy/internal/stacktest:stacktest
-//packages/envoy/internal/stacktest:stacktest_test
 //packages/envoy/internal/store:store
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline
 //packages/envoy/internal/testcleanup:testcleanup
-//packages/envoy/internal/testcleanup:testcleanup_test
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd
 //packages/envoy/internal/testnats/cmd/calloutd:calloutd_lib
 //packages/envoy/internal/testnats/cmd/natsd:natsd
@@ -1339,6 +1336,7 @@
 //packages/envoy/internal/tests3:tests3_test
 //packages/envoy/internal/testsocks5:testsocks5
 //packages/envoy/internal/testtmp:testtmp
+//packages/envoy/internal/testtmp:testtmp_test
 //packages/envoy/internal/testwait:testwait
 //packages/envoy/internal/testwait:testwait_test
 //packages/envoy/internal/textcheck:textcheck

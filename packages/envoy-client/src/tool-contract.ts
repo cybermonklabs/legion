@@ -119,7 +119,13 @@ const TOPIC_GUIDE =
   "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
   "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
-  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
+  "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>. Dispatch: " +
+  "dispatch.issue.<PROJECT>.<KEY>.> (every event of one issue, each leaf its type: comments, asks, " +
+  "documents, claims, status); dispatch.record.<PROJECT>.<KEY>.> (a Legion run's plan.recorded and " +
+  "step.recorded, one per write of its plan or a step's run, with its result and returned_to; no " +
+  "event of the issue, and quiet, so an agent's plugin shows them only to a Legion controller: read " +
+  "a run's state at GET /api/v2/issues/<KEY>/steps); dispatch.document.<PROJECT>.<slug>.>; " +
+  "dispatch.project.<PROJECT>.>.";
 
 export type { SchemaApi, ToolArgumentsShape } from "@legion/contracts";
 
@@ -320,7 +326,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_whoami",
     description:
-      "Returns this session's Envoy identity: session ID, machine ID, port, and directory. session_id is the address a reply reaches. Where a host runs a task subagent inside its parent's process, such a subagent registers no Envoy session of its own, so its session_id is the parent session that spawned it and the result says so.",
+      "Return this session's Envoy address, machine ID, and directory. Send direct messages to the value of session_id.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.whoami,
   },

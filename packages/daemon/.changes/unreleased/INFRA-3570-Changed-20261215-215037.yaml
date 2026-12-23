@@ -1,0 +1,12 @@
+kind: Changed
+custom:
+  Issue: INFRA-3570
+body: |-
+  An acceptance write that Dispatch's parent-status rule refuses for an open issue below a closed
+  child (`409 PARENT_STATUS_CONFLICT` naming it with `relation` `descendant`) is read as refused
+  for that issue too, beside each open child, so a sign-off or a close of a root names every open
+  issue that holds it rather than none.
+  If Dispatch applied the close but Legion refused to close the root, the daemon restores the
+  previous status as its own write, not as the architect's request to reopen the issue.
+  If a person closes an ancestor before the undo, the direct undo and the queued set-back both
+  finish without writing.

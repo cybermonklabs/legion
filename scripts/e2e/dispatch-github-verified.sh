@@ -51,7 +51,8 @@
 #   toolchain              go, bun (failed unless it is the version the Dispatch commit's
 #                          .bun-version pins), node, PostgreSQL, weed and Playwright's browsers
 #   install, contracts,    bun install --frozen-lockfile --ignore-scripts, build:dispatch in
-#   dashboard              packages/contracts and build:web in packages/dispatch, as CI's jobs
+#   dashboard              packages/contracts and DISPATCH_TEST_HOOKS=1 build:web (the test
+#                          build) in packages/dispatch, as CI's jobs
 #   verified-binaries      dispatch, dev-oidc-issuer and natsd, cmd/dispatch's test binary as
 #                          dispatch-iap-e2e, and fixturebuckets where the commit holds its
 #                          command, each built with CGO_ENABLED=0 as
@@ -624,11 +625,12 @@ toolchain() {
   return "$status"
 }
 
-# dashboard builds the commit's web app, `bun run build:web`, the build CI makes as
-# //packages/dispatch:web_dist.
+# dashboard builds the commit's web app as the test build, `DISPATCH_TEST_HOOKS=1 bun run
+# build:web`, the build CI makes as //packages/dispatch:web_dist: package.json's build:web:test
+# spelled out, since the commit it builds may predate that script.
 dashboard() {
   set -euo pipefail
-  bun run build:web
+  DISPATCH_TEST_HOOKS=1 bun run build:web
   ls -l web/dist/THIRD_PARTY_NOTICES.txt
 }
 
