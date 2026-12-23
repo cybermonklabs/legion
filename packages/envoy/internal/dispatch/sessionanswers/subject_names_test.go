@@ -3,6 +3,7 @@ package sessionanswers
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,6 +176,57 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	f.requireChanged(t, session, change.Changed, wanted...)
 	if len(change.Removed) > 0 {
 		t.Errorf("the after read names %v removed, want none", change.Removed)
+	}
+}
+
+// TestAnOverLongSessionIDReadsItsOldFormAlone holds the forms of a session id from a request's path
+// to one when its old form is longer than contracts.SubjectMaxBytes: the bus publishes on no
+// longer subject, so no form of it has a copy, and the reads bind the old form alone rather than
+// one form per project. An id whose old form is exactly that long still reads every form. List and
+// Changes for the over-long id answer no item and no error.
+func TestAnOverLongSessionIDReadsItsOldFormAlone(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	var projects int
+	if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from projects`).Scan(&projects); err != nil {
+		t.Fatal(err)
+	}
+	if projects == 0 {
+		t.Fatal("the fixture holds no project, so no form is under one")
+	}
+	atBound := strings.Repeat("s", contracts.SubjectMaxBytes-len(contracts.LegacyAgentSubject("")))
+	forms, err := sessionForms(t.Context(), f.database.Pool, atBound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forms) != projects+2 {
+		t.Errorf("a session id whose old form is %d bytes has %d forms, want %d: the old form, the form under no project and one per project",
+			len(contracts.LegacyAgentSubject(atBound)), len(forms), projects+2)
+	}
+
+	session := atBound + "s"
+	forms, err = sessionForms(t.Context(), f.database.Pool, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{contracts.LegacyAgentSubject(session)}; !slices.Equal(forms, want) {
+		t.Errorf("a session id whose old form is %d bytes, over %d, has %d forms, want its old form alone",
+			len(contracts.LegacyAgentSubject(session)), contracts.SubjectMaxBytes, len(forms))
+	}
+	items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false)
+	if err != nil {
+		t.Fatalf("list the answers of a session id of %d bytes: %v", len(session), err)
+	}
+	if len(items) != 0 {
+		t.Errorf("the answers read of a session id of %d bytes lists %d items, want none", len(session), len(items))
+	}
+	cursor := f.position(t)
+	f.commentCreated(f.comment(fixtureComment{issue: "AN-1", author: alice, body: "The bound is in.", at: time.Now()}), agentTopic(answersReader))
+	f.send()
+	change := f.changesSince(t, session, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 {
+		t.Errorf("the after read of a session id of %d bytes names %d changed and %d removed, want none",
+			len(session), len(change.Changed), len(change.Removed))
 	}
 }
 
