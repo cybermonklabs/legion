@@ -103,9 +103,6 @@ test("review event validation preserves approved byte hashes and their provenanc
   });
 });
 
-// A review's carries_version is the version of the person's approval that Dispatch carried to it,
-// however many carries stand between, null on every other review; the payload of a Dispatch
-// released before it holds no such key.
 test("a review's carries_version is a version or null, and a payload of an earlier Dispatch may lack it", () => {
   const payload = {
     artifact_id: "doc-1",
@@ -154,8 +151,6 @@ test("a review's carries_version is a version or null, and a payload of an earli
 });
 
 test("a project.access_changed payload names the project, the change and its visibility, and no access list", () => {
-  // The event is read by every reader of the project's events, so it carries no email, group name
-  // or channel id, nor the time the channels changed.
   const change = { project: "CORE", change: "slack_channels" } as const;
   expect(ProjectAccessChangedEventPayloadSchema.parse(change)).toEqual(change);
   const visible = { ...change, visibility: "private" } as const;
@@ -175,7 +170,6 @@ test("a project.access_changed payload names the project, the change and its vis
 });
 
 test("an access_group.changed payload names the group and the change, and no owner or member", () => {
-  // The Go writer (model.AccessGroupEventPayload) writes exactly these two fields.
   for (const change of ["created", "updated", "deleted"] as const) {
     const payload = { name: "crew", change };
     expect(AccessGroupChangedEventPayloadSchema.parse(payload)).toEqual(payload);
@@ -202,9 +196,6 @@ test("delivery modes are exactly the closed capability list", () => {
   expect(asMode).toBe("steer");
 });
 
-// A page mints a v4 UUID per press; a script may mint its own key in the same alphabet. The
-// pattern is the whole header value, so a key with another character or one too long is refused
-// before Dispatch looks it up.
 test("an idempotency key is letters, digits, '.', '_', ':' and '-', at most 128 of them", () => {
   for (const key of ["0b9c1e7a-55f4-4d2e-9a6b-3c2f1d0e8a71", "cli:run-7.a_b", "k".repeat(128)]) {
     expect(IDEMPOTENCY_KEY_PATTERN.test(key)).toBe(true);
@@ -214,8 +205,6 @@ test("an idempotency key is letters, digits, '.', '_', ':' and '-', at most 128 
   }
 });
 
-// The page and the `dispatch` command retry by this one rule, so a gateway's 408 is asked again
-// under the key by both (the server stores no 408) and a 422 or a KEY_COMMITTED by neither.
 describe("retriesUnderKey", () => {
   test("asks again after every answer Dispatch does not store, and after a key still in flight", () => {
     for (const status of [500, 502, 503, 504, 599, 408, 429]) {
@@ -233,8 +222,6 @@ describe("retriesUnderKey", () => {
     expect(retriesUnderKey(422, IDEMPOTENCY_KEY_REUSED)).toBe(false);
   });
 
-  // A test handoff's wait that ran out is Dispatch's verdict, stored under the key: asked again
-  // under that key it is replayed, so neither client asks again into a later settle.
   test("does not retry 503 CHECK_STATES_UNSETTLED", () => {
     expect(retriesUnderKey(503, CHECK_STATES_UNSETTLED)).toBe(false);
     for (const code of [undefined, "UNAVAILABLE", "DATABASE_UNAVAILABLE", "BROKER_UNAVAILABLE"]) {
@@ -255,7 +242,6 @@ describe("answerNotKept", () => {
   });
 
   test("is never an answer that was not replayed, a non-2xx, or another body", () => {
-    // An answer run afresh is the resource itself, whatever its fields say.
     expect(answerNotKept(201, false, notKept)).toBe(false);
     expect(answerNotKept(409, true, notKept)).toBe(false);
     expect(answerNotKept(201, true, { code: "SOMETHING_ELSE" })).toBe(false);
@@ -273,8 +259,6 @@ describe("answerNotKept", () => {
   });
 });
 
-// A client names each member a past-time answer omits from this header, so a space or a stray
-// comma must not become a pointer of its own, and a header the answer did not send names none.
 describe("parseAsOfAbsent", () => {
   test("names no pointer for a missing header, an empty one or one of spaces and commas", () => {
     for (const header of [null, undefined, "", "   ", " , ,"]) {
@@ -291,10 +275,6 @@ describe("parseAsOfAbsent", () => {
   });
 });
 
-// The ten-member place object, written once on this side of the wire. The Go side's names are the
-// bytes of packages/envoy/internal/dispatch/api/testdata/agents_list.json, which
-// TestTheAgentsListAnswersTheSameBytes holds: a member renamed here alone fails this file's
-// typecheck, and one renamed in Go alone changes those bytes. Keep the two identical.
 test("carries a session's whole tmux place", () => {
   const agent = {
     capabilities: ["btw"],
@@ -306,7 +286,6 @@ test("carries a session's whole tmux place", () => {
     open_asks: 0,
     roles: ["planner"],
     session_id: "planner-session",
-    // The server always writes a session's state (model.Agent), so the document requires it.
     state: "live",
     title: "Planner",
     tmux_place: {
@@ -324,10 +303,8 @@ test("carries a session's whole tmux place", () => {
   } satisfies Agent;
 
   expect(agent.tmux_place.pane_id).toBe("%12");
-  // A finely split window's layout is dropped by the client; the other nine still name the pane.
   const dropped: TmuxPlace = { ...agent.tmux_place, layout: undefined };
   expect(dropped.layout).toBeUndefined();
-  // A session outside tmux carries no place at all, which is not an empty one.
   const outside = { ...agent, tmux_place: undefined } satisfies Agent;
   expect(outside.tmux_place).toBeUndefined();
 });
@@ -398,7 +375,6 @@ test("reads the proven mark of an actor and of its act's session, only as true",
     proven: true,
   } satisfies Actor;
   expect<Actor>(ActorSchema.parse(person)).toEqual(person);
-  // A claimed actor, and every actor written before the mark, carries none.
   expect(ActorSchema.parse({ kind: "session", id: "ses_2" })).toEqual({
     kind: "session",
     id: "ses_2",
@@ -407,8 +383,6 @@ test("reads the proven mark of an actor and of its act's session, only as true",
     session: "ses_2",
     token_id: "tok_1",
   });
-  // The server writes the mark only where it holds, so false is no reading of it, and the
-  // server-owned writer carries none.
   expect(ActorSchema.safeParse({ kind: "session", id: "ses_2", proven: false }).success).toBe(
     false
   );
@@ -419,8 +393,6 @@ test("reads the proven mark of an actor and of its act's session, only as true",
 });
 
 describe("delegated actor wire readers", () => {
-  // The comment author, event actor and event payload author that Dispatch's real delegated write
-  // returned in its TestDelegationAttributionConsumers capture (all three are this one actor).
   const actor = {
     kind: "session",
     id: "acme-agent",
@@ -523,8 +495,6 @@ describe("delegated actor wire readers", () => {
   });
 
   test("inbound readers take every proof mark and scope word the API's Actor declares", () => {
-    // OpenAPI's Actor and ActorAct declare boolean proof marks and string scope words; keyed
-    // write answers are read through these schemas, so a narrower reading loses the answer.
     const declared = {
       kind: "session",
       id: "acme-agent",
@@ -538,8 +508,6 @@ describe("delegated actor wire readers", () => {
   });
 
   test("a real v2 comment read parses with each delegated author kept", () => {
-    // GET /api/v2/comments/{id} as TestDelegationAttributionConsumers logged it
-    // (DELEGATION_V2_READ_CAPTURE) after two real broker-issued delegated writes.
     const { replies, ...thread } = JSON.parse(
       `{"id":"a49b1d2d-37d3-4ba8-9771-d7903841427b","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-agent","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject one retained its identity /api/v2","anchor":null,"reply_to":null,"answers":null,"ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.732266Z","mentions":[],"deliveries":[],"reply_block":null,"replies":[{"id":"a7ae750b-bb7c-4f40-8385-b63ca6729bfa","issue_key":"ACME-1","artifact_id":null,"author":{"kind":"session","id":"acme-independent-writer","owner":"agent@example.com","project":"ACME","act":{"session":"legion-daemon:ACME","session_proven":true},"proven":true},"body":"Subject two has independent words /api/v2","anchor":null,"reply_to":"a49b1d2d-37d3-4ba8-9771-d7903841427b","answers":"a49b1d2d-37d3-4ba8-9771-d7903841427b","ask_id":null,"turn":null,"resolved":false,"resolved_by":null,"resolved_at":null,"edited_at":null,"deleted_at":null,"deleted_by":null,"suggestion":null,"created_at":"2026-12-13T11:45:18.962644Z","mentions":[],"deliveries":[],"reply_block":null}]}`
     ) as { replies: { author: unknown }[]; author: unknown };
@@ -700,8 +668,6 @@ test("keeps what an issue write changed, its ancestors and its thread logins, an
   expect(IssueEventPayloadSchema.parse({ title: "Older event" })).toEqual({ title: "Older event" });
 });
 
-// A claim and a release name the issue's ancestors as `issue.created`, `issue.updated` and
-// `issue.closed` do, [] for a root, and an event written before the member existed carries none.
 test("keeps the ancestors of a claim and a release, [] for a root, and accepts an event without them", () => {
   const claim = { actor: { kind: "session", id: "ses_1" }, at: "2026-12-04T05:00:00Z" } as const;
   const claimed = {
@@ -727,12 +693,6 @@ test("keeps the ancestors of a claim and a release, [] for a root, and accepts a
   expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
 });
 
-// An issue carries its due date, a day or null, on every read and every issue.* event of a
-// Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
-// and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
-// three. The bus's reading names the fields Dispatch's clients read from a frame and drops every
-// other, the due date among them, as it drops the repository: a frame with the member reads as
-// the same frame without it.
 test("an issue and an issue event parse with a due date, with null, and without the member", () => {
   const issue = {
     key: "ACME-2",
@@ -782,7 +742,6 @@ test("an issue and an issue event parse with a due date, with null, and without 
   }
 });
 
-// The full payload accepts the optional status-write fields. The bus reader drops them.
 test("an issue event parses with status-write fields and without them", () => {
   const issue = {
     key: "ACME-3",
@@ -929,8 +888,6 @@ test("models the deployed event exactly as the delivery timeline writes it", () 
     type: "issue.deployed",
   };
   expect(event.type).toBe("issue.deployed");
-  // Strict: a field the Go writer does not emit, a missing one, or a time that is not RFC 3339
-  // is refused rather than passed through.
   expect(IssueDeployedEventPayloadSchema.safeParse({ ...payload, extra: true }).success).toBe(
     false
   );
@@ -1007,7 +964,6 @@ test("models a handoff record and its event, which never carries the body", () =
     type: "handoff.recorded",
   };
   expect(event.type).toBe("handoff.recorded");
-  // Strict: a body (or any field the Go writer does not emit) is refused, as is a version below 1.
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, body: "{}" }).success).toBe(false);
   expect(HandoffRecordedPayloadSchema.safeParse({ ...payload, version: 0 }).success).toBe(false);
   expect(
@@ -1022,8 +978,6 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
     started_at: "2026-10-19T12:00:00Z",
   };
   expect(DispatchServerStartedPayloadSchema.parse(payload)).toEqual(payload);
-  // An announcement names a commit: a fleet with an unstamped build is never announced, so an
-  // empty commit is no announcement.
   expect(DispatchServerStartedPayloadSchema.safeParse({ ...payload, commit: "" }).success).toBe(
     false
   );
@@ -1033,8 +987,6 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
   expect(
     DispatchServerStartedPayloadSchema.safeParse({ ...payload, started_at: "noon" }).success
   ).toBe(false);
-  // A build says what it emits: the step and plan events it publishes, and the fields it adds to
-  // events that existed before it. A list left out, null or empty names none.
   const emitting = {
     ...payload,
     emits: ["step.recorded", "plan.recorded"],
@@ -1046,7 +998,6 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
       true
     );
   }
-  // A field is named by its event type and its name.
   for (const field of ["observed", "result.recorded:", ":observed", "result.recorded: observed"]) {
     expect(
       DispatchServerStartedPayloadSchema.safeParse({ ...payload, emits_fields: [field] }).success
@@ -1055,8 +1006,6 @@ test("models Dispatch's announcement of its fleet's build and the subject it is 
 });
 
 test("the envelope Dispatch publishes for an announcement carries a payload this schema reads", async () => {
-  // The fixture is shared with the Go writer (`packages/envoy/internal/dispatch/startup`, whose
-  // test requires the envelope it builds to equal it) and the Legion daemon's intake test.
   const path = new URL(
     "../../daemon/internal/intake/testdata/dispatch/server-started.json",
     import.meta.url
@@ -1141,7 +1090,6 @@ test("parses an ask a person declined to answer, note and Dispatch's words apart
 
 test("a recorded answers page preserves the v1 contract while adding optional issue context", () => {
   const answer = recordedAnswers satisfies MyAnswersResponse;
-  // This is the recorded Go-emitted schema; JSON imports widen its keyword literals.
   const baseSchema = z.fromJSONSchema(baseAnswersSchema as unknown as z.core.JSONSchema.JSONSchema);
   const schema = z.fromJSONSchema({
     $ref: "#/$defs/MyAnswersResponse",
@@ -1152,7 +1100,6 @@ test("a recorded answers page preserves the v1 contract while adding optional is
   expect(baseSchema.safeParse(answer).success).toBe(true);
   expect(schema.parse(answer)).toEqual(answer);
   expect(answer.rows[0]).toMatchObject({ project: "TEST", root: "TEST-1" });
-  // The old required question cannot be renamed and still pass this check.
   const renamed = structuredClone(answer);
   const row = renamed.rows[0];
   if (row === undefined) throw new Error("the recorded server response has no rows");
@@ -1281,11 +1228,7 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
   expect([
     page.rows.map((row) => `${row.kind}:${row.reply.kind}`),
     page.rows.map((row) => row.unread_count),
-    // Each kind carries its own fields and only those: a Reply row the read mark it counts
-    // against, an Agent row the ids its replies are read by and the session they came from.
     page.rows.map((row) => (row.kind === "agent" ? row.unread_reply_ids : [row.read_through])),
-    // A Reply row's own version, which a dismissal of that row is held to. An Agent row has no
-    // `user_threads` row, so the shape carries no version on one at all.
     page.rows.map((row) => (row.kind === "agent" ? undefined : row.version)),
     agent?.kind === "agent" ? agent.session.name : undefined,
     event.payload.thread_id,
@@ -1299,13 +1242,6 @@ test("models the Inbox's Reply and Agent rows and the read mark's event", () => 
   ]);
 });
 
-// One rule tells a Dispatch sign-in's credential row from a machine login's, wherever a surface
-// reads one: the Inbox page and the credential pages, and `dispatch inbox`. A row whose
-// `dispatch_scopes` is a list is a sign-in, holding no scope where the list is empty; a machine
-// login's and a secret request's is null, and a row from a broker older than sign-ins carries
-// none at all. The rows that are no sign-in are the control: a rule reading the member's
-// presence, or its truth, would read one of them as a sign-in, since an empty list is a sign-in
-// holding no scope and a member that is no list at all is no sign-in.
 test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes is a list", () => {
   expect([
     signInScopes({ dispatch_scopes: ["person", "p0"] }),
@@ -1320,7 +1256,6 @@ test("a credential row is a Dispatch sign-in exactly where its dispatch_scopes i
 });
 
 test("models a snooze's state event and a document named in references_changed", () => {
-  // A snooze's event reaches every signed-in feed, so it carries the writer and the field alone.
   const snoozed = {
     login: "alice",
     changed: ["snoozed"],
@@ -1668,8 +1603,6 @@ test("parses a message reply's in_reply_to, reply_body preview, and thread targe
       created_at: "2026-09-10T00:00:01Z",
     })
   ).toMatchObject({ in_reply_to: "message-1", reply_body: "The build is green." });
-  // MessageEventPayloadSchema strips what it does not declare, so a consumer parsing an
-  // event through it loses any field missing from the schema.
   expect(
     MessageEventPayloadSchema.parse({
       id: "message-3",
@@ -1726,7 +1659,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
     removed: false,
     text: "Beta.",
   };
-  // A direct message's block has no address, so it carries no ref.
   const directBlock: ReplyBlock = {
     block_id: "b2",
     node: "message/message-1#b2",
@@ -1787,9 +1719,6 @@ test("a reply names the block it answers, and an event recorded before reads no 
   ).toBeUndefined();
 });
 
-// A deleted post's events carry the mark in place of the body, and an edited message carries the
-// time of its edit. MessageEventPayloadSchema strips a field it does not declare, so the three
-// message marks are declared there; an event written before the corrections carries none of them.
 test("keeps the edited and deleted marks of a post through its event payload", () => {
   const deletedBy = { id: "alice", kind: "user" };
   const comment = CommentEventPayloadSchema.parse({
@@ -1912,16 +1841,11 @@ test("accepts a document event with an unlinked owner", () => {
 });
 
 test("a Kubernetes service subject renders as namespace/name, and anything else renders whole", () => {
-  // The namespace is the half that disambiguates: two clusters' `default` service
-  // accounts are the same name and a different identity, and the audit trail has to
-  // tell them apart.
   expect(serviceSubjectLabel("system:serviceaccount:legion:default")).toBe("legion/default");
   expect(serviceSubjectLabel("system:serviceaccount:kube-system:default")).toBe(
     "kube-system/default"
   );
 
-  // Anything that is not exactly that shape is shown in full rather than guessed at:
-  // truncating an unknown subject is how the ambiguity got in.
   expect(serviceSubjectLabel("spiffe://cluster.local/ns/legion/sa/worker")).toBe(
     "spiffe://cluster.local/ns/legion/sa/worker"
   );
@@ -1955,8 +1879,6 @@ test("a client's wait for a request already aborted rejects at once", async () =
   await expect(sleep(60_000, AbortSignal.abort(reason))).rejects.toBe(reason);
 });
 
-/** What a Dispatch process that has no route for the request answers, as a client recognises it:
- *  each client has its own error class, and `retryNoRoute` knows none of them. */
 class NoRouteAnswer extends Error {}
 
 function recordedWait(): {
@@ -2105,14 +2027,8 @@ test("a search of the members every build reads stays on GET /api/v1/search", ()
     true
   );
 
-  // `session` is declared on every operation of every build and read by `actingPerson` on every
-  // route, so an older build serves a request carrying it correctly; sending that request to a
-  // path the build refuses would be the inversion of what this rule is for.
   expect(everyBuildReadsSearch({ q: "astrolabe", session: "session-1" })).toBe(true);
 
-  // Both clients build a request out of optional filters, so a filter nobody set is a key whose
-  // value is `undefined`. It narrows nothing and an older build drops nothing, so it is not
-  // carried.
   expect(everyBuildReadsSearch({ q: "astrolabe", status: undefined })).toBe(true);
   expect(
     everyBuildReadsSearch({ q: "astrolabe", keywords_only: undefined, number_project: undefined })
@@ -2131,7 +2047,5 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
     expect(everyBuildReadsSearch({ q: "astrolabe", [member]: value })).toBe(false);
   }
 
-  // The rule reads the request's own keys, so a member added after this test was written routes
-  // itself without anyone remembering to list it here.
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
 });

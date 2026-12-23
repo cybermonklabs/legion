@@ -1,12 +1,3 @@
-/**
- * Every form the server reads bare, again in code: the body that writes it inside a code span or
- * a code block, beside the body of the row of `DISPATCH_TEXT_REFERENCES` it repeats. The server
- * indexes each one there, as it indexes a `dispatch://` reference in code, so a twin cites
- * exactly what its row cites, and no renderer links inside a code span or a code block, so a
- * twin links nothing. A form added to the written rows is twinned by one line here; its facts
- * are never written a second time, since `dispatch-text-references.ts` builds each twin's row
- * from the row it repeats (`inCodeRow`).
- */
 export const IN_CODE: readonly (readonly [written: string, inCode: string])[] = [
   ["CORE-1 is blocked.", "`CORE-1` is blocked."],
   ["Blocked on CORE-1 today.", "Blocked on `CORE-1` today."],

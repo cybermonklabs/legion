@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { dispatchToolSpecs } from "../src/dispatch-tools";
 import { renderDispatchTools } from "./gen-go-tools";
 
-// A description edit must not rewrite any other tool or a shared aggregate.
 test("a tool edit changes only that tool's generated file", () => {
   const before = renderDispatchTools();
   const spec = dispatchToolSpecs[1];

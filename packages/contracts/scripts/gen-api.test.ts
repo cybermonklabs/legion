@@ -28,8 +28,6 @@ test("the image build report includes both versions' actual schema inputs", asyn
   }
 }, 120_000);
 
-// The module each document renders into (scripts/gen-api.ts's MODULES), with the document and
-// output paths the cases below read.
 const MODULES = [
   {
     document: "schemas/dispatch-openapi.json",
@@ -48,9 +46,6 @@ type Document = {
   components: { schemas: Record<string, { properties?: Record<string, unknown> }> };
 };
 
-/** What one module declares, read from its syntax tree: every path of `paths`, every schema of
- * `components.schemas` with the names of its own fields, every schema exported as an alias, and
- * the schemas `SplitOwnedSchemaName` says the hand-written split exports instead. */
 function declaredBy(source: string) {
   const file = ts.createSourceFile("dispatch-api.generated.ts", source, ts.ScriptTarget.Latest);
   const paths = new Set<string>();
@@ -59,8 +54,6 @@ function declaredBy(source: string) {
   const owned = new Set<string>();
   const nameOf = (name: ts.PropertyName) =>
     ts.isIdentifier(name) || ts.isStringLiteral(name) ? name.text : name.getText(file);
-  // A schema's own fields are the property members of its object type, or of each object type
-  // an intersection joins, which is how an object with a union beside it is rendered.
   const fieldsOf = (type: ts.TypeNode | undefined): string[] => {
     if (type === undefined) return [];
     if (ts.isTypeLiteralNode(type)) {
@@ -74,8 +67,6 @@ function declaredBy(source: string) {
     return [];
   };
   for (const statement of file.statements) {
-    // What a consumer can import is what the module exports, so a declaration without `export`
-    // declares nothing here.
     const exported =
       ts.canHaveModifiers(statement) &&
       (ts.getModifiers(statement) ?? []).some(
@@ -145,7 +136,6 @@ function shortfalls(document: Document, source: string): string[] {
   return problems;
 }
 
-/** Runs the generator, which renders every module of MODULES, and answers `module`'s render. */
 async function render(module: Module): Promise<string> {
   const spawned = Bun.spawn(["bun", generator], { cwd: repoRoot, stderr: "pipe", stdout: "pipe" });
   const stderr = await new Response(spawned.stderr).text();
@@ -158,8 +148,6 @@ async function documentOf(module: Module): Promise<Document> {
   return (await Bun.file(resolve(import.meta.dir, "..", module.document)).json()) as Document;
 }
 
-// The Go emitter writes this fixture. Plant its exact extensions on the corresponding
-// operations to check that the generator can still render every path and type unchanged.
 test("a document whose operations carry x-cli and x-data-checks renders the module of the same document without them", async () => {
   const module = { ...MODULES[1], split: false };
   const document = (await documentOf(module)) as Document & OpenAPI3;
@@ -191,10 +179,6 @@ for (const module of MODULES) {
   const name = relative(repoRoot, module.output);
 
   describe(`gen-api: ${name}`, () => {
-    // The explicit producer renders each module from its document. What it writes must declare
-    // every route and every schema of the document, field for field, and export each schema
-    // under its own name or leave it to the split by name. The generator renders with
-    // openapi-typescript, so a slow first import on a cold runner is why the bound is 120 s.
     test(`the module declares every path and every schema of ${module.document}, field for field`, async () => {
       const source = await render(module);
       const document = await documentOf(module);

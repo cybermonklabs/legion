@@ -30,8 +30,6 @@ const historicalTreeShapesOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
 );
-// Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
-// below is stale.
 const generated = [
   output,
   envelopeOutput,
@@ -52,12 +50,8 @@ const generated = [
 const generator = resolve(import.meta.dir, "gen-go.ts");
 const repoRoot = resolve(import.meta.dir, "../../..");
 
-// Every case here runs `gen-go --check`, which renders each Go file through gofmt and refuses to
-// compare without it, so a host with no gofmt is one where these cases say nothing.
 const skip = skipWithout("gofmt");
 
-// The image's web stage copies contracts and the document schema, not Go outputs.
-// Its Bun dependencies are already installed, and its Bun-only base has no gofmt.
 test("gen-go creates missing outputs from the web stage's copied inputs", async () => {
   const root = mkdtempSync(join(tmpdir(), "gen-go-web-stage-"));
   const packageDir = join(root, "packages/contracts");
@@ -78,8 +72,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
-    // The web stage's install: the root's node_modules and contracts' own (zod and the rest of its
-    // dependencies, which Bun's isolated install links into packages/contracts/node_modules alone).
     symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"), "dir");
     symlinkSync(
       join(repoRoot, "packages/contracts/node_modules"),
@@ -119,10 +111,6 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
 }, 120_000);
 
 describe.skipIf(skip)("gen-go", () => {
-  // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.
-  // Each file the generator writes is checked, so a hand-edit of any of them fails CI naming the
-  // file it found stale rather than passing because a sibling file still matches. The hand-edit
-  // lands on a copy under GEN_GO_CHECK_ROOT, never on the tracked file this workspace shares.
   for (const stale of generated) {
     test(`a hand-edit of ${relative(repoRoot, stale)} makes --check fail, naming it`, async () => {
       const root = mkdtempSync(join(tmpdir(), "gen-go-check-"));

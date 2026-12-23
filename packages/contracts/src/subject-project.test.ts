@@ -16,9 +16,6 @@ import {
   topicForms,
 } from "./subject-project";
 
-// One table, fixtures/subject-project.json, which the Go readers run too
-// (packages/envoy/internal/contracts/subject_project_test.go): a case added for either language
-// is run by both, so the two readers of a message name cannot drift apart.
 const fixture = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/subject-project.json"), "utf8")
 ) as {
@@ -35,8 +32,6 @@ const fixture = JSON.parse(
   claimProject: { role: string; requested: string; project?: string; error?: boolean }[];
 };
 
-// Each section held at least this many rows when this was written: a read that finds a handful,
-// or none, passes while covering nothing.
 const least = {
   families: 15,
   issueProject: 8,

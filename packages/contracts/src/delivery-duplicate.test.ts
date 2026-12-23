@@ -5,10 +5,6 @@ import {
   MessageDeliveryEventPayloadSchema,
 } from "./dispatch-api";
 
-// LEGION-271. A delivery attempt now records whether the stream already held the message, so a
-// retry after a receipt timeout reads as "already delivered" rather than as a fresh send. These
-// are stripping z.objects: a field they do not declare is silently dropped from every
-// agent-bound frame, so declaring `duplicate` is what makes it reach an agent at all.
 test("a message.delivery payload keeps its duplicate verdict through the schema", () => {
   const parsed = MessageDeliveryEventPayloadSchema.parse({
     message_id: "message-1",

@@ -30,10 +30,6 @@ describe("itemFromSearch", () => {
 });
 
 test("the Go reader's table is the same table", async () => {
-  // `packages/envoy/internal/dispatch/text` cannot import TypeScript, so it walks a JSON copy.
-  // Regenerate it from here rather than editing it:
-  //   bun -e 'import {DISPATCH_HREF_REFERENCES as t} from "@legion/contracts";
-  //           console.log(JSON.stringify(t, null, 2))' > <that file>
   const path = new URL(
     "../../envoy/internal/dispatch/text/testdata/dispatch-href-references.json",
     import.meta.url

@@ -28,7 +28,6 @@ const collapsed = (entry: string): string =>
 const UNION_OPENS = "export type DispatchEvent =";
 const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
 
-/** The Go-written event is checked against a member of the `DispatchEvent` union. */
 function dispatchEventUnion(): string {
   const events = collapsed("dispatch-api-events.ts");
   const opens = events.indexOf(UNION_OPENS);
@@ -41,11 +40,6 @@ function dispatchEventUnion(): string {
   return events.slice(opens, closes);
 }
 
-/** The bytes Go writes for a `check.state_changed` event: Go's
- *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
- *  from the payload's struct. So the schema is held to what the struct writes, in each of the
- *  payload's two forms: the state of one check at one head, and a head's set of checks with no
- *  check of its own. */
 describe("check.state_changed as Go writes it", () => {
   const fixture = JSON.parse(
     readFileSync(
@@ -113,16 +107,6 @@ describe("check.state_changed as Go writes it", () => {
   });
 });
 
-/**
- * The bus reading of an ask payload as a client already deployed reads it: `AskEventPayloadSchema`
- * as `8fe201bce327:packages/contracts/src/dispatch-api-asks.ts` defined it before an answer
- * recorded the parties its text names (`named_targets`), with each piece it was built from
- * (`askFields`, `askOptionFields`, `askAnswerFields`, `anchorFields`, `askAnchorArtifactFields`,
- * `askResolutionFields`, `threadLoginsFields`, `askEventPayloadFields.restored`) written out as it
- * stood then. It is deliberately a copy and not an import, as the parsers of
- * `dispatch-inbound-parity.test.ts` are: the exported reader declares `named_targets` now, and the
- * point is to hold still what a client built before it reads.
- */
 const DeployedAskEventPayloadSchema = z.intersection(
   z.object({
     id: z.string().optional(),
@@ -189,11 +173,6 @@ const DeployedAskEventPayloadSchema = z.intersection(
 );
 
 describe("a client already deployed reads an answered event that names its parties", () => {
-  // An `ask.answered` payload as a server that records the parties an answer names writes it:
-  // the ask row, flat, and the route of each agent and role its text names. The contract of this
-  // change declares it (the strict `AskAnsweredEventPayloadSchema`), and the reader of a client
-  // built before the field must still read it: it strips the key it does not know and keeps the
-  // rest, so the card it draws is the card it drew before.
   const text =
     "Ship it. [@Planner](dispatch://agent/session-planner) and [@Reviewer](dispatch://role/reviewer) take it.";
   const named = {
@@ -253,8 +232,6 @@ test("the project event schema reads the project row a project.updated carries, 
     ...project,
     default_repo: "acme/widgets",
   });
-  // project.created's row carries the visibility after the create; older events, project.updated's
-  // row and the reads omit it, so the project row's schema refuses it.
   for (const visibility of ["public", "private"] as const) {
     expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
       ...project,
@@ -269,9 +246,6 @@ test("the project event schema reads the project row a project.updated carries, 
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {
-  // `scope_artifact_id` is on every `ask.*` payload a build that has the field writes, and on none
-  // an earlier build wrote: each reader, the written schemas and the bus readers alike, reads a
-  // payload with it and keeps it, and reads one without it as it read it before.
   const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
   const opened = {
     id: "ask-1",
