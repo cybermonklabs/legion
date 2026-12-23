@@ -117,22 +117,22 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	if !r.admit(ctx, stream, subscription) {
 		return
 	}
+	definition, count, ok := r.subscribedCount(ctx, subscription)
+	if !ok {
+		return
+	}
+	if !r.waitSubscribeHold(ctx, subscription) {
+		return
+	}
 	leave, joined := r.join(subscription)
 	if !joined {
 		return
 	}
 	defer leave()
-	if !r.waitSubscribeHold(ctx, subscription) {
-		return
-	}
 	position, ok := retried(ctx, r, "read the backlink count generations of a subscribed issue", func() (backlinkGenerations, error) {
 		stored, err := readBacklinkGenerations(ctx, r.server.deps.Store.Pool, []string{subscription.issue})
 		return stored[subscription.issue], err
 	})
-	if !ok {
-		return
-	}
-	definition, count, ok := r.subscribedCount(ctx, subscription)
 	if !ok {
 		return
 	}
