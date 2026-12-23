@@ -352,7 +352,7 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 	defer d.wg.Done()
 	for {
 		if err := d.runSession(ctx, sid, e); err != nil && ctx.Err() == nil {
-			d.cfg.Logger.Error("driver: session stopped; its lease runs out and Wake yields it again", "session", sid, "error", err)
+			d.cfg.Logger.Error("driver: session stopped; its lease is released, and a notice or Wake's next sweep yields it again", "session", sid, "error", err)
 		}
 		d.mu.Lock()
 		if e.again && ctx.Err() == nil {

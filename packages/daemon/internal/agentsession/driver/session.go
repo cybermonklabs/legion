@@ -92,7 +92,9 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 
 // runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
-// error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
+// error the lease is released too, so another driver can take the session at once (one of a later
+// release, say, for a checkpoint this one cannot read). The release notifies no driver, so a failed
+// session does not loop: a new notice, or Wake's next sweep at most a lease later, yields it again.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
 	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
 	switch {
@@ -134,7 +136,6 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 		case ctx.Err() != nil:
 			return nil
 		}
-		release = false
 		return err
 	}
 	if err := s.resume(); err != nil {

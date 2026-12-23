@@ -3548,3 +3548,40 @@ func (g *auditWriteGate) mustBlocked(t *testing.T) bool {
 	}
 	return blocked
 }
+
+// A session whose loop fails lets its lease go once the driver has handled the failure, so another
+// driver (here one of a later release, for a checkpoint this one cannot read) takes it at once,
+// not when the lease runs out. The lease here lasts a minute.
+func TestAFailedSessionLetsItsLeaseGo(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: time.Minute})
+	r.agent("a", "role")
+	sid := r.session(sessionlog.SessionSpec{Agent: "a"})
+	ctx := testwait.Context(t)
+	writer, err := r.log.Acquire(ctx, sid, "a-later-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+		Method: event.MethodOpen, CoreStateVersion: core.StateVersion + 1, CoreState: []byte{0}, WindowHead: &event.WindowHead{},
+	})
+	if _, err := r.log.Write(ctx, sid, writer, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.log.Release(ctx, sid, writer); err != nil {
+		t.Fatal(err)
+	}
+	_, stop := r.start("this-release", nil)
+	defer stop()
+	r.send(sid, "wake", "hello")
+	taken := testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+		if r.head(sid).Epoch <= writer {
+			return false
+		}
+		_, err := r.log.Acquire(ctx, sid, "another-driver")
+		return err == nil
+	})
+	if !taken {
+		t.Fatalf("10 s after this release's driver failed to resume the session, another driver still could not take its lease: %+v", r.head(sid))
+	}
+}
