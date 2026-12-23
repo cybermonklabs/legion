@@ -3,6 +3,7 @@ load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -55,6 +56,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -74,7 +76,6 @@ go_library(
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
-        "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
@@ -101,6 +102,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/nuljson",
@@ -210,6 +212,15 @@ CORPUS_MEASUREMENTS = [
 # its shards' counts, which hold every line of a test the binary does not declare.
 APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
 
+# The board's read of the event store as a restricted member and its control
+# (legion_board_viewer_filter_test.go), which start the event store's ClickHouse, NATS server and
+# reader through telemetrytest: they run in api_board_telemetry_containers_test alone, which loads
+# those images, and api_test skips them.
+BOARD_TELEMETRY = [
+    "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
+    "TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers",
+]
+
 # The environment of api_test and of every part that runs one of its binaries: each test that
 # holds an inner carries the inner's env (bazel/test-inventory.sh), so a part that adds a variable
 # adds it to this.
@@ -230,10 +241,10 @@ go_test(
     # the access-plan check and the corpus measurements, each a part of its own below, dealt over
     # the shards by rules_go's test main (shards): a test added later lands in a shard with no
     # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # is here; BOARD_TELEMETRY's tests start the event store's containers.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -387,6 +398,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
@@ -449,7 +461,10 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -560,6 +575,43 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
+    ],
+)
+
+# BOARD_TELEMETRY on api_test's race binary (shared) and Postgres (its postgres service, which a
+# part inherits), with the event store's ClickHouse, NATS server and reader started from the
+# images of .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names;
+# telemetrytest.EnvOptions), as the telemetry package's container parts start them. Its data adds
+# the helper to api_test's. Its memory is api_no_database_test's for the race binary and the
+# telemetry parts' 1,500 MB for the store's containers, both reservations, not a measurement of
+# this part.
+# keep
+go_test_part(
+    name = "api_board_telemetry_containers_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(BOARD_TELEMETRY),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//packages/envoy/internal/eventstoreimage"],
+    deadline = 900,
+    env = _API_ENV | {
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    shared = True,
+    tags = [
+        "requires-docker",
+        "resources:memory:5500",
     ],
 )
 

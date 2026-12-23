@@ -435,6 +435,8 @@ var checkKinds = map[string]checkClass{
 	"comment_deliveries_history_fill.comment_deliveries_history_fill_singleton_check":     singleton,
 	"message_deliveries_history_fill.message_deliveries_history_fill_singleton_check":     singleton,
 	"artifacts_history_fill.artifacts_history_fill_singleton_check":                       singleton,
+
+	"merge_window_file_bootstrap_budget.merge_window_file_bootstrap_budget_singleton_check": singleton,
 }
 
 var (

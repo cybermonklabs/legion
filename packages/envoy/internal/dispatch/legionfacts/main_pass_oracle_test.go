@@ -197,7 +197,7 @@ var addedReads = []addedRead{
 		ends: "select key, parent_key, created_at, closed_at from parents order by key", times: 1,
 		why: "the issues of the trees of the set the pass states, where main read every issue of the project (readIssues)"},
 	{read: "legion.ReadCurrentOf, through metrics' readReported", head: normalizedSQL(`
-		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
+		select issue_key, field, nullif(value, 'null'::jsonb), observed_at, coalesce(changed_at, observed_at)
 		from legion_current
 		where project = $1 and issue_key = any($3::text[]) and (value <> 'null'::jsonb or field = $2)`), times: 1,
 		why: "the daemon's report of the issues the computation holds, where main read every issue's (legion.ReadCurrent)"},
