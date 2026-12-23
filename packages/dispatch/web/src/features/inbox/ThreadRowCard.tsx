@@ -14,9 +14,10 @@ import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-
 import { storeAgentState } from "../agents/unread";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { AskMoreMenu } from "./AskFrameHead";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
-import { rowApprovalGate, rowPriority, rowType } from "./list-row";
+import { rowApprovalGate, rowPriority, rowType, threadReferenceRoute } from "./list-row";
 import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import { ThreadBody } from "./ThreadBody";
@@ -119,6 +120,8 @@ export function ThreadCardControls({ thread }: { thread: MyReplyRow }): ReactNod
  */
 export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
   const row = { kind: "thread", thread } as const;
+  // An ask thread already has the ask's own More. Other threads copy their root here.
+  const reference = thread.kind === "ask" ? undefined : threadReferenceRoute(thread);
   return (
     <div className={`rounded-xl border p-3 ${card} ${borderDefault}`} data-inbox-thread-card="">
       <div className="flex min-w-0 items-baseline gap-2">
@@ -127,6 +130,15 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>
           <Timestamp at={thread.reply.created_at} />
         </span>
+        {reference === undefined ? null : (
+          <AskMoreMenu
+            label=""
+            namesQuestion={false}
+            openPage={undefined}
+            reference={reference}
+            sessionAuthor={undefined}
+          />
+        )}
       </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-baseline gap-2">
         <RowApprovalMark gate={rowApprovalGate(row)} />

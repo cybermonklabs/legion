@@ -36,10 +36,34 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
-import { SnoozeControl } from "./SnoozeControl";
+import { SnoozeControl, SnoozePick } from "./SnoozeControl";
+import { SNOOZE_INDEFINITE } from "./snooze";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
 
 const UNTIL = "2026-11-20T09:00:00Z";
+
+test("the design snooze control keeps the preset picker and accessible name", async () => {
+  const picked: string[] = [];
+  const view = render(
+    <SnoozePick
+      badge="Snooze"
+      held={false}
+      label="Snooze CORE-1"
+      look="design"
+      marks={{ trigger: { "data-inbox-snooze": "" } }}
+      onPick={(until) => picked.push(until)}
+    />
+  );
+  try {
+    const trigger = () => view.getByLabelText("Snooze CORE-1");
+    expect(trigger()).toHaveAttribute("data-inbox-snooze");
+    expect(trigger().querySelector("svg")).not.toBeNull();
+    await pickIn(userEvent.setup(), trigger, "Until I clear it");
+    expect(picked).toEqual([SNOOZE_INDEFINITE]);
+  } finally {
+    view.unmount();
+  }
+});
 
 /**
  * `use` beside the Inbox's read and under the Inbox's snooze writes, under Dispatch's own client

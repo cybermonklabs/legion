@@ -13,6 +13,8 @@ export interface PanelDismissOptions {
   /** The control that opens the panel: a press on it is not an outside press either, and
    *  Escape puts the focus back on it. */
   readonly triggerRef: RefObject<HTMLElement | null>;
+  /** The closest ancestor that owns dialogs opened by sibling controls, if any. */
+  readonly dialogScope?: string;
 }
 
 /**
@@ -39,6 +41,7 @@ export interface PanelDismissOptions {
  * The listeners are only attached while `open`, so a closed panel costs nothing.
  */
 export function usePanelDismiss({
+  dialogScope,
   onOpenChange,
   open,
   panelRef,
@@ -64,16 +67,18 @@ export function usePanelDismiss({
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!open || panel === null) return;
-    return closeUnderDialogs(panel, triggerRef, inner, () => close.current(false));
-  }, [inner, open, panelRef, triggerRef]);
+    const scope = dialogScope === undefined ? null : panel.closest(dialogScope);
+    return closeUnderDialogs(panel, triggerRef, inner, () => close.current(false), scope);
+  }, [dialogScope, inner, open, panelRef, triggerRef]);
   useEffect(() => {
     if (!open) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape") return;
-      // A dialog drawn inside the panel, or inside a panel it holds, stands in front of it: the
-      // key is the dialog's, wherever the focus is.
-      if (dialogOpenWithin([panelRef.current, ...inner])) return;
+      const panel = panelRef.current;
+      const scope = dialogScope === undefined ? null : (panel?.closest(dialogScope) ?? null);
+      // A dialog owned by the panel or its enclosing card takes Escape before the panel.
+      if (dialogOpenWithin([panel, scope, ...inner])) return;
       // The panel is what Escape acts on while it stands open, not the view behind it.
       event.stopPropagation();
       onOpenChange(false);
@@ -92,6 +97,6 @@ export function usePanelDismiss({
       document.removeEventListener("keydown", closeOnEscape);
       document.removeEventListener("pointerdown", closeOnOutsidePointerDown);
     };
-  }, [inner, onOpenChange, open, panelRef, triggerRef]);
+  }, [dialogScope, inner, onOpenChange, open, panelRef, triggerRef]);
   return hold;
 }

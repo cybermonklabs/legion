@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `AskRead` can include the reader’s snooze mark on the ask. The response omits
+  the mark for historical reads and reads without the person scope.
+time: 2026-12-21T13:33:21Z
+custom:
+    Issue: INFRA-6758

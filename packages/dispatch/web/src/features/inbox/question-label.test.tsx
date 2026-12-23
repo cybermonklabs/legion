@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,19 +6,18 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNode } from "../../__tests__/graph-fixture";
 import {
   answerAskAnswers,
   answerAskDeclines,
   answerIssueComments,
 } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
 import type { AskRead, AskWithTrees, IssueReferenceSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
+import { installAskCardApiMocks } from "./ask-card-fixture";
 import type { OwnedAsk } from "./ask-name";
 
 /**
@@ -39,32 +38,11 @@ const summary: IssueReferenceSummary = {
   title: "Cut the release",
 };
 
-let whoAmI: Mock<typeof api.whoAmI>;
-let getReferences: Mock<typeof api.getReferences>;
-let getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
-
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-beforeEach(() => {
-  whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
-    node: graphNode({ id: "ask-1", kind: "ask" }),
-  });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
-});
-
-afterEach(() => {
-  whoAmI.mockRestore();
-  getReferences.mockRestore();
-  getIssueSubscribers.mockRestore();
-});
+installAskCardApiMocks();
 
 /** An open question on CORE-1 whose words are `QUESTION`, carrying the reading the server sends
  *  beside them, as an Inbox read does. */

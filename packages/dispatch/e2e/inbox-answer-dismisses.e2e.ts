@@ -272,9 +272,9 @@ for (const width of [SPLIT_WIDTH, 390] as const) {
       await expectHandedTo(page, approval);
       await expectDismissed(alice, replyRowId(ask));
 
-      // The Approve, at the head of the approval request's pane, or under the reading view's More,
-      // on the row the Inbox selected: no row of the request stays, the Inbox selects the comment
-      // thread with no select in between, and the request's thread stands in the Dismissed view.
+      // Approve in the selected request's card body: no row of the request stays, the Inbox
+      // selects the comment thread with no select in between, and the request's thread stands in
+      // the Dismissed view.
       const approved = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&

@@ -11,7 +11,7 @@
  */
 import { expect, type Page } from "@playwright/test";
 
-import { peekTrigger } from "./inbox-drawer";
+import { openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
@@ -144,10 +144,12 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   await expect(drawer).toBeVisible();
   await expect(drawer.getByTestId("inbox-pane")).toHaveCount(0);
+  await openDrawerRow(page, scene.decisionAskId);
   const drawerCard = drawer.getByTestId(`ask-${scene.decisionAskId}`);
   await expect(drawerCard.locator("[data-ask-answer]")).toBeVisible();
   await expect(drawerCard.getByRole("link", { name: "Open in document" })).toBeVisible();
 
+  await openDrawerRow(page, scene.approvalAskId);
   const approvalCard = drawer.getByTestId(`ask-${scene.approvalAskId}`);
   await approvalCard.getByRole("button", { name: "Show diff" }).click();
   const diff = approvalCard.getByTestId("change-view");

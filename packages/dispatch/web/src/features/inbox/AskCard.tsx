@@ -8,21 +8,26 @@ import {
   useMemo,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, OpenAskOwner } from "../../api/types";
-import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
+import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
+import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { card } from "../../theme/shell-classes";
+import { dsCardFrame } from "../../theme/classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
-import { markdownText } from "../ask-body/ask-text";
+import {
+  type AskPalette,
+  type AskTextRenderer,
+  markdownText,
+  type TextMarks,
+} from "../ask-body/ask-text";
 import { type AskAnswered, getAskThread, rewriteAsk } from "../ask-body/ask-writes";
+import type { AgentNames } from "../conversation/CachedAuthor";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useQueriesOnScreen } from "../shell/useQueriesOnScreen";
@@ -30,14 +35,21 @@ import { type QuoteRef, quoteInto, useQuoteTargetRef } from "../threads/quote-re
 import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
+import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { isSnoozed } from "./snooze";
 import { useAskAnswerForm } from "./useAskAnswerForm";
+import { useAskSnoozeState } from "./useAskSnooze";
+
+export type { AskCardHead } from "./AskFrameHead";
+
+export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
 
 export interface AskCardProps {
   artifactSlug?: string;
@@ -50,13 +62,31 @@ export interface AskCardProps {
    *  (`px-3 pt-3 pb-3` against `px-4 pt-4 pb-4`). Nothing else depends on the variant: the
    *  answer box stands in place in both. */
   variant?: "compact" | "full";
-  /** `card` (the default) draws the card: frame, urgency accent, the question, and the link to
+  /** `card` (the default) draws the card: its frame, the question, and the link to
    *  a block ask's document. `block` is the card hosted inside its own decision block
    *  (`features/doc/AskBlockCard.tsx`): the block shell already draws the frame and accent, the
    *  editor shows the question, the block names its kind, and the block is the link's target,
    *  so the card renders only what the block lacks — who asked and when, the exchange, and the
    *  composer or the record. */
   frame?: AskFrame;
+  /** The element above an editor-held block question that holds the card's byline. */
+  bylineIn?: HTMLElement | null;
+  /** The editor block header that holds the card head. */
+  headIn?: HTMLElement | null;
+  /** Facts and actions for the card's named head places. */
+  head?: AskCardHead;
+  marks?: TextMarks;
+  palette?: AskPalette;
+  agentNames?: AgentNames;
+  renderText?: AskTextRenderer;
+  approvalState?: ReactNode;
+  approvalAwaits?: boolean;
+  documentPanel?: ReactNode;
+  /** Keep the head but wait to draw answer controls while the document opens. */
+  documentLoading?: boolean;
+  /** An approval reading owns its question, exchange, document and review controls. */
+  documentReading?: { content: ReactNode };
+  questionTestId?: string;
   /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
@@ -67,8 +97,6 @@ export interface AskCardProps {
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
   documentLink?: boolean;
-  /** Show High beside the kind when the card has no distinct High accent. */
-  showHighUrgency?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: AskAnswered;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
@@ -95,22 +123,11 @@ export interface AskCardProps {
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
+  replyBody?: AskReplyBody;
+  replyIds?: ReadonlySet<string>;
 }
 
-/**
- * One ask on every surface: the ask body (`ask-body/AskBody.tsx`), which draws the ask's
- * question, options and answer parts, its split button and its settled record, and the ask's one
- * header on their first line (`ask-body/AskHeader.tsx`), inside the card's own frame. The card
- * holds what its surfaces alone draw - the urgency accent, the edit history, the references and
- * the ask's thread - and draws the edit history and the references below the body. The thread
- * goes under a settled ask's record; an ask that takes an answer, open or with its answer being
- * changed, hands its thread to the body (`AskBodyProps.thread`), which draws it under the
- * question, as every thread draws its root first, on the side of the options and the answer box
- * the reader's thread order puts a reply box (`AskBodyProps.answerFirst`): above them in Oldest
- * first, below them in Newest first. The card names urgency for a screen reader, and a host can
- * also show its word beside the kind. The card holds the form (`useAskAnswerForm`) that reads the
- * ask's thread while the card stands on screen or near it (`useQueriesOnScreen`).
- */
+/** The shared ask card and its question, answer, record and thread. */
 export function AskCard({
   artifactSlug,
   ask,
@@ -118,11 +135,23 @@ export function AskCard({
   thread = "inline",
   variant = "full",
   frame = "card",
+  bylineIn,
+  headIn,
+  head = {},
+  marks,
+  palette = "main",
+  agentNames = "live",
+  renderText = markdownText,
+  approvalState,
+  approvalAwaits,
+  documentPanel,
+  documentLoading = false,
+  documentReading,
+  questionTestId,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
-  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -131,6 +160,8 @@ export function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  replyBody,
+  replyIds,
 }: AskCardProps): ReactNode {
   // Only a card on screen or near it reads its thread, so a refresh of every query (an
   // incomplete replay's) asks nothing for the cards a long page holds out of sight. Such a card
@@ -146,7 +177,7 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen,
+    readThread: nearScreen && documentReading === undefined && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -163,7 +194,15 @@ export function AskCard({
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
-  const tooltips = useTooltips();
+  const row = ask as OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
+  const snoozeState = useAskSnoozeState(
+    ask.id,
+    head.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
+    row.snoozed_until,
+    threadQuery,
+    initialThread?.mark?.snoozed_until
+  );
+  const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;
   const urgency = askUrgency(displayedAsk.urgency);
   // In a phone's reading view the card starts its question 8 px under its top edge, under the
   // view's strip.
@@ -286,6 +325,8 @@ export function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
+        replyBody={replyBody}
+        replyIds={replyIds}
         thread={threadQuery}
         unread={unreadReplies}
         uploadOwner={uploadOwner}
@@ -299,6 +340,8 @@ export function AskCard({
         order={threadOrder}
         owner={askOwner}
         quote={threadQuote}
+        replyBody={replyBody}
+        replyIds={replyIds}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}
@@ -308,22 +351,34 @@ export function AskCard({
   // jscpd:ignore-end
   const body = (
     <AskBody
-      agentNames="live"
+      agentNames={agentNames}
       answerFirst={answerFirst}
       artifactSlug={artifactSlug}
       ask={ask}
+      approvalAwaits={approvalAwaits}
+      approvalState={approvalState}
+      bylineIn={bylineIn}
+      documentPanel={documentPanel}
+      documentReading={documentReading}
       documentLink={documentLink}
       form={form}
       frame={frame}
+      framed
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
+      marks={marks}
       onAnswered={onAnswered}
       owner={askOwner}
+      palette={palette}
+      questionTestId={questionTestId}
       quote={{ answer: answerQuoteKey, record: settledRef }}
-      renderText={markdownText}
+      renderText={renderText}
       rewrite={rewriteAsk}
-      showHighUrgency={showHighUrgency}
+      snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
+      statusLine={head.statusLine}
       thread={completed === null ? threadNode : undefined}
+      time={head.time}
+      who={head.who}
     />
   );
   const readNotice =
@@ -331,52 +386,74 @@ export function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  // A settled ask's record, then its references and its thread under it.
-  if (completed !== null) {
-    return (
-      <>
-        {questionReads}
-        {body}
-        {readNotice}
-        {referencedByNode}
-        {threadNode}
-      </>
-    );
-  }
+  const content = documentLoading ? (
+    documentPanel
+  ) : documentReading !== undefined ? (
+    body
+  ) : (
+    <>
+      {questionReads}
+      {body}
+      {readNotice}
+      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+        <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+      ) : null}
+      {completed !== null ? threadNode : null}
+      {referencedByNode}
+    </>
+  );
 
   return (
     <>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={
-          inBlock
-            ? "relative mt-3"
-            : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
-        }
-        // The one handle on a card as a whole, carrying the question the card draws: a page-level
-        // key that must not fire while the reader is answering an ask (the issue page's priority
-        // digits, beside this card's own options) matches the bare attribute, and the Inbox's
-        // answer keys find the selected question's own card by its value (`answerHand` in
-        // `Inbox.tsx`). Neither asks for a test id.
+        className={inBlock ? "relative mt-3" : ASK_CARD_FRAME}
         data-ask-card={displayedAsk.id}
-        data-testid={`ask-${displayedAsk.id}`}
-        {...(!inBlock ? urgencyMarks("accent") : {})}
+        data-ask-options-pending={documentLoading ? "" : undefined}
+        data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
         ref={setArticle}
-        // The card in hand (`AskBody`'s keys): a press on its own text, not on a control, gives the
-        // card itself the focus, so its Enter puts the cursor in the answer box
-        // (`askCardLeadKeys`). Out of the Tab order: its controls are the stops. Inside an Inbox
-        // row the press is the row's, which is the Inbox's own hand (`cardHand` in `Inbox.tsx`).
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
-        {questionReads}
-        {body}
-        {readNotice}
-        {/* A rewrite is an edit of the ask, which its badge already marks. */}
-        {displayedAsk.rewrite?.state === "rewritten" ? null : (
-          <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
+        {inBlock ? (
+          <>
+            {headIn == null
+              ? null
+              : createPortal(
+                  <AskFrameHead
+                    ask={{ ...ask, ...currentAsk }}
+                    head={head}
+                    owner={askOwner}
+                    reference={reference}
+                    snoozeState={snoozeState}
+                  />,
+                  headIn
+                )}
+            {content}
+          </>
+        ) : (
+          <>
+            <AskFrameHead
+              ask={{ ...ask, ...currentAsk }}
+              key={displayedAsk.id}
+              head={head}
+              owner={askOwner}
+              reference={reference}
+              snoozeState={snoozeState}
+            />
+            <div
+              className={`px-4 max-md:px-3 [--ask-card-pad:16px] max-md:[--ask-card-pad:12px] ${
+                dense
+                  ? "pt-2 pb-3"
+                  : variant === "compact"
+                    ? "pt-3 pb-3"
+                    : "pt-3 pb-4 pointer-coarse:pt-2"
+              }`}
+            >
+              {content}
+            </div>
+          </>
         )}
-        {referencedByNode}
       </article>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>

@@ -48,6 +48,8 @@ import {
   movableReadingPaneWidth,
   narrowIssueOf,
   PHONE_LAYOUT_WIDTH,
+  pressDrawerRow,
+  pressHeadAssign,
   renderInbox,
   rowIds,
   selectedIds,
@@ -89,6 +91,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     .mockReturnValueOnce(retried.promise);
   const { unmount } = renderInbox("/", { pane: false });
   try {
+    await pressDrawerRow(user, first.id);
     const card = within(await screen.findByTestId("ask-ask-a"));
     await user.click(card.getByLabelText("Ask a question back"));
     await user.paste("Which shipment?");
@@ -837,6 +840,7 @@ test.each([...OWN_SEND_TIMINGS])(
     const { queryClient, unmount } = renderInbox("/?group=none", { pane: false });
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:comment-1", "ask-b"]));
+      await pressDrawerRow(user, "reply:comment-1");
       const row = shortRow("reply:comment-1");
       expect(row.querySelector('[aria-label="Unread"]')).not.toBeNull();
       await user.click(await within(row).findByRole("textbox", { name: "Reply" }));
@@ -1177,7 +1181,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     return {
       asks: [x, ...ys],
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
@@ -1560,7 +1564,7 @@ const OWN_TAKES: Record<OwnTakeKind, (twoRows: boolean) => OwnTake> = {
         await save.promise;
       },
       press: async (user, pane) => {
-        await user.click(within(pane).getByRole("button", { name: "Assign CORE-1 to me" }));
+        await pressHeadAssign(user, pane, "CORE-1");
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       readFirst: false,

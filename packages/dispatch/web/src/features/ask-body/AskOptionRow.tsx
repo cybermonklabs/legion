@@ -101,6 +101,7 @@ function OptionText({
 export function AskChoiceRow({
   checked,
   className = "",
+  form,
   hotkey = false,
   multiple,
   name,
@@ -112,6 +113,8 @@ export function AskChoiceRow({
 }: {
   checked: boolean;
   className?: string;
+  /** The answer form's ID when the option stands outside the form. */
+  form?: string;
   hotkey?: boolean;
   multiple: boolean;
   name: string;
@@ -135,6 +138,7 @@ export function AskChoiceRow({
         className="mt-0.5 size-4 shrink-0"
         checked={checked}
         data-ask-option={hotkey ? "" : undefined}
+        form={form}
         name={name}
         onChange={onChange}
         type={multiple ? "checkbox" : "radio"}
