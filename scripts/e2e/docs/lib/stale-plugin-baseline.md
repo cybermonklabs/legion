@@ -75,5 +75,6 @@ stale_plugin_migrations ROOT REV DIR
 
 takes `REV`'s `packages/daemon/internal/store/migrations` directory into `DIR`, which it makes, with `git archive`, so the partial clone fetches the blobs it lacks.
 Those files, by name, are the migrations a daemon built from `REV` applies at its boot, and the drivers apply them before that daemon boots, with the few `HEAD` migrations their seed needs that only create functions of `legion_` names no other `HEAD` migration creates, which the old daemon never calls, or add a column with a constant default and no constraint but not null that it never names (`seedMigrations`, `internal/daemon/older_side_store_test.go`).
+An older side works only if its store then holds every column the `HEAD` seed writes or reads: one from before the `HEAD` migrations that add such a column, which `seedMigrations` cannot take, fails at the drivers' seed with SQLSTATE 42703.
 A migration's version names when it was written, not when it merged, so `HEAD` can hold one numbered below `REV`'s newest that `REV`'s tree lacks; the fixed side's boot applies each migration its build embeds that the store does not record.
 It returns 1, naming why, where `REV`'s tree holds no store migration or the archive fails.

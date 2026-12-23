@@ -21,7 +21,9 @@ import (
 // no other migration of the head creates, or a column added with a constant default and no
 // constraint but not null. It reads the head's SQL alone, so that every supported older side never
 // calls such a function, and reads and writes a table that gains such a column only by named
-// columns, is checked by hand for each entry.
+// columns, is checked by hand for each entry. An older side works only if its store then holds
+// every column the seed writes or reads: one from before a head migration that adds such a column
+// in a form this rule refuses fails at the seed with SQLSTATE 42703, after both builds.
 var seedMigrations = []string{"20261212082621_tree_locks.up.sql", "20261222023602_start_fresh.up.sql"}
 
 // olderSideStore is the set a driver applies before an older daemon boots: older, the older

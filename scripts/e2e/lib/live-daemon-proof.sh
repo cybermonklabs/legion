@@ -94,6 +94,7 @@ fetch_head_and_main() {
   fi
   "${fetch[@]}"
 }
+
 require_test_pg_dsn() {
   local db_host tool
   [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
