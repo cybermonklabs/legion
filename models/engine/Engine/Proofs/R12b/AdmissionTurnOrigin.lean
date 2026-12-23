@@ -27,6 +27,8 @@ private theorem worldNonReady {s t : World} {p e} (step : Move s p e t)
     | exact sameAttempts rfl
     | exact writesNonRunning rfl (by intro eq; cases eq)
     | exact (ordinary _ rfl).elim
+  expose_names
+  exact ordinary id rfl
 
 private theorem fleetNonReady {s t : Fleet.State} {p e} (step : Fleet.Step s p e t)
     (ordinary : ∀ id, e ≠ .engine (.engine (.receiveRunning id))) : RunningFrame s.engine.world t.engine.world := by
@@ -35,7 +37,8 @@ private theorem fleetNonReady {s t : Fleet.State} {p e} (step : Fleet.Step s p e
     cases ‹V7.Step _ _ _ _› <;> first
       | exact sameAttempts rfl
       | exact writesNonRunning rfl (by intro eq; cases eq)
-      | exact worldNonReady (by assumption) (fun id eq => ordinary id (congrArg (fun e => .engine (.engine e)) eq))
+      | exact worldNonReady (by assumption) (fun id eq =>
+          ordinary id (congrArg (fun e => Fleet.Action.engine (V7.Action.engine e)) eq))
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> first
       | exact sameAttempts rfl
@@ -94,7 +97,7 @@ private theorem stopFrame (s : TimedFleet.State) (stop : StopReceipt) :
     split at found
     · have equal := Option.some.inj found
       cases congrArg Attempt.phase equal
-    · exact before.trans found
+    · exact found
 
 private def TurnFacts (s : RuleRunner.State) (id : SessionId) (key : EscalationKey) (role : Role) : Prop :=
   s.fleet.current key ∧ ∃ ticket, s.fleet.starts id = some ticket ∧ ticket.key = key ∧ ticket.role = role
@@ -124,9 +127,9 @@ private theorem openReadyFacts {s : RuleRunner.State} {id ticket next}
     subst a
     have exactRunning : (⟨ticket.key, ticket.role, .running⟩ : Attempt) = ⟨key, role, .running⟩ :=
       Option.some.inj (by simpa [put] using running)
-    have sameKey := congrArg Attempt.key exactRunning
+    have sameKey : ticket.key = key := congrArg Attempt.key exactRunning
     have actual := guard.1.resolve_right (by intro beforeGrant; cases beforeGrant.1)
-    exact ⟨sameKey ▸ actual, ticket, pending.1, sameKey, congrArg Attempt.role exactRunning⟩
+    exact ⟨(by rw [← sameKey]; exact actual), ticket, pending.1, sameKey, congrArg Attempt.role exactRunning⟩
   · exact (before (by simpa [put, same] using running)).elim
 
 private theorem ordinaryNative {s : RuleRunner.State} {e t limits}
@@ -236,26 +239,26 @@ private theorem timedStageHolds {s t : TimedFleet.State} {p e key id}
 private theorem nativeStageHolds {s t : RuleRunner.State} {p e key id}
     (edge : RuleRunner.Step Original s p e t) (label : StageOf key id (timedEvent e)) : (fleet s).hasAdmittedSlot key := by
   cases edge <;> try (simp [StageOf, timedEvent, RuleRunner.Event.capturedFleet] at label)
-  case fleet => exact timedStageHolds (Audit.originalStep (by assumption)) label
+  case fleet => exact timedStageHolds (Audit.originalStep (by assumption)) (by simpa only [StageOf, Option.some.injEq] using label)
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-      | exact timedStageHolds (by assumption) label
+      | exact timedStageHolds (by assumption) (by simpa only [StageOf, Option.some.injEq] using label)
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp at label)
       | contradiction
   case parent =>
     cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
-      | exact timedStageHolds (by assumption) label
+      | exact timedStageHolds (by assumption) (by simpa only [StageOf, Option.some.injEq] using label)
       | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;> simp at label)
       | contradiction
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> first
       | exact timedStageHolds (by assumption) label
-      | simp [StageOf, timedEvent, RuleRunner.Event.capturedFleet] at label
+      | simp at label
   case eligibility => simp [RuleRunner.EligibilityVerdict.event] at label
-  case dutyInput => cases ‹NativeDuties.Duty› <;> simp [StageOf, timedEvent] at label
+  case dutyInput => cases ‹NativeDuties.Duty› <;> simp at label
   case duties =>
     cases ‹NativeDuties.Event› <;> try simp [NativeDuties.Event.timedEvent] at label
-    cases ‹NativeDuties.Duty› <;> simp [NativeDuties.Event.timedEvent] at label
+    cases ‹NativeDuties.Duty› <;> simp at label
   case creditWrongDelivery => simp [NativeDuties.Event.timedEvent] at label
   case dropFinalization => simp [NativeDuties.Event.timedEvent] at label
 

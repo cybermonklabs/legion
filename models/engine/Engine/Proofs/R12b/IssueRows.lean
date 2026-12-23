@@ -135,7 +135,9 @@ private theorem fleetRows {s t : Fleet.State} {p e} (edge : Fleet.Step s p e t) 
   cases edge <;> try exact equalTable rfl
   case engine => exact worldRows (V7.projectsWorldStep (by assumption))
   case admission =>
-    cases ‹Admission.Step _ _ _ _› <;> try exact equalTable rfl <;> try contradiction
+    cases ‹Admission.Step _ _ _ _› <;> try exact equalTable rfl
+    case external => exact (show False from ‹Fleet.allowAdmission .external›).elim
+    case worldEvent => exact (show False from ‹Fleet.allowAdmission (.world _)›).elim
     case answer =>
       expose_names
       exact grantAnswerRows s.admission r
