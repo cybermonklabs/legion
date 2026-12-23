@@ -117,6 +117,22 @@ var backgroundLoops = []backgroundLoopDef{
 			how: "the resumption arms each settlement owed a minute or more, every minute (docs.SettlementResumeInterval)"},
 	},
 	{
+		name: "task progress reconciliation", unit: "issues", tables: []string{"task_progress_owed"},
+		count: `select count(distinct issue_key) from task_progress_owed`,
+		class: classUngated, why: "an issue is owed its count where a write left its stored count behind its primary document's " +
+			"latest version or with no stamp of this build's rule (internal/dispatch/docs/task_progress.go:136-154), and every version " +
+			"writer of this build records the count and its stamp in the transaction that writes the version " +
+			"(internal/dispatch/docs/task_progress.go:35-45), so what the loop owes at a start is what a write that records no count " +
+			"or another build's stamps left, near 0 and not M times anything: the report gives its count in both runs with this reason, " +
+			"and no run of c-copy-background shows R20's \"at a chosen multiple of today's\" for it. The copy's rebuild owes each " +
+			"copied issue whose count is drift (copyMultiplier.rebuild), which step 0's setup wait drains; step 1 drains it as a phase " +
+			"loop, step 3's versions owe it only where they record no count, and step 4's stop of the pods changes the registry's " +
+			"members, after which the loop owes each issue another build's stamp vouches for",
+		drain: &phaseDrain{bound: 2 * time.Minute, period: "internal/dispatch/docs.taskProgressRetryCeiling",
+			how: "the loop counts the owed issues in batches at each commit that owed one (docs.TaskProgressOwedChannel), and passes " +
+				"again over an issue it could not lock a second later, doubling to a minute (docs.taskProgressRetryCeiling)"},
+	},
+	{
 		name: "term statistics refresh", unit: "queued changes", tables: []string{"search_term_queue"},
 		count: `select count(*) from search_term_queue`,
 		class: classPhase, why: "step 1 waits for a refresh to take every queued change; step 3's writes to searched text queue " +
@@ -308,7 +324,6 @@ var backgroundOutLoops = []backgroundOut{
 	{"priority members fields fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:135-141)"},
 	{"priority members order fill", "a boot fill with a progress row of its own (cmd/dispatch/startup_store_loops.go:142-147)"},
 	{"display tree fill", "fills the texts stored before display trees, or before a deploy raised pmdoc.DisplayTreeVersion (cmd/dispatch/startup_store_loops.go:269-277); a write of this build stores its tree"},
-	{"task progress reconciliation", "a boot pass over the counts an earlier build wrote, which then rests until the process ends (cmd/dispatch/startup_store_loops.go:179-190)"},
 	{"block index reconciliation", "indexes what no block-aware write indexed: migration 0121's documents, an older build's versions and rebuild-refs' marks (cmd/dispatch/startup_store_loops.go:225-230); this build's version write indexes in its own transaction (migration 0122)"},
 	{"decision step", "the backfill of rows the release before wrote and the catch-up of another build's writes (cmd/dispatch/startup_store_loops.go:242-250); this build's writes owe it nothing"},
 	{"issue ask repair", "withdraws or restores the asks a process older than the withdrawal leaves, the one periodic job of the boot repairs (cmd/dispatch/boot_repairs.go:83-86,97-102)"},

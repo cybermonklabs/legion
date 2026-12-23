@@ -381,6 +381,7 @@ func (c mixCorrelation) fills(hole string) bool {
 // it to every such read the server mounts, to the fields each declares, and to the server's own
 // page, order and cut keys (serverQueryModifiers).
 var mixReadQueries = map[string]mixReadQuery{
+	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},
 	"GET /api/v1/agents/states":                                          {Subject: []string{"id", "role"}},
 	"GET /api/v1/agents/{session_id}/answers":                            {},
@@ -430,6 +431,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/projects/{key}/artifacts/{slug}/text":                   {},
 	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}":      {},
 	"GET /api/v1/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v1/projects/{key}/membership":                              {Subject: []string{"person"}},
 	"GET /api/v1/projects/{key}/plans":                                   {},
 	"GET /api/v1/projects/{key}/related":                                 {Subject: []string{"title", "text"}, Query: "title={words}"},
 	"GET /api/v1/projects/{key}/results":                                 {Subject: []string{"commit"}},
@@ -443,6 +445,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/search-records":                                         {Subject: []string{"from", "to"}},
 	"GET /api/v1/search/results":                                         {Subject: []string{"q"}, Query: "{search}"},
 	"GET /api/v1/words":                                                  {Subject: []string{"reader"}},
+	"GET /api/v2/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v2/agents/states":                                          {Subject: []string{"id", "role"}},
 	"GET /api/v2/agents/{session_id}/answers":                            {},
 	"GET /api/v2/agents/{session_id}/artifacts":                          {},
@@ -496,8 +499,11 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/projects":                                               {},
 	"GET /api/v2/projects/{key}/artifacts":                               {},
 	"GET /api/v2/projects/{key}/issues":                                  {},
+	"GET /api/v2/projects/{key}/delivery":                                {},
 	"GET /api/v2/projects/{key}/legion/observations":                     {Subject: []string{"from", "to"}},
+	"GET /api/v2/projects/{key}/membership":                              {Subject: []string{"person"}},
 	"GET /api/v2/projects/{key}/near-copy-checks":                        {},
+	"GET /api/v2/projects/{key}/pipeline":                                {},
 	"GET /api/v2/projects/{key}/plans":                                   {},
 	"GET /api/v2/reference-reads":                                        {Subject: []string{"read"}},
 	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},

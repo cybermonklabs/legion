@@ -45,7 +45,7 @@ var loadgenCommands = []struct {
 	{"loop-seed-write", "Write a spec loop seed through the Dispatch API", runLoopSeedWrite},
 	{"loop-seed-check", "Compare a written spec loop seed with its plan", runLoopSeedCheck},
 	{"loop-seed-export", "Export the IDs and inputs a spec loop run needs", runLoopSeedExport},
-	{"plan-docs", "Count planned document versions without a stack", runPlanDocs},
+	{"plan-docs", "Count planned document versions without a stack", func(args []string) error { return runPlanDocs(args, os.Stdout) }},
 	{"tables", "Render TABLES.md and pprof tops from step directories", runTables},
 	{"github-fake", "Serve the load stack's GitHub with the latency sample's delays and count each call", runGitHubFake},
 	{"pr-heads", "Write the copy's pull request heads at its multiple", runPRHeads},

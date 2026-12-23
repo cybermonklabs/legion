@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -133,7 +132,6 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 // fact, is answered as it is (intake.Settler).
 func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	if _, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok {
-		ctx = pods.WithClaimRoles(ctx, e.claimRoles)
 		ctx = context.WithValue(ctx, factRunsKey{}, &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}, endedRuns: map[string]bool{}})
 	}
 	return record.WithIssueWrites(ctx)
@@ -164,7 +162,7 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
 // (handOnAgents): a start the settle made waits behind each start held for its agent already, and
 // stops holding that agent as it does, so the hand-on then starts the earliest held start whose
-// agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
+// agent is free. What the engine settles of the
 // issues around them, before the core settles them, is the tree's part, which no core decides yet
 // (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
 // of a later turn is of. A second settle of one fact settles nothing.
@@ -396,7 +394,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 // handedStartRefusedLine is the line giveStarts logs where the workflow core made nothing of a start
 // handed to it: its task no longer stands at that step, or the core holds a wait of it there already,
 // or owes its start there already. The guard's refusal is the one way a start the engine made can
-// vanish (the copy's NoLostStart), so it is never silent.
+// vanish, so it is never silent.
 const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
 
 // givenStartKey is the context key of the hand-off giveStarts gives the workflow core.

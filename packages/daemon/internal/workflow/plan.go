@@ -211,7 +211,7 @@ func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held
 // planSteps is steps as the rows of the steps of task of issue's plan at generation: each at its
 // place from 1, with its agent key, the type its role has in roles, the roles the plan's steps
 // can name as plan.RolesOf answers them over the engine's deployment (Config.Deployment): Legion's,
-// the deployment's and the plan's own, so a role the deployment or the plan defines is stored with
+// and the plan's own, so a role the plan defines is stored with
 // its own type, and whether it runs together with the step before it. It is the one writer of a
 // stored step's type, which the step record names and the return of a failed step, the count of a
 // review round and the commit of a review step read.

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -312,8 +313,11 @@ type bootClock interface {
 // configuration, with every setting the router takes from boot filled in. The settings tests build
 // the router through it, so dropping any hand-off here fails a case.
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
+	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -327,6 +331,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
 	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
 	// which the App's own client id then is, and app.json's where only that file names the App.
 	built.GitHubLink = boot.GitHubLink
@@ -358,5 +363,8 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
+	// The store's views are read as DISPATCH_CLICKHOUSE_READ_USER; a boot that names no read user
+	// reads none, and its board and pages say telemetry is not configured.
+	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
 	return built
 }

@@ -45,7 +45,8 @@ const expertPressReader = "seed-reader@dispatch.invalid"
 // its default assignee, the column every project fills
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), and that person
 // is written first as somebody who has signed in (0068_people): every write that stores a
-// default holds it to a people row (allowedLogin, internal/dispatch/api/issue_assignee.go), so
+// default holds it to a people row (a project's create to a full member's, access.OwnerAllowed;
+// a move of the default to anyone's, allowedLogin, internal/dispatch/api/issue_assignee.go), so
 // the person a seeded project's unowned questions reach is one the server knows, offers in the
 // assignee picker and can hand a question back to. The row is written as
 // peoplestore.PgPeopleStore.Record writes one, and left alone where somebody signed in under that

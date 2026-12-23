@@ -453,7 +453,7 @@ func sessionActor(id string) map[string]any { return map[string]any{"kind": "ses
 // bearer, which acts for nobody, so its project create is the person's request instead
 // (setPerson): that person is the second step, and the identity header or the person's sign-in
 // records them as somebody who has signed in, which a login named in the call would have to be
-// already (allowedLogin).
+// already, as a full member (access.OwnerAllowed, which the create holds its default to).
 const seedPerson = "person-seed"
 
 func trunc(b []byte) string {

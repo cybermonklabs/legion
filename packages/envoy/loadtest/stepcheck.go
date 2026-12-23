@@ -654,11 +654,18 @@ func (sc *stepCheck) sessionClassClause() stepClause {
 // which reads the same classes, and this line is the measurement R6 asks the step to record.
 func (sc *stepCheck) notificationCountsClause() stepClause {
 	const name = "R6 notifications expected, received, lost and duplicate"
-	e := sc.step.sum.Events
+	e := &sc.step.sum.Events
 	if e.commitsUnread() {
 		return failClause(name, "the run's commit rows were not read, so the step counted none")
 	}
-	lost, boundary, duplicate := 0, 0, 0
+	lost, boundary, duplicate := countStepNotifications(e)
+	return okClause(name, fmt.Sprintf("expected %s, received %s, lost %s, duplicate %s; %s pairs on the boundary of a session's life, events.missing %s",
+		num(float64(e.ExpectedIssueTopicReceipts), 0), num(float64(e.IssueTopicReceipts), 0),
+		num(float64(lost), 0), num(float64(duplicate), 0),
+		num(float64(boundary), 0), num(float64(e.Missing), 0)))
+}
+
+func countStepNotifications(e *eventsSummary) (lost, boundary, duplicate int) {
 	for _, c := range e.ByClass {
 		lost += c.Lost
 		boundary += c.Boundary
@@ -667,10 +674,7 @@ func (sc *stepCheck) notificationCountsClause() stepClause {
 	if len(e.ByClass) == 0 {
 		lost = max(e.Missing, 0)
 	}
-	return okClause(name, fmt.Sprintf("expected %s, received %s, lost %s, duplicate %s; %s pairs on the boundary of a session's life, events.missing %s",
-		num(float64(e.ExpectedIssueTopicReceipts), 0), num(float64(e.IssueTopicReceipts), 0),
-		num(float64(lost), 0), num(float64(duplicate), 0),
-		num(float64(boundary), 0), num(float64(e.Missing), 0)))
+	return lost, boundary, duplicate
 }
 
 // rateReadingsClause: the offered and the committed rate of each part of R5. The rates are judged
@@ -964,6 +968,31 @@ func (sc *stepCheck) naByLoad(c int) (string, bool) {
 	return "", false
 }
 
+type stepFileState uint8
+
+const (
+	filesUsable stepFileState = iota
+	filesMarkedFailed
+	filesNoCgroup
+	filesNoRoles
+	filesNoDispatch
+)
+
+func stepFiles(step *curveStep) stepFileState {
+	switch {
+	case step.failed:
+		return filesMarkedFailed
+	case step.cgroup == nil:
+		return filesNoCgroup
+	case len(step.cgroup.Roles) == 0:
+		return filesNoRoles
+	case !step.sampledDispatch():
+		return filesNoDispatch
+	default:
+		return filesUsable
+	}
+}
+
 // critReading is the numbers one criterion was judged on, so a verdict is read with what it came
 // from rather than on its own.
 func (sc *stepCheck) critReading(c int) string {
@@ -1010,17 +1039,12 @@ func (sc *stepCheck) critReading(c int) string {
 		return fmt.Sprintf("pool acquire waiters p50 %s over %s samples",
 			num(r.PoolAcquireGoroutines.P50, 0), num(float64(r.PoolAcquireGoroutines.N), 0))
 	case critFailed:
-		// (f) fails for three different states of the step's files, and the reading says which:
-		// a step-failed.json, no cgroup.json at all, or a cgroup.json that holds no dispatch
-		// role (curves.go judge, sampledDispatch). The last two used to print the ok text, so a
-		// step whose directory holds no cgroup.json read "cgroup.json is there and not failed"
-		// under the word FAIL (dispatch://INFRA-988).
-		switch {
-		case sc.step.failed:
+		switch stepFiles(sc.step) {
+		case filesMarkedFailed:
 			return "the step failed: " + strings.Join(sc.step.failedKinds, ", ")
-		case sc.step.cgroup == nil:
+		case filesNoCgroup:
 			return "the step has no cgroup.json"
-		case !sc.step.sampledDispatch():
+		case filesNoRoles, filesNoDispatch:
 			return fmt.Sprintf("cgroup.json holds no %s role; it holds %s", dispatchRoleName, roleList(sc.step.cgroup))
 		}
 		return fmt.Sprintf("no step-failed.json, and cgroup.json is there, not failed and holds the %s role", dispatchRoleName)

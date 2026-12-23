@@ -64,7 +64,7 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			settings := settingsOf(t, withAudiences(c.k8s, c.google)).WithShared(identity.Shared{NATSServices: c.services})
-			reads := &countingKeys{reads: map[string]int{}}
+			reads := newCountingKeys(t)
 			b, err := boot.Open(context.Background(), settings, reads.keys)
 			if len(c.refusal) == 0 {
 				if err != nil {

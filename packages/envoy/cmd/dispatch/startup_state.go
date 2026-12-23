@@ -191,6 +191,9 @@ type startupWakes struct {
 	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
+	searchItemsEvents                                 <-chan struct{}
+	taskProgressOwed, taskProgressMembership          <-chan struct{}
+	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects                                   <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

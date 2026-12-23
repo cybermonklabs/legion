@@ -15,20 +15,12 @@ import {
   sessionSettings,
 } from "../session-settings";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-// Each section resolves one `credential` object. What this file is about is which file and which
-// variable a section reads, so a resolution is compared with that credential flattened to the
-// bearer it presents.
-
-/** Dispatch as these tests compare it. */
 type DispatchWithToken =
   | SectionOff
   | (Omit<ActiveDispatchConfig, "credential"> & { readonly token: string });
 
-/** Envoy the same way; a listener that asks for no credential has no token. */
 type EnvoyWithToken =
   | SectionOff
   | (Omit<EnabledEnvoySettings, "credential"> & { readonly token: string | undefined });
@@ -55,7 +47,6 @@ function writeFile(file: string, contents: unknown): string {
   return file;
 }
 
-/** The Dispatch bearer the chosen envoy.json's `dispatch.token` names. */
 const FILE_TOKEN = fixtureSecret("file");
 
 const dispatchOn = {
@@ -89,8 +80,6 @@ describe("sessionConfigFile", () => {
 });
 
 describe("sessionSettings", () => {
-  // Each section's command waits for the other's to have started: read one after the other, the
-  // first would run out its 10 s and fail.
   test("reads Dispatch and Envoy at once, each section's `!` command running beside the other's", async () => {
     const home = tempDir();
     const dispatchStarted = path.join(home, "dispatch-started");
@@ -134,7 +123,6 @@ describe("sessionSettings", () => {
     });
   });
 
-  // A checkout's file with its own server and token configures Dispatch for a user who has none.
   test("a missing file beside a checkout that enables Dispatch: Dispatch on, Envoy off", async () => {
     const cwd = tempDir();
     const repoToken = fixtureSecret("repo");
@@ -166,8 +154,6 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${file}: Dispatch is off`);
   });
 
-  // A process started from a shell that lost DISPATCH_URL says so at its start, as `dispatch` does,
-  // rather than naming the missing file for Dispatch; Envoy's part still names the file.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL: the start notice names the lost DISPATCH_URL", async () => {
     const lost =
       "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for";
@@ -183,7 +169,6 @@ describe("sessionSettings", () => {
     );
     expect(settings.dispatch).toEqual({ enabled: false, notice: lost, error: null });
     expect(settings.notice).toBe(`${lost}; no envoy.json at ${missing}: Envoy is off`);
-    // With Envoy on, the notice is Dispatch's alone; a file that names no server says it too.
     const envoyFile = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     expect(
       (
@@ -308,8 +293,6 @@ describe("sessionSettings", () => {
     ).toBeNull();
   });
 
-  // Where the link base cannot print, the session says so once, at its start, by the setting's
-  // name: why every link its Dispatch commands print is a dispatch:// reference.
   test("says once at the start which setting makes links print as references", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const secret = "pw-4c7e19";
@@ -361,7 +344,6 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
-  // A seed is for NATS alone: its refusal leaves the listener on and turns off inbound messages.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -386,9 +368,6 @@ describe("sessionSettings", () => {
     );
   });
 
-  // The floor under the pass deadline is silent nowhere: an operator who reads the deadline he set
-  // in the plugin's behaviour, and not in the session's start notice, debugs a queue that waits
-  // several times longer than he asked against a value that was never in force.
   test("an ENVOY_PASS_DEADLINE_MS raised to the heartbeat is said, naming both values", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const settings = await sessionSettings(
@@ -402,8 +381,6 @@ describe("sessionSettings", () => {
     );
   });
 
-  // Saying a deadline that is in force was raised would teach a reader to ignore the notice, and
-  // the start notice is the one place a session says what it refused to use.
   test("a pass deadline at or above the heartbeat, unusable, or unset says nothing", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const noticeFor = async (env: Record<string, string>): Promise<string | null> =>
@@ -593,7 +570,6 @@ describe("the OpenCode-era file", () => {
     );
     expect(existsSync(marker)).toBe(false);
 
-    // A neutral file that exists is read, and nothing is said about the old one.
     writeFile(neutral, { dispatch: { enabled: true, token: "new-token" } });
     const read = await sessionSettings(chosen, { HOME: home }, { cwd: tempDir() });
     expect({ ...read, dispatch: withToken(read.dispatch) }).toMatchObject({
@@ -627,8 +603,6 @@ describe("the OpenCode-era file", () => {
     const old = writeFile(path.join(home, ".config", "opencode", "envoy.json"), {
       dispatch: { enabled: true, token: "old-token" },
     });
-    // A Legion pane in the default omp profile: the daemon moves XDG_CONFIG_HOME under its state
-    // directory and leaves HOME the operator's.
     const pane = { HOME: home, XDG_CONFIG_HOME: "/var/lib/legion/home/.config" };
     const chosen = sessionConfigFile("omp", pane);
     expect(chosen).toEqual({ path: "/var/lib/legion/home/.config/legion/envoy.json", error: null });

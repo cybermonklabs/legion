@@ -59,8 +59,6 @@ import (
 // it does not hold.
 var Analyzer = newAnalyzer(Anchors)
 
-// newAnalyzer is the rule over anchors, the anchors of the inventory in files of the module: the
-// module's own (Anchors), or a test's.
 func newAnalyzer(anchors []Anchor) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "approvalreaders",
@@ -169,33 +167,24 @@ var Excluded = map[string]string{
 }
 
 const (
-	// modelPath is the package that declares the review, and reviewName its name.
 	modelPath  = report.ModulePath + "/internal/dispatch/model"
 	reviewName = "ArtifactReview"
-	// inventory is the file of the inventory, from the repository's root.
-	inventory = "packages/contracts/testdata/approval-readers.json"
-	// fileRoot is the directory, from packages/, of the module's files, as an anchor names them.
-	fileRoot = "envoy/"
+	inventory  = "packages/contracts/testdata/approval-readers.json"
+	fileRoot   = "envoy/"
 )
 
 var reviewTable = sqltext.TablePattern("artifact_reviews")
 
 var (
-	// namesTable matches a string that names the table after no other character of a name: a
-	// column it qualifies (artifact_reviews.id) matches, an index named after it does not.
-	namesTable = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
-	// selectsTable matches a string that reads the table after a from or a join.
+	namesTable   = regexp.MustCompile(`(?:^|[^\w.])` + reviewTable)
 	selectsTable = regexp.MustCompile(`\b(?:from|join)\s+` + reviewTable)
 )
 
-// unit is a declaration at the top level of a file, by the name it is listed by, and its span.
 type unit struct {
 	name       string
 	start, end token.Pos
 }
 
-// reading is a string of a file that names the table: where it stands, the declaration that holds
-// it, and its text.
 type reading struct {
 	pos      token.Pos
 	in, text string
@@ -203,10 +192,6 @@ type reading struct {
 
 func run(pass *analysis.Pass, anchors []Anchor) error {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	// files is each non-test file of the pass, by its token.File, with its name as an anchor
-	// names it; offsets is, by that name, where each anchor's text stands in it; dirs is the
-	// directory of each, as an anchor names it, and held, by its index in anchors, whether one of
-	// them holds the text of an anchor of its directory.
 	files := map[*token.File]*ast.File{}
 	names := map[*ast.File]string{}
 	offsets := map[string][]int{}
@@ -242,7 +227,6 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 	}
 	fileOf := func(pos token.Pos) *ast.File { return files[pass.Fset.File(pos)] }
 
-	// The holding arm.
 	type holding struct {
 		pos  token.Pos
 		what string
@@ -281,7 +265,6 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 			declared.name, held.what, inventory)
 	}
 
-	// The select arm.
 	if excluded(pass.Pkg.Path()) {
 		return nil
 	}
@@ -320,10 +303,6 @@ func run(pass *analysis.Pass, anchors []Anchor) error {
 	return nil
 }
 
-// anchorOffsets is where the text of each anchor of name, file's name as an anchor names it, or of
-// its directory stands in the file, and records in held, by its index in anchors, each anchor of
-// the directory whose text the file holds. An anchor of the file whose text is empty or not in the
-// file is reported at the file's package clause.
 func anchorOffsets(pass *analysis.Pass, file *ast.File, filename, name string, anchors []Anchor, held map[int]bool) []int {
 	var offsets []int
 	var content []byte
@@ -360,7 +339,6 @@ func anchorOffsets(pass *analysis.Pass, file *ast.File, filename, name string, a
 	return offsets
 }
 
-// excluded is whether path is a package Excluded names, or a package under one.
 func excluded(path string) bool {
 	for prefix := range Excluded {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
@@ -370,15 +348,10 @@ func excluded(path string) bool {
 	return false
 }
 
-// isReview is whether name is model.ArtifactReview.
 func isReview(name *types.TypeName) bool {
 	return name.Pkg() != nil && name.Pkg().Path() == modelPath && name.Name() == reviewName
 }
 
-// reaches reports whether typ is the review or reaches it through the fields of a struct, the
-// elements of pointers, slices, arrays, maps and channels, and the type arguments of a generic
-// type. With entered nil it enters no named type of the module; otherwise it enters each one's
-// underlying storage once, entered recording which, so a recursive type ends.
 func reaches(typ types.Type, entered map[*types.Named]bool) bool {
 	switch typ := types.Unalias(typ).(type) {
 	case *types.Named:
@@ -417,13 +390,10 @@ func reaches(typ types.Type, entered map[*types.Named]bool) bool {
 	return false
 }
 
-// byName qualifies a type by its package's name, as the source writes it.
 func byName(pkg *types.Package) string {
 	return pkg.Name()
 }
 
-// unitAt is the declaration at the top level of file that holds pos, or the whole file, named
-// "outside a declaration", where none does.
 func unitAt(file *ast.File, pos token.Pos) unit {
 	for _, decl := range file.Decls {
 		switch decl := decl.(type) {

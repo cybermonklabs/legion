@@ -95,6 +95,13 @@ exports_files(
     ],
 )
 
+# The workflow expression test reads the CI verdict names.
+# keep
+exports_files(
+    ["ci_ok.go"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
 # compares with its renders, named in their data.
 # keep

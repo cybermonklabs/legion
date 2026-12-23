@@ -533,6 +533,18 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "the steps of the omitted going_runs",
 	},
+	"going_plans": {
+		Table: copyRuleOmit,
+		Why:   "the plans of the omitted going_runs, which their run's delete removes",
+	},
+	"going_plan_rows": {
+		Table: copyRuleOmit,
+		Why:   "the rows of the omitted going_plans",
+	},
+	"task_progress_owed": {
+		Table: copyRuleOmit,
+		Why:   "the task progress loop's owed issues: the copy empties what the triggers owed while it wrote, and its rebuild owes each issue whose task count is drift (docs.TaskProgressDrift), the rule migration 20261222175309 owed by, so each replica of an owed issue is owed as its source is",
+	},
 	"reference_excerpt_backoff": {
 		Table: copyRuleOmit,
 		Why:   "rate-limit state: the reference-excerpt retry backoff",
@@ -718,6 +730,14 @@ var copyRules = map[string]copyTableRule{
 	"merge_window_file_failures": {
 		Table: copyRuleGlobal,
 		Why:   "the merge window's failed reads of each pull request's changed files by repo and number at a head and base, which order its next pass's reads (delivery/window_code_owners.go) and go with pull_request_window_files; a replica holds no pull request of its own",
+	},
+	"merge_window_base_force_pushes": {
+		Table: copyRuleGlobal,
+		Why:   "the last invalidation of each repo's base branch, which fences the merge window's reads of pull_request_window_files (view merge_window_current_file_lists) and goes with them; a replica holds no pull request of its own",
+	},
+	"merge_window_file_bootstrap_budget": {
+		Table: copyRuleOmit,
+		Why:   "rate-limit state: production's hourly allowance of the merge window's file-list catch-up requests to GitHub; emptied, the copy's reconcile starts with the whole allowance, as a new deployment's does",
 	},
 	"merge_window_stack_lending": {
 		Table: copyRuleGlobal,

@@ -376,6 +376,10 @@ describe("the command", () => {
   const noMoves = join(scratch, "no-moves.md");
   writeFileSync(noMoves, "# The row map\n\n## The rows that moved\n\nNone.\n");
   const map = join(fixtures, "row-map.md");
+  // The reports are fixtures, not runs of a change of this checkout, so the committed row moves
+  // stand as the base's too: no key of theirs counts as added, and the tool reads no git history,
+  // which a test sandbox lacks once e2e/row-moves.ts holds a key.
+  const committedMoves = join(packageDirectory, "e2e", "row-moves.ts");
 
   test("exits 0 for a report against itself", () => {
     const run = runTool(
@@ -384,7 +388,9 @@ describe("the command", () => {
       "--head",
       join(fixtures, "base.json"),
       "--row-map",
-      map
+      map,
+      "--base-row-moves",
+      committedMoves
     );
     expect(run.out).toContain("10 base rows, 10 head rows: 10 kept, 0 moved, 0 deleted, 0 lost");
     expect(run.code).toBe(0);
@@ -397,7 +403,9 @@ describe("the command", () => {
       "--head",
       join(fixtures, "head.json"),
       "--row-map",
-      map
+      map,
+      "--base-row-moves",
+      committedMoves
     );
     for (const id of [noStaging, pipelineApi, phoneColumn, stageTiming])
       expect(run.out).toContain(id);

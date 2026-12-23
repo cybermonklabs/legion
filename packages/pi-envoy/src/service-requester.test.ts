@@ -3,8 +3,6 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { bindServiceRequester, SERVICE_REQUESTER_VAR, serviceRequester } from "./service-requester";
 
-/** `value` read as the helper's parseRequester reads it (`<boot id>:<pid>:<start ticks>`), or
- *  undefined where the helper takes it for no value. */
 function readAsTheHelper(value: string | undefined) {
   const parts = (value ?? "").split(":");
   if (parts.length !== 3 || parts[0] === "") return undefined;
@@ -13,10 +11,6 @@ function readAsTheHelper(value: string | undefined) {
 }
 
 describe.if(process.platform === "linux")("on Linux", () => {
-  // The helper signs a service under Oh My Pi's service broker as the session of the process its
-  // OMP_SERVICE_REQUESTER names, pinned by pid and start ticks on this boot. A shell reads this
-  // process's start time apart from the module: field 22 of its stat, as the helper's tests read it
-  // (bun's comm holds no space).
   test("the value names this process: this boot's id, its pid and its start ticks", () => {
     const named = readAsTheHelper(serviceRequester());
     const boot = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
@@ -26,8 +20,6 @@ describe.if(process.platform === "linux")("on Linux", () => {
     expect(named).toEqual({ boot, pid: process.pid, ticks });
   });
 
-  // An omp started from another session's shell inherits that session's value; its services must
-  // carry its own, or the helper signs them as the other session.
   test("the value replaces an inherited one, and every other variable stays", () => {
     const env: Record<string, string | undefined> = {
       HOME: "/home/ada",
@@ -37,8 +29,6 @@ describe.if(process.platform === "linux")("on Linux", () => {
     expect(env).toEqual({ HOME: "/home/ada", [SERVICE_REQUESTER_VAR]: serviceRequester() });
   });
 
-  // A variable a service's environment lacks takes the broker's own value, so where this process
-  // cannot be named the value is set empty, which the helper refuses, and the error says why.
   test("a process /proc cannot name gets an empty value in place of the inherited one", () => {
     const env: Record<string, string | undefined> = { [SERVICE_REQUESTER_VAR]: "another-boot:1:1" };
     const error = bindServiceRequester(env, "linux", () =>
@@ -62,7 +52,6 @@ describe.if(process.platform === "linux")("on Linux", () => {
   });
 });
 
-// Off Linux there is no /proc and no helper: the environment is left as it is.
 test("off Linux the environment is left as it is", () => {
   const env: Record<string, string | undefined> = { [SERVICE_REQUESTER_VAR]: "another-boot:1:1" };
   expect(bindServiceRequester(env, "darwin")).toBeUndefined();

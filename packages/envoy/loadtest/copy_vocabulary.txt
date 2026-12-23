@@ -71,6 +71,7 @@ ACK
 ACTIONS
 ACTIVE
 ACTOR
+ADDRESS
 ADMISSION
 AGE
 AGENT
@@ -98,8 +99,10 @@ As
 Asks
 Assertion
 At
-Attempt
+BAD
 BARRIER
+BASE
+BLOCK
 BOT
 BOUND
 BROKER
@@ -111,6 +114,7 @@ BYTES
 BigQuery
 Browser
 Build
+CALL
 CALLBACK
 CERTIFICATE
 CHANGED
@@ -138,6 +142,7 @@ Cookie
 DAEMON
 DASHBOARD
 DATABASE
+DECISION
 DEL
 DELEGATION
 DELETED
@@ -163,8 +168,10 @@ ENVOY
 EVENTS
 EVIDENCE
 EXCLUSION
+EXIT
 EXPIRED
 Envoy
+Epoch
 Expected
 Expires
 FAILED
@@ -226,6 +233,7 @@ LABEL
 LAND
 LARGE
 LATER
+LEASE
 LEGION
 LENS
 LIFETIME
@@ -257,7 +265,6 @@ MODELS
 MSG
 Mailbox
 Marker
-Members
 Message
 Model
 Ms
@@ -273,6 +280,7 @@ NEWER
 NKEY
 NO
 NODE
+NON
 NOT
 NOTIFICATIONS
 Nats
@@ -287,6 +295,7 @@ OUTCOME
 Of
 Operation
 Origin
+PANICKED
 PARAMS
 PARENT
 PATH
@@ -299,23 +308,21 @@ POLICY
 POOL
 PRIVATE
 PROBE
+PROFILE
 PROJECT
 PROJECTS
 PROPOSED
 PROXY
 PUBLIC
 PURGE
-PassedRun
 Pc
 Pe
 Pf
 Predecessor
 Prevention
-Private
 Probe
 Process
 Project
-Projects
 Publication
 QUEUED
 QUOTAS
@@ -332,6 +339,7 @@ REMOTE
 REPLICAS
 REPORT
 REPORTS
+REPOSITORY
 REQUEST
 REQUIRED
 REQUIRES
@@ -344,6 +352,7 @@ REVOKED
 RISK
 ROLE
 ROSTER
+ROW
 RUM
 Reads
 Reason
@@ -373,6 +382,7 @@ SIGNIN
 SINCE
 SITE
 SKILL
+SKIPPED
 SOCKS5
 STAGE
 STALE
@@ -394,7 +404,6 @@ Since
 Snippet
 Source
 Stamp
-StartedAt
 Statement
 Stored
 Stream
@@ -402,9 +411,11 @@ Subject
 TANGLED
 TEST
 THAN
+TIME
 TOKEN
 TOKENS
 TOO
+TOOL
 TTL
 TYPE
 Target
@@ -415,10 +426,12 @@ Time
 Timing
 Token
 Trees
+UNAUTHORIZED
 UNAVAILABLE
 UNCONFIGURED
 UNKNOWN
 UNLISTED
+UNMAPPED
 UNSEEN
 UNSETTLED
 UNSUPPORTED
@@ -429,21 +442,26 @@ URLS
 Unsure
 Upstream
 User
+VERSION
 VISIBILITY
 Validity
 Value
 Verdict
+WAITS
+WEB
 WIDER
 WINDOW
 WITHDRAWN
 WORKFLOWS
 WRITABLE
+WRITE
 WRITER
 Web
 Write
 X
 Z
 Z0
+ZERO
 Za
 Zs
 a
@@ -460,6 +478,7 @@ access
 account
 accounted
 accounts
+accuracy
 ack
 acknowledges
 acks
@@ -506,6 +525,7 @@ ancestors
 anchor
 anchored
 and
+announced
 anonymous
 answer
 answered
@@ -586,6 +606,7 @@ backed
 backfill
 backlink
 backlog
+backs
 backup
 band
 bands
@@ -604,6 +625,8 @@ beforeCommit
 behavior
 behind
 below
+bep
+better
 between
 beyond
 bind
@@ -672,6 +695,7 @@ cards
 carried
 carries
 case
+cases
 catalogue
 catchup
 cause
@@ -700,6 +724,9 @@ child
 children
 choice
 choices
+chooser
+chose
+chosen
 chunk
 chunked
 chunks
@@ -709,6 +736,7 @@ claim
 claimant
 claimed
 claiming
+claims
 class
 clean
 cleanup
@@ -719,6 +747,7 @@ client
 clientId
 clientToken
 clients
+close
 closed
 closes
 cloud
@@ -734,6 +763,7 @@ column
 columns
 com
 command
+commandLineLabel
 comment
 commented
 comments
@@ -744,6 +774,7 @@ committed
 committer
 compaction
 compactions
+compare
 compared
 complete
 completed
@@ -839,6 +870,7 @@ deadline
 debt
 decide
 decided
+decider
 decision
 decisions
 declared
@@ -881,6 +913,7 @@ device
 diagnostics
 did
 diff
+difference
 differences
 differs
 digest
@@ -901,6 +934,7 @@ dispatchAsk
 display
 disposition
 disturbed
+do
 doc
 docker
 dockercanary
@@ -916,6 +950,7 @@ dr
 draft
 drain
 drained
+draw
 drift
 dropped
 dry
@@ -968,8 +1003,10 @@ environment
 envoy
 episode
 epoch
+epochs
 error
 errors
+etag
 event
 events
 every
@@ -984,7 +1021,6 @@ exchange
 exclude
 excluded
 executable
-executed
 execution
 executor
 exists
@@ -1035,6 +1071,7 @@ find
 finding
 findings
 fingerprint
+finish
 finished
 first
 firstSeq
@@ -1068,6 +1105,7 @@ found
 frame
 frames
 free
+freed
 freeze
 frequency
 fresh
@@ -1101,6 +1139,7 @@ going
 gone
 google
 googleapis
+goroutines
 grant
 granted
 grants
@@ -1109,7 +1148,6 @@ graphql
 green
 group
 groups
-growth
 gs
 gs1
 gserviceaccount
@@ -1142,14 +1180,15 @@ heading
 heads
 health
 healthy
+heap
 heartbeat
 held
+hello
 helper
 hidden
 high
 hint
 history
-hit
 hits
 hnsw
 hold
@@ -1200,6 +1239,7 @@ inbox
 incident
 include
 incomplete
+inconsistent
 index
 indexed
 indexes
@@ -1227,6 +1267,7 @@ interaction
 interest
 interests
 internal
+interval
 into
 introspect
 invalid
@@ -1287,6 +1328,7 @@ lapse
 lapsed
 large
 largeArguments
+largest
 last
 later
 latest
@@ -1298,6 +1340,7 @@ layout
 lead
 learned
 lease
+leases
 leaves
 left
 leg
@@ -1373,8 +1416,10 @@ max
 maybe
 md
 me
+mean
 meaning
 measure
+measured
 measurement
 measures
 med
@@ -1416,6 +1461,7 @@ missing
 mode
 model
 models
+month
 more
 mortem
 most
@@ -1455,6 +1501,7 @@ none
 noslop
 not
 note
+notes
 nothing
 notice
 notices
@@ -1504,6 +1551,9 @@ operator
 operators
 ops
 option
+optionList
+optionName
+optionValue
 optional
 options
 or
@@ -1548,6 +1598,7 @@ page
 pageInfo
 pages
 pair
+paired
 pairs
 pane
 paragraph
@@ -1580,6 +1631,7 @@ pending
 people
 per
 performed
+period
 permissions
 person
 personal
@@ -1665,6 +1717,7 @@ proofSuggestion
 proofs
 properties
 property
+proposal
 proposed
 prose
 prosemirror
@@ -1708,6 +1761,7 @@ rank
 ranked
 rate
 rateLimit
+rates
 rating
 ratings
 raw
@@ -1776,6 +1830,7 @@ relations
 relay
 relayed
 relayedAt
+release
 released
 remaining
 remote
@@ -1785,6 +1840,7 @@ remove
 removed
 renamed
 render
+renew
 renewed
 reopened
 repair
@@ -1796,6 +1852,7 @@ replaced
 replacements
 replaces
 replay
+replayed
 replied
 replies
 reply
@@ -1848,12 +1905,14 @@ returned
 returning
 returns
 rev
+reverse
 reverts
 review
 reviewDecision
 reviewers
 reviewing
 reviews
+revise
 revision
 revisions
 revocation
@@ -1864,6 +1923,7 @@ rewrite
 rewrites
 rewriting
 rewritten
+right
 rights
 risk
 risks
@@ -1909,6 +1969,7 @@ scoped
 scopes
 score
 screenshots
+sd
 search
 searchHighlight
 searched
@@ -1917,9 +1978,11 @@ seconds
 secret
 secrets
 section
+sectionLabel
 sections
 seen
 sees
+segment
 segments
 select
 selected
@@ -1958,6 +2021,7 @@ shaped
 share
 shared
 short
+shown
 sign
 signature
 signed
@@ -1982,16 +2046,19 @@ snapshots
 snippet
 snoozed
 socket
+sort
 source
 sources
 space
-spawns
+spawn
 spec
 splits
+spread
 sql
 stack
 stage
 staged
+stages
 staging
 stagings
 stale
@@ -2030,7 +2097,9 @@ stream
 streams
 string
 structure
+structuredCommandLine
 sts
+stuck
 sub
 subagent
 subj
@@ -2051,6 +2120,7 @@ suggestions
 suite
 suites
 sum
+summaries
 summary
 superseded
 supersedes
@@ -2062,7 +2132,6 @@ suppressed
 surface
 suspended
 swept
-switch
 sync
 synced
 synonym
@@ -2076,14 +2145,17 @@ tags
 takeable
 taken
 target
+targetCompleted
 targeted
 targets
 task
 tasks
 tbl
+telemetry
 term
 terms
 test
+testResult
 testSummary
 tested
 testing
@@ -2153,6 +2225,7 @@ typ
 type
 typename
 types
+uid
 unanswered
 unassigned
 unavailable
@@ -2169,6 +2242,8 @@ undecided
 undecodable
 undelivered
 under
+undo
+undone
 unfetchable
 unfinished
 unfollow
@@ -2198,6 +2273,7 @@ unspent
 unsupported
 unsure
 untagged
+unticked
 until
 update
 updated
@@ -2244,6 +2320,9 @@ view
 violated
 visibility
 visible
+visit
+visits
+vmstat
 vnd
 wait
 waited
@@ -2258,6 +2337,7 @@ watch
 watermark
 web
 webhook
+week
 well
 when
 where
@@ -2279,6 +2359,8 @@ workforce
 working
 workload
 works
+worse
+worthy
 would
 write
 writer
@@ -2293,7 +2375,9 @@ xact
 xxxx
 xxxxxxxx
 xxxxxxxxxxxx
+y
 yaml
+year
 yes
 yielded
 yjs

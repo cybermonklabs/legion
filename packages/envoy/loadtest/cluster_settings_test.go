@@ -56,12 +56,15 @@ var copySettingExceptions = map[string]string{
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS": "production's stack has no parentStatusRuleProjects, so production renders none",
 }
 
-// The ClickHouse event store's settings are added here rather than in the literal above: the leak
-// guard (packages/daemon/internal/leakguard) refuses a literal shaped like a credential, a name
-// ending in PASSWORD followed by a quoted value, whatever the value says.
+// The ClickHouse event store's settings are added here rather than in the literals of the tables:
+// the leak guard (packages/daemon/internal/leakguard) refuses a literal shaped like a credential,
+// a name ending in PASSWORD followed by a quoted value, whatever the value says.
 func init() {
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"} {
 		copySettingExceptions[name] = "production's stack has no eventStore, so production renders none, and the copy has no ClickHouse event store either"
+	}
+	for _, name := range []string{"DISPATCH_CLICKHOUSE_READ_USER", "DISPATCH_CLICKHOUSE_READ_USER_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE", "DISPATCH_CLICKHOUSE_READ_PASSWORD"} {
+		copyUnrenderedSettings[name] = unrendered{"", "production sets no ClickHouse event store, so the copy has none either"}
 	}
 }
 
@@ -704,11 +707,16 @@ const (
 	// whyCommandBar is why the copy sets each setting of the command bar's model group, which
 	// production's stack names none of (agentInfra's dispatch/Pulumi.prod.yaml and dispatch/main.go).
 	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
+	// whyNewer is why the copy sets none of the settings the server took after the production
+	// render this file reads.
+	whyNewer = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
 )
 
 // copyUnrenderedSettings are the settings the server reads that neither production's infra/gcp
 // render nor another of production's renderers sets.
 var copyUnrenderedSettings = map[string]unrendered{
+	"DISPATCH_ACCESS_ACCOUNTS":                     {"", whyNewer},
+	"DISPATCH_ADMINS":                              {"", whyNewer},
 	"DISPATCH_APP_NAME":                            {"", whyDefault},
 	"DISPATCH_APP_SLUG":                            {"", whyDefault},
 	"DISPATCH_AZURE_EMBED_KEY":                     {"secretKeyRef dispatch-credentials/STUB_EMBED_KEY", "the stub embedder's throwaway key, from each replay-mix's start (# @stubembed): production's azure embedder takes a key file from Secret Manager (DISPATCH_AZURE_EMBED_KEY_FILE, copySettingExceptions), which the copy has no volume for"},
@@ -719,12 +727,18 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":        {"grok-4.7", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE":          {"/var/run/secrets/stub-chat/token", whyCommandBar},
 	"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": {"1000000", whyCommandBar},
+	"DISPATCH_DECISION_MODEL":                      {"", whyNewer},
+	"DISPATCH_DECISION_MODEL_ENDPOINT":             {"", whyNewer},
+	"DISPATCH_DECISION_MODEL_TOKEN_FILE":           {"", whyNewer},
 	"DISPATCH_DEV_EMBEDDER":                        {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN":                          {"", whyLocal},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY":               {"", whyLocal},
 	"DISPATCH_EXCLUSION_ROSTER_READERS":            {"", "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting; unset, GET /api/v2/projects/{key}/exclusion-roster refuses every caller before it reads any project (cmd/dispatch/settings_auth.go:56-57, internal/dispatch/api/route_api_v2_projects_{key}_exclusion-roster+get.go:54-60), in production and in the copy alike"},
 	"DISPATCH_FINAL_METRICS_LOG":                   {"1", "the load test's series, which each Dispatch pod writes to its log at shutdown and replay-mix reads into judge-input.json"},
 	"DISPATCH_GITHUB_API_BASE":                     {"http://github-fake.__NAMESPACE__.svc:9022", "the GitHub fake under --github-fake (# @githubfake), in place of GitHub, which the copy may not call; production sets none and calls GitHub's API"},
+	"DISPATCH_GITHUB_READ_BROKER_PROFILE":          {"", whyNewer + "; the server refuses it beside the GitHub App key, which the copy sets as production does (DISPATCH_APP_PEM_B64)"},
+	"DISPATCH_GITHUB_READ_BROKER_SERVICE":          {"", whyNewer},
+	"DISPATCH_GITHUB_READ_REPOSITORY":              {"", whyNewer},
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED":             {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
 	"DISPATCH_INSECURE_COOKIE":                     {"", whyDefault},
@@ -733,7 +747,6 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_MAX_LIVE_ROOMS":                      {"", whyDefault},
 	"DISPATCH_MEANING_FILL_DUTY":                   {"", whyDefault},
 	"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND":   {"", whyDefault},
-	"DISPATCH_MERGE_BOT_RETRY_RECORD":              {"", whyDefault},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"", whyDefault},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"", whyDefault},
 	"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             {"grok-4.7=1000000", "the quota production's stack gives the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:480, azureChatTokensPerMinute), which the copy's card names (copyCommandBarSettings), so the pacer is no kinder than production's"},

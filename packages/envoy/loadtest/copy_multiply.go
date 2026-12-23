@@ -1349,7 +1349,8 @@ func (mp *copyMultiplier) numbers(ctx context.Context) error {
 // (checkReplicaDeltaVersions), while the maps it reads the replicas by are there, then empties
 // again every omit, derived and cache table that the copy's own writes filled (owed re-reads of
 // rows the copy already carries, queues), names in doc_compaction_owed each document whose
-// doc_updates a compaction could fold, and drops the copy's maps.
+// doc_updates a compaction could fold and in task_progress_owed each issue whose task count is
+// drift (docs.TaskProgressDrift), and drops the copy's maps.
 func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	done, err := mp.progress.done(ctx, copyStepRebuild, "", 0)
 	if err != nil || done {
@@ -1370,6 +1371,13 @@ func (mp *copyMultiplier) rebuild(ctx context.Context) error {
 	// doc_updates rows without it, so this is migration 20261028195714's rule for the rows held.
 	if _, err := tx.Exec(ctx, `insert into doc_compaction_owed (artifact_id) select artifact_id from doc_updates group by artifact_id having count(*) > 1`); err != nil {
 		return fmt.Errorf("name the documents owing a compaction: %w", err)
+	}
+	// The server's triggers owe an issue whose count a write left behind its latest version, and the
+	// truncate above empties what they owed while the copy wrote; this is the rule migration
+	// 20261222175309 owed the standing drift by, so each replica of an owed issue is owed as its
+	// source is.
+	if _, err := tx.Exec(ctx, `insert into task_progress_owed (issue_key) select i.key from issues i where `+docs.TaskProgressDrift); err != nil {
+		return fmt.Errorf("owe the issues whose task count is drift: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `drop schema if exists loadtest_copy cascade`); err != nil {
 		return err

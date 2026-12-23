@@ -151,7 +151,9 @@ func copyFile(t *testing.T, multiple int) string {
 // rows and spec marks of those events deleted and its reach lowered), 4 more stored items queued,
 // 4 more stored excerpts cleared and 2 more issues owed a settle. Its file records multiple 3. A
 // loop the pre-window phase raises (the outbox's unpublished events) counts the same before and
-// after. At the window's end it only counts.
+// after, and so does the task progress reconciliation, which owes the 4 issues whose own triggers
+// owed their counts (one of them twice), each counted once. Control: count task_progress_owed's
+// rows rather than its issues, and the loop owes 5. At the window's end it only counts.
 func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
@@ -177,6 +179,7 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 		from generate_series(1, 30) g`)
 	c.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'owed-' || g, 'owed text ' || g, 'o' || g from generate_series(1, 3) g`)
+	c.exec(t, `insert into task_progress_owed (issue_key) values ('BGW-1')`)
 
 	c.exec(t, `insert into events (seq, type, actor, payload, notify)
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 50) g`)
@@ -230,6 +233,9 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 		}
 	}
 	outbox := one["outbox publisher"].Owed
+	if got := one["task progress reconciliation"]; got.Owed != 4 {
+		t.Errorf("at multiple 1, the task progress reconciliation owes %d, want the 4 issues task_progress_owed names (%s)", got.Owed, got.How)
+	}
 
 	c.run(t, backgroundPhaseBefore, "3", "-copy", copyFile(t, 10))
 	c.exec(t, `update embeddings set embedded_hash = content_hash where id = 'owed-1'`)
@@ -258,6 +264,9 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 	}
 	if got := three["outbox publisher"].Owed; got != outbox {
 		t.Errorf("the outbox publisher at multiple 3 owes %d, want the %d it owed before: loadgen background raises none of it (%s)", got, outbox, three["outbox publisher"].How)
+	}
+	if got := three["task progress reconciliation"]; got.Owed != 4 {
+		t.Errorf("the task progress reconciliation at multiple 3 owes %d, want the 4 issues it owed before: loadgen background raises none of it (%s)", got.Owed, got.How)
 	}
 
 	var cursor, sweep, versions, marks int64

@@ -429,7 +429,7 @@ func standsAtStepSQL(issue string) string {
 }
 
 // orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
-// implementing, a step of a role the deployment defines standing at the place of implementing, and
+// implementing, a step of a role the issue's plan defines standing at the place of implementing, and
 // 0 for every other phase: the workflow's orderRank, which issuePhaseOfTasks ranks tasks by.
 func orderRankSQL(p string) string {
 	return `coalesce(array_position(` + string(phaseOrderSQL) + `, case when ` + p + ` = '` + string(phase.Step) + `' then '` +
@@ -800,7 +800,7 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 // phase of that run's place on its task's line, read from the role the run stores (Run.Role,
 // pods.RunPhase): retro at a retro, merging at a merge, and at a step the phase its role runs as
 // (plan.RunsAs, as PhaseAt reads it on the task's Line): planning, implementing, testing,
-// reviewing, accepting at the key owner's acceptance, and step at a step of a role the deployment
+// reviewing, accepting at the key owner's acceptance, and step at a step of a role the issue's plan
 // defines. A run keeps the role it started as, so a run whose place a later version of the plan
 // gave another role, or whose step it took off the task's line, is of the phase it ran as. It is
 // "" and false for a run of a step no plan step named when the store's upgrade filled it (store
