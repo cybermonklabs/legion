@@ -9,6 +9,7 @@ import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes
 import type { DefinitionPlace } from "./ask-rewrite";
 
 export const DEFINE_BOUND_MS = 145_000;
+const DEFINE_STREAM_QUIET_MS = 5_000;
 
 const DEFINITION_NOT_GIVEN = "Dispatch made the definition but did not give it back.";
 
@@ -89,12 +90,28 @@ async function waitForDefinition(
   const deadline = pressedAt + DEFINE_BOUND_MS;
   const timeout = new WriteBoundError(DEFINE_BOUND_MS);
   const timer = setTimeout(() => controller.abort(timeout), Math.max(deadline - Date.now(), 0));
+  const quiet = Promise.withResolvers<void>();
+  let readingStream = true;
+  let quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
   try {
-    await streamDraft<Draft>(
-      `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`,
-      drafts.show,
-      controller.signal
-    ).catch(() => "gone" as const);
+    // A proxy can leave a dead server's stream open. Check the final read
+    // when the stream is quiet, without giving up on drafts from a slow model.
+    await Promise.race([
+      quiet.promise,
+      streamDraft<Draft>(
+        `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`,
+        (draft) => {
+          drafts.show(draft);
+          if (readingStream) {
+            clearTimeout(quietTimer);
+            quietTimer = setTimeout(quiet.resolve, DEFINE_STREAM_QUIET_MS);
+          }
+        },
+        controller.signal
+      ).catch(() => undefined),
+    ]);
+    readingStream = false;
+    clearTimeout(quietTimer);
     for (;;) {
       controller.signal.throwIfAborted();
       const read = await api.getDefinition(pending.id, controller.signal);
@@ -108,6 +125,7 @@ async function waitForDefinition(
     throw error;
   } finally {
     clearTimeout(timer);
+    controller.abort();
   }
 }
 

@@ -58,6 +58,36 @@ test("a pending Define reads its completion after the draft stream ends", async 
   expect(get).toHaveBeenCalledTimes(1);
 });
 
+test("a silent draft stream cannot hide a definition another server finished", async () => {
+  await onFakeClock(async () => {
+    const done = definitionOf();
+    const post = spyOn(api, "defineWords").mockResolvedValue({
+      ...done,
+      definitions: [],
+      state: "defining",
+    });
+    const stream = spyOn(api, "readStream").mockResolvedValue(new Response(new ReadableStream()));
+    const get = spyOn(api, "getDefinition").mockResolvedValue(done);
+    restores.push(post, stream, get);
+    const client = signedIn();
+    const result = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    try {
+      await settle();
+      expect(stream).toHaveBeenCalledTimes(1);
+      expect(get).not.toHaveBeenCalled();
+      await tick(5_000);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(await result).toBe(done);
+      expect(stream.mock.calls[0]?.[1].aborted).toBe(true);
+    } finally {
+      writesOf(client).signedOut("alice");
+      await settle();
+    }
+  });
+});
+
 test("a second press of the same words in the same place joins the running Define", async () => {
   const answer = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockReturnValue(answer.promise);

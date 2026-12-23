@@ -40,7 +40,7 @@ If the first transaction exceeds the time left, PostgreSQL stops its statement a
 
 `POST /definitions` answers `201` with the saved request in state `defining`. Its transaction stores the definition, its use, and the idempotency key's recovery point together.
 `GET /definitions/{id}/stream` sends the draft as it changes. Only the person who requested it can read it.
-After the stream ends, read `GET /definitions/{id}` for the final state, `defined` or `failed`. If the stream disconnects without an end, the page reads that route until the state changes or its bound expires.
+After the stream ends, read `GET /definitions/{id}` for the final state, `defined` or `failed`. If the stream disconnects without an end or stays quiet for five seconds, the page checks that route until the state changes or its bound expires. A quiet stream stays open for any draft that comes later.
 
 A keyed repeat reads the same definition. It does not create a second row or use. A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
 A worker's claim expires after 15 s without a heartbeat. The worker can no longer change the definition once a new worker claims it.
