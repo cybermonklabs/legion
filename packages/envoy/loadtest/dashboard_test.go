@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// On the first connection, each viewer gets one event and the server ends the
-// feed. A second connection proves the client finished reading that feed.
 func dashboardFixture(t *testing.T, path string) (*httptest.Server, <-chan string) {
 	t.Helper()
 	const event = `{"id":41,"type":"comment.created","created_at":"2026-10-27T05:00:00Z","payload":{"body":"lgm0000000421234x"}}`
@@ -48,7 +46,7 @@ func dashboardFixture(t *testing.T, path string) (*httptest.Server, <-chan strin
 			}
 			defer conn.Close()
 			if visit == 0 {
-				return // The probe only needs to open the socket.
+				return
 			}
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
