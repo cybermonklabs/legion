@@ -620,7 +620,11 @@ function waitForRecord(
   })
 }
 
-export async function runCodexEnvoyServer(): Promise<void> {
+export async function runCodexEnvoyServer({
+  shutdownStandbyStartMs = SHUTDOWN_STANDBY_START_MS,
+}: {
+  readonly shutdownStandbyStartMs?: number
+} = {}): Promise<void> {
   const codexPid = process.ppid
   const shared = sharedAppServer(codexPid)
   let legacy: CodexThreadRuntime | undefined
@@ -628,7 +632,10 @@ export async function runCodexEnvoyServer(): Promise<void> {
   const stopping = new AbortController()
   const serverStderr = gatedStderr(() => stopping.signal.aborted)
   const warn = (text: string): void => serverStderr(`envoy-channel: ${text}\n`)
-  const options = await codexRuntimeOptions(process.cwd(), codexPid, warn)
+  const options = {
+    ...(await codexRuntimeOptions(process.cwd(), codexPid, warn)),
+    shutdownStandbyStartMs,
+  }
   const { build, configFile, stateDirectory } = options
   const recordFile = codexSessionRecordFile(stateDirectory, codexPid)
   const serversDirectory = codexServersDirectory(stateDirectory, codexPid)
@@ -895,6 +902,8 @@ interface CodexRuntimeOptions {
   readonly codexPid: number
   readonly configFile: ReturnType<typeof sessionConfigFile>
   readonly warn: (text: string) => void
+  /** How long the shared owner's shutdown waits for its standby to publish an ownership entry. */
+  readonly shutdownStandbyStartMs?: number
 }
 
 interface CodexThreadRuntime {
@@ -910,7 +919,12 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, warn } = options
+  const {
+    stateDirectory,
+    codexPid,
+    warn,
+    shutdownStandbyStartMs = SHUTDOWN_STANDBY_START_MS,
+  } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
@@ -998,7 +1012,7 @@ async function runSharedCodexOwner(
 
     const { live } = await readSharedCodexState(stateDirectory, codexPid, started)
     if (live.size === 0) return false
-    const deadline = Date.now() + SHUTDOWN_STANDBY_START_MS
+    const deadline = Date.now() + shutdownStandbyStartMs
     await provisionStandby(true)
     while (Date.now() < deadline) {
       if (await hasSeparateStandby(serversDirectory, owner)) {
@@ -1012,7 +1026,7 @@ async function runSharedCodexOwner(
       await delay(Math.min(RECORD_POLL_MS, Math.max(0, deadline - Date.now())))
     }
     process.stderr.write(
-      `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${SHUTDOWN_STANDBY_START_MS} ms)\n`,
+      `envoy-channel: the Codex Envoy standby did not publish an ownership entry before the shutdown startup deadline (${shutdownStandbyStartMs} ms)\n`,
     )
     // The standby or a sibling registers the loaded threads anew when it takes over; a DELETE
     // now would leave them unregistered until then.

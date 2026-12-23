@@ -478,7 +478,16 @@ describe("a shared owner's standby startup failures", () => {
     warnings: z.array(z.string()),
   })
 
-  async function ownerFixture(name: string, initialMode: Mode, holdStandby = false) {
+  // A row that runs the owner's shutdown out to its standby deadline sets it this short: each
+  // such row's standby never publishes before the deadline, so the production 5 s would only wait.
+  const DEADLINE_RUN_MS = 500
+
+  async function ownerFixture(
+    name: string,
+    initialMode: Mode,
+    holdStandby = false,
+    shutdownStandbyStartMs?: number,
+  ) {
     const directory = join(root, name)
     const stateDirectory = join(directory, "state")
     const bundle = join(directory, "dist", "envoy-channel.js")
@@ -730,7 +739,7 @@ describe("a shared owner's standby startup failures", () => {
             resume()
           })
           try {
-            await runCodexEnvoyServer()
+            await runCodexEnvoyServer(${JSON.stringify({ shutdownStandbyStartMs })})
           } finally {
             if (shuttingDown) {
               process.send({ attempts, published, warnings, stopped: true })
@@ -964,6 +973,7 @@ describe("a shared owner's standby startup failures", () => {
         `shutdown-backoff-${inFlight}-${holdStandby}`,
         "throw",
         holdStandby,
+        holdStandby ? DEADLINE_RUN_MS : undefined,
       )
       expect(run.first.attempts).toEqual([0])
       expect(run.registrations).toEqual([run.thread])
@@ -1025,7 +1035,7 @@ describe("a shared owner's standby startup failures", () => {
 
   test("a message for a loaded thread whose late standby has not registered yet reaches that standby once it registers", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("late-standby-message", "throw", true)
+    const run = await ownerFixture("late-standby-message", "throw", true, DEADLINE_RUN_MS)
     await waitFor(
       () =>
         run.whoami().then(
@@ -1060,7 +1070,7 @@ describe("a shared owner's standby startup failures", () => {
 
   test("shutdown bounds a live standby that never publishes, reports it, and keeps the loaded thread registered for it", async () => {
     useRowGuard(30_000)
-    const run = await ownerFixture("shutdown-never-publishes", "throw")
+    const run = await ownerFixture("shutdown-never-publishes", "throw", false, DEADLINE_RUN_MS)
     await waitFor(
       () =>
         run.whoami().then(
