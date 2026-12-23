@@ -1971,3 +1971,43 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's earlier read at %s, committed after the reconcile's", start, intakeRead)
 	}
 }
+
+func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
+	t.Parallel()
+	const job, app = "test-x86_64 (1)", "15368"
+	completed := cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+		job: {Name: job, AppID: app, CheckRunID: 1, Status: "completed", Conclusion: "success"},
+	}}
+	queued := cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+		job: {Name: job, AppID: app, CheckRunID: 1, Status: "queued"},
+	}}
+	ci := &windowTestCI{}
+	ci.set(completed, true, nil)
+	r, fake := newWindowTestReconcile(t, ci)
+	fake.app.handle("GET /repos/acme/widgets/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{
+			"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
+				map[string]any{"context": "ci-ok", "integration_id": 15368},
+			}},
+		}})
+	})
+
+	// Both reads commit before the first rules read, so only the journal can supply the
+	// start. The later read commits first and leaves the completed job in the reduced view.
+	now := r.clock.Now()
+	earlier := now.Add(-10 * time.Minute)
+	for _, read := range []struct {
+		state cistore.State
+		at    time.Time
+	}{{completed, now}, {queued, earlier}} {
+		if _, err := recordWindowObservation(t.Context(), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), read.at, nil); err != nil {
+			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
+		}
+	}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first reconcile: %v", err)
+	}
+	if start := windowTestStartOf(t, r); !start.Equal(earlier) {
+		t.Fatalf("the first required-check start is %v; want %v, when only the queued auxiliary job showed that ci-ok was running", start, earlier)
+	}
+}
