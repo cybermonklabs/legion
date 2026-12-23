@@ -214,6 +214,9 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// authorizeStoredSuccess may refuse release of a kept 2xx before any replay
+	// headers are sent. It checks the saved body without running the write.
+	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
 }
 
 // keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
@@ -476,8 +479,15 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	if s.deps.TestHooksEnabled {
 		run = s.slowedByTestHook(handler)
 	}
-	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	base := keyedRoute{
+		replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey,
+		authorizeStoredSuccess: mounted.AuthorizeStoredSuccess,
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		key, present, err := requestKeyHeader(r)
+		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
+			return
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -490,7 +500,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
 			return
 		}
-		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
@@ -529,7 +538,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		digest := sha256.New()
 		writeRequestFields(digest, r, method, pattern, wildcards)
-		body, err := readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), bodyLimit)
+		source := r.Body
+		if source == nil {
+			source = http.NoBody
+		}
+		body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
 		defer body.close()
 		var spill *keyedSpillError
 		switch {
@@ -543,19 +556,23 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err), nil)
 			return
 		}
-		replayable, err := body.reader()
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
-			return
-		}
 		if body.size > bodyLimit {
 			// A body that declared no length and ran past the limit as it was spooled: refused as
 			// the declared one is, and no handler runs without the key.
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
-		r.Body = io.NopCloser(replayable)
+		// A handler may reject any supplied body, even a reader with zero bytes. Do not
+		// turn an absent body into such a reader as a side effect of judging the key.
+		if source != http.NoBody {
+			replayable, err := body.reader()
+			if err != nil {
+				w.Header().Set(contracts.IdempotencyKeyHeader, key)
+				s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
+				return
+			}
+			r.Body = io.NopCloser(replayable)
+		}
 
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
 		// the key back, so a check can tell a Dispatch that judged its key from one that ignored the
@@ -1527,19 +1544,24 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // (answerNotKept, packages/contracts). Each ANSWER_NOT_KEPT is refused through the route's refuse,
 // with the row's point, which is this request's: the key's digest matched.
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
-	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
-		recordStoredSuccessorValues(r, held.linkValues)
 		body := s.refreshWriteRecipients(r.Context(), held.response)
 		recipients := held.recipients
 		if recipients != nil && wantsWriteRecipients(r) {
 			recipients = s.replayedWriteRecipients(r.Context(), recipients)
 		}
+		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
+			!route.authorizeStoredSuccess(w, r, held.response) {
+			return
+		}
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		recordStoredSuccessorValues(r, held.linkValues)
 		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body, recipients); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
 	}
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	cause := fmt.Sprintf("it was larger than the %d bytes a key keeps", keyedAnswerKept)
 	if ended {
 		cause = "it holds a comment or a message that was deleted, or a document version name a delete replaced"

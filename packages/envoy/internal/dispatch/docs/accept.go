@@ -18,6 +18,80 @@ import (
 // changed, the write's block-id check, refuseBrokenAsks, and last refuseMisreadAccept over the
 // whole document.
 
+// acceptedSuggestionTree computes the replacement shared by Accept and the plan preview.
+// An empty id previews a quote that has not been marked yet.
+func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
+	tree := valid.Node()
+	budget := pmdoc.NewWriteBudget()
+	at, ok := pmdoc.ContainingTextblock(tree, match.From)
+	if !ok {
+		return nil, &ErrInvalidOp{Field: "quote", Reason: "the quote must start in a text block"}
+	}
+	if err := refuseCutLink(tree, at, match, with); err != nil {
+		return nil, err
+	}
+	code := at.Node.Type == "code_block"
+	var replacement *pmdoc.Node
+	var err error
+	if code {
+		replacement = codeReplacement(acceptedCode(tree, with, at, match))
+	} else if replacement, err = inlineAware(with, edgesOf(at, match), opensDocument(tree, match.From), budget, tree); err != nil {
+		return nil, err
+	}
+	// Inline replacements stay within the original spans and anchors, except
+	// the accepted suggestion's own mark and any replaced whole autolink.
+	inline := code || isInlineDocument(replacement)
+	if inline {
+		anchors, spans := pmdoc.MarksCovering(tree, match)
+		pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
+			markID, held := mark.Attrs.ID().Get()
+			return mark.Type == string(MarkSuggestion) && held && markID == id
+		}))
+		pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, match))
+	}
+	next, cut, err := valid.SpliceCut(match, replacement)
+	if err != nil {
+		return nil, acceptSpliceRefusal(err)
+	}
+	found, err := matchedBlocks(valid, match)
+	if err != nil {
+		return nil, err
+	}
+	if padsLikeTheBrowser(tree, match, at, inline) {
+		if next, err = padCutTables(next, found, cut, budget); err != nil {
+			return nil, acceptSpliceRefusal(err)
+		}
+	}
+	backs := blockReadBacks{}
+	if code {
+		if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
+			return nil, err
+		}
+	}
+	next = settleAccepted(valid, next, found, with)
+	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+		return nil, err
+	}
+	if !insideAsk(at) {
+		if err := refuseUnreadableAccept(valid, next, found, match, at, with, replacement, backs); err != nil {
+			return nil, err
+		}
+		if err := refuseReshapedAccept(valid, next, found, match, at, with, replacement, backs); err != nil {
+			return nil, err
+		}
+	}
+	if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
+	}
+	if err := refuseBrokenAsks(tree, next); err != nil {
+		return nil, err
+	}
+	if err := refuseMisreadAccept(tree, next, with); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 // refuseCutLink refuses an accepted suggestion over part of a link written as its own text - a
 // bare URL, an autolink, a www link or an email address - and not all of it, naming replace_with
 // and the whole link, with nothing written and the suggestion left open: the accepted text would

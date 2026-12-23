@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -105,6 +104,9 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			return err
 		}
 		tree := valid.Node()
+		if err := checkReviewedDocument(ctx, valid); err != nil {
+			return err
+		}
 
 		var markErr error
 		transact(func(txn *crdt.Transaction) {
@@ -320,6 +322,16 @@ func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, a
 	return err
 }
 
+type replaceSuggestionOnlyKey struct{}
+
+// WithReplacementRejection permits removing a replacement mark, not deleting
+// the document text an insertion mark owns.
+func WithReplacementRejection(ctx context.Context) context.Context {
+	return context.WithValue(ctx, replaceSuggestionOnlyKey{}, true)
+}
+
+var ErrSuggestionNoLongerReplacement = errors.New("the suggestion no longer marks a replacement")
+
 // RejectDeletedCommentSuggestion rejects the pending suggestion of a comment its author is
 // deleting: the mark goes and an insert suggestion's text goes with it, as RejectSuggestion
 // does. Its caller's joined transaction holds the document owner's lock and has decided under that
@@ -380,6 +392,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if err != nil {
 			return err
 		}
+		if !accept && kind != "replace" && ctx.Value(replaceSuggestionOnlyKey{}) == true {
+			return ErrSuggestionNoLongerReplacement
+		}
 
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		if !splice {
@@ -438,94 +453,12 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return write(next, nil)
 		}
 
-		// A suggestion's text reaches the document with line feeds alone (pmdoc.LineFeeds). It is
-		// stored so when the suggestion is created, but one created before that holds its text as
-		// sent.
 		with := pmdoc.LineFeeds(replaceWith)
-		// The replacement's markdown and the tables its splice cuts are this accept's to pad.
-		budget := pmdoc.NewWriteBudget()
-		at, _ := pmdoc.ContainingTextblock(tree, range_.From)
-		if err := refuseCutLink(tree, at, range_, with); err != nil {
-			return err
-		}
-		code := at.Node.Type == "code_block"
-		var replacement *pmdoc.Node
-		if code {
-			replacement = codeReplacement(acceptedCode(tree, with, at, range_))
-		} else if replacement, err = inlineAware(with, edgesOf(at, range_), opensDocument(tree, range_.From), budget, tree); err != nil {
-			return err
-		}
-		// Accepted text stays inside every ask and comment anchor the suggestion lay wholly inside,
-		// as an edit's replacement does, and the suggestion's own mark goes with the text it
-		// replaced. It stays inside every bold, italic, struck, link or code span the suggestion
-		// lay wholly inside too, as an edit's replacement does (applyReplace), so the span stays
-		// whole; text that writes a mark of the span's type itself keeps its own. Only text that
-		// stays in the textblock carries them: a block replacement can land a code block, which an
-		// ask's mark cannot cover. A suggestion over part of a link written as its own text is
-		// refused before this (refuseCutLink), and one over the whole of it leaves the link to the
-		// replacement, as an edit's find does (pmdoc.WithoutWholeLinkWrittenAsItsText): an address
-		// in it is a link of its own, and words are written with no link.
-		inline := code || isInlineDocument(replacement)
-		if inline {
-			anchors, spans := pmdoc.MarksCovering(tree, range_)
-			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
-				markID, held := mark.Attrs.ID().Get()
-				return mark.Type == string(MarkSuggestion) && held && markID == id
-			}))
-			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
-		}
-		next, cut, err := valid.SpliceCut(range_, replacement)
-		if err != nil {
-			return acceptSpliceRefusal(err)
-		}
-		// Where the suggestion lies in the document the accept started from, which every refusal
-		// below reads against the tree it holds then (matchedBlocks).
-		found, err := matchedBlocks(valid, range_)
+		next, err := acceptedSuggestionTree(valid, range_, id, with)
 		if err != nil {
 			return err
 		}
-		// The browser editor's table plugin pads a table the accept cut to its width, as it does
-		// after a reject, before anything reads the accept back, where the browser's accept writes
-		// the replacement where Splice does (padsLikeTheBrowser).
-		if padsLikeTheBrowser(tree, range_, at, inline) {
-			if next, err = padCutTables(next, found, cut, budget); err != nil {
-				return acceptSpliceRefusal(err)
-			}
-		}
-		// The checks below read the blocks this accept changed, several of them the same blocks:
-		// each block is rendered and parsed once for all of them (blockReadBacks). A block the
-		// settlement rewrites (settleAccepted) is another node, and is read back again.
-		backs := blockReadBacks{}
-		if code {
-			if err := refuseAcceptedCodeThatReshapes(valid, next, found, at, with, backs); err != nil {
-				return err
-			}
-		}
-		next = settleAccepted(valid, next, found, with)
-		if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
-			return err
-		}
-		if !insideAsk(at) {
-			if err := refuseUnreadableAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return err
-			}
-			if err := refuseReshapedAccept(valid, next, found, range_, at, with, replacement, backs); err != nil {
-				return err
-			}
-		}
-		if err := pmdoc.RepeatedBlockID(tree, next, replacement); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
-		}
-		if err := refuseBrokenAsks(tree, next); err != nil {
-			return err
-		}
-		if err := refuseMisreadAccept(tree, next, with); err != nil {
-			return err
-		}
-		// The checks above read the blocks the accept changed and the values its replacement
-		// writes; only the write judges each block by its place among the blocks of its id, which
-		// is where a split's second half of a sized task sets a size, and a rewrite of one of two
-		// copies of a task changes one.
+		// Only the write judges each block by its place among the blocks of its id.
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
