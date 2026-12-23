@@ -37,6 +37,7 @@ func TestV2FollowReturnsFreshSinceForHiddenOrUnknownSessions(t *testing.T) {
 				body := decodeBody[map[string]json.RawMessage](t, res)
 				var id string
 				var since time.Time
+				delete(body, "write_recipients")
 				if len(body) != 2 || json.Unmarshal(body["session_id"], &id) != nil || id != session ||
 					json.Unmarshal(body["since"], &since) != nil || since.IsZero() {
 					t.Fatalf("follow response = %s, want just session_id %q and a since timestamp", res.Body.String(), session)

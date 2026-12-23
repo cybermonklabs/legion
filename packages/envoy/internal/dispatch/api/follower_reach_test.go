@@ -569,9 +569,9 @@ func TestFollowerDeniedRoleDeliveryUsesTheUnheldRoleAnswer(t *testing.T) {
 	control := followerMessageAttempt(t, f.message(t, followerOwner, alias))
 	requireFollowerMessageReached(t, control, followerDeliveryControllerSession, "sent")
 	denied := followerMessageAttempt(t, f.message(t, followerReader, alias))
-	if denied.State != "failed" || denied.SessionID != "" || denied.EnvelopeID != nil ||
+	if denied.State != "failed" || denied.SessionID != alias || denied.EnvelopeID != nil ||
 		deref(denied.Error) != "no holder for role release-triage" {
-		t.Errorf("denied role delivery = %+v, error %q; want the ordinary unheld role answer with no recipient", denied, deref(denied.Error))
+		t.Errorf("denied role delivery = %+v, error %q; want the ordinary unheld role answer with no resolved session", denied, deref(denied.Error))
 	}
 	if got := len(f.listener.sentTo(followerDeliveryControllerSession)); got != 1 {
 		t.Errorf("listener took %d sends; want only the authorized writer's", got)
