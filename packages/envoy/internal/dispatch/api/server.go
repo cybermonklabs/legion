@@ -114,6 +114,18 @@ type Deps struct {
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
 	CIStamps      CIStamps
+	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase
+	// email: one signed in as themselves lists the members and sets a member's kind (members.go),
+	// and reads and changes every project's access record (routeRow.AdminsReach,
+	// project_access.go), though none of a private project's content its list does not give them;
+	// an agent's credential acting for one is held to its own list (adminReaches). Empty names
+	// nobody.
+	Admins []string
+	// AccessAccounts are the verified service-account tokens that read the project and person
+	// access answers the secrets broker reads, each a subject bound to its issuer (cmd/dispatch:
+	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
+	// routes admit no caller.
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -511,6 +523,9 @@ type DepsInput struct {
 	IdentityCacheOff bool
 	AgentTokens      *auth.SharedAgentTokens
 	CIStamps         CIStamps
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
+	Admins         []string
+	AccessAccounts []ServiceSubject
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -769,6 +784,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
 		CIStamps:                 input.CIStamps,
+		Admins:                   input.Admins,
+		AccessAccounts:           input.AccessAccounts,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -2272,13 +2289,15 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS lists any subject, a
-// verified token resolves only as a listed subject of its own issuer on the project repositories
-// route, and is otherwise the 401 UNAUTHORIZED of a bearer Dispatch does not know
-// (servesServiceToken, errServiceTokenOffItsRoute): no other workload of a trusted cluster is an
-// unscoped caller, a service account of a listed name in another trusted cluster among them, and
-// the broker's own credential reads nothing else. The access-log line still names its subject,
-// with its issuer's name where DISPATCH_OIDC_ISSUER names its issuers (serviceCaller).
+// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
+// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
+// its own issuer on the project repositories route, or as an entry of its own issuer that
+// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
+// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
+// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
+// another trusted cluster among them, and the broker's own credential reads nothing else. The
+// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
+// its issuers (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
