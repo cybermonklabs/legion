@@ -28,9 +28,9 @@ type projectAccessInput struct {
 	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE in this release."`
 }
 
-// getProjectAccess answers GET /projects/{key}/access: the project's owner, visibility, list and
-// Slack channels, as the caller's viewer reads them, so a project it does not see answers as a key
-// no project holds, and to an administrator every project's it reaches (adminReaches).
+// getProjectAccess answers the project access record, limited to the viewer and owner for a
+// restricted member. A hidden project answers as a key no project holds, except for administrators
+// who can reach its access record without reaching its content (adminReaches).
 func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -49,7 +49,31 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeAccessError(w, r, err)
 		return
 	}
+	if viewer.Restricted {
+		answer = limitedAccessRecord(answer, viewer.Person)
+	}
 	WriteJSON(w, http.StatusOK, answer)
+}
+
+// limitedAccessRecord narrows the list in place. It does not add the owner or viewer if unlisted.
+func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
+	person, owner := model.CanonicalLogin(person), model.CanonicalLogin(record.Owner)
+	people := slices.DeleteFunc(record.People, func(email string) bool {
+		login := model.CanonicalLogin(email)
+		return login != person && login != owner
+	})
+	if people == nil {
+		people = []string{}
+	}
+	return model.ProjectAccess{
+		Project:       record.Project,
+		Owner:         record.Owner,
+		Visibility:    record.Visibility,
+		People:        people,
+		Groups:        []string{},
+		NotSignedIn:   []string{},
+		SlackChannels: []string{},
+	}
 }
 
 // putProjectAccess answers PUT /projects/{key}/access: the project's new visibility, then its new

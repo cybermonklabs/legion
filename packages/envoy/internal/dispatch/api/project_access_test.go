@@ -6,7 +6,9 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -120,6 +122,130 @@ func (f accessFixture) accessChangers(t *testing.T, key string) []string {
 		t.Fatalf("read %s's access changes: %v", key, err)
 	}
 	return changers
+}
+
+func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "SHARED")
+	f.makePrivate(t, "SHARED")
+	const pending, group, channel = "pending@example.com", "operators", "C0123456789"
+	ctx := context.Background()
+	by := model.Actor{Kind: "user", ID: accessOwner}
+	accessWrite(t, f.database, "set SHARED's access list and channel", func(tx pgx.Tx) error {
+		if _, _, err := access.PutGroup(ctx, tx, f.deps.Events, group, accessOwner, []string{accessFull}, by); err != nil {
+			return err
+		}
+		for _, person := range []string{accessOwner, accessRestricted, accessFull, pending} {
+			if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "SHARED", "person", person, by); err != nil {
+				return err
+			}
+		}
+		if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "SHARED", "group", group, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetSlackChannels(ctx, tx, f.deps.Events, "SHARED", []string{channel}, by, model.ServerViewer)
+		return err
+	})
+	minted := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+		"name": "SHARED reader", "projects": []string{"SHARED"}, "scopes": []string{model.ScopePerson},
+	}, accessRestricted)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint limited member's token: %d %s", minted.Code, minted.Body.String())
+	}
+	token := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, minted).Token
+
+	limited := model.ProjectAccess{
+		Project: "SHARED", Owner: accessOwner, Visibility: model.ProjectPrivate,
+		People: []string{accessOwner, accessRestricted}, Groups: []string{},
+		NotSignedIn: []string{}, SlackChannels: []string{},
+	}
+	full := model.ProjectAccess{
+		Project: "SHARED", Owner: accessOwner, Visibility: model.ProjectPrivate,
+		People: []string{accessFull, accessOwner, pending, accessRestricted}, Groups: []string{group},
+		NotSignedIn: []string{pending}, SlackChannels: []string{channel},
+	}
+	check := func(t *testing.T, response *httptest.ResponseRecorder, want model.ProjectAccess, wantChannelTime bool) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("read access: %d %s", response.Code, response.Body.String())
+		}
+		got := decodeBody[model.ProjectAccess](t, response)
+		if (got.SlackChannelsChangedAt != nil) != wantChannelTime {
+			t.Errorf("channel change timestamp = %v, want present: %t", got.SlackChannelsChangedAt, wantChannelTime)
+		}
+		got.SlackChannelsChangedAt = nil
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("access record = %+v, want %+v", got, want)
+		}
+	}
+	checkLimited := func(t *testing.T, response *httptest.ResponseRecorder, want model.ProjectAccess) {
+		t.Helper()
+		if response.Code == http.StatusOK {
+			object := decodeBody[map[string]json.RawMessage](t, response)
+			wantKeys := []string{"groups", "not_signed_in", "owner", "people", "project", "slack_channels", "slack_channels_changed_at", "visibility"}
+			if keys := slices.Sorted(maps.Keys(object)); !slices.Equal(keys, wantKeys) {
+				t.Fatalf("limited access JSON keys = %v, want %v", keys, wantKeys)
+			}
+		}
+		check(t, response, want, false)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/SHARED/access"
+		t.Run(version+"/full sign-in", func(t *testing.T) {
+			check(t, f.send(t, http.MethodGet, path, nil, accessFull), full, true)
+		})
+		t.Run(version+"/limited sign-in", func(t *testing.T) {
+			checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+		})
+	}
+	t.Run("v2/limited token", func(t *testing.T) {
+		checkLimited(t, agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/SHARED/access", nil, token), limited)
+	})
+
+	t.Run("listed owner who never signed in", func(t *testing.T) {
+		const legacyOwner = "legacy-owner@example.com"
+		seedExec(t, f.database, "insert a project with a legacy owner",
+			`insert into projects (key, name, default_assignee) values ('LEGACY', 'Legacy', $1)`, legacyOwner)
+		f.makePrivate(t, "LEGACY")
+		accessWrite(t, f.database, "list LEGACY's readers", func(tx pgx.Tx) error {
+			for _, person := range []string{accessFull, accessRestricted} {
+				if _, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "LEGACY", "person", person, by); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		const path = "/api/v2/projects/LEGACY/access"
+		limited := model.ProjectAccess{
+			Project: "LEGACY", Owner: legacyOwner, Visibility: model.ProjectPrivate,
+			People: []string{accessRestricted}, Groups: []string{},
+			NotSignedIn: []string{}, SlackChannels: []string{},
+		}
+		checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+		accessWrite(t, f.database, "list LEGACY's owner", func(tx pgx.Tx) error {
+			_, _, err := access.AddPrincipal(ctx, tx, f.deps.Events, "LEGACY", "person", legacyOwner, by)
+			return err
+		})
+		full := model.ProjectAccess{
+			Project: "LEGACY", Owner: legacyOwner, Visibility: model.ProjectPrivate,
+			People: []string{accessFull, legacyOwner, accessRestricted}, Groups: []string{},
+			NotSignedIn: []string{legacyOwner}, SlackChannels: []string{},
+		}
+		check(t, f.send(t, http.MethodGet, path, nil, accessFull), full, false)
+		limited.People = []string{legacyOwner, accessRestricted}
+		checkLimited(t, f.send(t, http.MethodGet, path, nil, accessRestricted), limited)
+	})
+
+	t.Run("restricted owner", func(t *testing.T) {
+		seedExec(t, f.database, "make SHARED's owner restricted",
+			`update people set member_kind = 'restricted' where email = $1`, accessOwner)
+		owned := limited
+		owned.People = []string{accessOwner}
+		checkLimited(t, f.send(t, http.MethodGet, "/api/v2/projects/SHARED/access", nil, accessOwner), owned)
+	})
 }
 
 // Only the owner, while a full member, and an administrator change a project's access: a full
