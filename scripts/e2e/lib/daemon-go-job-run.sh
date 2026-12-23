@@ -268,30 +268,29 @@ daemon_go_fixtures() {
 }
 
 daemon_go_fixture_env() {
-  local manifest=$1 env_file=$2 fixtures labels
+  local manifest=$1 env_file=$2 diagnostic env_ready=false
   local -a fixture_env=()
-  if ! fixtures=$(jq -er '
-    def text_array: type == "array" and all(.[]; type == "string" and length > 0);
-    if (.labels | text_array) and (.errors | text_array) then
-      (.labels | join(", ")), .errors[]
-    else error("invalid fixture preparation record") end
+  if [ -f "$env_file" ] && mapfile -d '' -t fixture_env <"$env_file"; then env_ready=true; fi
+  if ! diagnostic=$(jq -er --argjson ready "$env_ready" --argjson bindings "${#fixture_env[@]}" \
+    --arg path "$env_file" '
+    (.labels | join(", ")) as $labels |
+    if (.errors | length) > 0 then
+      [if $labels != "" then "Required Bazel fixtures: \($labels)" else empty end, .errors[]] | join("\n")
+    elif ($ready | not) or ($labels != "" and $bindings == 0) then
+      "Could not read fixture environment \($path)\(if $labels == "" then "" else " for \($labels)" end)."
+    else "" end
   ' "$manifest"); then
     printf 'Could not read fixture preparation at %s.\n' "$manifest" >&2
     return 1
   fi
-  labels=${fixtures%%$'\n'*}
-  if [[ "$fixtures" == *$'\n'* ]]; then
-    if [ -n "$labels" ]; then printf 'Required Bazel fixtures: %s\n' "$labels" >&2; fi
-    printf '%s\n' "${fixtures#*$'\n'}" >&2
+  if [ -n "$diagnostic" ]; then
+    printf '%s\n' "$diagnostic" >&2
     return 1
   fi
-  [ -n "$labels" ] || return 0
-  if [ ! -f "$env_file" ] || ! mapfile -d '' -t fixture_env <"$env_file" || [ "${#fixture_env[@]}" -eq 0 ]; then
-    printf 'Could not read required fixture environment %s for %s.\n' "$env_file" "$labels" >&2
-    return 1
+  if [ "${#fixture_env[@]}" -ne 0 ]; then
+    runfiles+=("${fixture_env[@]}")
+    cat "$fixtures_dir/stderr" >>"$errors"
   fi
-  runfiles+=("${fixture_env[@]}")
-  cat "$fixtures_dir/stderr" >>"$errors"
 }
 
 daemon_go_record_setup_error() {
@@ -329,17 +328,7 @@ daemon_go_report_setup_errors() {
     [ "$result" != NOT_RUN ] || continue
     printf 'Step %s: %s %s in %s\n' "$n" "$name" "$result" "$where" >&2
   done
-  jq -r '
-    .ci_only[] |
-    ([
-      (.targets[].requires.tags[] |
-        if . == "requires-docker" then "Docker"
-        elif . == "requires-userns" then "an unprivileged user namespace"
-        else "the Bazel tag \(.)" end),
-      (.targets[].requires.services[] | "the Bazel service \(.)")
-    ] | unique | join(" and ")) as $need |
-    "Step \(.step): CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
-  ' "$out/run.json" >&2
+  jq -r --argjson with_step true -f "$(dirname "${BASH_SOURCE[0]}")/daemon-go-ci-only-report.jq" "$out/run.json" >&2
 }
 
 daemon_go_selected_runs() {

@@ -109,7 +109,9 @@ This includes pure tests when their only target declares one of those services.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks, including for completed steps when a different step fails setup.
 If the Job cannot read the Bazel rules or write the test selection files, it runs no Go tests and the client exits 3.
-If the Job cannot build or resolve a required fixture, cannot read the prepared fixture environment, or cannot use a step's test selection, it records that step as `setup_failed` and runs the other steps.
+If a step declares a fixture incorrectly, the Job records that step as `setup_failed` and runs the other steps.
+For example, a fixture variable can name a file that the Bazel test rule omits from `data`.
+The Job does the same if it cannot build or resolve a required fixture, read the prepared fixture environment, or use the test selection for that step.
 The client exits 3 and prints the affected step, the fixture labels or setup file path, the error, and any completed results.
 The client prints the run's bucket output path.
 The Job saves `run.json`, the completed step artifacts, and the error in `artifacts/step-<n>.setup_failed` at that path, not in the local `--out` directory.

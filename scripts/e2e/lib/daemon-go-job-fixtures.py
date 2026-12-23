@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 TOOLS = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(TOOLS / "bazel"), str(TOOLS / ".github/scripts"), str(TOOLS / ".github/scripts/ci-targets")]
@@ -120,6 +121,12 @@ def build_outputs(bazel, config, targets):
     return paths, output_base
 
 
+class FixtureBinding(NamedTuple):
+    variables: dict[str, tuple[str, ...]]
+    targets: list[str]
+    errors: list[str]
+
+
 def step_bindings(groups, catalogs, errors_by_package):
     bindings = []
     for group in groups:
@@ -138,7 +145,7 @@ def step_bindings(groups, catalogs, errors_by_package):
                 step[key] = next(iter(choices_for_key))
             else:
                 errors.append(f"The selected targets declare different runfiles for {key}: {', '.join(sorted(labels))}.")
-        bindings.append((step, sorted(targets), errors))
+        bindings.append(FixtureBinding(step, sorted(targets), errors))
     return bindings
 
 
@@ -146,9 +153,9 @@ def fixture_batches(bindings):
     # Batch targets with identical dependent steps so one failed build cannot stop a step
     # whose fixtures belong to another batch. Build each requested target at most once.
     dependents = defaultdict(list)
-    for n, (_, targets, errors) in enumerate(bindings):
-        if not errors:
-            for label in targets:
+    for n, binding in enumerate(bindings, start=1):
+        if not binding.errors:
+            for label in binding.targets:
                 dependents[label].append(n)
     batches = defaultdict(list)
     for label, steps in dependents.items():
@@ -201,6 +208,7 @@ def prepare(directory, config, daemon_helper):
     bindings = step_bindings(groups, catalogs, errors_by_package)
     batches = fixture_batches(bindings)
     paths, root = {}, None
+    failed = {}
     if batches:
         flags = []
         try:
@@ -211,24 +219,24 @@ def prepare(directory, config, daemon_helper):
         if config.get("race"):
             flags.append("--config=race")
         bazel = [os.environ.get("BAZEL", "bazel"), "--batch"]
-        for steps, targets in batches.items():
+        for targets in batches.values():
             try:
                 outputs, root = build_outputs(bazel, flags, targets)
                 paths.update(outputs)
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 print(error, file=sys.stderr)
-                for index in steps:
-                    bindings[index][2].append(f"{', '.join(targets)}: {error}")
-    for n, (step, targets, errors) in enumerate(bindings, start=1):
-        if targets and not errors:
+                failed.update(dict.fromkeys(targets, f"{', '.join(targets)}: {error}"))
+    for n, binding in enumerate(bindings, start=1):
+        errors = binding.errors + list(dict.fromkeys(failed[label] for label in binding.targets if label in failed))
+        if not errors:
             helper = daemon_helper if config["steps"][n - 1]["dir"] == "packages/daemon" else ""
             try:
-                env = step_env(step, paths, root, errors, helper)
+                env = step_env(binding.variables, paths, root, errors, helper)
                 if not errors:
                     (directory / f"{n}.env").write_bytes(env)
             except OSError as error:
                 errors.append(f"Could not prepare the fixture environment: {error}")
-        (directory / f"{n}.fixtures.json").write_text(json.dumps({"labels": targets, "errors": errors}))
+        (directory / f"{n}.fixtures.json").write_text(json.dumps({"labels": binding.targets, "errors": errors}))
     notice = " ".join(dict.fromkeys(notices))
     (directory / "notice").write_text(f"{notice}\n" if notice else "")
 
