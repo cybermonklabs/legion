@@ -276,11 +276,12 @@ function CompactInboxRowBody({
     previewText = phone ? thread.subject : (deletedReply ?? thread.reply.first_line);
     preview = phone ? (
       <>
-        {thread.kind === "agent" ? null : (
+        {/* Give the deletion notice the whole preview so the writer's name cannot hide it. */}
+        {thread.kind !== "agent" && thread.deleted_at == null ? (
           <span className="font-semibold">
             <AgentName actor={thread.reply.author} inline kind="static" />:{" "}
           </span>
-        )}
+        ) : null}
         {subject}
       </>
     ) : (
