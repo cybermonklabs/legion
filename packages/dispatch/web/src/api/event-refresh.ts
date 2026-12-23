@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -12,9 +12,10 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  inboxQuery,
+  inboxKey,
   inboxThreadsKey,
   myAsksKey,
+  myInboxKey,
   myRepliesKey,
   projectArchitectureSourcesQuery,
   projectDefaultAssigneesQuery,
@@ -61,7 +62,6 @@ import { isViewer } from "./write-events";
  * existed, or by an older server mid-rollout - falls back to what any value could have moved.
  */
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -1139,10 +1139,12 @@ function issueWriteTargets(
   }
 
   // Ask rows show the same gate as well as the issue's title, status, priority and assignee.
-  // A close drops the issue's rows. A reopen puts its open asks back, so the Inbox must
-  // refresh even if it has no row of the issue to test.
+  // A close drops the issue's rows. A reopen puts its open asks back, and an assignee move to or
+  // from the viewer can make an ask without an explicit recipient wait on them: the Inbox lists
+  // the reader's own asks alone (`waiting_on=me`), so it holds no row of such an ask to test, and
+  // must refresh whatever rows it has.
   if (!created) {
-    if (moved("closed_at") && !closed) {
+    if ((moved("closed_at") && !closed) || (moved("assignee") && namesViewer(event, viewer))) {
       targets.push({ queryKey: inboxKey });
     } else if (
       closed ||
@@ -2680,5 +2682,17 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
+  // The Inbox count (`myInboxKey`) moves with the reader's ask counts and thread reads: it is read
+  // again on each event with a target that has no test of rows and refreshes every read under
+  // `myAsksKey` or `myRepliesKey` (`ASK_COUNTS`, every thread read of the reader's), and on no
+  // other. A target that tests rows (`inboxRowsOf`, `inboxThreadRowsOf`) tests rows a count does
+  // not hold; the list read it sets off writes the counts it answers (`readMyInbox`).
+  const movesCounts = targets.some(
+    ({ exact, queryKey, when }) =>
+      when === undefined &&
+      exact !== true &&
+      (partialMatchKey(myAsksKey, queryKey) || partialMatchKey(myRepliesKey, queryKey))
+  );
+  if (movesCounts) targets.push({ queryKey: myInboxKey });
   return targets;
 }
