@@ -115,7 +115,8 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
         have atRow := Option.some.inj (ready.rowAt.symm.trans found)
         subst x
         exact ⟨row.withStop key (.person 0), rfl, rfl, rfl⟩
-      · rw [ready.noOther i atIssue] at found
+      · change (world s).dispatch.issues i = some x at found
+        rw [ready.noOther i atIssue] at found
         cases found
     · rintro _ ⟨kind, _⟩ effect no; cases kind <;> cases no
     · rintro i ⟨kind, id⟩ consumed
@@ -132,7 +133,8 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) (ready : Can
           have exactStamp := Option.some.inj (ready.stamped.symm.trans found)
           subst effect
           exact ⟨row, ready.rowAt, Or.inl ready.currentMode, ready.unreceived, ready.undisposed, trivial⟩
-        · rw [ready.stamped]
+        · change (s.native.drain.rows 0).effects addr = none → _
+          rw [ready.stamped]
           intro impossible
           cases impossible
       · simp [NativeDrain.captureCommit, answer, Ne.symm atId] at consumed
@@ -251,8 +253,11 @@ private def arriveReply (before : RuleRunner.SenderState) (req : RuleRunner.Requ
 
 private def receiveReply (before : RuleRunner.SenderState) (req : RuleRunner.RequestRef)
     (reply : RuleRunner.ReplyPayload) : RuleRunner.SenderState :=
-  { before with reply := put before.reply req (some reply), offered := put before.offered req none,
-    arrived := put before.arrived req none, expired := put before.expired req none }
+  { before with
+    reply := put before.reply req (some reply)
+    offered := put before.offered req none
+    arrived := put before.arrived req none
+    expired := put before.expired req none }
 
 /-- The sender delivers an existing durable answer on the real transport
 lane. The step at `cut + 1` is the external arrival in the matching script. -/
@@ -283,7 +288,8 @@ def appendReceipt {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := p
   Contracts.Proofs.R12b2.appendCut p2 (RuleRunner.SenderOwner req) (.sender (.receive req))
     (some (.receive req)) ⟨s, recv⟩ (by
       rw [atArrival.1, atArrival.2]
-      exact ⟨rfl, ⟨rfl, .receive _ _ _ nonWork recorded durable fresh (by simp [arrived, offered, arriveReply, offerReply, put])
+      exact ⟨rfl, ⟨rfl, .receive arrived req reply nonWork recorded durable fresh
+        (by simp [arrived, offered, arriveReply, offerReply, put])
         (by simp [arrived, arriveReply, put])⟩, urge _⟩)
 private def grantRef : RuleRunner.RequestRef := .grant 3
 private def terminalRef : RuleRunner.RequestRef := .terminal 21
@@ -312,20 +318,20 @@ def appendExit {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := prof
     (by rw [atRelease.1]; exact transport.grantRecorded)
     (by rw [atRelease.1]; exact transport.grantDurable)
     (by rw [atRelease.1]; exact quiet)
-    (by rw [atRelease.2]; rfl)
-    (by rw [atRelease.2]; rfl)
-    (by rw [atRelease.2]; rfl)
+    (by rw [atRelease.2] <;> rfl)
+    (by rw [atRelease.2] <;> rfl)
+    (by rw [atRelease.2] <;> rfl)
   have atGrant : grantCut.state (cut + 1 + 3) = s ∧
       grantCut.sender (cut + 1 + 3) = collected grantRef grantReply {} := by
-    simpa [grantCut, appendReceipt, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self,
-      collected, atRelease.2] using atRelease.1
+    simp [grantCut, appendReceipt, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self,
+      collected, atRelease.1, atRelease.2]
   exact appendReceipt profile grantCut terminalRef terminalReply (by intro id h; cases h)
     (by rw [atGrant.1]; exact transport.terminalRecorded)
     (by rw [atGrant.1]; exact transport.terminalDurable)
     (by rw [atGrant.1]; exact quiet)
-    (by rw [atGrant.2]; rfl)
-    (by rw [atGrant.2]; rfl)
-    (by rw [atGrant.2]; rfl)
+    (by rw [atGrant.2] <;> rfl)
+    (by rw [atGrant.2] <;> rfl)
+    (by rw [atGrant.2] <;> rfl)
 
 #print axioms appendExit
 
