@@ -4439,7 +4439,7 @@ test("after a pane's upgrade to a bridge that takes receipts, an owed cannot-tel
 // restored session holds its write unknown, as the record would: it answers the Send cannot-tell
 // once and hands the bridge nothing. No control fails this row alone: the saved words row of the
 // Send answers it cannot-tell beside such a bridge whatever the projection holds
-// (`answerByRows`); the state's row "a record saved %s is restored beside a bridge that takes
+// (`answerByRecord`); the state's row "a record saved %s is restored beside a bridge that takes
 // receipts to the answer the record gives" holds the projection's choice
 // (`projection-by-lifecycle`).
 test("a Send whose write's sync was still reading when its pane's file was saved gets one cannot-tell reply after an upgrade to a bridge that takes receipts, and is not handed over again", async () => {
@@ -4545,6 +4545,81 @@ test("a Send whose refusal reply was owed when its pane's process ended gets the
     }
     expect((await session.attemptAtDispatch())?.state).toBe("failed")
     expect(inbox.sends()).toEqual([])
+  } finally {
+    await session.close()
+  }
+})
+
+// Beside a bridge that takes receipts, only a row under its line's own id is a Send's row, so a
+// row of a Send's words that lands while the bridge still holds the Send's line unanswered links
+// nothing to it. A restart while the bridge holds that line then restores no held row's link of
+// the Send: its pass posts no cannot-tell reply, and the bridge's own answer of the line decides
+// it. Control: a session beside such a bridge that holds a row of a writing Send's words
+// (`receipts-holds-words`).
+test("beside a bridge that takes receipts, a row of a Send's words that lands while the bridge holds the Send's line unanswered links nothing, so after a restart no cannot-tell reply comes and the bridge's answer decides the Send", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok", new Promise(() => undefined))
+  const first = await pane(directory)
+  try {
+    void first.deliver(1).catch(() => undefined)
+    await until("the Send's line", () => inbox.send())
+    first.router().observe(liveRow("words-row"))
+    await first.router().idle()
+  } finally {
+    await first.close()
+  }
+  resetUserTurnAcceptsForTests()
+  inbox.answerWith("ok")
+  const second = await pane(directory, new Set(["words-row"]))
+  try {
+    await second.router().recover()
+    expect(second.posts).toEqual([])
+    await second.deliver(2)
+    await second.router().recover()
+    expect(second.posts).toEqual([])
+    expect(inbox.sends()).toHaveLength(2)
+    expect(second.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+  } finally {
+    await second.close()
+  }
+})
+
+// A file an earlier release saved beside a bridge that took no receipts, with no records, can hold
+// a row held while a Send of its words wrote, linked to the Send's reserved attempt. A pane
+// restored beside a bridge that takes receipts has a different bridge from the one that had the
+// Send's line, since beside a bridge that takes receipts no row is linked (row above), and the
+// bridge is Claude Code's parent: the earlier bridge, which keeps no journal, ended with the Claude
+// Code it wrote the line to. No host still holds the line, so the Send gets the cannot-tell reply
+// at once and is not handed over. Control: a link that decides nothing beside such a bridge
+// (`links-decide-nothing`).
+test("a Send a held row was linked to in an earlier release's file gets the cannot-tell reply at once beside a bridge that takes receipts, and is not handed over", async () => {
+  const directory = scratch()
+  const file = userTurnStateFile(directory, SESSION)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: [KEY],
+      handled_before_receipts: [],
+      commands: [],
+      rows: [],
+      receipt_states: [[KEY, "reserved"]],
+      held_links: [[KEY, "words-row"]],
+    }),
+  )
+  const inbox = await bridge(join(directory, "inbox.sock"), "ok")
+  const session = await pane(directory, new Set(["words-row"]))
+  try {
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      [
+        "reply",
+        expect.objectContaining({ error: NATIVE_WRITE_UNKNOWN_REPLY, reason: "transcript_unread" }),
+      ],
+    ])
+    await session.deliver(1)
+    expect(inbox.sends()).toEqual([])
+    expect(session.posts).toHaveLength(1)
   } finally {
     await session.close()
   }
