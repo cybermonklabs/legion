@@ -33,6 +33,7 @@ go_test(
     name = "actorcheck_test",
     srcs = [
         "check_test.go",
+        "delegate_retry_test.go",
         "google_test.go",
         "replay_test.go",
         "serve_test.go",
@@ -48,5 +49,6 @@ go_test(
         "//packages/envoy/topology",
         "@com_authelia_provider_oauth2//storage",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_net//http2",
     ],
 )

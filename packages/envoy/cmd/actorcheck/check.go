@@ -252,6 +252,8 @@ func (s *service) delegate(ctx context.Context, w http.ResponseWriter, peer peer
 		refuse(w, unavailable)
 		return
 	}
+	// A peer may have read the proof even when HTTP/2 reports an unprocessed stream.
+	req.GetBody = nil
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := s.http.Do(req)

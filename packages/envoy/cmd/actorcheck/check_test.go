@@ -219,6 +219,41 @@ func TestConfiguredDelegationCarriesSeparateCredentialAndOriginalTarget(t *testi
 	}
 }
 
+func TestCheckPreservesEmptyPersonAndProjects(t *testing.T) {
+	for _, path := range []string{"local", "delegated"} {
+		t.Run(path, func(t *testing.T) {
+			fixture := newCheckFixture(t)
+			fixture.answer.Person = ""
+			fixture.answer.Service = "system:serviceaccount:example:actor-workload"
+			fixture.answer.Projects = nil
+			s := fixture.service(t, []string{remoteOrigin})
+			issuer := "cipher-actor:production"
+			if path == "delegated" {
+				s.remote = fixtureRemote([]string{remoteOrigin})
+				server := httptest.NewTLSServer(s.handler(true))
+				defer server.Close()
+				s = newCheckFixture(t).service(t, []string{"https://relay.production.example"})
+				s.http = noRedirects(server.Client())
+				issuer = "cipher-actor:staging"
+				s.delegates = map[string]peer{remoteOrigin: {
+					url: server.URL + checkPath, mappingIssuer: issuer, account: fixedAccount(peerToken),
+				}}
+			}
+			w := requestCheck(t, s.handler(false), fixture.prove(t, remoteTarget), "")
+			var got struct {
+				identity
+				Person *string `json:"person"`
+			}
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+				got.Session != "pilot-session" || got.Owner != "theorem-session" || got.ActorUID != "actor-uid" ||
+				got.BindingGeneration != 3 || got.MappingIssuer != issuer ||
+				got.Person == nil || *got.Person != "" || got.Projects == nil || len(got.Projects) != 0 {
+				t.Fatalf("check status = %d; want full identity with an empty person string and an empty projects array", w.Code)
+			}
+		})
+	}
+}
+
 func TestDelegationRefusesRedirectWithoutSendingCredentials(t *testing.T) {
 	f := newCheckFixture(t)
 	s := f.service(t, []string{"https://relay.production.example"})
