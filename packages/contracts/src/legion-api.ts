@@ -308,6 +308,11 @@ const legionPendingTaskView = z.object({
   lastSendError: nonEmptyString.optional(),
 });
 
+export const LegionWaitEnd = z.strictObject({
+  type: z.literal("work.obligation_opened"),
+  id: nonEmptyString.optional(),
+});
+
 /** A declaration on one stored step run. Only its id is read by plugin code; the other fields
  * are passed to the agent and remain optional, as the other answer views do. */
 const legionWaitView = z.object({
@@ -321,6 +326,7 @@ const legionWaitView = z.object({
   claim: nonEmptyString.optional(),
   waitingOn: nonEmptyString.optional(),
   wakeAt: timestamp.optional(),
+  ends_on: z.array(LegionWaitEnd).optional(),
   declaredAt: timestamp.optional(),
   takenEntry: z.number().int().nonnegative().optional(),
   takenDelivery: nonEmptyString.optional(),
@@ -2851,6 +2857,8 @@ export const LegionWaitRequest = z.strictObject({
   secret: nonEmptyString,
   waitingOn: z.string(),
   wakeAt: LegionInstant,
+  wait_id: nonEmptyString.optional(),
+  ends_on: z.array(LegionWaitEnd).optional(),
 });
 
 export const LegionWaitResponse = z.object({ wait: legionWaitView });

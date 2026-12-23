@@ -2,11 +2,11 @@
 
 Run one case against a scratch Dispatch, the pinned Envoy listener and a new NATS server.
 The proof does not start the daemon, an agent or a model.
-This script is the Dispatch-only target for the combined engine runner's `dispatch/<case>` cases.
+Use `dispatch/<case>` on the [engine case runner](engine-cases.md).
 
 ```sh
 LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
-  scripts/e2e/engine-contract.sh tap-control
+  scripts/e2e/engine-cases.sh dispatch/tap-control
 ```
 
 Use a loopback test PostgreSQL with the Dispatch extensions described in the [live rig guide](../../../packages/daemon/internal/daemon/RIG.md#the-inputs).
@@ -45,4 +45,4 @@ The Dispatch test settings apply only with `DISPATCH_TEST_HOOKS=1`:
 
 For a new Dispatch-only case, register it with `registerEngineContractCase` in its own `rig_engine_<case>_live_test.go` file.
 Start the parts with `startEngineContract`; use `startDispatch` before making an HTTP request and `startTap` before publishing an event the proof will read.
-Register the case here only, not again in the combined runner.
+The engine case runner forwards each Dispatch case name to that registry.
