@@ -20,6 +20,7 @@ go_library(
     srcs = [
         "accept.go",
         "api.go",
+        "attribution_pass.go",
         "background.go",
         "background_judge.go",
         "background_loops.go",
@@ -304,6 +305,7 @@ go_test(
 go_test(
     name = "loadtest_test",
     srcs = [
+        "attribution_pass_test.go",
         "background_inventory_test.go",
         "background_judge_test.go",
         "background_phase_test.go",

@@ -442,6 +442,48 @@ func TestTheHubStoreLinesGiveEachClaimsPeakReportedNotGated(t *testing.T) {
 	}
 }
 
+// The bus_stream part's line, reported, names the run's bus stream, its allow_atomic and its
+// dispatch.stream-generation metadata as the copy's NATS gave them: true and 9 from a stream info
+// that holds them, absent from one that holds neither, never false; a step without bus-stream.json
+// has the line unmeasured, naming the file.
+func TestTheBusStreamLineNamesAllowAtomicAndTheGeneration(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	writeJudgeStepJSON(t, dir, summaryFileName, summary{Mix: &mixRecord{Entries: []mixEntryRecord{issueReadPlanned}}, Parts: []string{partBusStream}})
+	line := func(raw string) measure {
+		t.Helper()
+		_ = os.Remove(filepath.Join(dir, busStreamFile))
+		if raw != "" {
+			if err := os.WriteFile(filepath.Join(dir, busStreamFile), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readAssembledInput(t, dir)
+		in, _, err := readJudgeInput(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := runJudgeMeasures(in)
+		if _, named := reportExit(ms); slices.Contains(named, measureBusStream) {
+			t.Errorf("the verdict names the bus stream line: %v", named)
+		}
+		return measureByID(t, ms, measureBusStream)
+	}
+	for _, c := range []struct{ raw, want string }{
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9","_nats.ver":"2.12.0"}},"state":{"messages":4}}`,
+			"the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: allow_atomic true; dispatch.stream-generation 9"},
+		{`{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3},"state":{"messages":4}}`,
+			"the bus stream ENVOY_NOTIFICATIONS as the copy's NATS gave it once the copy was up: allow_atomic absent; dispatch.stream-generation absent"},
+	} {
+		if m := line(c.raw); m.Gated || m.State != measurePass || m.Reason != c.want {
+			t.Errorf("from %s the line is %+v, want reported: %q", c.raw, m, c.want)
+		}
+	}
+	if m := line(""); m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, busStreamFile) {
+		t.Errorf("with no %s the line is %+v, want reported unmeasured naming the file", busStreamFile, m)
+	}
+}
+
 func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -462,6 +504,8 @@ func TestUnreadEvidenceProducesNamedLines(t *testing.T) {
 		{partPhase, prewindowFile, "part.phase", `{"broken":`},
 		{partWebhooks, webhooksFile, "part.webhooks", `{"broken":`},
 		{partStandIns, standInsFileName, "part.stand_ins", `{"broken":`},
+		{partBusStream, busStreamFile, measureBusStream, `{"broken":`},
+		{partBusStream, busStreamFile, measureBusStream, `{"state":{"messages":4}}`},
 	} {
 		t.Run(c.part, func(t *testing.T) {
 			dir := judgeInputFixture(t)

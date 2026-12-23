@@ -729,9 +729,9 @@ case $verb in
         fi
         echo "{\"mode\": \"${publishing_mode%%&*}\"}"
         ;;
-      # The copy's record in the runner, which replay-mix reads the copy's multiple from:
-      # FAKE_COPY_MULTIPLE, 10 unless set.
-      "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" '{schema: 1, multiple: $m}' ;;
+      # The copy's record in the runner, which replay-mix reads the copy's multiple and source from:
+      # FAKE_COPY_MULTIPLE, 10 unless set, and FAKE_COPY_SOURCE, a dump's copy unless set.
+      "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" '{schema: 1, multiple: $m, source: {kind: $k}}' ;;
       # loadgen legion-settings in the runner (stub_legion_start), which names the Legion stand-in in
       # each project's setting as a signed-in person: each run recorded in legion-settings-runs; it
       # fails, as a refused setting does, where FAKE_LEGION_SETTINGS_FAIL is set.
@@ -788,6 +788,11 @@ case $verb in
       # records the call; its script composes the DSN but carries no credential on a command line.
       *"/work/loadgen fleet-peers"*)
         printf '%s\n' "$c" >>"$FAKE_DIR/fleet-peers-runs"
+        ;;
+      # replay-mix on a seed's copy: loadgen attribution-passes reads the window's attribution
+      # passes into the step. The fake records its flags.
+      *"/work/loadgen attribution-passes "*)
+        printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
       'sh -c umask 077; IFS= read -r token'*)
         IFS= read -r service
@@ -932,6 +937,10 @@ case $verb in
               "$at" >>"$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/cgroup.jsonl"
           done
         fi
+        ;;
+      # The run's bus stream holds allow_atomic and its generation, which replay-mix records.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream info ENVOY_NOTIFICATIONS --json")
+        echo '{"config":{"name":"ENVOY_NOTIFICATIONS","num_replicas":3,"allow_atomic":true,"metadata":{"dispatch.stream-generation":"9"}},"state":{"messages":0}}'
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
       # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
@@ -4471,6 +4480,15 @@ done
   fail "replay-mix did not run judge-input then job-files after the final lines (scale0 $scale0, judge $judge, jobfiles $jobfiles)"
 grep -q '^pg-smoke .*/work/loadgen pg-statements -step /work/steps/smoke -meta /work/steps/smoke/meta.json -pg-file ' "$fake/runner-starts" ||
   fail "replay-mix's statements reader does not wait for window_start in meta.json: $(grep '^pg-smoke ' "$fake/runner-starts")"
+# Once the copy is up and before the run, replay-mix reads its bus stream's info through nats-box
+# into the step and the runner's step directory, declares the bus_stream part and ships the file.
+bus=$(rline 'stream info ENVOY_NOTIFICATIONS --json')
+{ [ -n "$bus" ] && ((bus < run_at)); } || fail "replay-mix did not read its bus stream's info before the run (kubectl.log lines ${bus:-none}, run $run_at)"
+jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true and .config.metadata["dispatch.stream-generation"] == "9"' "$run_dir/steps/smoke/bus-stream.json" >/dev/null ||
+  fail "replay-mix wrote no bus-stream.json of the stream's info: $(cat "$run_dir/steps/smoke/bus-stream.json" 2>/dev/null)"
+cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus-stream.json" || fail "replay-mix did not put bus-stream.json into the runner's step directory"
+grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
+grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
 # The run drives the mix with the copy's copy.json and its DSN by file, and the probe.
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
@@ -6176,7 +6194,7 @@ part_tenfold_seed() {
 # ---- tenfold --seed: the harness's seed in place of the dump, in-cluster, nothing of production ---
 
 local incluster_loadgen=$tmp/incluster-loadgen incluster_fixturebuckets=$tmp/incluster-fixturebuckets
-local envimg oldimg mix_args incluster_env incluster_args bad flags run_dir created seedfin_at mult_at run_at
+local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad flags run_dir created seedfin_at mult_at run_at
 local seed_create head_create head_complete head_scale readyz
 # The image's baked static loadgen and fixturebuckets, which in-cluster up installs in place of a go
 # build (as part incluster-up builds them).
@@ -6190,6 +6208,10 @@ incluster_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --di
   --dispatch-image "$envimg" --listener-image "ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})"
   --legion-sample "$legion_sample")
 mix_args=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --name ts "${embed_args[@]}")
+# A seed's replay stages an attribution pass, which needs the copy's GitHub App and delivery
+# settings: the GitHub fake, and the merges driver that gives the settings.
+seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
+  --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 100)
 
 # The seed is a source of its own: beside the dump, a database outside the pod or copy's own flags,
 # and --seed-image without it, tenfold refuses by name before anything is created.
@@ -6207,9 +6229,18 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   "--seed-multiple 2 --dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none|belong to --seed" \
   "--seed-image $oldimg --dump-bucket $restore_bucket --dump-prefix $restore_prefix --private-projects none|belong to --seed"; do
   read -r -a flags <<<"${bad%%|*}"
-  run_cluster tenfold "${incluster_args[@]}" "${flags[@]}" "${mix_args[@]}"
+  run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" "${flags[@]}" "${mix_args[@]}"
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold took ${bad%%|*}: $(cat "$tmp/out")"
   no_create || fail "tenfold created something before refusing ${bad%%|*}"
+done
+# A seed's run whose copy would hold no GitHub App or no delivery settings, so that no pass takes
+# what its replay stages, is refused before anything is created, naming both flags.
+for flags in "" "--github-fake sample --github-fake-image ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"; do
+  read -r -a bad <<<"$flags"
+  run_cluster tenfold "${incluster_args[@]}" --merge-window-no-record "the test's merge window worker has no record of the day" ${bad[@]+"${bad[@]}"} --seed "${mix_args[@]}"
+  { ((RC != 0)) && grep -qF -- "tenfold: --seed stages stored pull requests for delivery reconcile's attribution pass in the window, which runs only on a copy with a GitHub App and delivery settings: give --github-fake and --merges-per-day" "$tmp/out"; } ||
+    fail "tenfold --seed ${flags:-with neither} was not refused naming --github-fake and --merges-per-day: $(tail -n 3 "$tmp/out")"
+  no_create || fail "tenfold created something before refusing --seed ${flags:-with neither}"
 done
 
 # The seed source in-cluster: up on the pod's Postgres, the seed (loadgen seed, seed-refs and
@@ -6220,7 +6251,8 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed
 export FAKE_FAST_SLEEP='70 30'
 export "${pod_dsn_env[@]}"
 rm -f "$fake/gh.log"
-run_cluster tenfold "${incluster_args[@]}" --seed "${mix_args[@]}"
+export FAKE_COPY_SOURCE=seed
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold --seed exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 [ ! -s "$fake/gh.log" ] || fail "in-cluster tenfold --seed called gh: $(cat "$fake/gh.log")"
@@ -6244,15 +6276,17 @@ mult_at=$(grep -n -m1 'copy-multiply' "$fake/kubectl.log" | cut -d: -f1)
 run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
 { [ -n "$seedfin_at" ] && [ -n "$mult_at" ] && [ -n "$run_at" ] && ((seedfin_at < mult_at && mult_at < run_at)); } ||
   fail "tenfold --seed's order is not the seed, the copy, replay-mix (kubectl.log lines $seedfin_at, $mult_at, $run_at)"
+grep '^replay-mix-ts ' "$fake/runner-starts" | grep -qF -- ' -attribution-stage 120 -attribution-repos cybermonklabs/legion,theorem-labs/agent-infra ' ||
+  fail "tenfold --seed's replay does not stage the attribution pass as its window opens: $(grep '^replay-mix-ts ' "$fake/runner-starts")"
 grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" || fail "tenfold --seed did not make database dispatch again from the seed"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed did not run down (the lock is still there)"
-pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, and --seed-image without it, before anything is created"
+pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, and --seed with no --github-fake or no --merges-per-day, before anything is created"
 
 # A TERM mid-seed, as Kubernetes sends a Job pod it deletes: tenfold exits 143, not the status of
 # whatever ran before the signal, starts nothing after the seed, and tears its run down.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-term
-FAKE_TERM_ON=' sh seed ' run_cluster tenfold "${incluster_args[@]}" --seed "${mix_args[@]}"
+FAKE_TERM_ON=' sh seed ' run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
 ((RC == 143)) || fail "tenfold --seed stopped by a TERM mid-seed exited $RC, not 143: $(tail -n 5 "$tmp/out")"
 [ -e "$fake/term-sent" ] || fail "the fake kubectl sent no TERM: no call held ' sh seed '"
 grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "tenfold's exit after a TERM does not say status 143: $(grep -F 'tenfold: exiting' "$tmp/out")"
@@ -6266,7 +6300,7 @@ pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-image
 export FAKE_MIGRATE_IMAGE=${envimg#*@}
-run_cluster tenfold "${incluster_args[@]}" --seed --seed-image "$oldimg" --seed-multiple 2 "${mix_args[@]}"
+run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed --seed-image "$oldimg" --seed-multiple 2 "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold --seed --seed-image exited $RC: $(cat "$tmp/out")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 grep -qE "/work/loadgen copy -target incluster .* -multiple 2 -private-projects none " "$fake/runner-starts" ||
@@ -6295,7 +6329,7 @@ unset FAKE_MIGRATE_IMAGE
 # pod, since the pod goes with the run.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
-FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" --seed "${mix_args[@]}"
+FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
 { ((RC != 0)) && grep -qF 'its log is /work/logs/stub-broker.log in the runner pod' "$tmp/out" &&
   grep -qF 'the last 40 lines of /work/logs/stub-broker.log in the runner pod:' "$tmp/out" && grep -qxF 'fake runner log tail' "$tmp/out"; } ||
   fail "in-cluster, the stop that names the stand-in's log in the runner pod did not print its last lines (exit $RC): $(tail -n 5 "$tmp/out")"
@@ -6679,8 +6713,8 @@ jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-star
   fail "pods-window-start.json does not hold the Dispatch pod running as the window opened"
 ! jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-end.json" >/dev/null ||
   fail "pods-window-end.json holds the Dispatch pod the kill deleted in the window, so it was not listed at the window's end"
-grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins ' "$fake/runner-starts" ||
-  fail "loadgen run did not declare its pod, statements, hub, layout, background and stand-in parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
+grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream ' "$fake/runner-starts" ||
+  fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in and bus stream parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
 # The hub store part's file: each hub pod's claim and peak from the run's readings, in the step and
 # in the runner's step directory before judge-input reads it, and shipped with the step's files.
 jq -e '[.pods[].pod] == ["nats-0", "nats-1", "nats-2"] and .stop_pct == 80' "$sdir/hub-store.json" >/dev/null ||

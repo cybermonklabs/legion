@@ -459,6 +459,17 @@
 #       and, apart, Service dispatch's EndpointSlices with each endpoint's pod;
 #       under --layout split it refuses --fleet and --rollback-after-ddl, which run a build as one
 #       Deployment of every role.
+#       On a copy of a seed (the runner's /work/copy/copy.json's source.kind, read before anything
+#       of the replay is made), which holds no backlog of stored pull requests, the run stages one
+#       pass of delivery reconcile's attribution: loadgen run, given -attribution-stage 120 and
+#       production's merge window repositories, writes 120 stored pull requests into the copy as its
+#       window opens, after the warm-up, all crediting one seed issue of no repository, which the
+#       reconcile's next pass, at most five minutes on, moves to nobody inside the window in one
+#       transaction of 120 events, one outbox lane; after the window loadgen attribution-passes
+#       writes <step>/attribution-passes.json, the window's attribution passes and the staging, and
+#       the run names the attribution part (-step-parts). That pass runs only on a copy with
+#       delivery settings and a GitHub App, so a run on a seed with no --merges-per-day or on a copy
+#       with no --github-fake is refused before anything is made.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -600,9 +611,11 @@
 #       started on the seed, its migrate step first, so that step runs on a database the older
 #       build's migrations made.
 #       --seed refuses the dump's flags, --database cloudsql, --reuse-copy, and copy's --multiple,
-#       --baseline-*, --private-projects, --recovery-point and --build-start, by name, and a
+#       --baseline-*, --private-projects, --recovery-point and --build-start, by name, a
 #       --background-multiple above --seed-multiple (the phase writes each item to that many
-#       replicas), before anything is created; the claim is up's --pg-volume (default 100Gi).
+#       replicas), and a run with no --github-fake or no --merges-per-day, whose copy would hold no
+#       GitHub App or no delivery settings for the attribution pass its replay stages (replay-mix's
+#       help), before anything is created; the claim is up's --pg-volume (default 100Gi).
 #       Every sample, --webhook-rates and --embed-sample is held to --mix's named day before anything
 #       is created (up's help, the named day). --background-multiple is held to the copy's multiple
 #       before anything is created where the run gives it (--multiple, --seed-multiple) or reads it
@@ -911,7 +924,11 @@
 # 3's loadgen run directory, with loadgen webhooks' webhooks.json) and, given --background-base,
 # background-base.json; webhooks.json, the window's webhook sender's record (--webhook-rates);
 # pr-subscribers.json, loadgen pr-subscribers' record of the subscribed pull requests and their
-# sessions (see `loadgen pr-subscribers -h`), under --github-fake;
+# sessions (see `loadgen pr-subscribers -h`), under --github-fake; on a copy of a seed,
+# attribution-passes.json, the window's attribution passes and the staging (see `loadgen
+# attribution-passes -h`); bus-stream.json, `nats stream info ENVOY_NOTIFICATIONS --json` read
+# through nats-box once the copy is up, whose allow_atomic and dispatch.stream-generation metadata
+# the report names (a failed read leaves none, which the judge finds unmeasured);
 # stand-ins.json, each stand-in's answer time and what it served in the window (replay_stand_ins:
 # merge_window, chat, model_gateway, identity, secrets_broker, embed, embed_documents, legion and
 # file_store, each {answer_time: "sample", day, source, answers, p50_seconds, p95_seconds} or
@@ -1303,6 +1320,12 @@ BACKGROUND_SECONDS=3600
 # reads them (background_report.go).
 BACKGROUND_BASE_FILE=background-base.json
 WEBHOOKS_FILE=webhooks.json
+# The stored pull requests a run on a copy of a seed stages for delivery reconcile's next
+# attribution pass (loadgen run -attribution-stage), and the step's file of the window's
+# attribution passes, the attribution part's file, as loadgen judge-input reads it
+# (attribution_pass.go).
+ATTRIBUTION_STAGE_ROWS=120
+ATTRIBUTION_PASSES_FILE=attribution-passes.json
 # The conflict worker of production's merge window (MERGE_WINDOW_REPOS_PRODUCTION) is loadgen
 # stub-merge-window (manifests/stub-merge-window.yaml), on the loadtest image: production's worker
 # fetches the repositories' commits from GitHub, which the copy cannot reach and the fake serves no
@@ -8311,7 +8334,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -8401,6 +8424,35 @@ replay_mix_fleet_up() {
   ! "$healthz" || wait_dispatch_healthy
 }
 
+# replay_bus_stream NAME DIR: the run's bus stream's info, ENVOY_NOTIFICATIONS on the copy's NATS
+# read through nats-box once the copy is up (nats stream info --json), into DIR/bus-stream.json and
+# the runner's step directory, the bus_stream part's file, whose allow_atomic and
+# dispatch.stream-generation metadata judge-input reads; a read that fails is noted and leaves no
+# file, which the judge finds unmeasured.
+replay_bus_stream() {
+  local name=$1 dir=$2
+  isolated nats_box stream info ENVOY_NOTIFICATIONS --json >"$dir/bus-stream.json"
+  if ((ISOLATED_RC == 0)); then
+    runner_put "$dir/bus-stream.json" "/work/steps/$name/bus-stream.json"
+  else
+    rm -f -- "$dir/bus-stream.json"
+    note "replay-mix $name: nats stream info ENVOY_NOTIFICATIONS failed through nats-box, so the step holds no bus-stream.json and the judge finds the bus stream unmeasured"
+  fi
+}
+
+# attribution_passes_read NAME: after the window, loadgen attribution-passes in the runner, on the
+# copy's DSN, writes into the step every transaction of attribution events that started in the
+# window and the staging's rows (ATTRIBUTION_PASSES_FILE), where judge-input reads them; a read
+# that fails is noted, and the judge then finds the attribution part unmeasured.
+attribution_passes_read() {
+  local name=$1 script
+  note "replay-mix $name: reading the window's attribution passes from the copy (loadgen attribution-passes)"
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '%s\n/work/loadgen attribution-passes -pg-file "$f" -step %s\n' "$COPY_DSN_ENV_PREFIX" "/work/steps/$name")
+  runner_exec -i sh -c "$script" sh ||
+    note "replay-mix $name: loadgen attribution-passes wrote no $ATTRIBUTION_PASSES_FILE; the judge finds the attribution part unmeasured"
+}
+
 # replay_images_json NAME: the run's build-commit -> image-reference map into <step>/images.json,
 # then loadgen fleet-peers (in the runner, reading the copy's DSN composed from the runner's
 # secretKeyRef env) writes one fleet.json entry per Dispatch process of the run, each with its
@@ -8454,7 +8506,7 @@ replay_mix_run() {
   if [ -n "${OPT[background-multiple]:-}" ] && [ "$(state '.layout // "all"')" != split ]; then
     die "replay-mix: --background-multiple runs the pre-window phase, whose step 2 stops the worker role alone, and run $RUN has layout $(state '.layout // "all"'); bring the copy up with --layout split"
   fi
-  local load=false copy_multiple
+  local load=false copy_multiple copy_source
   [ -z "${OPT[background-multiple]:-}" ] || load=true
   webhook_rates_needed replay-mix "$(state '.github_fake // empty | .latency')" "$load" "run $RUN"
   [ -n "$(state '.stub_legion // empty | .answer_time')" ] ||
@@ -8466,6 +8518,14 @@ replay_mix_run() {
     copy_multiple=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er '.multiple | numbers') ||
       die "replay-mix: reading the copy's multiple from $COPY_DIR/copy.json in the runner failed, so --background-multiple cannot be held to it; nothing was started"
     background_multiple_fits replay-mix "$copy_multiple" "$COPY_DIR/copy.json in the runner"
+  fi
+  # A copy's source is what loadgen's own reads tell a seed's copy by (pr-heads, the replay's seeded
+  # draws): a run on a seed stages a pass of the attribution walk (loadgen run -attribution-stage),
+  # which runs only where the copy holds delivery settings and its GitHub App answers.
+  copy_source=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json" | jq -er '.source.kind | strings') ||
+    die "replay-mix: reading the copy's source from $COPY_DIR/copy.json in the runner failed; nothing was started"
+  if [ "$copy_source" = seed ] && { [ -z "${OPT[merges-per-day]:-}" ] || [ -z "$(state '.github_fake // empty | .latency')" ]; }; then
+    die "replay-mix: run $RUN's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass, which runs only on a copy with delivery settings and a GitHub App: give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started"
   fi
   mkdir -p -- "$dir" "$RUN_DIR/phases"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
@@ -8514,6 +8574,7 @@ replay_mix_run() {
   # Every background loop's owed work counted, before the window, unless the phase counted it.
   [ -n "${OPT[background-multiple]:-}" ] || replay_background "$name" start
   replay_listing "$name"
+  replay_bus_stream "$name" "$dir"
 
   # Follow each Dispatch pod's log for its final metrics lines, from before the window.
   replay_logs_follow "$name" "$dir"
@@ -8532,7 +8593,7 @@ replay_mix_run() {
 
   # The replay: loadgen run -source mix with the mix, copy.json and the copy's DSN for its pools.
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   # A run that names the GitHub fake reads its counts at the window's start and end, and a mix
   # change (--mix-change) is the run's own change of the saved mix.
@@ -8545,6 +8606,13 @@ replay_mix_run() {
   [ -z "${OPT[rollout-at]:-}" ] || step_parts+=,rollout
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
+  # On a seed's copy the run stages the attribution pass as its window opens, after the warm-up, so
+  # the reconcile's next pass, at most one period away, moves it inside the window.
+  if [ "$copy_source" = seed ]; then
+    step_parts+=,attribution
+    probe_args+=(-attribution-stage "$ATTRIBUTION_STAGE_ROWS" -attribution-repos "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
+    note "replay-mix $name: the run stages $ATTRIBUTION_STAGE_ROWS stored pull requests for delivery reconcile's next attribution pass as its window opens (loadgen run -attribution-stage)"
+  fi
   [ -z "${OPT[mix-change]:-}" ] || probe_args+=(-mix-change "${OPT[mix-change]}")
   # The merges driver: merges of the copy's open heads, from the list loadgen pr-heads seeded, and
   # whether the load test gave the copy its delivery settings, as loadgen delivery-settings recorded.
@@ -8589,6 +8657,7 @@ replay_mix_run() {
   note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
   runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
   replay_background "$name" end
+  [ "$copy_source" != seed ] || attribution_passes_read "$name"
 
   # The drain: every Dispatch process stays up for 60 s and two scrape intervals, so each frame of
   # the window lands in the live histogram and the last scrape is taken after it.
@@ -9163,6 +9232,11 @@ cmd_tenfold() {
       die "tenfold: --background-multiple ${OPT[background-multiple]} writes each phase item to that many replicas, and --seed copies the seed at --seed-multiple $seed_multiple; give a --seed-multiple of at least ${OPT[background-multiple]}"
     [ -z "$seed_image" ] || valid image "$seed_image" ||
       die "tenfold: --seed-image '$seed_image' is not registry/repository@sha256:<digest>"
+    # The replay on a seed stages a pass of delivery reconcile's attribution (loadgen run
+    # -attribution-stage), which runs only on a copy with a GitHub App and the delivery settings
+    # --merges-per-day gives.
+    [ -n "${OPT[github-fake]:-}" ] && [ -n "${OPT[merges-per-day]:-}" ] ||
+      die "tenfold: --seed stages stored pull requests for delivery reconcile's attribution pass in the window, which runs only on a copy with a GitHub App and delivery settings: give --github-fake and --merges-per-day"
     OPT[multiple]=$seed_multiple
     private=none
     OPT[private-projects]=$private

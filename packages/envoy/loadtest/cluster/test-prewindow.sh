@@ -100,15 +100,17 @@ replay_mix_setup "$tmp/root-prewindow" --layout split --api-replicas 2 --github-
   --merge-window-no-record "the test's merge window worker has no record of the day"
 split_pods
 hook=$(jq -r .secrets.github_webhook_secret "$run_dir/state.json")
-run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
+# The copy is a seed's, so the window's run stages the attribution pass as its window opens.
+FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pw --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m "${embed_args[@]}" \
   --merges-per-day 100 --webhook-rates "$rates" --background-multiple 10 --phase-duration 5m --embed-pending 1500 --background-base "$bgbase" --phase-pending 300
 ((RC == 0)) || fail "replay-mix --background-multiple 10 exited $RC: $(cat "$tmp/out")"
 
 # The replay's credentials and the delivery settings they give, the file store's rewrite and the
 # Legion stand-in, named in each project's setting, then steps 0 to 7 in their order, then the
-# window: each step's call, by its line in kubectl.log (a runner job's start by the line naming its
-# credentials' directory). The Legion stand-in publishes nothing from step 2, the phase's copies
-# through step 3 and the run's multiple from step 7.
+# window, then, on a seed's copy, the read of its attribution passes: each step's call, by its line
+# in kubectl.log (a runner job's start by the line naming its credentials' directory). The Legion
+# stand-in publishes nothing from step 2, the phase's copies through step 3 and the run's multiple
+# from step 7.
 steps=(
   "replay's personal token|$(rline 'loadgen mix-credentials')"
   "delivery settings|$(rline 'loadgen delivery-settings')"
@@ -131,12 +133,26 @@ steps=(
   "step 7's Legion window|$(rline "/loadgen/publishing?mode=window")"
   "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
   "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
+  "the read of the window's attribution passes|$(rline '/work/loadgen attribution-passes ')"
+  "judge-input|$(rline 'loadgen judge-input')"
 )
 prev=0
 for at in "${steps[@]}"; do
   { [ -n "${at#*|}" ] && ((${at#*|} > prev)); } || fail "the pre-window phase's ${at%%|*} is not after what comes before it (kubectl.log lines: ${steps[*]})"
   prev=${at#*|}
 done
+# The window's run stages 120 stored pull requests in production's merge window repositories as
+# its window opens (-attribution-stage), and no other job stages them; the run says how many, and
+# the read after the window writes into the step.
+got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
+[[ $got == *" -attribution-stage 120 -attribution-repos cybermonklabs/legion,theorem-labs/agent-infra "* ]] ||
+  fail "the window's run on a seed's copy does not stage 120 stored pull requests in the merge window repositories as its window opens: $got"
+! grep -qF 'loadgen attribution-stage' "$fake/kubectl.log" || fail "a job of its own stages the attribution pass, outside the window's run"
+grep -qF "replay-mix pw: the run stages 120 stored pull requests for delivery reconcile's next attribution pass as its window opens" "$tmp/out" ||
+  fail "the run does not say it stages 120 stored pull requests"
+# shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
+grep -qxF -- '-pg-file "$f" -step /work/steps/pw sh' "$fake/attribution-passes-runs" ||
+  fail "the window's attribution passes were not read into the step on the copy's DSN: $(cat "$fake/attribution-passes-runs" 2>/dev/null)"
 [ "$(grep -c '^background-start-pw ' "$fake/runner-starts")" = 1 ] || fail "the window's start was counted again after the phase counted it: $(grep '^background-start-pw ' "$fake/runner-starts")"
 
 # Each count at M on the copy's DSN by file and its NATS: step 0's setup wait through the copy's
@@ -178,8 +194,8 @@ got=$(grep '^pr-subscribers-pw ' "$fake/runner-starts") || fail "replay-mix star
   fail "the subscribers are not loadgen pr-subscribers at the run's multiple on the seeded heads with the listener's token by file: $got"
 grep -qx 'pr-subscribers-pw' "$fake/runner-stops" || fail "replay-mix did not stop loadgen pr-subscribers: $(cat "$fake/runner-stops" 2>/dev/null)"
 got=$(grep '^replay-mix-pw ' "$fake/runner-starts") || fail "the window ran no loadgen run"
-[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,pr_subscribers,phase,webhooks "* ]] ||
-  fail "the window's run does not declare each harness part, including the phase and webhook sender: $got"
+[[ $got == *" -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,pr_subscribers,phase,webhooks,attribution "* ]] ||
+  fail "the window's run does not declare each harness part, including the phase, webhook sender and, on a seed's copy, the attribution pass: $got"
 [[ $got != *-phase-copies* ]] || fail "the window's run sends copies of each write: $got"
 for want in webhooks-phase-pw webhooks-pw; do
   grep -qE "^$want github-webhook-secret 600 700 $hook\$" "$fake/runner-credentials" ||
@@ -270,6 +286,11 @@ run_cluster replay-mix --namespace "$ns" pn --mix "$replay_mix_file" --rate-mult
 grep -qF "replay-mix pn: no webhook sender runs, in the pre-window phase or the window, since the named day holds no delivery to production's listener: the test's day holds no delivery" "$tmp/out" ||
   fail "replay-mix --webhook-no-record did not say why no sender runs: $(grep -F webhook "$tmp/out")"
 ! grep -qE '^webhooks(-phase)?-pn ' "$fake/runner-starts" || fail "replay-mix --webhook-no-record started a webhook sender"
+# On a dump's copy the run stages nothing, reads no attribution pass and names no attribution part.
+got=$(grep '^replay-mix-pn ' "$fake/runner-starts") || fail "the run on a dump's copy ran no loadgen run"
+{ [[ $got != *attribution* ]] && ! grep -qF -- '-step /work/steps/pn' "$fake/attribution-passes-runs" 2>/dev/null &&
+  ! grep -qF 'replay-mix pn: the run stages' "$tmp/out"; } ||
+  fail "a run on a dump's copy staged the attribution pass, read it or named its part: $got; $(cat "$fake/attribution-passes-runs" 2>/dev/null)"
 # A phase above the copy's multiple, read from the runner's copy.json, is refused before the step
 # is made, naming both multiples.
 FAKE_COPY_MULTIPLE=5 run_cluster replay-mix --namespace "$ns" pm --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
@@ -277,6 +298,15 @@ FAKE_COPY_MULTIPLE=5 run_cluster replay-mix --namespace "$ns" pm --mix "$replay_
 { ((RC != 0)) && grep -qF "replay-mix: --background-multiple 10 is above the copy's multiple 5 (/work/copy/copy.json in the runner)" "$tmp/out"; } ||
   fail "replay-mix took a --background-multiple above the copy's multiple: exit $RC: $(tail -n 3 "$tmp/out")"
 [ ! -d "$run_dir/steps/pm" ] || fail "replay-mix made its step directory before refusing a --background-multiple above the copy's multiple"
+# A run on a seed's copy that gives the copy no delivery settings (no --merges-per-day) is refused
+# before the step is made, naming both flags the attribution pass needs: no staging no pass takes.
+FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" pa --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 "${embed_args[@]}" \
+  --mix-hour peak --duration 2m --background-multiple 10 --phase-duration 5m --embed-pending 1500 --webhook-rates "$rates"
+{ ((RC != 0)) && grep -qF "replay-mix: run $run's copy is of a seed, so its run stages stored pull requests for delivery reconcile's attribution pass" "$tmp/out" &&
+  grep -qF -- "give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake; nothing was started" "$tmp/out"; } ||
+  fail "a run on a seed's copy with no --merges-per-day was not refused naming --merges-per-day and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"
+{ [ ! -d "$run_dir/steps/pa" ] && ! grep -qE '^(background-before|replay-mix)-pa ' "$fake/runner-starts"; } ||
+  fail "replay-mix started something of a run on a seed's copy it refused"
 
 # Each malformed or lone phase or sender flag is refused by name before anything is applied, and so
 # is a phase on the fake with neither the day's deliveries nor the words that say it holds none.
@@ -319,7 +349,13 @@ for bad in "--background-multiple 2 --phase-duration 1m --embed-pending 1500|who
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "replay-mix took ${bad%%|*}: exit $RC: $(tail -n 3 "$tmp/out")"
 done
 [ ! -d "$run_dir/steps/bad" ] || fail "a refused replay-mix made its step directory"
+# A run on a seed's copy with no GitHub fake, whose GitHub App the attribution pass needs, is
+# refused before the step is made, naming both flags.
+FAKE_COPY_SOURCE=seed run_cluster replay-mix --namespace "$ns" nf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF "replay-mix: run $run's copy is of a seed" "$tmp/out" && grep -qF -- "give --merges-per-day (which gives the copy its delivery settings) on a copy brought up with --github-fake" "$tmp/out"; } ||
+  fail "a run on a seed's copy with no GitHub fake was not refused naming --merges-per-day and --github-fake: exit $RC: $(tail -n 3 "$tmp/out")"
+{ [ ! -d "$run_dir/steps/nf" ] && ! grep -qE '^replay-mix-nf ' "$fake/runner-starts"; } || fail "replay-mix started something of a run on a seed's copy with no GitHub fake"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the refused pre-window runs exited $RC: $(cat "$tmp/out")"
-pass "replay-mix --background-multiple runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple; a failed count or step 3 sender stops the run naming it, and each malformed phase or sender flag, a phase on layout all and a sender with no GitHub fake are refused before the step is made"
+pass "replay-mix --background-multiple runs the pre-window phase's steps 0 to 7 in order before the window: the counts at M on the copy's DSN by file and its NATS, the worker stopped for step 2's count, step 3's writes and the merges each sent M times with the webhook sender sending each delivery M times on the listener's secret by file, every api and rooms pod stopped at once and started again, phase.json (M, T, the target, state.json's stub embedder record, each pod's stop) put where judge-input reads, the raise and the start's count, the worker started, then the window with its sender at the run's multiple, whose run on a seed's copy stages 120 stored pull requests as its window opens (-attribution-stage) and declares the attribution part, and after it loadgen attribution-passes into the step; a dump's copy stages and reads nothing; a failed count or step 3 sender stops the run naming it, and each malformed phase or sender flag, a phase on layout all, a sender with no GitHub fake, and a seed's run with no --merges-per-day or no --github-fake are refused before the step is made"
 }

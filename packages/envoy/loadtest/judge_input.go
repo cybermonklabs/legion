@@ -111,6 +111,15 @@ import (
 //   - hub-store.json         each hub pod's claim and its peak use from up to the window's end, as
 //                            the cluster copy's store watch read them (hubStoreRecord), the
 //                            hub_store part's file.
+//   - attribution-passes.json  every transaction of attribution events in the window, with its
+//                            minute, events, largest lane and event ids, and the load test's latest
+//                            staging of stored pull requests (loadgen attribution-passes), the
+//                            attribution part's file; judge-input adds the Dispatch pods' sent
+//                            batch lines that hold each pass's events (withSentBatches).
+//   - bus-stream.json        the run's bus stream's info once the copy was up (nats stream info
+//                            ENVOY_NOTIFICATIONS --json), of which judge-input keeps its name,
+//                            allow_atomic and dispatch.stream-generation (busStreamReading), the
+//                            bus_stream part's file.
 //   - cgroup.jsonl           the run's cgroup samples, whose Dispatch containers' samples by their
 //                            deployment the sizing reads each role's CPU and memory from
 //                            (sizingReadingsOf), with layout split only.
@@ -242,7 +251,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		recordUnread(partEffects, err)
 		effects = nil
 	}
-	requestLineP95, artifactsLargest, compactionSweep, err := readStepPodLogs(step, ws, we)
+	requestLineP95, artifactsLargest, compactionSweep, sentBatches, err := readStepPodLogs(step, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -318,6 +327,16 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		recordUnread(partPRSubscribers, err)
 		subscribers, subscribersFound = prSubscribersRecord{}, false
 	}
+	busStream, err := readStepBusStream(step)
+	if err != nil {
+		recordUnread(partBusStream, err)
+		busStream = nil
+	}
+	attribution, attributionFound, err := readStepFile[attributionPassesRecord](filepath.Join(step, attributionPassesFile), "attribution passes", "an attribution passes record", true)
+	if err != nil {
+		recordUnread(partAttribution, err)
+		attributionFound = false
+	}
 	disturbed, err := readStepDisturbedPods(step, stepSpansBefore(meta, prewindow, bgStart, ws), ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
@@ -380,6 +399,11 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	}
 	if hubStoreFound {
 		j.HubStore = &hubStore
+	}
+	j.BusStream = busStream
+	if attributionFound {
+		attribution.withSentBatches(sentBatches)
+		j.AttributionPasses = &attribution
 	}
 	parts := slices.Clone(sum.Parts)
 	for _, part := range sortedKeys(unread) {
@@ -848,28 +872,29 @@ func readStepFleet(step string) (*reportFleet, error) {
 // readStepPodLogs reads the Dispatch pods' logs the run followed (final-metrics-<pod>.log, which
 // hold each pod's lines as well as its final metrics): the copy's own request lines, into each
 // family's p95 and the artifacts listing's largest answer, nil for each when the step holds no such
-// log; and the passes of the server's compaction sweep in [ws, we], unmeasured when it holds none
-// or a sweep line in one does not read, naming the log and the line. judge-input writes them into
+// log; the passes of the server's compaction sweep in [ws, we], unmeasured when it holds none or a
+// sweep line in one does not read, naming the log and the line; and the outbox's sent batch lines
+// that carry the commit-to-ack fields (outboxSentBatchOf). judge-input writes them into
 // judge-input.json so the Job need not ship those logs to the issue pod.
-func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, error) {
+func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if len(logs) == 0 {
-		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil
+		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
 	}
 	rl := requestLines{byFamily: map[routeFamily][]int64{}}
 	var unread string
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if unread == "" && rl.sweepUnread != "" {
 			unread = filepath.Base(path) + "'s " + rl.sweepUnread
@@ -877,7 +902,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 	}
 	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
 	if unread != "" {
-		return p95, largest, &compactionSweepReading{Unmeasured: unread}, nil
+		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
 	}
 	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
 	for _, p := range rl.sweeps {
@@ -886,7 +911,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 		}
 	}
 	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return p95, largest, sweep, nil
+	return p95, largest, sweep, rl.sentBatches, nil
 }
 
 // compactionSweepPassOf is the pass a compaction sweep line's fields give, and whether they are

@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  The load test's run on a copy of the seed holds one pass of delivery reconcile's attribution of
+  stored pull requests inside its window: `replay-mix` gives `loadgen run -attribution-stage 120`,
+  which writes, as the window opens, 120 stored pull requests crediting one seed issue of no
+  repository, and the server's own pass moves them to nobody in one transaction of 120 events on
+  that issue, one outbox lane. A seed's `replay-mix` or `tenfold` with no `--merges-per-day` or no
+  `--github-fake`, whose copy would run no such pass, is refused before anything is made. After the
+  window `loadgen attribution-passes` writes the window's attribution passes and the staging into
+  `attribution-passes.json`, and the judge reports `delivery.attribution_pass` (each pass's minute
+  and events, named as the load test's staging, against 110), its largest lane against 100, the
+  median outbox send (`envoy_dispatch_outbox_send_seconds`) and the slowest commit-to-ack of the
+  pass's events, each unmeasured on a build that gives no such signal. Dispatch's outbox logs, on
+  each `dispatch outbox: sent batch` line, the slowest of the batch's bus deliveries from the event's
+  commit to the bus's acknowledgement (`max_commit_to_ack_ms`, `max_commit_to_ack_id`) and how many
+  of them had no commit stamp yet (`commit_to_ack_unstamped`). Each `replay-mix` step records its
+  bus stream's info as the copy's NATS gives it once the copy is up (`bus-stream.json`, the
+  `bus_stream` part), and the judge reports `bus.stream`: the stream's name, its `allow_atomic` and
+  its `dispatch.stream-generation` metadata, each absent where the stream holds none.
+time: 2026-12-23T12:00:00Z
+custom:
+    Issue: pr6800

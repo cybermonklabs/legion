@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
 // maxRequestsInFlight caps the request generator: above 600 req/s times the 30 s client
@@ -139,6 +140,10 @@ type runConfig struct {
 	// stepParts are -step-parts: the parts the harness around the run runs and writes into -out,
 	// which summary.json's parts records beside the run's own (parts).
 	stepParts []string
+	// attributionStage is -attribution-stage: the stored pull requests the run stages as its
+	// window opens (stageAttributionAtWindow), 0 for none, in attributionRepos.
+	attributionStage int
+	attributionRepos []string
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -373,6 +378,8 @@ Other environment:
 	mergeSettingsPath := fs.String("merge-settings", "", "delivery-settings.json of loadgen delivery-settings, which says whether the load test gave the copy the delivery settings the merges name, as the step's "+mergesFile+" settings_given then says (required with -merges-per-day)")
 	mergeViews := fs.Int("merge-views", 0, fmt.Sprintf("delivery views the run holds open on /ws/live while it publishes merges, each a timeline of the deploy repository (0: %d for each multiple of -copy's copy.json, %d without one)", mergeViewsPerMultiple, mergeViewsPerMultiple))
 	stepPartsFlag := fs.String("step-parts", "", "the parts the harness around this run runs and writes into -out, comma-separated; a missing or unread file leaves that part unmeasured: "+strings.Join(harnessParts, ", "))
+	attributionStage := fs.Int("attribution-stage", 0, fmt.Sprintf("stored pull requests the run writes into the copy (-pg) as its window opens, after the warm-up, for delivery reconcile's next attribution pass to move inside the window in one transaction (0: none; else %d to %d): each credits the first issue of no repository, which its body trailer names, so the pass moves it to nobody and all their events are that issue's, one outbox lane; it needs -source mix and -attribution-repos", attributionPassFloor, delivery.AttributionResolveBatch))
+	attributionReposFlag := fs.String("attribution-repos", "", "the comma-separated owner/name repositories -attribution-stage's stored pull requests are in, in turn")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -393,6 +400,21 @@ Other environment:
 	})
 	replay := *source == sourceReplay
 	fromMix := *source == sourceMix
+	var attributionRepos []string
+	if *attributionStage != 0 {
+		if err := checkAttributionStage(*attributionStage); err != nil {
+			return err
+		}
+		if !fromMix {
+			return fmt.Errorf("-attribution-stage stages a pass inside a saved mix's window: it needs -source %s", sourceMix)
+		}
+		var err error
+		if attributionRepos, err = parseAttributionRepos(*attributionReposFlag); err != nil {
+			return err
+		}
+	} else if *attributionReposFlag != "" {
+		return errors.New("-attribution-repos belongs to -attribution-stage")
+	}
 	if (replay || fromMix) && given["schedule"] {
 		return fmt.Errorf("-schedule cannot be used with -source %s: a replay does not follow schedule factors", *source)
 	}
@@ -712,15 +734,17 @@ Other environment:
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		xactInterval: *xactInterval,
 		// Fewer editors than documents edit only as many documents as there are editors.
-		editors:    editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
-		args:       recordedArgs(fs),
-		copyMeta:   copyMeta,
-		replay:     rs,
-		mixReplay:  ms,
-		probe:      *probe,
-		githubFake: *githubFake,
-		merges:     mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
-		stepParts:  stepParts,
+		editors:          editorConfig{editors: *editors, rate: *editorRate, docs: min(*editorDocs, max(*editors, 1))},
+		args:             recordedArgs(fs),
+		copyMeta:         copyMeta,
+		replay:           rs,
+		mixReplay:        ms,
+		probe:            *probe,
+		githubFake:       *githubFake,
+		merges:           mergesConfig{perDay: *mergesPerDay, headsPath: *mergeHeadsPath, heads: heads, views: *mergeViews, settingsGiven: settingsGiven},
+		stepParts:        stepParts,
+		attributionStage: *attributionStage,
+		attributionRepos: attributionRepos,
 	}, sf)
 }
 
@@ -1200,6 +1224,14 @@ func execute(cfg runConfig, sf seedFile) error {
 	if merges != nil {
 		merges.publish(ctx, st.winStart, st.winEnd)
 	}
+	var staged chan struct{}
+	if cfg.attributionStage > 0 {
+		staged = make(chan struct{})
+		go func() {
+			defer close(staged)
+			st.stageAttributionAtWindow(ctx)
+		}()
+	}
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -1236,6 +1268,9 @@ func execute(cfg runConfig, sf seedFile) error {
 
 	for _, done := range generators {
 		<-done
+	}
+	if staged != nil {
+		<-staged
 	}
 	if unitsDone != nil {
 		// The unit sessions' schedule ends with the window; the sessions it started live on

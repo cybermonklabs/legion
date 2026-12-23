@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,11 +31,13 @@ const (
 	partPhase         = "phase"
 	partWebhooks      = "webhooks"
 	partStandIns      = "stand_ins"
+	partAttribution   = "attribution"
+	partBusStream     = "bus_stream"
 )
 
 // harnessParts are the parts the harness around loadgen run runs, which -step-parts names.
 var harnessParts = []string{partPodRestarts, partPGStatements, partHubStore, partPRSubscribers,
-	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns}
+	partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns, partAttribution, partBusStream}
 
 // podsWindowStartFile and podsWindowEndFile are the run's pods as the Kubernetes API lists them
 // (kubectl get pods -o json) at the window's start and at its end, before any Dispatch process is
@@ -47,6 +50,15 @@ const (
 // hubStoreFile is the hub_store part's file: each hub pod's claim and its peak use from up to the
 // window's end, as the cluster copy's store watch read them (cluster.sh hub_store_json).
 const hubStoreFile = "hub-store.json"
+
+// busStreamFile is the bus_stream part's file: the run's bus stream's info, as the copy's NATS
+// answered `nats stream info ENVOY_NOTIFICATIONS --json` once the copy was up (cluster.sh
+// replay_bus_stream).
+const busStreamFile = "bus-stream.json"
+
+// measureBusStream is the bus_stream part's line, reported: the stream's name, whether its
+// configuration allows atomic batch publishes and its dispatch.stream-generation metadata.
+const measureBusStream = "bus.stream"
 
 // stepPartFiles are the files each part writes into the step directory.
 var stepPartFiles = map[string][]string{
@@ -64,6 +76,8 @@ var stepPartFiles = map[string][]string{
 	partPhase:         {prewindowFile},
 	partWebhooks:      {webhooksFile},
 	partStandIns:      {standInsFileName},
+	partAttribution:   {attributionPassesFile},
+	partBusStream:     {busStreamFile},
 }
 
 // measurePartFormat is the line of a part whose file holds no line of its own, or none the judge
@@ -169,10 +183,66 @@ func unwrittenPartLines(part, reason string) []measure {
 			out = append(out, measure{ID: fmt.Sprintf(measureHubStorePeakFormat, pod), Unit: unitGiB, State: measureUnmeasured, Reason: reason})
 		}
 		return out
+	case partAttribution:
+		return []measure{{ID: measureAttributionPass, Unit: unitCount, State: measureUnmeasured, Reason: reason},
+			{ID: measureAttributionLane, Unit: unitCount, State: measureUnmeasured, Reason: reason},
+			{ID: measureAttributionSendP50, Unit: unitSeconds, State: measureUnmeasured, Reason: reason},
+			{ID: measureAttributionCommitToAck, Unit: unitSeconds, State: measureUnmeasured, Reason: reason}}
+	case partBusStream:
+		return []measure{{ID: measureBusStream, State: measureUnmeasured, Reason: reason}}
 	case partLayout, partRollout, partBackground, partPhase, partWebhooks, partStandIns:
 		return []measure{{ID: fmt.Sprintf(measurePartFormat, part), Gated: true, State: measureUnmeasured, Reason: reason}}
 	}
 	return nil
+}
+
+// busStreamGenerationKey is the bus stream's metadata key that names its generation, as
+// cievents/load.sh reads it.
+const busStreamGenerationKey = "dispatch.stream-generation"
+
+// busStreamReading is what judge-input reads of busStreamFile: the stream's name, whether its
+// configuration allows atomic batch publishes, and its generation (busStreamGenerationKey), each of
+// the last two nil where the configuration holds none.
+type busStreamReading struct {
+	Name        string  `json:"name"`
+	AllowAtomic *bool   `json:"allow_atomic,omitempty"`
+	Generation  *string `json:"stream_generation,omitempty"`
+}
+
+// readStepBusStream reads the step's busStreamFile, nil for a step that holds none.
+func readStepBusStream(step string) (*busStreamReading, error) {
+	info, found, err := readStepFile[struct {
+		Config *struct {
+			Name        string            `json:"name"`
+			AllowAtomic *bool             `json:"allow_atomic"`
+			Metadata    map[string]string `json:"metadata"`
+		} `json:"config"`
+	}](filepath.Join(step, busStreamFile), "bus stream info", "a stream info", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	if info.Config == nil || info.Config.Name == "" {
+		return nil, fmt.Errorf("%s holds no stream configuration", busStreamFile)
+	}
+	r := &busStreamReading{Name: info.Config.Name, AllowAtomic: info.Config.AllowAtomic}
+	if g, ok := info.Config.Metadata[busStreamGenerationKey]; ok {
+		r.Generation = &g
+	}
+	return r, nil
+}
+
+// busStreamMeasure is the bus_stream part's line, reported: it names the stream, its allow_atomic
+// and its generation, each absent where its configuration holds none.
+func busStreamMeasure(r busStreamReading) measure {
+	atomic, generation := "absent", "absent"
+	if r.AllowAtomic != nil {
+		atomic = strconv.FormatBool(*r.AllowAtomic)
+	}
+	if r.Generation != nil {
+		generation = *r.Generation
+	}
+	return measure{ID: measureBusStream, State: measurePass,
+		Reason: fmt.Sprintf("the bus stream %s as the copy's NATS gave it once the copy was up: allow_atomic %s; %s %s", r.Name, atomic, busStreamGenerationKey, generation)}
 }
 
 // hubStorePods are the cluster copy's hub pods, the StatefulSet nats of cluster/nats-values.yaml,

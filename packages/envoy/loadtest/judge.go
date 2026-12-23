@@ -157,6 +157,12 @@ type judgeInput struct {
 	// HubStore is the hub_store part's file, each hub pod's claim and peak use, nil where the step
 	// holds none: its lines are then Unwritten's, for a run that ran the part.
 	HubStore *hubStoreRecord
+	// AttributionPasses is the attribution part's file with what judge-input read of the sent
+	// batch lines, nil where the step holds none: its lines are then Unwritten's.
+	AttributionPasses *attributionPassesRecord
+	// BusStream is the bus_stream part's reading of the run's bus stream, nil where the step holds
+	// none: its line is then Unwritten's, for a run that ran the part.
+	BusStream *busStreamReading
 	// NamedChanges are the -named-changes the run is judged against, each with whether its
 	// Dispatch build holds it (namedChangesHeld); nil for a judge given none.
 	NamedChanges []heldChange
@@ -278,6 +284,12 @@ func runJudgeMeasures(in judgeInput) []measure {
 	// Each hub pod's peak use of its claim, reported.
 	if in.HubStore != nil {
 		measures = append(measures, hubStoreMeasures(*in.HubStore)...)
+	}
+	// The attribution pass the run's staging made, reported.
+	measures = append(measures, attributionMeasures(in)...)
+	// The run's bus stream, reported.
+	if in.BusStream != nil {
+		measures = append(measures, busStreamMeasure(*in.BusStream))
 	}
 	// What each stand-in the run started served in the window, and the pre-window phase's lines.
 	measures = append(measures, standInMeasures(in)...)
@@ -475,14 +487,15 @@ func distinctLabel(delta map[string]float64, metric, label string) []string {
 // requestLines is what judge-input reads of the Dispatch pods' logs the run followed
 // (final-metrics-<pod>.log), slog text scanned across pods: each family's elapsed times (ms) and the
 // largest answer of the artifacts listing, which the report gives on a line of its own, from the
-// copy's request lines; and each pass of the server's compaction sweep, from its lines, with the
-// first sweep line that did not read (sweepUnread: its line number, its time where it has one, and
-// why).
+// copy's request lines; each pass of the server's compaction sweep, from its lines, with the first
+// sweep line that did not read (sweepUnread: its line number, its time where it has one, and why);
+// and each sent batch line of the outbox that carries the commit-to-ack fields.
 type requestLines struct {
 	byFamily         map[routeFamily][]int64
 	artifactsLargest *int64
 	sweeps           []compactionSweepPass
 	sweepUnread      string
+	sentBatches      []outboxSentBatch
 }
 
 // read adds each request line and compaction sweep line of r: a line that is neither is skipped,
@@ -508,6 +521,10 @@ func (rl *requestLines) read(r io.Reader) error {
 			continue
 		case isSweep:
 			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		if batch, ok := outboxSentBatchOf(fields); ok {
+			rl.sentBatches = append(rl.sentBatches, batch)
 			continue
 		}
 		line, err := requestLineOf(time.Time{}, fields)
@@ -774,6 +791,12 @@ type judgeInputJSON struct {
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	// HubStore is the step's hub-store.json, absent where the step holds none.
 	HubStore *hubStoreRecord `json:"hub_store,omitempty"`
+	// AttributionPasses is the step's attribution-passes.json with what judge-input read of the
+	// Dispatch pods' sent batch lines (withSentBatches), absent where the step holds none.
+	AttributionPasses *attributionPassesRecord `json:"attribution_passes,omitempty"`
+	// BusStream is what judge-input read of the step's bus-stream.json, absent where the step
+	// holds none.
+	BusStream *busStreamReading `json:"bus_stream,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and the database's CPU from step into a judgeInput: the
@@ -826,6 +849,8 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DisturbedPods:         j.DisturbedPods,
 		Sizing:                j.Sizing,
 		HubStore:              j.HubStore,
+		AttributionPasses:     j.AttributionPasses,
+		BusStream:             j.BusStream,
 		FixturePreparation:    j.FixturePreparation,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
