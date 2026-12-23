@@ -1,0 +1,9 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "versiondeltatest",
+    srcs = ["delta.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/versions/versiondeltatest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_pmezard_go_difflib//difflib"],
+)

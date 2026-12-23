@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versiondeltatest"
 )
 
 // Compile-time assertions that both *store.Pool and pgx.Tx satisfy versions.Querier.
@@ -133,7 +134,7 @@ func plantDelta(t *testing.T, db *store.Store, artifactID string, number, deltaB
 func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
 	t.Helper()
 	sum := sha256.Sum256([]byte(text))
-	plantDelta(t, db, artifactID, number, number+1, string(versions.Encode(base, text)), sum[:], len(text))
+	plantDelta(t, db, artifactID, number, number+1, string(versiondeltatest.Encode(base, text)), sum[:], len(text))
 }
 
 // formRow is a version's form row as the test reads it, each column nil where it is null.
@@ -168,7 +169,7 @@ func formRowsOf(t *testing.T, db *store.Store, artifactID string, number int) []
 }
 
 // applyDelta is the test's oracle of artifact_version_text: it applies a JSON delta produced by
-// versions.Encode to base and returns the reconstructed UTF-8 text, validating every operation,
+// versiondeltatest.Encode to base and returns the reconstructed UTF-8 text, validating every operation,
 // copy range and UTF-8 result by the rules of the SQL function.
 func applyDelta(base string, delta []byte) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(delta))
@@ -313,7 +314,7 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	}
 	// Convert v1..v15 into deltas (leaving v16 whole) so v1 requires 15 hops.
 	for i := range 15 {
-		delta := versions.Encode(texts[i+1], texts[i])
+		delta := versiondeltatest.Encode(texts[i+1], texts[i])
 		gotGo, err := applyDelta(texts[i+1], delta)
 		if err != nil {
 			t.Fatalf("applyDelta v%d: %v", i+1, err)
@@ -325,7 +326,7 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	}
 
 	// Verify identical version encoded as one copy.
-	if got := string(versions.Encode(texts[2], texts[1])); got != fmt.Sprintf("[[0,%d]]", len(texts[2])) {
+	if got := string(versiondeltatest.Encode(texts[2], texts[1])); got != fmt.Sprintf("[[0,%d]]", len(texts[2])) {
 		t.Errorf("Encode(equal) = %s, want [[0,%d]]", got, len(texts[2]))
 	}
 
