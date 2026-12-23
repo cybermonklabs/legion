@@ -2100,10 +2100,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				if checked == nil {
 					tick = checks.C()
 				}
-				var due <-chan time.Time
-				if roomRead == nil {
-					due = readDue
-				}
+				due := readDue
 				select {
 				case <-ctx.Done():
 					return
