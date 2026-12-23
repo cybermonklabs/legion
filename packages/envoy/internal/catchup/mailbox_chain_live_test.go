@@ -923,7 +923,9 @@ func TestARolePredecessorIsExplainedByTheSweepWatermark(t *testing.T) {
 // clock answers 80 hours ahead, so each time a copy names, near its predecessor's storing, is past
 // its expiry at the read and R1's chain rule tells its gap.
 func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.T) {
-	runs := []string{"for", "not_for", "then_for", "not_ours", "past_end", "past_end_zero", "past_end_acked", "live", "below_progress", "at_floor", "between", "between_for", "marker_for", "marker_not_for"}
+	runs := []string{"for", "not_for", "then_for", "not_ours", "past_end", "past_end_zero", "past_end_acked", "live", "below_progress", "at_floor", "between", "between_for",
+		"marker_for", "marker_run_for", "marker_past_end", "marker_run_past_end", "marker_time_within", "marker_two_c3", "marker_two_c4", "marker_reported",
+		"marker_progress", "marker_floor", "marker_time"}
 	successors := make([]string, len(runs))
 	for i, run := range runs {
 		successors[i] = "ses_gap_" + run + "_successor"
@@ -1027,16 +1029,16 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 	// and C2 after it, so judging every context by the lowest or the highest floor read so far tells
 	// G's gap or loses C2's. E names no predecessor; G's missing copy is at or below its own
 	// context's floor; F's missing copy is named at exactly the end plus J and S. C1 and C2 alone
-	// get items, and envoy_catchup_read_misses_total{reader="mailbox",outcome="told"} counts their
-	// two gaps alone, at the read that tells them: the tail check counts none, nor the gaps of G and
-	// F, which are not N's.
+	// get items, in each of two reads, and envoy_catchup_read_misses_total{reader="mailbox",
+	// outcome="told"} counts their two gaps once for each read that sends them; no outcome counts the
+	// tail check, or the gaps of G and F, which are not N's.
 	t.Run("gaps_that_are_not_the_successors", func(t *testing.T) {
 		lr := base.on(t)
 		end := time.Now().Add(-10 * time.Minute).Truncate(time.Millisecond)
 		lc, p := register(lr, "not_ours", catchup.PredecessorGone, end)
 		low, high := newContext(), newContext()
 		within := end.Add(time.Minute).UnixMilli()
-		lr.linkCopy(p, low, nil)
+		e := lr.linkCopy(p, low, nil)
 		c1Missing := lr.linkCopy(p, low, nil)
 		gMissing := lr.linkCopy(p, high, nil)
 		c1 := naming(lr, p, low, other, c1Missing, within)
@@ -1048,40 +1050,233 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 		naming(lr, p, low, other, fMissing, end.Add(js).UnixMilli())
 		lr.remove(c1Missing, gMissing, c2Missing, fMissing)
 		lr.r.writer.Position(p, high, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: floor})
+		// N's progress through P and the floor of C's and F's context are E, below every missing
+		// copy: only G's context's floor and F's named time keep their gaps from N.
+		lr.r.writer.Position(p, low, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: e})
+		lr.r.putPredecessorProgress(lc.sid, lc.n, p, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: e, SentThrough: e})
 		before := mailboxMisses(t, lr.a.service)
 		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
-		answer, frames := lc.c.inherit("", nil)
-		requireInherited(t, answer, frames, c1, c2)
-		requireItem(t, frames[0], p, low, c1)
-		requireItem(t, frames[1], p, low, c2)
-		requireMisses(t, "the tail check and the inherited read of gaps that are not the successor's", lr.a.service, before, linkMisses{told: 2})
+		for range 2 {
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, c1, c2)
+			requireItem(t, frames[0], p, low, c1)
+			requireItem(t, frames[1], p, low, c2)
+		}
+		requireMisses(t, "the tail check and two inherited reads of gaps that are not the successor's", lr.a.service, before, linkMisses{told: 4})
 	})
-	// A gap told before a term marker M waits for P's next copy C, which names M: where C is for N
-	// the gap rides on C's frame, and where it is not the item goes in C's place.
+	// Run 7: P, gone, holds only B, a copy for N since removed, in its context A, a term marker M
+	// that names B, in the two-marker form a term marker M2 that names M, a copy X in another
+	// context, and the next copy C3 of A, which names the last marker. The gap before M is judged by
+	// B, with the floor of A and the time M names, and is carried through M2 to C3, never to X,
+	// whose mailbox is not A's. Where C3 is for N, M, X and C3 are stored before the link's end: X
+	// is sent with no gap and the gap rides on C3's frame. In the item forms M, X and C3 are stored
+	// past the end plus J and S, and only the time M names puts B before the end, or within J and S
+	// after it, 1 millisecond short: X gets no item, and the item goes in C3's place, never in a
+	// marker's. While the last marker is A's last record the tail check answers yes only for X, a
+	// read sends X alone, with no gap, and told does not change; once C3 is stored the tail check
+	// answers yes, and told counts the gap once for each read that sends it. Where B is at N's
+	// progress or at A's floor, or M names it at exactly the end plus J and S, whole milliseconds
+	// within which B was stored, with M and C3, not for N, above, no read tells a gap and the tail
+	// check answers no.
+	// markers stores B and count term markers after it in A, the first naming B as named gives and
+	// each later one the marker before it, then removes B; it answers B and the last marker.
+	markers := func(lr *linkRig, p, mailbox string, count int, named func(removed uint64) native.MailboxPredecessor) (removed, last uint64) {
+		removed = lr.linkCopy(p, mailbox, nil)
+		last = lr.r.writer.TermMarker(p, mailbox, named(removed))
+		for range count - 1 {
+			last = lr.r.writer.TermMarker(p, mailbox, *lr.r.named(last))
+		}
+		lr.remove(removed)
+		return removed, last
+	}
+	// named gives how M names B. A run registers its link to end an hour on; named may end the link
+	// anew, from B's stored time where it needs to.
+	type named func(lr *linkRig, lc *linkContext, p string) func(removed uint64) native.MailboxPredecessor
+	atStoredTime := named(func(lr *linkRig, _ *linkContext, _ string) func(uint64) native.MailboxPredecessor {
+		return func(removed uint64) native.MailboxPredecessor { return *lr.r.named(removed) }
+	})
+	// beforeAPastEnd ends the link 10 minutes ago, before M and C3, and names B a minute before it,
+	// as run 3 names B′: the server stamps B now, so that time stands for B's stored time before the
+	// end, which M names.
+	beforeAPastEnd := named(func(lr *linkRig, lc *linkContext, p string) func(uint64) native.MailboxPredecessor {
+		end := time.Now().Add(-10 * time.Minute)
+		chains.Set(lc.sid, chainRows(lc.sid, catchup.PredecessorGone, end, p)...)
+		return func(removed uint64) native.MailboxPredecessor {
+			return native.MailboxPredecessor{Seq: removed, UnixMs: end.Add(-time.Minute).UnixMilli()}
+		}
+	})
+	// atTheEndPlusJS names B with its stored time in whole milliseconds, as fan-out does, and ends
+	// the link so that time is the end plus J and S less less; B is stored within that millisecond.
+	// It returns once the end plus J and S has passed, so M and C3 are stored after it.
+	atTheEndPlusJS := func(less time.Duration) named {
+		return func(lr *linkRig, lc *linkContext, p string) func(uint64) native.MailboxPredecessor {
+			return func(removed uint64) native.MailboxPredecessor {
+				stored := *lr.r.named(removed)
+				end := time.UnixMilli(stored.UnixMs).Add(less - js)
+				chains.Set(lc.sid, chainRows(lc.sid, catchup.PredecessorGone, end, p)...)
+				time.Sleep(time.Until(end.Add(js + time.Millisecond)))
+				return stored
+			}
+		}
+	}
+	// carried stores X, then runs the reads of run 7 before and after C3, a copy of P's own, which
+	// names the last marker, is stored: X and C3 for N where item is false, and neither for N, with an
+	// item in C3's place, where it is true.
+	carried := func(t *testing.T, lr *linkRig, lc *linkContext, p, mailbox string, last uint64, item bool) {
+		t.Helper()
+		x := lr.linkCopy(p, newContext(), nil)
+		sent := func(seqs ...uint64) []uint64 {
+			if item {
+				return seqs
+			}
+			return append([]uint64{x}, seqs...)
+		}
+		before := mailboxMisses(t, lr.a.service)
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), !item)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, sent()...)
+		if gaps := gapFrames(framesOfDeliveries(frames)); len(gaps) != 0 {
+			t.Errorf("the inherited read before C3 told a retention gap on the frames %v, want none: X, at %d, is in another mailbox than the marker's", gaps, x)
+		}
+		requireMisses(t, "the tail check and the inherited read while the marker is its mailbox's last record", lr.a.service, before, linkMisses{})
+		told := naming(lr, p, mailbox, "", last, lr.r.named(last).UnixMs)
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
+		before = mailboxMisses(t, lr.a.service)
+		for range 2 {
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, sent(told)...)
+			if item {
+				requireItem(t, frames[0], p, mailbox, told)
+			} else if gaps := gapFrames(framesOfDeliveries(frames)); !slices.Equal(gaps, []uint64{told}) {
+				t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d, the copy after the markers, and not on X at %d", gaps, told, x)
+			}
+		}
+		requireMisses(t, "two inherited reads of a gap before the markers", lr.a.service, before, linkMisses{told: 2})
+	}
 	for _, c := range []struct {
-		name, run, origin string
+		name, run string
+		count     int
+		named     named
+		item      bool
 	}{
-		{"a_marker_then_a_copy_for_the_successor", "marker_for", ""},
-		{"a_marker_then_a_copy_not_for_the_successor", "marker_not_for", other},
+		{"a_marker_then_a_copy_for_the_successor", "marker_for", 1, atStoredTime, false},
+		{"a_marker_run_then_a_copy_for_the_successor", "marker_run_for", 2, atStoredTime, false},
+		{"a_marker_then_a_copy_past_the_end", "marker_past_end", 1, beforeAPastEnd, true},
+		{"a_marker_run_then_a_copy_past_the_end", "marker_run_past_end", 2, beforeAPastEnd, true},
+		{"a_marker_naming_its_missing_copy_1_ms_before_the_end_plus_j_and_s", "marker_time_within", 1, atTheEndPlusJS(time.Millisecond), true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lr := base.on(t)
 			lc, p := register(lr, c.run, catchup.PredecessorGone, time.Now().Add(time.Hour))
 			mailbox := newContext()
-			first := lr.linkCopy(p, mailbox, nil)
-			removed := lr.linkCopy(p, mailbox, lr.r.named(first))
-			marker := lr.r.writer.TermMarker(p, mailbox, *lr.r.named(removed))
-			told := naming(lr, p, mailbox, c.origin, marker, lr.r.named(marker).UnixMs)
-			lr.remove(removed)
+			_, last := markers(lr, p, mailbox, c.count, c.named(lr, lc, p))
+			carried(t, lr, lc, p, mailbox, last, c.item)
+		})
+	}
+	// Two of P's mailboxes wait at once, in the item form: B and M, which names B, in context A, and
+	// B4 and M4, which names B4, in another, stored B, B4, M, M4. C3, which names M, and C4, which
+	// names M4, are stored in either order. No read reports progress: N's progress through P is one
+	// key for all of P's contexts, and a report naming the earlier carrier would put B4 at or below
+	// it. Once the earlier carrier is stored the tail check answers yes, a read sends its item
+	// alone, and told counts it once; once the later one is stored a read sends both items, and
+	// told counts both.
+	for _, c := range []struct {
+		name, run string
+		c3First   bool
+	}{
+		{"two_mailboxes_waiting_at_once_c3_first", "marker_two_c3", true},
+		{"two_mailboxes_waiting_at_once_c4_first", "marker_two_c4", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc, p := register(lr, c.run, catchup.PredecessorGone, time.Now().Add(time.Hour))
+			a, a4 := newContext(), newContext()
+			names := beforeAPastEnd(lr, lc, p)
+			b := lr.linkCopy(p, a, nil)
+			b4 := lr.linkCopy(p, a4, nil)
+			m := lr.r.writer.TermMarker(p, a, names(b))
+			m4 := lr.r.writer.TermMarker(p, a4, names(b4))
+			lr.remove(b, b4)
 			before := mailboxMisses(t, lr.a.service)
+			requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
 			answer, frames := lc.c.inherit("", nil)
-			requireInherited(t, answer, frames, first, told)
-			if c.origin != "" {
-				requireItem(t, frames[1], p, mailbox, told)
-			} else if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{told}) {
-				t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d, the copy after the marker %d", carried, told, marker)
+			requireInherited(t, answer, frames)
+			requireMisses(t, "the tail check and the inherited read while each marker is its mailbox's last record", lr.a.service, before, linkMisses{})
+			type carrier struct {
+				mailbox string
+				marker  uint64
 			}
-			requireMisses(t, "the inherited read of a gap before a marker", lr.a.service, before, linkMisses{told: 1})
+			order := []carrier{{a, m}, {a4, m4}}
+			if !c.c3First {
+				order[0], order[1] = order[1], order[0]
+			}
+			earlier := naming(lr, p, order[0].mailbox, "", order[0].marker, lr.r.named(order[0].marker).UnixMs)
+			requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), true)
+			before = mailboxMisses(t, lr.a.service)
+			answer, frames = lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, earlier)
+			requireItem(t, frames[0], p, order[0].mailbox, earlier)
+			requireMisses(t, "the inherited read of the earlier carrier's gap", lr.a.service, before, linkMisses{told: 1})
+			later := naming(lr, p, order[1].mailbox, "", order[1].marker, lr.r.named(order[1].marker).UnixMs)
+			before = mailboxMisses(t, lr.a.service)
+			answer, frames = lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, earlier, later)
+			requireItem(t, frames[0], p, order[0].mailbox, earlier)
+			requireItem(t, frames[1], p, order[1].mailbox, later)
+			requireMisses(t, "the inherited read of both carriers' gaps", lr.a.service, before, linkMisses{told: 2})
+		})
+	}
+	// Staged: X, a copy for N in another context, is stored after B and M, before the end, and a
+	// read sends X alone while M waits. The next request's report names X, so N's progress passes
+	// B, and only then is C3 stored, not for N by its origin, another session's subject, since X
+	// before the end and C3 past the end plus J and S would be stored 310 seconds apart. The waiting
+	// gap is judged against N's stored progress when C3 is read, not when M was first seen: no read
+	// sends an item, the tail check answers no, and no read-miss outcome changes.
+	t.Run("a_report_past_the_missing_copy_before_the_carrier_is_stored", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p := register(lr, "marker_reported", catchup.PredecessorGone, time.Now().Add(time.Hour))
+		mailbox := newContext()
+		before := mailboxMisses(t, lr.a.service)
+		_, m := markers(lr, p, mailbox, 1, atStoredTime(lr, lc, p))
+		x := lr.linkCopy(p, newContext(), nil)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, x)
+		answer, frames = lc.c.inherit("", native.ProgressReport{{Session: p, LastSeq: x}})
+		requireInherited(t, answer, frames)
+		naming(lr, p, mailbox, other, m, lr.r.named(m).UnixMs)
+		requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
+		answer, frames = lc.c.inherit("", nil)
+		requireInherited(t, answer, frames)
+		requireMisses(t, "the reads of a gap whose missing copy a report passed before its carrier was stored", lr.a.service, before, linkMisses{})
+	})
+	for _, c := range []struct {
+		name, run string
+		named     named
+		below     func(lr *linkRig, lc *linkContext, p, mailbox string, removed uint64)
+	}{
+		{"a_marker_whose_missing_copy_is_at_the_successors_progress", "marker_progress", atStoredTime,
+			func(lr *linkRig, lc *linkContext, p, _ string, removed uint64) {
+				lr.r.putPredecessorProgress(lc.sid, lc.n, p, listenerwire.CatchupPredecessorProgress{MailboxStreamID: lr.r.writer.MailboxIdentity(), Progress: removed, SentThrough: removed})
+			}},
+		{"a_marker_whose_missing_copy_is_at_its_floor", "marker_floor", atStoredTime,
+			func(lr *linkRig, _ *linkContext, p, mailbox string, removed uint64) {
+				lr.r.writer.Position(p, mailbox, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: removed})
+			}},
+		{"a_marker_naming_its_missing_copy_at_the_end_plus_j_and_s", "marker_time", atTheEndPlusJS(0),
+			func(*linkRig, *linkContext, string, string, uint64) {}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			lc, p := register(lr, c.run, catchup.PredecessorGone, time.Now().Add(time.Hour))
+			mailbox := newContext()
+			removed, last := markers(lr, p, mailbox, 1, c.named(lr, lc, p))
+			naming(lr, p, mailbox, other, last, lr.r.named(last).UnixMs)
+			c.below(lr, lc, p, mailbox, removed)
+			before := mailboxMisses(t, lr.a.service)
+			requirePredecessorMail(t, lc.c.tailProgress(native.ProgressReport{}), false)
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames)
+			requireMisses(t, "the tail check and the inherited read of a gap that is not the successor's", lr.a.service, before, linkMisses{})
 		})
 	}
 	// Run 3: the link ended 10 minutes ago. F′, a copy of P's stored past the end, names its removed
@@ -1173,6 +1368,68 @@ func TestAnInheritedGapBeforeACopyNotForTheSuccessorIsToldByAGapItem(t *testing.
 			} else if carried := gapFrames(framesOfDeliveries(frames)); !slices.Equal(carried, []uint64{told}) {
 				t.Errorf("the inherited read told a retention gap on the frames %v, want it on %d alone", carried, told)
 			}
+		})
+	}
+}
+
+// After a marker, each context of a predecessor P is judged by its own floor. In context A, whose
+// floor is a copy E, B is above it; in context A4, whose floor is B4, B4 is at it. B and B4, copies
+// for N, are removed; term markers M and M4 name them with their stored times, and C3 and C4,
+// copies for N, name M and M4. The read tells the gap on C3's frame alone and sends C4 with none,
+// and told counts it once. The runs store M and M4, then C3 and C4, in either order: a build that
+// judges a marker's gap by the lowest floor read so far tells B4's gap, and one that takes the
+// highest loses B's.
+func TestAfterAMarkerEachContextOfAPredecessorIsJudgedByItsOwnFloor(t *testing.T) {
+	chains := catchuptest.NewChains()
+	ahead := func(_ context.Context, _ string, status bus.StreamStatus) (bus.StreamStatus, error) {
+		status.ServerTime = time.Now().Add(80 * time.Hour)
+		return status, nil
+	}
+	base := newLinkRig(t, replicaConfig{chain: chains, hooks: catchup.Hooks{EvidenceStatus: ahead}}, "ses_marker_floors_low_first_successor", "ses_marker_floors_high_first_successor")
+	for _, c := range []struct {
+		name, run string
+		lowFirst  bool
+	}{
+		{"the_low_floors_marker_first", "low_first", true},
+		{"the_high_floors_marker_first", "high_first", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lr := base.on(t)
+			successor, p := "ses_marker_floors_"+c.run+"_successor", "ses_marker_floors_"+c.run+"_predecessor"
+			chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), p)...)
+			lc := lr.scopedContext(successor)
+			a, a4 := newContext(), newContext()
+			e := lr.linkCopy(p, a, nil)
+			b := lr.linkCopy(p, a, nil)
+			b4 := lr.linkCopy(p, a4, nil)
+			type mailbox struct {
+				ctx     string
+				removed uint64
+			}
+			order := []mailbox{{a, b}, {a4, b4}}
+			if !c.lowFirst {
+				order[0], order[1] = order[1], order[0]
+			}
+			markers := map[string]uint64{}
+			for _, m := range order {
+				markers[m.ctx] = lr.r.writer.TermMarker(p, m.ctx, *lr.r.named(m.removed))
+			}
+			lr.remove(b, b4)
+			lr.r.writer.Position(p, a, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: e})
+			lr.r.writer.Position(p, a4, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: b4})
+			copies := map[string]uint64{}
+			var sent []uint64
+			for _, m := range order {
+				copies[m.ctx] = lr.linkCopy(p, m.ctx, lr.r.named(markers[m.ctx]))
+				sent = append(sent, copies[m.ctx])
+			}
+			before := mailboxMisses(t, lr.a.service)
+			answer, frames := lc.c.inherit("", nil)
+			requireInherited(t, answer, frames, sent...)
+			if gaps := gapFrames(framesOfDeliveries(frames)); !slices.Equal(gaps, []uint64{copies[a]}) {
+				t.Errorf("the inherited read told a retention gap on the frames %v, want it on C3 at %d alone: B at %d is above A's floor %d, and B4 at A4's floor %d", gaps, copies[a], b, e, b4)
+			}
+			requireMisses(t, "the inherited read of B's gap", lr.a.service, before, linkMisses{told: 1})
 		})
 	}
 }
