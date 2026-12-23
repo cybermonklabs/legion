@@ -78,7 +78,8 @@ type Kubernetes struct {
 	Pod PodConfig
 	// AgentSecrets is the secrets broker every pod is enrolled with (runtime.kubernetes.agent_secrets);
 	// nil when the deployment enrolls none, in which case pods carry no token for it.
-	AgentSecrets *AgentSecretsConfig
+	AgentSecrets    *AgentSecretsConfig
+	ProvidersSecret string
 	// SessionStore is `runtime.kubernetes.session_store`, settled: where every pod's Oh My Pi keeps
 	// its sessions. The database whose whole postgres:// URL the providers Secret key
 	// `session_dsn_secret` holds under `postgres`; the Cloud SQL database `session_database` names,
@@ -942,6 +943,12 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	}
 	if block.Context != "" && block.Kubeconfig == "" {
 		return nil, errors.New("runtime.kubernetes.context names a kubeconfig context, so it requires runtime.kubernetes.kubeconfig")
+	}
+	if block.ProvidersSecret, err = optionalString(fields["providers_secret"], kubernetesKey+".providers_secret"); err != nil {
+		return nil, err
+	}
+	if err := dns1123SubdomainName(kubernetesKey+".providers_secret", block.ProvidersSecret, "Secret", "a Secret"); err != nil {
+		return nil, err
 	}
 	if block.SessionStore, err = readSessionStore(fields["session_store"], fields["session_dsn_secret"], fields["session_database"]); err != nil {
 		return nil, err

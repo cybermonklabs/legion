@@ -464,6 +464,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
+		ProvidersSecret:         k.ProvidersSecret,
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
 		CaptureSessionEvidence:  k.CaptureSessionEvidence,

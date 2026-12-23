@@ -1215,7 +1215,7 @@ func (r *Runtime) providers() ([]corev1.Volume, []corev1.VolumeMount) {
 		items = append(items, corev1.KeyToPath{Key: key, Path: ompsessions.DSNFileName})
 	}
 	return []corev1.Volume{{Name: providersVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: ProvidersSecretName(r.project), Items: items, DefaultMode: new(int32(0o440)),
+			SecretName: r.providersSecret, Items: items, DefaultMode: new(int32(0o440)),
 		}}}},
 		[]corev1.VolumeMount{{Name: providersVolume, MountPath: ProvidersDir, ReadOnly: true}}
 }

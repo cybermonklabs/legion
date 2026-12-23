@@ -709,7 +709,7 @@ func (r *Runtime) stuck(ctx context.Context, pod *corev1.Pod, name, digest strin
 	// none mounts no providers volume, and no event names one. The refusal names the settings by
 	// providersEntries and the missing key by the setting that names it, never the kubelet's message,
 	// which quotes the key of the Secret, a provider_keys value that can be a pasted key.
-	secret := ProvidersSecretName(r.project)
+	secret := r.providersSecret
 	if failure := providersMountFailure(events, secret); failure != "" {
 		refused := bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s cannot mount the providers Secret %s, whose keys every pod mounts (%s): %s",
 			name, secret, strings.Join(r.providersEntries(), ", "), r.providersMountFault(failure))}
@@ -1341,7 +1341,7 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 				name, r.natsUser, logTail)
 		default:
 			return bootprobe.Outcome{Refusal: fmt.Errorf("the probe pod %s read nkey user %s through its NATS_NKEY_SEED_FILE, the providers Secret %s's NATS_NKEY_SEED, where the pane seed the daemon hands every pod is user %s: put that seed in that key — log tail: %s",
-				name, got, ProvidersSecretName(r.project), r.natsUser, logTail)}
+				name, got, r.providersSecret, r.natsUser, logTail)}
 		}
 	}
 	version, sessionID, resumeInCWD := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail), bootprobe.ResumeInCWDFlag(logTail)

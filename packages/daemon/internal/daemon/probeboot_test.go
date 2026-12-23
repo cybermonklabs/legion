@@ -162,6 +162,8 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	var requested []string
 	server := agentSandboxCluster(t, &requested, &mu)
 	cfg, dispatched := probeBootConfig(t, server.URL)
+	const providersSecret = "worker.providers-v2"
+	cfg.Runtime.Kubernetes.ProvidersSecret = providersSecret
 	prober := &recordedProber{report: bootprobe.ImageReport{ModelFallback: "off"}}
 	var built []sandbox.Options
 	var checkedFirst bool
@@ -198,6 +200,9 @@ func TestProbeBootRunsTheDaemonsImageProbeAfterTheClusterCheck(t *testing.T) {
 	k := cfg.Runtime.Kubernetes
 	if opts.Namespace != k.Namespace || opts.Image != k.Image || opts.DispatchURL != cfg.DispatchURL || opts.Dispatch != (sandbox.DispatchCredential{Broker: true}) {
 		t.Errorf("built from %+v, want the Options boot reads from the configuration", opts)
+	}
+	if opts.ProvidersSecret != providersSecret {
+		t.Errorf("probe-boot Options.ProvidersSecret = %q, want %q", opts.ProvidersSecret, providersSecret)
 	}
 	if opts.Tokens != nil || opts.GitHubBundles != nil || opts.Store != nil || opts.Conns != nil || opts.StreamURL != "" {
 		t.Errorf("built with supervision's options (%+v); probe-boot has none", opts)

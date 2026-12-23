@@ -124,6 +124,7 @@ type Runtime struct {
 	experimentVariants      []runtime.Variant
 	variantFiles            []string
 	providerKeys            map[string]string
+	providersSecret         string
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
@@ -629,6 +630,10 @@ func configureProber(opts Options) (*Runtime, error) {
 		earlier.ActPercent = shimwire.MemoryGuardIssueEarlierActDefault
 		earlierMemoryGuard = &earlier
 	}
+	providersSecret := opts.ProvidersSecret
+	if providersSecret == "" {
+		providersSecret = ProvidersSecretName(opts.Project)
+	}
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, dispatchProject: opts.DispatchProject, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
@@ -637,7 +642,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		pod: opts.Pod, issueRoles: issueRoles, roleApps: opts.RoleApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
-		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
+		providerKeys: opts.ProviderKeys, providersSecret: providersSecret, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
 		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),

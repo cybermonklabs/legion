@@ -596,10 +596,7 @@ func roleVolume(prefix string, role claim.Role) string {
 	return claim.SlotVolume(prefix, claim.Agent(role))
 }
 
-// ProvidersSecretName is the Secret the operator keeps the provider keys in, the TypeScript
-// runtime's legion-<project>-providers (k8s-manifests.ts, providersSecretName), project being the
-// project token (claim.ProjectToken: lowercase letters and digits). Every pod mounts from it exactly
-// the keys provider_keys names.
+// ProvidersSecretName returns the default name for the project token (claim.ProjectToken).
 func ProvidersSecretName(project string) string { return "legion-" + project + "-providers" }
 
 var (

@@ -214,6 +214,24 @@ provider_keys: {ANTHROPIC_API_KEY: anthropic_api_key}
 	}
 }
 
+func TestLoadForValidationAcceptsProvidersSecretName(t *testing.T) {
+	cfg, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    providers_secret: worker.providers-v2\n"), noEnv)
+	if err != nil {
+		t.Fatalf("LoadForValidation: %v", err)
+	}
+	if got := cfg.Runtime.Kubernetes.ProvidersSecret; got != "worker.providers-v2" {
+		t.Errorf("ProvidersSecret = %q, want worker.providers-v2", got)
+	}
+}
+
+func TestLoadForValidationRefusesInvalidProvidersSecretName(t *testing.T) {
+	_, err := LoadForValidation(writeConfigFile(t, kubernetesFile+"    providers_secret: Worker_Providers\n"), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "runtime.kubernetes.providers_secret") ||
+		!strings.Contains(err.Error(), "is no Secret's name") {
+		t.Fatalf("LoadForValidation = %v, want a providers Secret name refusal", err)
+	}
+}
+
 // A share's source is read-only exactly when no volume_mounts entry mounts it writable, for a claim
 // and an NFS export alike, and for a share mounted twice, once of each kind: the kubelet changes
 // ownership on, and the node mounts `-o ro`, only by the source's readOnly. A ConfigMap's source is

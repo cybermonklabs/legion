@@ -2000,21 +2000,24 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 	anthropic := corev1.KeyToPath{Key: "anthropic", Path: "ANTHROPIC_API_KEY"}
 	sessionItem := corev1.KeyToPath{Key: testSessionDSNKey, Path: ompsessions.DSNFileName}
 	for _, tc := range []struct {
-		name      string
-		keys      map[string]string
-		providers []string
-		specSeed  bool
-		items     []corev1.KeyToPath
+		name               string
+		keys               map[string]string
+		providers          []string
+		specSeed           bool
+		items              []corev1.KeyToPath
+		secret, wantSecret string
 	}{
 		{"provider keys", map[string]string{"GEMINI_API_KEY": "gemini", "ANTHROPIC_API_KEY": "anthropic"}, nil, false,
-			[]corev1.KeyToPath{anthropic, {Key: "gemini", Path: "GEMINI_API_KEY"}, sessionItem}},
-		{"the session database's URL alone", nil, nil, false, []corev1.KeyToPath{sessionItem}},
-		{"the seed with provider keys", map[string]string{"ANTHROPIC_API_KEY": "anthropic"}, nats, true, []corev1.KeyToPath{anthropic, natsItem, sessionItem}},
-		{"the seed alone", nil, nats, true, []corev1.KeyToPath{natsItem, sessionItem}},
-		{"the seed, on a spec that carries none", nil, nats, false, []corev1.KeyToPath{natsItem, sessionItem}},
+			[]corev1.KeyToPath{anthropic, {Key: "gemini", Path: "GEMINI_API_KEY"}, sessionItem}, "", providersSecret},
+		{"the session database's URL alone", nil, nil, false, []corev1.KeyToPath{sessionItem}, "", providersSecret},
+		{"the seed with provider keys", map[string]string{"ANTHROPIC_API_KEY": "anthropic"}, nats, true, []corev1.KeyToPath{anthropic, natsItem, sessionItem}, "", providersSecret},
+		{"the seed with provider keys and an override", map[string]string{"ANTHROPIC_API_KEY": "anthropic"}, nats, true, []corev1.KeyToPath{anthropic, natsItem, sessionItem}, "worker.providers-v2", "worker.providers-v2"},
+		{"the seed alone", nil, nats, true, []corev1.KeyToPath{natsItem, sessionItem}, "", providersSecret},
+		{"the seed, on a spec that carries none", nil, nats, false, []corev1.KeyToPath{natsItem, sessionItem}, "", providersSecret},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
+			opts.ProvidersSecret = tc.secret
 			opts.ProviderKeys, opts.ProvidersSecrets = tc.keys, tc.providers
 			opts.LaunchSecrets = []string{"ENVOY_TOKEN", "NATS_NKEY_SEED"}
 			r, err := configure(opts)
@@ -2043,7 +2046,8 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 			}{{worker, workerContainer, workerProcess}, {probe, probeContainer, containerNamed(t, probe, probeContainer)}} {
 				var volumes []corev1.Volume
 				for _, volume := range pod.spec.Volumes {
-					if volume.Secret != nil && volume.Secret.SecretName == providersSecret {
+					if volume.Name == providersVolume || (volume.Secret != nil &&
+						(volume.Secret.SecretName == providersSecret || volume.Secret.SecretName == tc.wantSecret)) {
 						volumes = append(volumes, volume)
 					}
 					if volume.Secret != nil && strings.HasPrefix(volume.Secret.SecretName, SandboxName(workerToken)) {
@@ -2069,7 +2073,7 @@ func TestTheProvidersSecretReachesEveryPodAsItsOwnFiles(t *testing.T) {
 						t.Errorf("%s mounts the providers Secret: %+v", init.Name, got)
 					}
 				}
-				want := &corev1.SecretVolumeSource{SecretName: providersSecret, Items: tc.items, DefaultMode: new(int32(0o440))}
+				want := &corev1.SecretVolumeSource{SecretName: tc.wantSecret, Items: tc.items, DefaultMode: new(int32(0o440))}
 				if len(volumes) != 1 || !reflect.DeepEqual(volumes[0].Secret, want) {
 					t.Errorf("%s's pod holds the providers Secret as %+v, want once as %+v", pod.container, volumes, *want)
 				}

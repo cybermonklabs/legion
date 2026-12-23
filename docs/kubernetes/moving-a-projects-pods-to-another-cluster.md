@@ -12,7 +12,7 @@ Before the release, the other cluster and the daemon need these:
 
 - **A namespace of the same name.**
   `runtime.kubernetes.namespace` stays the same, since the daemon refuses a claim whose recorded Sandbox is in another namespace (`checkLocator`, `packages/daemon/internal/runtime/sandbox/sandbox.go`).
-  The other cluster runs Agent Sandbox, and its namespace holds what the pods mount: the providers Secret (`legion-<project>-providers`), the ServiceAccount `runtime.kubernetes.pod.service_account` names (and `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.repository_cache.service_account` where set), and each ConfigMap, Secret and share the pod block names.
+  The other cluster runs Agent Sandbox, and its namespace holds what the pods mount: the providers Secret (`runtime.kubernetes.providers_secret`, default `legion-<project>-providers`), the ServiceAccount `runtime.kubernetes.pod.service_account` names (and `runtime.kubernetes.pod.controller_service_account` and `runtime.kubernetes.repository_cache.service_account` where set), and each ConfigMap, Secret and share the pod block names.
 
 - **A broker that trusts the other cluster's issuer.**
   The pods of the other cluster enroll with the secrets broker by that cluster's tokens.

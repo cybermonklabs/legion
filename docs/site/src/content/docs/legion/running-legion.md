@@ -1856,12 +1856,12 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   its own, each role trades its pod's identity for one of its own session, and no launch carries an
   Envoy token
   ([The daemon's own Envoy credential](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md#the-daemons-own-envoy-credential-no-envoy_token_file)).
-- **The providers Secret**, `legion-<project>-providers` in the namespace (`<project>` lowercased
-  with everything but letters and digits removed, `legion-widgets-providers` here), holds, under
-  `session_store: postgres`, the key `session_dsn_secret` names, with the session database's
-  `postgres://…` URL; the keys `provider_keys` names; and `NATS_NKEY_SEED` (the agents' seed) when
-  you use one. You create it; the daemon never does, and a key the kubelet cannot mount refuses
-  the boot. Under `postgres` every pod mounts the session URL, so every agent can read it: give
+- **The providers Secret** is in the pods' namespace. Set `runtime.kubernetes.providers_secret`
+  to name it, or omit the setting to use `legion-<project>-providers` (`legion-widgets-providers`
+  here). It holds the keys `provider_keys` names, `NATS_NKEY_SEED` if you use a pane seed, and
+  the session database URL under `session_dsn_secret` when using `session_store: postgres`.
+  You create the Secret; the daemon's image probe refuses boot if the kubelet cannot mount it or
+  any required key. Under `postgres` every pod mounts the session URL, so every agent can read it: give
   that login no rights beyond its own database.
 
 ## The model route

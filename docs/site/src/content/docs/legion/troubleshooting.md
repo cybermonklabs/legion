@@ -206,8 +206,8 @@ Apps' installations on it, its name and default branch, and Dispatch's webhook A
   - an agent's model does not resolve (`task agent <name> … role <role> is not configured`), or its
     key does not work: name the role in your overlay's `modelRoles`, re-run `apply.sh`, and check
     the credential your `models.yml` reads;
-  - the probe pod cannot mount the providers Secret (`… cannot mount the providers Secret
-    legion-<project>-providers …`): create the Secret with every key `provider_keys` names;
+  - the probe pod cannot mount the providers Secret: create the Secret the refusal names in the
+    pods' namespace and supply the required keys;
   - the probe pod cannot mount a volume of your `runtime.kubernetes.pod` block that a `volume_mounts`
     entry mounts (`… cannot mount volume "<name>", which runtime.kubernetes.pod.volumes gives it from
     ConfigMap "<name>" …`, or `Secret "<name>"`, quoting the kubelet's `configmap "<name>" not found`,

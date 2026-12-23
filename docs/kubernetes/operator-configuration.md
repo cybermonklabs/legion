@@ -865,10 +865,14 @@ each issue's pod (every role of it alike) and the image probe's.
     A broker of this release binds each session name to the registrar that registered it (t-e-41), so it refuses another registrar's registration of that session, and a broker before it lets any `BROKER_SERVICE_LOGINS` account register a pod, its own daemon's among them, for another claim's session (the gate above).
     [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod) says what that closes and what it does not.
 
-- **`provider_keys`** (top-level) maps each variable Oh My Pi reads to a key of the providers Secret, `legion-<project>-providers`, which the operator creates.
-  Every pod mounts the keys `provider_keys` names and no other key of the Secret, each at a file named for its variable, and the shim exports each into Oh My Pi's environment, never its own.
-  The one other key a pod mounts is `NATS_NKEY_SEED`, when the daemon has a NATS nkey seed:
-  the operator puts the `legion-pane` seed there, and every pod reads it through `NATS_NKEY_SEED_FILE`, which the shim does not export ([Configuration](configuration.md#configuration)).
+- **`runtime.kubernetes.providers_secret`** names the Secret the operator supplies in the pods' namespace.
+  Omit it to use `legion-<project>-providers`.
+  The loader refuses a name that is not a DNS-1123 subdomain.
+
+- **`provider_keys`** (top-level) maps each variable Oh My Pi reads to a key of the providers Secret.
+  The pod mounts each named key as a file named for its variable, and the shim exports each into Oh My Pi's environment, never its own.
+  The only additional keys the pod mounts are the session database URL under `postgres` and `NATS_NKEY_SEED` when the daemon has a NATS nkey seed.
+  The operator puts the `legion-pane` seed under that key, and every pod reads it through `NATS_NKEY_SEED_FILE`, which the shim does not export ([Configuration](configuration.md#configuration)).
   (The TypeScript daemon's [providers Secret](kubernetes-runtime-typescript-daemon.md#the-providers-secret) mounts every key; the Go runtime does not.)
   A Secret or key the kubelet cannot mount is refused at boot by the image probe, naming the Secret, the settings whose keys every pod mounts (`provider_keys.<VAR>`, `runtime.kubernetes.session_dsn_secret`) and the setting whose key is missing, never a key of the Secret.
   A `provider_keys` variable that anything else in the pod sets is refused at load.

@@ -868,10 +868,11 @@ func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 				": its legion CLI predates the probe's nats-nkey-user line: build the image from this daemon's commit — log tail: ",
 		}},
 		{"another user", bootprobe.NATSUserLine(other) + "\n" + okLine(3),
-			[]string{"read nkey user " + other + " through its NATS_NKEY_SEED_FILE, the providers Secret legion-" + testProject + "-providers's NATS_NKEY_SEED", "where the pane seed the daemon hands every pod is user " + daemons}},
+			[]string{"read nkey user " + other + " through its NATS_NKEY_SEED_FILE, the providers Secret worker.providers-v2's NATS_NKEY_SEED", "where the pane seed the daemon hands every pod is user " + daemons}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil, withOptions(func(o *Options) {
+				o.ProvidersSecret = "worker.providers-v2"
 				o.LaunchSecrets = append(o.LaunchSecrets, "NATS_NKEY_SEED")
 				o.ProvidersSecrets, o.NATSUser = []string{"NATS_NKEY_SEED"}, daemons
 			}))
@@ -1354,14 +1355,15 @@ func TestEveryBootProbesTheImage(t *testing.T) {
 func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 	t.Parallel()
 	const pasted = "MadeUpProviderKey0123456789abcdefXYZ"
+	const providersSecret = "worker.providers-v2"
 	mount := `MountVolume.SetUp failed for volume "providers" : `
 	entries := "(provider_keys.ANTHROPIC_API_KEY, runtime.kubernetes.session_dsn_secret)"
 	for _, testCase := range []struct {
 		name, secretKey, message, fault string
 		refused                         bool
 	}{
-		{"the Secret missing", "anthropic", mount + `secret "` + ProvidersSecretName(testProject) + `" not found`, "the kubelet reports the Secret is not there", true},
-		{"the Secret missing, as the API server says it", "anthropic", mount + `secrets "` + ProvidersSecretName(testProject) + `" not found`, "the kubelet reports the Secret is not there", true},
+		{"the Secret missing", "anthropic", mount + `secret "worker.providers-v2" not found`, "the kubelet reports the Secret is not there", true},
+		{"the Secret missing, as the API server says it", "anthropic", mount + `secrets "worker.providers-v2" not found`, "the kubelet reports the Secret is not there", true},
 		{"a provider key missing", "anthropic", mount + "references non-existent secret key: anthropic", "the kubelet reports the Secret holds no key for provider_keys.ANTHROPIC_API_KEY", true},
 		{"the session database's key missing", "anthropic", mount + "references non-existent secret key: SESSION_DSN", "the kubelet reports the Secret holds no key for runtime.kubernetes.session_dsn_secret", true},
 		{"a key no setting names missing", "anthropic", mount + "references non-existent secret key: ANTHROPIC_API_KEY", "the kubelet reports the Secret lacks a key the pod mounts, one no setting names", true},
@@ -1369,7 +1371,10 @@ func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 		{"the kubelet's secret cache not synced", "anthropic", mount + "failed to sync secret cache: timed out waiting for the condition", "", false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			g := newProbeRig(t, nil, withOptions(func(o *Options) { o.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": testCase.secretKey} }))
+			g := newProbeRig(t, nil, withOptions(func(o *Options) {
+				o.ProvidersSecret = providersSecret
+				o.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": testCase.secretKey}
+			}))
 			g.waits("ContainerCreating")
 			if _, err := g.kube.CoreV1().Events(testNamespace).Create(g.ctx, &corev1.Event{
 				ObjectMeta:     metav1.ObjectMeta{Name: probeSandboxName + ".mount", Namespace: testNamespace},
@@ -1382,7 +1387,7 @@ func TestProbeImageRefusesAProvidersSecretThePodCannotMount(t *testing.T) {
 			err := g.probeRow(testCase.refused)
 
 			if testCase.refused {
-				wantContains(t, err, "cannot mount the providers Secret "+ProvidersSecretName(testProject), entries, testCase.fault)
+				wantContains(t, err, "cannot mount the providers Secret "+providersSecret, entries, testCase.fault)
 				if err != nil && (strings.Contains(err.Error(), pasted) || strings.Contains(err.Error(), "references non-existent")) {
 					t.Errorf("ProbeImage = %v, quotes a key of the Secret or the kubelet's message", err)
 				}
