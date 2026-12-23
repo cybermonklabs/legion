@@ -1270,7 +1270,7 @@ var (
 	identityProvider = regexp.MustCompile(`^https://container\.googleapis\.com/v1/projects/[^/\s?#]+/locations/[^/\s?#]+/clusters/[^/\s?#]+$`)
 	// metadataVariables are the variables Google's clients read the metadata server's address
 	// from, which a microVM pod's launcher sets to the endpoint it serves.
-	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP"}
+	metadataVariables = []string{"GCE_METADATA_HOST", "GCE_METADATA_IP", "GCE_METADATA_ROOT"}
 )
 
 // readSandbox reads `runtime.kubernetes.sandbox`, settled: gVisor, no canary, no microvm block and

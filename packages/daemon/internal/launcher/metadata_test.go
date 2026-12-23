@@ -794,14 +794,52 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	}
 }
 
+func TestMetadataSuppliesCloudSDKDiscoveryFromConfiguredValues(t *testing.T) {
+	t.Setenv("LEGION_METADATA_PROJECT_NUMBER", "123456789")
+	t.Setenv("LEGION_METADATA_INSTANCE_ID", "987654321")
+	t.Setenv("LEGION_METADATA_INSTANCE_ZONE", "projects/123456789/zones/us-central1-b")
+	cfg := Config{Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}}
+	server := newMetadataServer(t.Context(), cfg.servedMetadata(), nil, t.Logf)
+	for path, want := range map[string]string{
+		"project/numeric-project-id": "123456789",
+		"instance/id":                "987654321",
+		"instance/zone":              "projects/123456789/zones/us-central1-b",
+	} {
+		req := httptest.NewRequest(http.MethodGet, metadataPrefix+path, nil)
+		req.Header.Set("Metadata-Flavor", "Google")
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, req)
+		if resp.Code != http.StatusOK || resp.Body.String() != want {
+			t.Errorf("%s: got %d %q, want 200 %q", path, resp.Code, resp.Body.String(), want)
+		}
+	}
+}
+
+func TestMetadataDoesNotInventUnconfiguredInstanceValues(t *testing.T) {
+	for _, name := range []string{"LEGION_METADATA_PROJECT_NUMBER", "LEGION_METADATA_INSTANCE_ID", "LEGION_METADATA_INSTANCE_ZONE"} {
+		t.Setenv(name, "")
+	}
+	cfg := Config{Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}}
+	server := newMetadataServer(t.Context(), cfg.servedMetadata(), nil, t.Logf)
+	for _, path := range []string{"project/numeric-project-id", "instance/id", "instance/zone"} {
+		req := httptest.NewRequest(http.MethodGet, metadataPrefix+path, nil)
+		req.Header.Set("Metadata-Flavor", "Google")
+		resp := httptest.NewRecorder()
+		server.ServeHTTP(resp, req)
+		if resp.Code != http.StatusNotFound {
+			t.Errorf("%s: got %d, want 404 without a configured value", path, resp.Code)
+		}
+	}
+}
+
 // metadataEnv names the endpoint's address over whatever a generation's environment carried where
 // its launcher serves it, and leaves that environment exactly as it is where it does not.
 func TestMetadataEnvNamesTheAddressOnlyWhereItsLauncherServes(t *testing.T) {
 	t.Parallel()
 	const address = "127.0.0.1:40001"
-	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254"}
+	carried := []string{"PATH=/bin", MetadataHostVariable + "=169.254.169.254", MetadataIPVariable + "=169.254.169.254", "GCE_METADATA_ROOT=metadata.google.internal"}
 	served := metadataEnv(slices.Clone(carried), address)
-	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
+	for _, name := range []string{MetadataHostVariable, MetadataIPVariable, "GCE_METADATA_ROOT"} {
 		if got := shimwire.EnvValue(served, name); got != address {
 			t.Errorf("served: %s=%q, want %q", name, got, address)
 		}
@@ -941,23 +979,23 @@ func TestMetadataClosesAKeptConnectionThatSendsNoNextRequest(t *testing.T) {
 	}
 }
 
-// holdMetadataVariables puts both of the endpoint's variables in the process's environment at
+// holdMetadataVariables puts the endpoint's variables in the process's environment at
 // carried, or out of it where carried is "", for the rest of the test: a launcher that serves the
 // endpoint names its address in its own environment, the test process's, and t.Setenv puts it
 // back as the test found it.
 func holdMetadataVariables(t *testing.T, carried string) {
 	t.Helper()
 	if carried == "" {
-		fixtureenv.Unset(t, MetadataHostVariable, MetadataIPVariable)
+		fixtureenv.Unset(t, MetadataHostVariable, MetadataIPVariable, MetadataRootVariable)
 		return
 	}
-	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
+	for _, name := range []string{MetadataHostVariable, MetadataIPVariable, MetadataRootVariable} {
 		t.Setenv(name, carried)
 	}
 }
 
 // newMetadataFleet starts a microVM issue pod's launcher told to serve the endpoint at address,
-// with one role, the tester, over a process environment whose two variables hold carried
+// with one role, the tester, over a process environment whose metadata variables hold carried
 // (holdMetadataVariables).
 func newMetadataFleet(t *testing.T, carried, address string) *fleet {
 	t.Helper()
@@ -1073,7 +1111,7 @@ func TestMetadataThatCannotListenIsOffAndNamedNowhere(t *testing.T) {
 	if !strings.Contains(f.stderr.String(), "launcher: metadata: off reason=") {
 		t.Errorf("the launcher's log holds no off line: %s", f.stderr.String())
 	}
-	for _, name := range []string{MetadataHostVariable, MetadataIPVariable} {
+	for _, name := range []string{MetadataHostVariable, MetadataIPVariable, MetadataRootVariable} {
 		if value, set := os.LookupEnv(name); set {
 			t.Errorf("the launcher's own environment holds %s=%q, want none", name, value)
 		}

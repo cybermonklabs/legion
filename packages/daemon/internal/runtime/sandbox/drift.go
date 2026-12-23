@@ -146,8 +146,9 @@ type sandboxShape struct {
 // sandboxMetadataShape is the metadata endpoint a microVM pod's launcher serves, as its shape
 // records it (MetadataEndpoint).
 type sandboxMetadataShape struct {
-	WorkloadPool     string `json:"workload_pool"`
-	IdentityProvider string `json:"identity_provider"`
+	WorkloadPool     string          `json:"workload_pool"`
+	IdentityProvider string          `json:"identity_provider"`
+	LauncherEnv      []corev1.EnvVar `json:"launcher_env,omitempty"`
 }
 
 // podShape is the configuration a pod of kind is built from now, as its template's annotation
@@ -171,7 +172,10 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 			ComputeClass: microVM.ComputeClass, StorageClass: microVMDiskClass(kind, microVM), KeepVolume: keptVolume(kind, microVM),
 		}
 		if endpoint := microVM.Metadata; endpoint != nil {
-			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
+			where.Metadata = &sandboxMetadataShape{
+				WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider,
+				LauncherEnv: r.appendLauncherMetadataEnv(nil),
+			}
 		}
 	}
 	encoded, err := json.Marshal(podShapeRecord{
