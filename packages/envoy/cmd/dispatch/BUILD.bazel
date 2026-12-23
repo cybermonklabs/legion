@@ -397,10 +397,10 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMigrateWaitNamesEveryMissingPrerequisite"],
         rule = dict(
             name = "dispatch_migrate_prerequisites_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
+            deadline = 60,
             services = ["postgres"],
             shared = True,
         ),
@@ -844,12 +844,14 @@ go_tagged_test(
 [
     go_test_part(
         name = name,
+        size = "small" if name == "dispatch_full_margin_memory_other_test" else "medium",
+        timeout = "short" if name == "dispatch_full_margin_memory_other_test" else "moderate",
         of = "dispatch_memory_test",
         args = [
             "-test.run",
             anchored(cases),
         ],
-        deadline = 120,
+        deadline = 60 if name == "dispatch_full_margin_memory_other_test" else 120,
     )
     for name, cases in [
         (
