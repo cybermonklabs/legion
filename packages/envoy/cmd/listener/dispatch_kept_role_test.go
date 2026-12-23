@@ -171,6 +171,69 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 	}
 }
 
+func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-tt-controller", "ses_kept_feed_controller"
+	const text = "Created TT-1: Routed to a role nobody holds"
+	harness := newListenerDeliveryHarness(t)
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	outboxRoleIssue(t, database, "TT-1", role)
+	event := outboxEvent(t, database, broker, model.Event{
+		ProjectKey: new("TT"), Project: "TT", Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+		Payload: model.ControllerFeedEventPayload{
+			Project: "TT",
+			Write:   model.ControllerFeedWrite{EventType: "issue.created", EventID: 42, Actor: model.Actor{Kind: "user", ID: "alice"}},
+			Changes: []model.ControllerFeedChange{{Kind: "created", Issue: "TT-1", Title: "Routed to a role nobody holds"}},
+			Text:    text,
+		},
+	})
+	runOutbox(t, harness, database, broker)
+	key := fmt.Sprintf("dispatch-%d", event.ID)
+	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
+		var pending bool
+		if err := database.Pool.QueryRow(t.Context(), `
+			select published_at is null and next_attempt_at is not null from events where id = $1
+		`, event.ID).Scan(&pending); err != nil {
+			t.Fatalf("read the pending controller feed: %v", err)
+		}
+		return pending
+	})
+	assertNothingKept(t, harness.client, role)
+
+	lane.register(t, holder)
+	lane.claim(t, holder, role)
+	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = $1`, event.ID); err != nil {
+		t.Fatalf("make the feed due after the role claim: %v", err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, dispatchapi.EventsChannel); err != nil {
+		t.Fatalf("wake the outbox: %v", err)
+	}
+	testwait.Eventually(t, "Dispatch to send the feed to the new role holder", func() bool {
+		return publishedEventAt(t, database, event.ID) != nil
+	})
+	stored, err := harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
+	if err != nil {
+		t.Fatalf("read the controller's copy: %v", err)
+	}
+	var received contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &received); err != nil {
+		t.Fatalf("decode the controller's copy: %v", err)
+	}
+	var body struct {
+		Type    string                           `json:"type"`
+		Payload model.ControllerFeedEventPayload `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
+		t.Fatalf("decode the controller's feed event: %v", err)
+	}
+	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
+		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
+		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
+	}
+}
+
 // outboxHeldRoleComment writes a comment on the issue key names that mentions sessionID - the
 // session the issue's route resolved to when the comment was written, so the comment suppresses
 // that route for it - with the attempt its sender died with in flight: pending under a claim

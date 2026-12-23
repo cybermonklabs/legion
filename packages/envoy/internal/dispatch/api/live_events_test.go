@@ -296,6 +296,55 @@ func TestTheGlobalEventFeedOmitsControllerCopiesAndTheirReceipts(t *testing.T) {
 	}
 }
 
+func TestTheGlobalEventFeedHidesControllerReceiptsBySourceTypeAlone(t *testing.T) {
+	t.Parallel()
+	rig := newLiveSocketRig(t, testServerOptions{}, nil)
+	createPlainIssue(t, rig.handler, "TEST")
+	live := rig.dial(t, withBearer("agent-token"))
+	after := subscribeEvents(t, live, "live", nil)
+	waitThroughHead := func() int64 {
+		t.Helper()
+		head := eventHead(t, rig.database)
+		testwait.Until(t, "the relay to advance through the committed receipt", func() (int64, bool) {
+			published := relayPublished(rig.served.eventRelay)
+			return published, published >= head
+		})
+		return head
+	}
+	seedExec(t, rig.database, "controller receipt with an unreadable keep count", `
+		insert into events (project_key, seq, type, actor, payload, notify) values
+			('TEST', 100, 'role.undelivered', '{"kind":"system","id":"outbox"}',
+			 '{"event_type":"controller.feed","role":"legion-test-controller","keeps":"3"}', false)`)
+	waitThroughHead()
+	seedExec(t, rig.database, "ordinary receipt with an unreadable keep count", `
+		insert into events (project_key, seq, type, actor, payload, notify) values
+			('TEST', 101, 'role.undelivered', '{"kind":"system","id":"outbox"}',
+			 '{"event_type":"ask.answered","role":"reviewer","keeps":"3"}', false)`)
+	want := waitThroughHead()
+	replay := rig.dial(t, withBearer("agent-token"))
+	subscribeEvents(t, replay, "replay", &after)
+	for sub, socket := range map[string]*socketClient{"live": live, "replay": replay} {
+		if _, event := nextEvent(t, socket, sub); event.ID != want || event.Type != "role.undelivered" {
+			t.Errorf("%s sent event %d (%s): want only ordinary receipt %d", sub, event.ID, event.Type, want)
+		}
+	}
+	for _, path := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		response := dispatchRequest(t, rig.handler, http.MethodGet, path+"?after="+strconv.FormatInt(after, 10), nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s status: %d %s", path, response.Code, response.Body.String())
+		}
+		var page []feedEvent
+		if path == "/api/v1/events/log" {
+			page = decodeBody[[]feedEvent](t, response)
+		} else {
+			page = decodeBody[logPage[feedEvent]](t, response).Items
+		}
+		if len(page) != 1 || page[0].ID != want || page[0].Type != "role.undelivered" {
+			t.Errorf("%s returned %+v: want only ordinary receipt %d", path, page, want)
+		}
+	}
+}
+
 // A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()
@@ -1222,9 +1271,9 @@ func liveFixtureEventFrame(t *testing.T) LiveEventFrame {
 // the envelope's own `trees` map keyed by the payload field's path: a browser can set no header
 // on a socket, so the frame never waits to be asked. The tree is the one ReadForDisplay makes of
 // that text.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator for the whole process
-	// (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 	frame := liveFixtureEventFrame(t)
 	var carried struct {
 		Trees map[string]json.RawMessage `json:"trees"`

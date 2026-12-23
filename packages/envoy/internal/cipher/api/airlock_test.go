@@ -205,8 +205,9 @@ func rawMembers(t *testing.T, raw json.RawMessage, where string) map[string]json
 // stored secret's release) sits behind that policy rule, and the requests package tests it with
 // the set the loader builds before the profiles' apply, the one set where a dpop block binds a
 // name the policy serves.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newProxiedTestServer(t, nil, func(*api.Deps) {})
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)

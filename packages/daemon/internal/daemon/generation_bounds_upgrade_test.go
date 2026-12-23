@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -34,7 +34,7 @@ import (
 func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_generation_bounds_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_generation_bounds_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before: %v", err)
 	}

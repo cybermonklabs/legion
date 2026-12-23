@@ -49,7 +49,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		}
 		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
-			item.item, err = envelope(item.event, item.slug)
+			item.item, err = envelope(item.event, item.slug, nil)
 			if err != nil {
 				break
 			}
@@ -109,7 +109,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 				resolution.at = time.Now()
 				resolved[dest.role] = resolution
 			}
-			forward := forwardOf(dest.role, item.item, resolution.resolution, resolution.err, resolution.at)
+			forward := eventRoleForward(item.event.Type, dest.role, item.item, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)

@@ -74,9 +74,9 @@ theorem leftFrom_calm (st : Stepping) (t : Task) (d : Int64) : Calm st.s (leftFr
   · exact mootOwed_calm _ _ _
   · exact calm_of_tasks rfl rfl rfl rfl (fun _ ho => ho)
 
-theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) (h : AgentInv st.s) :
-    AgentInv (refuse st status code words).1 :=
-  (show Fixed st.s (refuse st status code words).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
+theorem keeps_refuse (st : Stepping) (status : Int64) (code words : String) {unspent : Bool} (h : AgentInv st.s) :
+    AgentInv (refuse st status code words unspent).1 :=
+  (show Fixed st.s (refuse st status code words unspent).1 from ⟨rfl, rfl, rfl, rfl, rfl⟩).keeps h
 
 theorem keeps_refuseSpent (st : Stepping) (r : Report) (code words : String) (h : AgentInv st.s) :
     AgentInv (refuseSpent st r code words).1 :=
@@ -107,11 +107,11 @@ theorem keeps_owe_free {st : Stepping} {k : EffectKind} {o : Owe} (h : AgentInv 
   · exact Or.inl hx
   · exact Or.inr hw
 
-/-- The task `id` that `runsFreeAt` finds is the only one of its id, and it waits for nothing. -/
+/-- The task `id` that `freeTaskAt` finds is the only one of its id, and it waits for nothing. -/
 theorem runsFree_wait {tasks : List Task} {id : String} {place : Int64} (hd : (tasks.map (·.id)).Nodup)
-    (h : runsFreeAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
+    (h : freeTaskAt tasks id place = true) : ∀ u ∈ tasks, u.id = id → u.wait = "" := by
   intro u hu hut
-  unfold runsFreeAt at h
+  unfold freeTaskAt at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   obtain ⟨⟨⟨hf, -⟩, hw⟩, -⟩ := h
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -495,7 +495,7 @@ theorem passRecorded_like (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- What `passAttested` leaves. Held at the merge's gate: the invariant whole. Let through: the invariant but for the
@@ -762,17 +762,19 @@ theorem returnAttested_keeps (st : Stepping) (ti : Nat) (carried : Handoff) (hti
     intro _ _ q hq
     exact (fixed_tellInputHead _ _ _ _ _).keeps hq
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
-  -- while a task verifies the failed inputs are held, each hold starting nothing
+  -- while a task verifies the reports are shared and the failed inputs held, each starting nothing
   · rw [returnAttested_held_trace st ti carried ha himp hin hf hv]
     exact holdInputs_inv (fun q : Stepping => AgentInv q.s)
-      (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _ hW
+      (fun x ti' hx => calm_keeps (StartAgentMove.waitVerifying_calm x ti') hx) _ _
+      (shareFailedInputs_preserves (P := fun q : Stepping => AgentInv q.s) (fun _ e hp _ => keeps_emit e hp) _ _ hW)
   rw [returnAttested_input_trace st ti carried ha himp hin hf hv, returnInputTrace_loop]
   refine C5Reach.forIn_keep (fun q : Stepping => AgentInv q.s) hW ?_
   intro id _ q hq
   show AgentInv (returnInputStep q _ _ carried id).s
   by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
       lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
-  · rw [returnInputStep_skipped q _ _ _ id hc]; exact hq
+  · rw [returnInputStep_skipped q _ _ _ id hc]
+    exact shareFailedInput_preserves (P := fun p => AgentInv p.s) hq fun e _ => keeps_emit e hq
   · rw [← returnInput_returnInputStep q _ _ _ id (Bool.of_not_eq_true hc)]
     exact returnInput_keeps _ _ _ _ _ (index_lt_of_kept hc) hq
 

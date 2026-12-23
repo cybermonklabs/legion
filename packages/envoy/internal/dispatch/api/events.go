@@ -37,28 +37,18 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+const eventColumns = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload`
+const eventFrom = `
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+const eventSelect = eventColumns + eventFrom
 
 // The global readers have no destination project context. Keep these synthetic delivery rows
 // off them without hiding their source writes or moving the log's safe horizon.
-const globalEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'
+const globalEventVisible = `e.type <> '` + model.ControllerFeedEventType + `'
 	and (e.type <> '` + model.RoleUndeliveredEventType + `' or e.payload->>'event_type' is distinct from '` + model.ControllerFeedEventType + `')`
-
-func hiddenFromGlobalEvents(event model.Event) bool {
-	switch event.Type {
-	case model.ControllerFeedEventType:
-		return true
-	case model.RoleUndeliveredEventType:
-		raw, ok := event.Payload.(json.RawMessage)
-		var receipt model.RoleUndeliveredEventPayload
-		return ok && json.Unmarshal(raw, &receipt) == nil && receipt.EventType == model.ControllerFeedEventType
-	default:
-		return false
-	}
-}
+const globalEventCondition = ` and (` + globalEventVisible + `)`
 
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
@@ -400,9 +390,16 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 	`, after, through, limit)
 }
 
-// readEventsAfterIDOnLog reads all events, including internal rows, for a relay whose cursor is
-// the id of an event it read with created_at afterAt (0 and the zero time before the first).
-// The page holds rows only while that row still carries that created_at in the same snapshot.
+type relayEventPage struct {
+	events []model.Event
+	count  int
+	lastID int64
+	lastAt time.Time
+}
+
+// readEventsAfterIDOnLog reads a page of the raw log but returns only its visible events.
+// Its cursor advances across hidden rows too. A page is read only while the row at after
+// still carries afterAt in the same snapshot (both zero before the first event).
 // A reset of the log
 // (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
@@ -410,12 +407,15 @@ func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, 
 // page read after a reset is therefore empty, never a page of the new log above the old cursor,
 // which the reader would take for the events after the ones it read (events.EventLogWasReset
 // tells the two cases apart).
-func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) (relayEventPage, error) {
+	var page relayEventPage
+	events, err := s.readEventRowsWithPage(ctx, who, &page, eventColumns+`, (`+globalEventVisible+`)`+eventFrom+`
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
 	`, after, through, limit, afterAt)
+	page.events = events
+	return page, err
 }
 
 // eventLogUnbrokenThrough is the id before the first one missing from the event log counted up
@@ -496,6 +496,10 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 }
 
 func (s *server) readEventRows(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, error) {
+	return s.readEventRowsWithPage(ctx, who, nil, query, arguments...)
+}
+
+func (s *server) readEventRowsWithPage(ctx context.Context, who model.Actor, page *relayEventPage, query string, arguments ...any) ([]model.Event, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
@@ -507,10 +511,11 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
 	actors := [][]byte{}
+	var visible bool
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
-		if err := rows.Scan(
+		fields := [...]any{
 			&event.ID,
 			&event.IssueKey,
 			&event.ArtifactID,
@@ -521,8 +526,21 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
-		); err != nil {
+			&visible,
+		}
+		n := len(fields)
+		if page == nil {
+			n--
+		}
+		if err := rows.Scan(fields[:n]...); err != nil {
 			return nil, err
+		}
+		if page != nil {
+			page.count++
+			page.lastID, page.lastAt = event.ID, event.CreatedAt
+			if !visible {
+				continue
+			}
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)

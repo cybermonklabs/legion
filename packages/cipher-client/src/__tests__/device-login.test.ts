@@ -1436,7 +1436,7 @@ test("a trade refused for its session or its projects is not refreshed and trade
     [
       "invalid_grant",
       sentAs(
-        "belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own."
+        "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
       ),
     ],
     // A restricted member's machine login naming no project or several, which the broker's

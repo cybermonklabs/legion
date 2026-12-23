@@ -13,10 +13,11 @@ import (
 
 // intakeTuning is what one intake times its work by, the logger it writes its lines to, and the
 // steps a test reaches into it at: newIntakeTuning gives production's values, which StartIntakes
-// builds both intakes with. Each intake holds its tuning (heldDurable.tuning) and every delivery
-// it makes holds the same one (intakeDelivery.tuning), so a test that shortens a timer, hooks a
-// step or reads the lines of its own intakes runs beside tests that do not: no test changes a
-// value another test's intake reads. The durations, createDurable and log are read once the intake
+// builds both intakes with, options applied (tunedBy). Each intake holds its tuning
+// (heldDurable.tuning) and every delivery it makes holds the same one (intakeDelivery.tuning), so
+// a test that shortens a timer, hooks a step or reads the lines of its own intakes runs beside
+// tests that do not: no test changes a value another test's intake reads. The durations,
+// createDurable and log are read once the intake
 // runs, and the clock as it is built, so a test sets them before it builds its intakes; the waits
 // and hooks a test changes while its intakes run are atomic. The clock every intake built with the
 // tuning runs its own deadlines and waits on (newHeldDurable) is the tuning's (clock); the hold's
@@ -38,6 +39,16 @@ type intakeTuning struct {
 	// stopBudget is the one deadline of the intake's stop, counted on the intake's clock from the
 	// moment Run's context ends (stopContext): intakeStopBudget.
 	stopBudget time.Duration
+	// takeDeadline is the end of each try an intake makes to take its durable: the read of the hold's
+	// token and the take after it (heldDurable.takeHold), and the step a take-over runs before it
+	// changes the durable (heldDurable.runBeforeTakeOver). Its zero value is production's bounds on
+	// the hold's clock from the try's start: intakeHoldRenew for the hold, takeOverCallTimeout for
+	// the step. A test process sets the moment its own waits give up (WithTakeDeadline), so a try
+	// a starved machine or database makes slow is answered, not ended at its bound and logged at
+	// ERROR. In a test process the hold's token can then be read long before the take that writes
+	// over it, which production's one bound on both keeps under the hold's lifetime; no test that
+	// sets the deadline records a take-over start in that gap.
+	takeDeadline clock.Deadline
 	// clock is the time every intake built with this tuning runs its own deadlines and waits on
 	// (heldDurable.clock, which newHeldDurable sets to it), and the settings cache built with it
 	// arms its retry on (newSettingsCache): clock.Real, unless a test sets a clocktest.Fake it moves
@@ -56,11 +67,13 @@ type intakeTuning struct {
 	// dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192).
 	callClock intakeClock
 	// headWriteMaxDeliveries is how many deliveries an envelope whose own write failed (a head row
-	// that could not be stored, or a settlement's mark that could not be written) gets before
-	// deliver acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
+	// that could not be stored, a settlement's mark that could not be written, or a merge group
+	// event's record for the merge-group cancel that could not be stored) gets before deliver
+	// acknowledges it (headWriteDeliveriesSpent): headWriteMaxDeliveries.
 	headWriteMaxDeliveries uint64
 	// headWriteRedeliverAfter is how long the server waits before it delivers again an envelope whose
-	// own write failed (a head row or a settlement's mark), which deliver hands back with that delay
+	// own write failed (a head row, a settlement's mark or a merge group event's record for the
+	// merge-group cancel), which deliver hands back with that delay
 	// (intakeDelivery.handBackOwn): headWriteRedeliverAfter. It is the server's own span (a delayed
 	// negative acknowledgement), which no clock of this module reaches, so a row that waits for the
 	// hand-back's redelivery sets it short, where no verdict of the row reads its length.
@@ -159,4 +172,26 @@ func newIntakeTuning() *intakeTuning {
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	return js.AddConsumer(bus.Stream, config, opts...)
+}
+
+// IntakeOption sets a part of an intake's tuning a caller outside this package may set:
+// StartIntakes and NewHeldDurable take them.
+type IntakeOption func(*intakeTuning)
+
+// WithTakeDeadline ends each try to take the durable, the hold's read and take and the step
+// before a take-over, at deadline in place of production's bounds from the try's start
+// (intakeTuning.takeDeadline). Every process passes it, and only a test process gives it a deadline
+// other than the zero value (DISPATCH_TEST_INTAKE_TAKE_DEADLINE in cmd/dispatch): the moment its
+// own waits give up.
+func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// tunedBy is production's tuning (newIntakeTuning) with options applied.
+func tunedBy(options []IntakeOption) *intakeTuning {
+	tuning := newIntakeTuning()
+	for _, option := range options {
+		option(tuning)
+	}
+	return tuning
 }

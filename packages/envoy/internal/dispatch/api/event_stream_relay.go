@@ -593,7 +593,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			return 0, events.GapNone, false
 		}
-		if len(committed) == 0 {
+		if committed.count == 0 {
 			// Every id up to safe is final, so a page with none of them read either rolled-back ids
 			// or a log whose row at the cursor the guard no longer found. Only a check tells them
 			// apart.
@@ -602,12 +602,8 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			return safe, horizon.Gap(), true
 		}
-		relayed := make([]relayedEvent, len(committed))
-		for index, event := range committed {
-			if hiddenFromGlobalEvents(event) {
-				relayed[index].Event = event
-				continue
-			}
+		relayed := make([]relayedEvent, len(committed.events))
+		for index, event := range committed.events {
 			encoded, err := encodeLiveEvent(event)
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
@@ -615,8 +611,8 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 			}
 			relayed[index] = relayedEvent{Event: event, Encoded: encoded}
 		}
-		r.publish(g, relayed)
-		if len(committed) < maxEventReplay {
+		r.publish(g, relayed, committed.lastID, committed.lastAt)
+		if committed.count < maxEventReplay {
 			return safe, horizon.Gap(), true
 		}
 	}
@@ -628,7 +624,7 @@ func (r *eventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 //
 // The relay reads one page for every subscriber at once and resolves no credential, so it reads
 // as one that proves no author (refs' visibility registry).
-func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
+func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) (relayEventPage, error) {
 	if r.aroundPage != nil {
 		if ended := r.aroundPage(); ended != nil {
 			defer ended()
@@ -637,20 +633,14 @@ func (r *eventStreamRelay) page(ctx context.Context, after int64, afterAt time.T
 	return r.server.readEventsAfterIDOnLog(ctx, model.Actor{}, after, afterAt, through, maxEventReplay)
 }
 
-// publish fans one page out to g's subscribers and moves g's cursor to its last event, under mu.
-func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
-	if len(page) == 0 {
-		return
-	}
+// publish sends the visible events and advances the cursor through the last raw row, under mu.
+func (r *eventStreamRelay) publish(g *relayGeneration, visible []relayedEvent, lastID int64, lastAt time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, event := range page {
-		if event.Encoded != nil {
-			g.stream.Publish(event)
-		}
+	for _, event := range visible {
+		g.stream.Publish(event)
 	}
-	last := page[len(page)-1].Event
-	g.cursor, g.cursorAt = last.ID, last.CreatedAt
+	g.cursor, g.cursorAt = lastID, lastAt
 }
 
 // resetCursor tells an event log that was reset under g's cursor from one that has merely gone

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -53,7 +54,28 @@ type pendingEvent struct {
 	// event has no destinations: it is backed off, and holds back no other event.
 	failure    error
 	failureLog string
+	// record is the issue a Legion record row (model.RecordEventTypes) is about, nil for every
+	// other row and for a record whose issue is gone. The row is one no issue owns, so the event
+	// keeps no issue key and no project, and every path that reads those sees an ownerless row;
+	// only its owner (recordLanePrefix) and its envelope read this.
+	record *recordIssue
 }
+
+// recordIssue is the issue a record row names in its payload (`issue`), as readBatchSQL joins it:
+// its key and its project, which the record's subject names (contracts.DispatchRecordSubject) and
+// the event it carries states as issue_key and project.
+type recordIssue struct {
+	key     string
+	project string
+}
+
+// recordLanePrefix is the prefix of a record row's lane key, "record-event:" + the event's id
+// (readRows): each record is a chain of its own, which one batch holds in flight at a time, and
+// readBatchSQL leaves a row another batch holds alone by this key ($4).
+const recordLanePrefix = "record-event:"
+
+const controllerFeedLanePrefix = "controller-feed:"
+const controllerFeedLaneSQL = `type = '` + model.ControllerFeedEventType + `'`
 
 // routing is what the batch read off the event's issue when it publishes, not what it was when the
 // event was written: the owner's route (the issue's, or the issue's whose document the event is
@@ -65,23 +87,25 @@ type routing struct {
 	claimant string
 }
 
-// readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
-// event: the lowest-id events never tried (events_outbox_fresh) and the earliest back-offs that
-// have fallen due (events_outbox_retry), batchSize of each, grouped by owner, the owner first
-// whose due event has the lowest id. For each chosen owner it reads that owner's unpublished events
-// in id order (events_outbox_owner), batchSize at most, due or not: an event not due holds the
-// later ones back from its unreached destinations. An event with no owner has no destination and
-// forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
-// batches running beside this one hold in flight (lanes), so no two batches ever take one owner
-// and an owner waiting on a send holds back only its own events. A pending subscription command
-// (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
-// the batch does not choose. Every predicate on pending is spelled as the indexes spell it
-// (migration 20261101143203_outbox_claim), which is what lets Postgres prove the indexes' predicates from the query's.
+// Controller feeds and ordinary events have separate candidate budgets and owner prefixes.
+// Otherwise a vacant project's feed backlog could fill every candidate or its ordinary batch.
+// Both lanes use the events' physical owner and keep their own id order.
 //
-// Of the rows read, the batch keeps every row before its batchSize-th due one in id order, and that
-// row: at most batchSize events are sent per batch, and each owner keeps a prefix of its events, the
-// owners' events interleaved as they were written, so a backlog over many owners makes short chains
-// rather than long ones for a few. The choice carries only each row's id and back-off: the event's
+// readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
+// event in each lane: the lowest-id events never tried and the earliest back-offs now due
+// (events_outbox_delivery_lane_due). Each chosen owner reads its own unpublished events in id
+// order (events_outbox_delivery_lane_owner), up to batchSize, due or not. An event not due holds
+// back only the later events that still need its destinations. A row with no owner is read alone.
+// The read leaves out the lane keys $2 names, the lanes the
+// batches running beside this one hold in flight (lanes), so no two batches ever take one owner
+// and an owner waiting on a send holds back only its own events; nor a record row whose lane key
+// ($4, recordLanePrefix, and its id) $2 names. A pending subscription command
+// (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
+// the batch does not choose. The pending predicate matches the indexes so Postgres can use them.
+//
+// The first batchSize due rows set the budget, in id order within each delivery lane and alternating
+// between lanes while both have work. An owner's earlier non-due rows may be read as blockers.
+// The choice carries only each row's id and back-off: the event's
 // own columns, and the issue (its route and claim, routing), document and project columns a
 // publish needs, are joined onto the kept rows, the owner's last_seq among them (ownerSeq), read
 // in this same statement and so as of the routing it reads. The event's id and that last_seq are
@@ -90,37 +114,53 @@ type routing struct {
 // Postgres does not flatten into a join, so each is one lookup of events_pkey: as a join, the
 // planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
 // event's id.
+//
+// A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
+// as every ownerless row is; its last two columns are the key and project of the issue its
+// payload names (recordIssue), null for every other row and for a record whose issue is gone.
 const readBatchSQL = `
 	with fresh as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
-		from events
-		where published_at is null and next_attempt_at is null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
-		order by id
-		limit $1
+		select w.*, lane.feed
+		from (values (false), (true)) lane(feed)
+		cross join lateral (
+			select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
+			from events
+			where published_at is null and next_attempt_at is null
+			  and (payload ->> 'pending') is distinct from 'true'
+			  and (` + controllerFeedLaneSQL + `) = lane.feed
+			  and ((case when lane.feed then $5 else '' end) || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])
+			  and ($4 || id::text) <> all($2::text[])
+			order by id
+			limit $1
+		) w
 	), retried as (
-		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
-		from events
-		where published_at is null and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
-		  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])
-		  and next_attempt_at <= now()
-		order by next_attempt_at, id
-		limit $1
+		select w.*, lane.feed
+		from (values (false), (true)) lane(feed)
+		cross join lateral (
+			select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
+			from events
+			where published_at is null and next_attempt_at is not null
+			  and (payload ->> 'pending') is distinct from 'true'
+			  and (` + controllerFeedLaneSQL + `) = lane.feed
+			  and ((case when lane.feed then $5 else '' end) || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])
+			  and ($4 || id::text) <> all($2::text[])
+			  and next_attempt_at <= now()
+			order by next_attempt_at, id
+			limit $1
+		) w
 	), due as (
-		select id, owner, next_attempt_at from fresh
+		select id, owner, next_attempt_at, feed from fresh
 		union all
-		select id, owner, next_attempt_at from retried
+		select id, owner, next_attempt_at, feed from retried
 	), owners as (
-		select owner, min(id) as first, array_agg(id order by id) as candidates
+		select owner, feed, min(id) as first, array_agg(id order by id) as candidates
 		from due
 		where owner is not null
-		group by owner
-		order by first
+		group by owner, feed
+		order by row_number() over (partition by feed order by min(id)), feed
 		limit $1
 	), chosen as (
-		select o.first, o.candidates, w.id, w.next_attempt_at
+		select o.first, o.candidates, w.id, w.next_attempt_at, o.feed
 		from owners o
 		cross join lateral (
 			select e.id, e.next_attempt_at
@@ -128,20 +168,26 @@ const readBatchSQL = `
 			where coalesce(e.issue_key, e.artifact_id::text, e.project_key) = o.owner
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
+			  and (` + controllerFeedLaneSQL + `) = o.feed
 			order by e.id
 			limit $1
 		) w
 		union all
-		select d.id, array[d.id], d.id, d.next_attempt_at
+		select d.id, array[d.id], d.id, d.next_attempt_at, d.feed
 		from due d
 		where d.owner is null
 	), ranked as (
 		select chosen.*,
 		       (next_attempt_at is null or next_attempt_at <= now()) as due,
 		       count(*) filter (where next_attempt_at is null or next_attempt_at <= now())
-		           over (order by id) as sendable,
+		           over (partition by feed order by id) as lane_sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
+	), balanced as (
+		select ranked.*,
+		       count(*) filter (where due)
+		           over (order by lane_sendable - due::int, feed, id) as sendable
+		from ranked
 	)
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
@@ -149,13 +195,15 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size
-	from ranked r
+	       r.window_size, ri.key, ri.project_key
+	from balanced r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
 	left join projects p on p.key = e.project_key
+	left join issues ri on e.issue_key is null and e.artifact_id is null and e.project_key is null
+	  and e.type = any($3::text[]) and ri.key = e.payload ->> 'issue'
 	where r.sendable - r.due::int < $1
 	order by r.first, r.id
 `
@@ -179,7 +227,7 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedLanePrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -188,7 +236,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var item pendingEvent
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
-		var owner *string
+		var owner, recordKey, recordProject *string
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -212,6 +260,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.nextAttempt,
 			&item.candidates,
 			&item.windowSize,
+			&recordKey,
+			&recordProject,
 		); err != nil {
 			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
 			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
@@ -228,6 +278,13 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if owner != nil {
 			item.owner = *owner
+			if item.event.Type == model.ControllerFeedEventType {
+				item.owner = controllerFeedLanePrefix + item.owner
+			}
+		}
+		if recordKey != nil && recordProject != nil {
+			item.record = &recordIssue{key: *recordKey, project: *recordProject}
+			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {
 			if !destination.Valid {
