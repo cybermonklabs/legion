@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A tick of the idle rules that read the daemon's mark just before the project release set it can
-// still reach ReleaseIdleIssue after the release's own transaction committed. The two take one
-// serializer, so the tick then reads the release's row and starts nothing — neither the idle
-// release nor the release of a pod no claim owns — and it asks its rule nothing. Another project's
-// release holds none of this project's pods, and once a boot has ended the release the same
-// release starts as before.
 func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -70,8 +64,6 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 			if !errors.Is(err, errProjectReleaseRunning) || marked {
 				t.Fatalf("ReleaseIdleIssue under a running project release = %t, %v; want it refused with errProjectReleaseRunning", marked, err)
 			}
-			// The rule decides once on the read-only snapshot; the write transaction refuses before
-			// it would ask the rule a second time.
 			if asks != 1 {
 				t.Fatalf("the refused release asked its rule %d times, want once, on the snapshot alone", asks)
 			}
@@ -85,7 +77,6 @@ func TestAnIdleReleaseIsRefusedWhileAProjectReleaseNoBootEndedRuns(t *testing.T)
 		if _, err := st.EndProjectReleasesAtBoot(ctx, "legion", releaseBound.Add(time.Hour)); err != nil {
 			t.Fatalf("end the project release at the boot: %v", err)
 		}
-		// The other project's release still runs, and holds none of this project's pods.
 		marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 			return idleRows(view), nil
 		}, nil)

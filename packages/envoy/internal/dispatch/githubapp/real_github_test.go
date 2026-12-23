@@ -54,8 +54,6 @@ func realGitHubInstallation(t *testing.T) (string, string, string) {
 	return owner, repo, hostsFileToken(t, hosts)
 }
 
-// hostsFileToken returns the oauth_token of the github.com block of a gh hosts.yml. The token
-// is never logged.
 func hostsFileToken(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -67,7 +65,6 @@ func hostsFileToken(t *testing.T, path string) string {
 			OAuthToken string `yaml:"oauth_token"`
 		} `yaml:"github.com"`
 	}
-	// The decode error is not printed: yaml errors can quote the file, and the file holds a token.
 	if err := yaml.Unmarshal(data, &hosts); err != nil {
 		t.Fatalf("DISPATCH_REAL_GITHUB_HOSTS_FILE %s does not parse as YAML", path)
 	}

@@ -16,22 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// goldenComputeFiles are the reports the base's Legion metrics computation (metrics.Compute, which
-// this package no longer holds) answers over one legiontest history, one file per window holding
-// the three scopes' reports. They are 8f6e8562's answers, recorded on a checkout of that base head
-// with the seeder (legion/legiontest) of 02a7b3c6 and a recorder test of 8a78cf55, which is gone.
-// They were 02a7b3c6's answers until the base changed its rules on purpose (8beac41a07: retro is
-// on the implementer's bar, a handoff starts the work time only of an issue no worker wrote on, an
-// issue first observed in flight keeps its earlier phases; 687c7048d5: after a send-back a role's
-// first event starts no phase), so the oracle is the base's own code over the same history. The
-// base's later rules (2eed8f979e: an issue Dispatch observed stays a Legion issue; 22bd759ecb: a
-// null phase mark ends no phase; e2a409a4f5: an issue the daemon drops keeps the slot it held;
-// 9f994275a7: an hour out of the workflow before the close is outside the work time and on no bar)
-// moved no value of this history, which holds no null phase mark, no reopen, no `triage` write
-// inside a work time and no `done` observed before a close.
 var goldenComputeFiles = filepath.Join("testdata", "golden_compute", "*.json")
 
-// goldenReports is one golden file.
 type goldenReports struct {
 	Head string `json:"head"`
 	Spec struct {
@@ -48,10 +34,6 @@ type goldenReports struct {
 	Reports map[string]goldenReport `json:"reports"`
 }
 
-// goldenReport is one scope's report in the shape the base head's route wrote it, in the fields
-// this comparison reads: the issues that finished, the work time with its table of issues, the
-// seven bars and the idle share, the rework figures with their table, and the splitting weeks,
-// table and root figures.
 type goldenReport struct {
 	Finished int `json:"finished"`
 	WorkTime struct {
@@ -112,25 +94,11 @@ type goldenReport struct {
 	} `json:"splitting"`
 }
 
-// The tolerances of the comparison: the spec's 0.1 hour for an hour figure, and a share (or the
-// median of a count) to 1e-9. Every count, key, flag and moment is compared exactly.
 const (
 	goldenHours = 0.1
 	goldenShare = 1e-9
 )
 
-// TestTheLegionFoldsAnswerTheBaseHeadsReports, the oracle of the Legion day builders and folds:
-// over the history the golden reports were recorded over (legiontest.Seed of the files' spec),
-// the parts of every day are built from ReadProject at the files' now (windowOf: each issue's
-// facts on its close day, each filing on its day), and for each window of the golden files the
-// parts whose day is in [from, to) are combined in each cut by the folds. They answer every number
-// the base head's report answered at the matching scope: work time, each bar with its segments,
-// the idle share, rework and splitting, whose root figures the base answered the same at every
-// scope and the all cut carries. The report's tables of issues are no folds: each is compared with
-// the facts of the issues that closed in the window (IssueFacts) and the filings made in it
-// (IssueFiling). An hour matches to 0.1 hour and a share to 1e-9; a count, a key, a flag and a
-// time match exactly. The test fails below 200 finished issues. Then the parts of 2026-09-28 are
-// removed, and the same comparison must find numbers that moved.
 func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	windows := readGoldenReports(t)
 	spec := windows[0].Spec
@@ -146,9 +114,6 @@ func TestTheLegionFoldsAnswerTheBaseHeadsReports(t *testing.T) {
 	goldenControl(t, built, windows)
 }
 
-// seedGoldenHistory seeds the history the golden reports were recorded over (legiontest.Seed of
-// the files' spec) on a database of its own and builds the parts of every day from ReadProject at
-// the files' now (windowOf).
 func seedGoldenHistory(t *testing.T, windows []goldenReports) (legiontest.Fixture, window) {
 	t.Helper()
 	spec := windows[0].Spec
@@ -161,8 +126,6 @@ func seedGoldenHistory(t *testing.T, windows []goldenReports) (legiontest.Fixtur
 	return fixture, windowOf(population, ScopeAll)
 }
 
-// goldenControl is the negative control of a comparison that found no number to differ: with the
-// parts of one day gone, the same comparison must see numbers move, or it could not have failed.
 func goldenControl(t *testing.T, built window, windows []goldenReports) {
 	t.Helper()
 	control := time.Date(2026, time.September, 28, 0, 0, 0, 0, time.UTC)
@@ -174,8 +137,6 @@ func goldenControl(t *testing.T, built window, windows []goldenReports) {
 		len(moved.differ), moved.folded+moved.listed, goldenFirstOf(moved.differ))
 }
 
-// failGoldenDifferences fails t on each number the comparison check found to differ, and on a
-// comparison of fewer than the 200 distinct finished issues the check is stated over.
 func failGoldenDifferences(t *testing.T, check *goldenCheck) {
 	t.Helper()
 	for _, differ := range check.differ {
@@ -186,7 +147,6 @@ func failGoldenDifferences(t *testing.T, check *goldenCheck) {
 	}
 }
 
-// readGoldenReports reads every golden file, which must all be of one history.
 func readGoldenReports(t *testing.T) []goldenReports {
 	t.Helper()
 	files, err := filepath.Glob(goldenComputeFiles)
@@ -218,9 +178,6 @@ func goldenFirstOf(lines []string) string {
 	return lines[0]
 }
 
-// goldenCheck is one comparison of the folds with the golden reports: how many numbers of the
-// folds and of the issue tables it compared, the distinct issues that closed with facts in the
-// windows it compared in the all cut, and each number that differed.
 type goldenCheck struct {
 	folded, listed int
 	finished       map[string]struct{}
@@ -237,8 +194,6 @@ func (c *goldenCheck) count() {
 	}
 }
 
-// within compares a folded value with the report's, a nil value standing for the report's 0,
-// which is what the base answered where the folds answer no value.
 func (c *goldenCheck) within(name string, got *float64, want, tolerance float64) {
 	c.count()
 	value := 0.0
@@ -279,8 +234,6 @@ func goldenValue(value *float64) string {
 	return fmt.Sprint(*value)
 }
 
-// goldenParts are the four evals' parts of one window, each the parts of built whose day is in
-// [from, to), and none of the day removed where removed is set.
 type goldenParts struct {
 	workTime, phaseTime, rework, splitting []measures.DayPart
 }
@@ -302,9 +255,6 @@ func goldenPartsOf(built window, from, to time.Time, removed *time.Time) goldenP
 	}
 }
 
-// compareGoldenWindows folds built's parts of each golden window in each cut and compares them,
-// and the facts and filings of the window, with the window's reports. With removed set, the parts
-// of that day are left out of every window, and the facts and filings of the window stay whole.
 func compareGoldenWindows(built window, windows []goldenReports, removed *time.Time) *goldenCheck {
 	check := &goldenCheck{finished: map[string]struct{}{}}
 	for _, window := range windows {
@@ -342,7 +292,6 @@ func compareGoldenWindows(built window, windows []goldenReports, removed *time.T
 	return check
 }
 
-// compareGoldenFolds compares every number of report with the folds of parts in cut.
 func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report goldenReport) {
 	finished := float64(report.Finished)
 
@@ -408,9 +357,6 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 		split = &SplittingFold{}
 	}
 	check.exact("issues finished", split.Finished, report.Finished)
-	// The base head's report counted splitting by the UTC week, the week metric 4 has always
-	// counted by, where the folds answer it by the day: each of the report's weeks is the fold of
-	// the window's parts of that week's days.
 	weeks := splittingWeeks(parts.splitting, cut)
 	check.exact("weeks", len(weeks), len(report.Splitting.Weeks))
 	for index, week := range report.Splitting.Weeks {
@@ -432,8 +378,6 @@ func compareGoldenFolds(check *goldenCheck, parts goldenParts, cut Scope, report
 	for _, class := range []string{ClassInTreeAtDesign, ClassInTreeLater, ClassOutOfTree, ClassByTheController} {
 		check.exact(class+" filings", split.Filed[class], byClass[class])
 	}
-	// The root figures count roots alone at every scope: the all cut carries them, the roots cut
-	// carries the same, and the children cut none.
 	all := FoldSplitting(parts.splitting, ScopeAll)
 	roots := &RootsFold{}
 	if all != nil && all.Roots != nil {
@@ -466,10 +410,6 @@ func goldenRoots(fold *RootsFold) *RootsFold {
 	return fold
 }
 
-// compareGoldenTables compares the report's tables of issues with the facts of the issues that
-// closed in the window in cut (closed, keys of facts) and the filings made in it: the work-time and
-// rework rows with IssueFacts, and the splitting rows with IssueFiling. A table's title and
-// priority are the issue's own columns, which the facts do not hold, so they are left out.
 func compareGoldenTables(check *goldenCheck, facts map[string]IssueFacts, closed []string, filed []IssueFiling, cut Scope, report goldenReport) {
 	rows := map[string]IssueFacts{}
 	timed := 0

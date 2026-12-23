@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/requests/reuse_covering_test.go
-// A live grant that covers a repeat ask answers it. A session that asks for exactly the
-// names, the target and the GitHub narrowing of a live grant it holds, in a request that names no
-// lifetime, gets that grant back when the grant has no expiry, when the asked lifetime (the
-// default Create would write on a new request) is set and ends no later than the grant's expiry,
-// or when it equals the lifetime of the grant's own request. A request that names a lifetime
-// (agent-secrets --ttl) gets the grant back for the equal lifetime alone, as before: the deployed
-// client ends or refuses a granted answer whose lifetime is not its --ttl (cmd/cipher's
-// grantedLifetime). The grant keeps its own expiry, the answer is the request the grant rests on,
-// and the ask writes nothing and asks nobody. Every other check reuseLiveGrant makes still holds on
-// that path.
 package requests
 
 import (

@@ -23,11 +23,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
-// openFill is a migrated database of this test's own and the pool the pass works through, holding
-// no stored text but the ones the test seeds. The migrations seed the lens catalogue
-// (20261123174710 and 20261123174720), whose kinds' words and sources' standards and references
-// are stored texts the pass takes as it takes any other, so openFill deletes those rows: each test
-// counts the texts it seeded.
 func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -39,9 +34,6 @@ func openFill(t *testing.T) (*store.Store, *store.Pool) {
 	return database, fill
 }
 
-// seed runs each statement against the database, failing the test on the first that will not run.
-// Each is sent on its own with no arguments, which is how a statement holding several of them
-// reaches Postgres whole.
 func seed(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -51,7 +43,6 @@ func seed(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-// storedTreeOf is the tree the table holds for text in mode, and whether it holds one at all.
 func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text string) ([]byte, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
@@ -63,8 +54,6 @@ func storedTreeOf(t *testing.T, fill *store.Pool, mode pmdoc.DisplayMode, text s
 	return tree, held
 }
 
-// withFillBatch stands the pass at a batch size of its own for one test, so a handful of seeded
-// texts takes the several batches a corpus takes.
 func withFillBatch(t *testing.T, size int) {
 	t.Helper()
 	was := fillBatch
@@ -72,8 +61,6 @@ func withFillBatch(t *testing.T, size int) {
 	t.Cleanup(func() { fillBatch = was })
 }
 
-// The stored texts of one of every kind of row that holds one, each distinct so that each has a
-// row of its own in the table.
 const (
 	commentBody       = "The *staging* run is green; see [the log](https://example.test/log)."
 	messageBody       = "**Hold** the deploy until the migration lands."
@@ -90,14 +77,8 @@ const (
 	componentProse    = "The **front door** terminates TLS and routes by host."
 )
 
-// seededBodies are the texts of seedOneOfEveryKind a reader is shown as a body - a comment's, a
-// message's and a broadcast's - which the pass stores in the body mode (texttrees.ModeOfKind); it
-// stores every other kind's in the latest mode.
 var seededBodies = []string{commentBody, messageBody, broadcastBody}
 
-// seedOneOfEveryKind writes one row of every kind of row outside graph_nodes that holds a stored
-// text, by direct SQL and not through a write path, which is what a text written before this table
-// existed is.
 func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	const artifactID = "11111111-1111-4111-8111-111111111111"
@@ -144,15 +125,6 @@ func seedOneOfEveryKind(t *testing.T, database *store.Store) []string {
 	}
 }
 
-// Every kind of row outside graph_nodes that holds a stored text is one the pass reaches
-// (TestTheFillStoresTheTreeOfEveryNodeModelText has the node model's), the two the API's census
-// cannot see among them: a broadcast's body and a direct message's. Each text's stored tree is
-// the bytes a reader is served, in the mode the reader is shown it in - a body in the body mode,
-// which no latest-mode row of it stands beside, and every other text in the latest mode - so a
-// read of it after the pass copies them and parses nothing. The pass takes one row a batch, so it
-// crosses from each kind to the next at a batch's edge and reads every kind past a key, the
-// component's pair of a project and an id among them: nine rows, two of them asks, and a last batch
-// that finds none past the component.
 func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -189,16 +161,8 @@ func TestTheFillStoresTheTreeOfEveryKindOfStoredText(t *testing.T) {
 	}
 }
 
-// nodeModelText is one stored text of a node-model kind that seedNodeModelTexts writes: the kind
-// of its row, the field it stands in, and the text.
 type nodeModelText struct{ kind, field, text string }
 
-// seedNodeModelTexts writes one row of graph_nodes of each node-model kind that holds a stored
-// text - a risk, a constraint of each of its two shapes, a lens, a run of the command bar and a
-// lens kind, each holding its texts in its row's attributes, and a finding of the lens, placed
-// under it by its part_of tuple as the finding write places one, whose text is its `text` tuple -
-// by direct SQL and not through a write path, which is what a text written before its write stored
-// its tree is. Each text is distinct, so each has a row of its own in the table.
 func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	t.Helper()
 	ctx := context.Background()
@@ -266,11 +230,6 @@ func seedNodeModelTexts(t *testing.T, database *store.Store) []nodeModelText {
 	return append(texts, finding)
 }
 
-// The node model's texts are stored texts of graph_nodes - a risk's three, a constraint's five, a
-// lens's verdict, a run's words and a lens kind's words in the row's attributes, and a finding's
-// text in its `text` tuple - which api's reads answer with their trees under `Dispatch-Trees: 1`.
-// Each one written before its write stored its tree gets one from the pass of a version whose pass
-// has not run, in the latest mode its reader is shown it in: the bytes that reader is served.
 func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -304,7 +263,6 @@ func TestTheFillStoresTheTreeOfEveryNodeModelText(t *testing.T) {
 	}
 }
 
-// A resumed graph-node batch uses the id portion of the (kind,id) primary key and the time bound.
 func TestGraphNodeKeysetResumesPastItsKeyAndKeepsItsTimeBound(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -329,9 +287,6 @@ func TestGraphNodeKeysetResumesPastItsKeyAndKeepsItsTimeBound(t *testing.T) {
 	}
 }
 
-// seedBroadcasts writes count broadcasts, each a minute older than the one before it, and answers
-// them newest first. A broadcast carries no foreign key of its own, so a corpus of them is a
-// corpus of stored texts and nothing else.
 func seedBroadcasts(t *testing.T, database *store.Store, count int) []string {
 	t.Helper()
 	bodies := make([]string, count)
@@ -348,11 +303,6 @@ func seedBroadcasts(t *testing.T, database *store.Store, count int) []string {
 	return bodies
 }
 
-// A pass that stops - a shutdown, a deploy, a pod replaced - starts again at the cursor its last
-// batch committed, and takes only the texts past it. The cursor is the kind the batch reached and
-// the last key it stored of that kind, in the kind's key order. Making the cursor's write the thing
-// under test is what the negative control turns off: a pass that stores its batch and leaves the
-// cursor where it was reads the whole corpus again on the next process.
 func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -361,7 +311,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	withFillBatch(t, 2)
 	version := pmdoc.DisplayTreeVersionNow()
 
-	// One batch, as far as a process that is stopped right after its first batch commits gets.
 	at, err := openCursor(ctx, fill, version)
 	if err != nil {
 		t.Fatalf("open the cursor: %v", err)
@@ -385,7 +334,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 			kind, after, kindBroadcast, second)
 	}
 
-	// The process that comes back reads the cursor, not the clock.
 	done, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil {
 		t.Fatalf("fill after the restart: %v", err)
@@ -399,10 +347,6 @@ func TestTheFillResumesFromItsCursorRatherThanStartingAgain(t *testing.T) {
 	}
 }
 
-// A pass reads only the rows written before its time bound, text_tree_rebuild.through: a row
-// written at or after it was stored by its write, or by a pass of the release before, which moves
-// the bound down past the rows it stores. Of six broadcasts, the three written after a bound set
-// between them get no tree from the pass, and the three before it do.
 func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -426,9 +370,6 @@ func TestTheFillReadsOnlyTheRowsBeforeItsTimeBound(t *testing.T) {
 	}
 }
 
-// Each non-finding source can read its rows in primary-key order without a sort. This test prices
-// out sorts and sequential and bitmap scans; it proves an ordered path exists, not that the
-// planner chooses it. The finding source's default plan is checked separately below.
 func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -475,8 +416,6 @@ func TestEachKindsBatchReadsItsPrimaryKeyInOrder(t *testing.T) {
 	}
 }
 
-// The finding source's default plan must find blocks through lens placements and probe the block
-// primary key by id rather than scan all block nodes. The fixture has one lens per finding.
 func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -520,9 +459,6 @@ func TestFindingBatchDefaultPlanProbesBlocksById(t *testing.T) {
 	}
 }
 
-// A finished pass is finished: the version's row says done, and a later tick takes no batch at
-// all. That is what keeps an hourly loop from reading the whole corpus once an hour for the life
-// of a build.
 func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -555,10 +491,6 @@ func TestTheFillEndsDoneAndTakesNoFurtherBatch(t *testing.T) {
 	}
 }
 
-// A deploy that raises the display parser version is a deploy whose reads miss every stored tree,
-// because a tree is served only at the version that read it. The pass keys on the version this
-// build runs at, finds no finished row for it, and stores the new version's trees beside the old
-// ones.
 func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -583,17 +515,12 @@ func TestAVersionBumpStartsAPassThatStoresTheNewVersionsTrees(t *testing.T) {
 			t.Errorf("no tree of %q at the new version", body)
 		}
 	}
-	// The version before this one keeps its rows: the pods still running it read them.
 	rows := versionCounts(t, database)
 	if rows[was] != len(bodies) || rows[was+1] != len(bodies) {
 		t.Errorf("the table holds %v, want %d rows at each of versions %d and %d", rows, len(bodies), was, was+1)
 	}
 }
 
-// The retention drops no version while this build's own fill is unfinished: a pass stopped before
-// its fill reached the end leaves the old version whole, and the pass that
-// finishes the fill then drops it. The two would otherwise run over the same table at the same
-// time, the delete of one version beside the inserts of another.
 func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	ctx := context.Background()
 	database, _ := openFill(t)
@@ -620,7 +547,6 @@ func TestTheRetentionWaitsUntilThisBuildsFillHasFinished(t *testing.T) {
 	}
 }
 
-// versionCounts is how many rows text_trees holds at each display parser version.
 func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -643,9 +569,6 @@ func versionCounts(t *testing.T, database *store.Store) map[int]int {
 	return counts
 }
 
-// seedTrees writes count rows of text_trees at version, each with a sum of its own, and the
-// version's finished cursor, after making the version's partition, as a store at it would. The
-// tree bytes are no reading of any text: the retention reads none.
 func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	t.Helper()
 	if err := store.EnsureTextTreePartition(context.Background(), database.Pool, version); err != nil {
@@ -664,10 +587,6 @@ func seedTrees(t *testing.T, database *store.Store, version, count int) {
 	}
 }
 
-// The retention bound's fallback reads the two newest versions through text_trees, the parent,
-// and its copy of text_trees_by_version: every read of a partition in the bound's plan is an Index
-// Only Scan, and no Seq Scan or Sort reads one, so a partition of millions of rows costs the bound a
-// few index entries. The control is the same plan with index scans off, which the check refuses.
 func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)
@@ -686,8 +605,6 @@ func TestTheRetentionBoundReadsEachPartitionThroughItsVersionIndex(t *testing.T)
 	requireBoundReadsPartitionsByIndex(t, plan())
 }
 
-// requireBoundReadsPartitionsByIndex fails tb unless plan reads at least one partition of
-// text_trees and reads each with an Index Only Scan, under no Seq Scan or Sort.
 func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
 	tb.Helper()
 	nodes := explaintest.Nodes(tb, plan)
@@ -713,10 +630,6 @@ func requireBoundReadsPartitionsByIndex(tb testing.TB, plan json.RawMessage) {
 	}
 }
 
-// The retention drops the partitions of the versions below its bound - the empty legacy partition
-// a database migrated from empty holds, and those of now-3 and now-2 - and keeps the build
-// versions' partitions, deleting no row of text_trees, and then deletes the cursors of the versions
-// it dropped. A second pass finds nothing to drop.
 func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -756,7 +669,6 @@ func TestTheRetentionDropsThePartitionsBelowItsBoundAndKeepsTheBuildVersions(t *
 	}
 }
 
-// The bound never rises above the version this build runs at, even when newer trees exist.
 func TestTheRetentionNeverDropsTheVersionThisBuildRunsAt(t *testing.T) {
 	ctx := context.Background()
 	database, fill := openFill(t)

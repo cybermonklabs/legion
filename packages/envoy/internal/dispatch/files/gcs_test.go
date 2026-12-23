@@ -27,8 +27,6 @@ import (
 	"google.golang.org/api/option"
 )
 
-// gcsStore serves a fake bucket and opens the store over it with files.NewGCS, the constructor a
-// deployment runs, pointed at the fake.
 func gcsStore(t *testing.T, bucket string) (*files.GCS, *filestest.GCS) {
 	t.Helper()
 	fake := filestest.ServeGCS(t, testBucket)
@@ -57,7 +55,6 @@ func TestGCSUploadsABodyOverSixteenMiBInOneMultipartRequest(t *testing.T) {
 	if err := store.Put(t.Context(), sha, "text/plain", body); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
-	// The fake only accepts a POST with uploadType=multipart.
 	if posts := writes(fake.Requests()); len(posts) != 1 {
 		t.Fatalf("Put sent %d POSTs, want one: %q", len(posts), posts)
 	}
@@ -68,8 +65,6 @@ func TestGCSUploadsABodyOverSixteenMiBInOneMultipartRequest(t *testing.T) {
 
 const gcsTestToken = "dispatch-test-token"
 
-// gcsTestKeyPEM is the one service-account key the credential tests share: an RSA key takes
-// longer to make than the tests that use it, and no test reads which key it holds.
 var gcsTestKeyPEM = sync.OnceValues(func() ([]byte, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -78,7 +73,6 @@ var gcsTestKeyPEM = sync.OnceValues(func() ([]byte, error) {
 	return pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), nil
 })
 
-// gcsTestCredentials gives ADC a local service account and records its token assertions.
 func gcsTestCredentials(t *testing.T) func() []string {
 	t.Helper()
 	var mu sync.Mutex
@@ -295,7 +289,6 @@ func TestGCSRetriesATransientAnswerWithinItsBound(t *testing.T) {
 		reads, uploads          int
 	}{
 		{"503", testBucket, "", func(f *filestest.GCS) { f.FailNext(http.StatusServiceUnavailable) }, 2, 1},
-		// A write of one request keeps no copy of its body, so the library cannot send it again.
 		{"503 on the upload", testBucket, "Service Unavailable", func(f *filestest.GCS) { f.FailNextUpload(http.StatusServiceUnavailable) }, 1, 1},
 		{"403", testBucket, "storage.objects.get", func(f *filestest.GCS) { f.Grant() }, 1, 0},
 		{"missing bucket 404", "no-such-bucket", "bucket does not exist", nil, 1, 0},
@@ -325,8 +318,6 @@ func TestGCSRetriesATransientAnswerWithinItsBound(t *testing.T) {
 	}
 }
 
-// The store needs storage.objects.create and storage.objects.get and nothing more: the whole
-// round trip runs with only those two granted.
 func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -352,7 +343,6 @@ func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 		t.Fatalf("the first Put wrote %d times, want once: %q", len(posts), posts)
 	}
 
-	// A second upload of the same bytes reads the key's metadata and writes nothing.
 	before := len(fake.Requests())
 	if err := store.Put(ctx, sha, "application/json", body); err != nil {
 		t.Fatalf("second Put: %v", err)
@@ -375,9 +365,6 @@ func TestGCSStoresAFileOnceByItsHashAndReadsItBack(t *testing.T) {
 	}
 }
 
-// Another writer storing the key between the store's metadata read and its write makes GCS
-// refuse the write's ifGenerationMatch=0 with 412: the object is held, Put succeeds, and the
-// object the other writer stored is not overwritten.
 func TestGCSReadsAnObjectStoredInBetweenAsHeldAndNeverOverwritesIt(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -405,9 +392,6 @@ func TestGCSRefusesABodyThatIsNotItsHashBeforeAnyCall(t *testing.T) {
 	}
 }
 
-// GCS answers a missing bucket 404 notFound, as it answers a missing object: the store reads it
-// as a failure, never as an absent file, which the version route would answer 500 FILE_MISSING
-// and a backfill would read as a lost file.
 func TestGCSReadsAMissingBucketAsAFailureNotAnAbsence(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, "no-such-bucket")
@@ -427,8 +411,6 @@ func TestGCSReadsAMissingBucketAsAFailureNotAnAbsence(t *testing.T) {
 	}
 }
 
-// A caller with no grant on the bucket gets 403 for every call: a store failure, never an absent
-// object, and Put writes nothing past it.
 func TestGCSReadsForbiddenAsAFailureNotAnAbsence(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -449,8 +431,6 @@ func TestGCSReadsForbiddenAsAFailureNotAnAbsence(t *testing.T) {
 	}
 }
 
-// Healthy needs storage.objects.get alone: the probe's object does not exist, and GCS saying so
-// is a healthy bucket. A grant without objects.create still fails the upload itself.
 func TestGCSHealthyNeedsOnlyObjectsGet(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -477,8 +457,6 @@ func TestGCSRefusesAnObjectPastTheSizeLimit(t *testing.T) {
 	}
 }
 
-// An object whose bytes are not what its key says reads with an error before its end, and the
-// reader hands out fewer bytes than the object holds before it says so.
 func TestGCSRefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	t.Parallel()
 	store, fake := gcsStore(t, testBucket)
@@ -509,13 +487,9 @@ func TestGCSRefusesABodyThatDoesNotHashToItsKey(t *testing.T) {
 	}
 }
 
-// Open reads gs://<bucket> as a Cloud Storage bucket and any other value as an S3 bucket's name,
-// and refuses a gs:// value that names no bucket Cloud Storage could hold, with no store.
 func TestOpenSelectsTheStoreBySetting(t *testing.T) {
 	// Not parallel: it sets environment variables for the whole process.
 	ctx := context.Background()
-	// Application Default Credentials of their own, so the client finds a credential without the
-	// developer's: construction reads the file and makes no call.
 	dir := t.TempDir()
 	credentials := filepath.Join(dir, "adc.json")
 	if err := os.WriteFile(credentials, []byte(`{"type":"authorized_user","client_id":"test","client_secret":"test","refresh_token":"test"}`), 0o600); err != nil {
@@ -564,7 +538,6 @@ func TestOpenSelectsTheStoreBySetting(t *testing.T) {
 			t.Errorf("Open(%q) refused with a non-nil store %T", setting, store)
 		}
 	}
-	// A dotted name may be longer than 63 characters while each part is at most 63.
 	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63)
 	if store, err := files.Open(ctx, "gs://"+long); err != nil {
 		t.Errorf("Open(gs://%s): %v, want a GCS store", long, err)

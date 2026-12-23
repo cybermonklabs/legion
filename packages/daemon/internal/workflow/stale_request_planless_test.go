@@ -27,15 +27,6 @@ func walkTodaysLineTo(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 	}
 }
 
-// A run the release before started with no plan rows receives the default plan at the upgrade.
-// An architect's sign_off, request_backward_move and retry_or_escalate on that run are judged
-// again on the record their fact reads, as they are on an owner's plan
-// (TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads). Between the route's read and the fact,
-// the root can leave and be admitted again with its work back where it stood, and in accepting a
-// move back can send the work back so that accepting starts again in the same generation. Each
-// such request is refused, unspent, with nothing changed: its STALE_GENERATION, or for accepting
-// its STALE_ENTRY. Each control is the same request on the same record with nothing between, and
-// it acts.
 func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	type window struct {

@@ -14,30 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// rereadBudgets are the two fleet budgets a broker process can divide: cmd/cipherd takes the GCP
-// one under gcp-secret-manager and the default one otherwise. Every row below runs over both,
-// because a pod of either deployment derives its rates the same way and only the budget differs.
 var rereadBudgets = []struct {
-	name   string
-	budget ratelimit.Limit
-	// shared is the shared bucket's rate at three pods, and address one address's, which is
-	// RereadLimitFor of it.
+	name            string
+	budget          ratelimit.Limit
 	shared, address time.Duration
 }{
 	{"default", secretstore.DefaultRereadBudget, 2250 * time.Millisecond, 4500 * time.Millisecond},
 	{"gcp", gcp.RereadBudget, 9 * time.Second, 18 * time.Second},
 }
 
-// newRereadRate is a rate on budget, with the buffer its log lines are written to.
 func newRereadRate(budget ratelimit.Limit) (*api.RereadRate, *markedLog) {
 	var logged markedLog
 	return api.NewRereadRate(budget, slog.New(slog.NewTextHandler(&logged, nil))), &logged
 }
 
-// TestRereadOverallForDividesTheBudgetAmongThePods pins the derivation itself: one pod's share of
-// the fleet's budget is the budget divided by the square of the replica count, because every
-// reread a pod accepts costs a store read on every pod. A count below api.MinReplicas is counted
-// as api.MinReplicas, so one pod alone never takes the whole fleet's budget.
 func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 	t.Parallel()
 	for _, budget := range rereadBudgets {
@@ -66,11 +56,6 @@ func TestRereadOverallForDividesTheBudgetAmongThePods(t *testing.T) {
 	}
 }
 
-// TestSetReplicasMovesTheLiveRereadBuckets is the half the log line cannot show: at three pods
-// the buckets a caller really meets refill at the three-pod rate. Both are driven at synthetic
-// instants, so the row waits for nothing and measures no wall clock; the millisecond on either
-// side of each rate is there because a bucket's refill is floating-point arithmetic, and it is
-// far inside the gap between any two sizings this derivation produces.
 func TestSetReplicasMovesTheLiveRereadBuckets(t *testing.T) {
 	t.Parallel()
 	const ms = time.Millisecond
@@ -112,10 +97,6 @@ func TestSetReplicasMovesTheLiveRereadBuckets(t *testing.T) {
 	}
 }
 
-// TestABucketSpentBeforeASetReplicasKeepsItsRereads pins what a change of the replica count does
-// to a caller already using its bucket: the rereads it has left stay, and only the rate it gains
-// them back at moves. A rewrite that refilled the bucket would hand every address a fresh burst
-// at each rolling deploy, which is when the count changes.
 // If this test fails because it is brittle, delete it.
 func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
 	t.Parallel()
@@ -149,10 +130,6 @@ func TestABucketSpentBeforeASetReplicasKeepsItsRereads(t *testing.T) {
 	}
 }
 
-// TestARereadRefusalCarriesTheRateOfTheReplicaCountNow drives the whole broker: a flood of
-// rereads against a real server whose Deps carry a rate, at two pods and at three. Retry-After
-// is what a caller sees, and it is read off the bucket that refused, so this is the row that
-// says Register mounted the derived buckets rather than a constant.
 func TestARereadRefusalCarriesTheRateOfTheReplicaCountNow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -174,10 +151,6 @@ func TestARereadRefusalCarriesTheRateOfTheReplicaCountNow(t *testing.T) {
 	}
 }
 
-// TestSetReplicasLogsEachRateOnceAndWarnsAboveFour pins the two lines an operator reads: one per
-// change of the count, none for a count that changes nothing, and the warning above the replica
-// count this sizing supports. A later test parses these out of a real broker's stdout, so their
-// words and keys are the thing asserted.
 // If this test fails because it is brittle, delete it.
 func TestSetReplicasLogsEachRateOnceAndWarnsAboveFour(t *testing.T) {
 	t.Parallel()
@@ -213,8 +186,6 @@ func TestSetReplicasLogsEachRateOnceAndWarnsAboveFour(t *testing.T) {
 	}
 }
 
-// lines takes every log line written so far and empties the buffer, and records them, so a run
-// with -v quotes the broker's own rendering of each.
 func lines(t *testing.T, logged *markedLog) []string {
 	t.Helper()
 	written := strings.TrimSuffix(logged.String(), "\n")

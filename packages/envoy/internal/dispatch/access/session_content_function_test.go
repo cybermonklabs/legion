@@ -9,20 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath: session_content_visible and
-// session_clause_visible set no search_path, and their bodies are stored parsed (SQL-standard), so
-// each name in them was bound once, when the migration created the function, under the runner's
-// search_path, whose current schema the runner requires to be public; each body also names every
-// table it reads by its schema. A caller's search_path does not reach either body, so a caller
-// whose search_path puts another schema first, holding tables of the same names, is answered from
-// public's rows all the same. That rests on both bodies being stored, so the test first requires
-// each function to have one (prosqlbody) and names each whose body is text. Schema shadow holds a
-// session_projects that places ses_shadowed in PRIV and a session_owners that ties it to bob
-// alone; public holds neither row. bob, a restricted member PRIV names, reads ses_shadowed by
-// neither rule under the default search_path, and by neither under `shadow, public`.
-//
-// Control: session_content_visible created again under `shadow, public`, its tables named without
-// their schema, and bob reads ses_shadowed's content under either search_path.
 func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -76,17 +62,6 @@ func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.
 	}
 }
 
-// TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath: route_roster's trigger
-// function (sync_route_roster_session_projects, migration 20261121150500) runs under the
-// search_path of whoever writes the listener record and sets none, so it names each table it
-// writes by its schema, as the rule functions name theirs. A writer whose search_path is
-// `shadow, public`, where shadow holds a route_roster_session_projects and a
-// session_reached_projects of its own, records ses_listed, listed with PRIV, in public's projection
-// and public's reached pairs, the tables access.SessionClause and access.SessionContentClause read,
-// and in neither of shadow's.
-//
-// Control: the trigger's tables named without their schema (the migration's first text), and the
-// projection and the pair land in shadow's tables.
 func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -125,17 +100,6 @@ func TestTheListenerTriggerWritesPublicsTablesWhateverTheWritersSearchPath(t *te
 	}
 }
 
-// TestAnExpiredListenerRecordListsNoProjectsForTheContentRule: the content rule trusts a session's
-// listener list only while route_roster's row has not passed its expires_at, since a row past it
-// is an answer nobody asked again, and a token traded again since may name a private project the
-// list leaves out. ses_stale's record lists PUB alone; its writes tied it to carol, who sees PRIV,
-// so its credential could read PRIV. With the row past its expires_at, alice, an open member who
-// does not see PRIV, may not watch it (SessionContentClause): the record is no list, and the
-// session is judged by its people. With the row fresh, its list lets her, as it did before. With no
-// private project she watches it either way (R9).
-//
-// Control: session_content_visible reading the record whatever its expires_at (the function before
-// this check), and alice watches ses_stale from the expired row.
 func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -179,17 +143,6 @@ func TestAnExpiredListenerRecordListsNoProjectsForTheContentRule(t *testing.T) {
 	}
 }
 
-// TestAnExpiredListenerRecordStillRecordsTheProjectsItReached: a listener record written already
-// past its expires_at still records each private project it lists for a session as one that
-// session reached (session_reached_projects). The pair is a project the listener said the
-// session's credential names, so recording it invents nothing, and it only narrows what the content
-// rule passes; expiry decides only that the list itself is not trusted to pass the session.
-// ses_late's record lists PRIV and expired an hour before it was written: the pair (ses_late, PRIV)
-// is recorded, and alice, who does not see PRIV, may not watch it once a fresh record lists PUB
-// alone.
-//
-// Control: the trigger recording pairs only from a row that has not expired, and the pair is
-// missing, so alice watches ses_late from the fresh record.
 func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -225,16 +178,6 @@ func TestAnExpiredListenerRecordStillRecordsTheProjectsItReached(t *testing.T) {
 	}
 }
 
-// TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9: SessionContentClause asks
-// session_content_visible about every row its own SQL does not answer. For a read over fifty
-// sessions, by an open viewer and by one that is not open, of a deployment that holds a private
-// project, it calls the function once a session (functionCalls, auto_explain's plans of nested
-// statements). With no private project an open viewer's read calls it not at all and passes every
-// session: SessionContentClause's own `open and not private` arm answers it (R9), as it answers
-// every party of every conversation PartyClause reads.
-//
-// Control: that arm taken out of SessionContentClause's own SQL, and the read with no private
-// project makes fifty calls under each mode, which the test names.
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)

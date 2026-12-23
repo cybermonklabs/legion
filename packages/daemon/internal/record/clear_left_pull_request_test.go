@@ -13,13 +13,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A clear of a generation keeps a pull request its issue left on another repository whose merge
-// was written on the row alone (ended_while_left), whether or not the generation it leaves has
-// plan rows: the row stands merged and marked, the issue's merge snapshot stays empty, and no clock
-// is kept for it, so a return or a link reopens the row and applies its end in full. LEGION-208
-// works on acme/widgets and holds a merged row acme/gizmos#86 on its branch there. Control: the
-// same row without the mark is deleted with its clock kept, and of a generation with no plan rows
-// its merge is saved as the issue's, as before.
 func TestAClearKeepsAPullRequestItsIssueLeftWhoseEndWasWrittenAlone(t *testing.T) {
 	ctx := context.Background()
 	records := NewStore()

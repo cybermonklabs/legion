@@ -7,22 +7,8 @@ import (
 	"testing"
 )
 
-// blockRefProbeKindTest is the test of the kind in lastRestatement's block_ref probe, which the
-// negative control takes out.
 const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
-// The restatement of graph_edges whose tuple arm reads the block_ref probe by the tuple's source
-// alone (lastRestatement) answers every row the restatement before it (storeClassLastRestatement)
-// answered, and no other. writeEveryGraphEdgesArm gives every arm of the view a row, and the tuple
-// arm a tuple of each class it renders: store, block, block_ref by a block's mention, by a block's
-// typed pointer (depends_on) and by an answered ask's shaped, comment, ask and ask_follower. It
-// also writes tuples neither view answers, among them a block's mention of an issue whose
-// block_refs row of the same block and target holds another kind. The test reads the view as the
-// database migrated it, then restates it with storeClassLastRestatement's own text in a
-// transaction it rolls back, and reads it again: the two answers are equal row for row.
-//
-// Negative control: the restatement with its probe's test of the kind taken out answers that
-// mention, which neither view answers, so a comparison of the two answers can fail.
 func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,7 +56,6 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	}
 }
 
-// readMigrationText is the text of the embedded migration file name.
 func readMigrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := migrationFiles.ReadFile("migrations/" + name)

@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestCredentialCoversDecidesOnlyPrivateProjects (R3): a full member's list decides
-// only which private projects its credential reaches, and a restricted member's list narrows every
-// project. carol's token that lists PRIV covers PUB and PRIV, and not PRIV2; bob's token that lists
-// PRIV covers PRIV and not PUB; the shared token covers PUB and not PRIV. A restricted member's
-// token that lists none covers the public projects and no private one, since a private project
-// needs a token that lists it; a credential of no person that lists PRIV covers PRIV and PUB, and
-// one that lists none covers PUB alone (R3); a browser lists nothing and
-// covers every project. The empty project stands for every project and is not private, so each
-// credential covers it except a restricted member's that lists projects.
 func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 	private := map[string]bool{"": false, "PUB": false, "PRIV": true, "PRIV2": true}
 	for _, test := range []struct {
@@ -41,20 +32,6 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 	}
 }
 
-// TestTheListRuleIsOneInGoAndSQL: the list rule's Go form (CredentialCovers, through
-// Credential.Sees) and its SQL form (VisibleProjectsSQL, through Resolve) answer alike over every
-// combination: a full member, a restricted member and no person; a browser and an agent token;
-// every list of the four projects, none included; each project public or private, and seen by the
-// person or not. full@ is a full member PUBSEEN and PRIVSEEN name; restricted@ is a restricted
-// member PUBSEEN and PRIVSEEN name; PUBUNSEEN and PRIVUNSEEN name nobody. Each caller's Sees is
-// also held to the rule's stated answer for the combinations the forms could agree on wrongly: a
-// full member's token sees the public projects whatever it lists and only the private ones it
-// lists; a restricted member's token is held to its list, or with none to the public projects its
-// person sees; a credential of no person sees the public projects and the private ones it lists.
-// With no private project a full member's list decides nothing it reads (R9): each of its tokens
-// sees what its token listing none sees. Resolve still answers a personal token's list as Lists,
-// which is new with private projects, and no Lists for a full member's broker token, whose list it
-// answered as none before (R9); a restricted member's list holds in every state.
 func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -113,7 +90,6 @@ func TestTheListRuleIsOneInGoAndSQL(t *testing.T) {
 		}
 		personSees[person] = viewer.Sees
 	}
-	// The rule's stated answer, written apart from both forms.
 	want := func(c caller, project string) bool {
 		listed := slices.Contains(c.listed, project)
 		switch {

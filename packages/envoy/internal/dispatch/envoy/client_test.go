@@ -28,11 +28,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// testPublishedPost is the post the role publishes of these tests deliver (RolePublishInput.Post).
 var testPublishedPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}
 
-// identityTokenFile is a file holding an account token for Dispatch's principal that expires in an
-// hour, which a client presents as Dispatch's identity (WithAccountTokenFile), and the token.
 func identityTokenFile(t *testing.T) (path, token string) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "listener-account-token")
@@ -41,11 +38,6 @@ func identityTokenFile(t *testing.T) (path, token string) {
 	return path, token
 }
 
-// LEGION-271. A send whose answer misses the client's window is the one failure a retry is safe
-// after: the listener publishes before it answers, so the message may already be on the agent's
-// subject. Dispatch can only word that honestly if the timeout arrives as its own error rather
-// than as a string, and today client.go flattens the cause with %v so errors.Is sees nothing.
-// A refusal is the discriminating control: nothing landed, and it must not read as a timeout.
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -91,8 +83,6 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 		t.Fatalf("a receipt timeout is still a listener failure: %v", err)
 	}
 
-	// The refused send's window ends when the row's own waits give up, so on a slow machine the
-	// row still reads the listener's refusal, never a window that ended before it.
 	_, err = New(listener.URL, WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))), identity).Send(context.Background(), SendInput{
 		TargetSession: "s1", Message: "refused outright", IdempotencyKey: "refused:steer",
 	})
@@ -101,9 +91,6 @@ func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	}
 }
 
-// A send the listener refuses with its 404 - no live session under the target, and no daemon it
-// handed the message to - is ErrNotFound carrying the listener's own text, the one refusal Dispatch
-// may answer with the listener's resolution of the route. Any other refusal is not.
 func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -133,13 +120,6 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}
 }
 
-// A call the window ended is ErrCallWindow beside the request's own error, so it is still
-// context.DeadlineExceeded and a net.Error whose Timeout is true, as an end of http.Client.Timeout
-// was; a call the caller's own deadline ended first is not ErrCallWindow, so a caller tells its
-// own bound's end from the window's. A send carries the chain (errors.Is); a read carries its cause
-// as text, which names ErrCallWindow the same way. Each holds under a listener URL carrying a
-// made-up token as its user name or in its query too, and no call's error holds any 10-byte run of
-// the token, though net/http's error under it quotes the request URL (transportCause).
 func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.T) {
 	const token = "madeUpEnvoyToken0123"
 	identity := sendIdentity(t)
@@ -151,7 +131,6 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 		{"a token as the user name", func(host string) string { return "http://" + token + "@" + host }},
 		{"a token in the query", func(host string) string { return "http://" + host + "?token=" + token }},
 	} {
-		// Each form's own listener, so a call of one form that reached it is no arrival of the next's.
 		reached, held := make(chan struct{}, 4), make(chan struct{})
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reached <- struct{}{}
@@ -220,13 +199,6 @@ func TestACallTheWindowEndedIsErrCallWindowAndOneItsCallerEndedIsNot(t *testing.
 	}
 }
 
-// LEGION-271. The listener answers a send JetStream already held with duplicate: true: the stream
-// stored nothing new, and the publish still reached the agent's subject. That flag is the only
-// thing telling Dispatch its retry was a repeat. An older listener omits the field, which reads as
-// false. Dispatch names the key-taken answer as one it reads (listenerwire.ReadsHeader), so a
-// copy it cannot prove its own, as every copy that names no session is, is answered with that
-// copy's ids alone and its other string fields empty, which it reads as a duplicate too. The
-// stand-in answers that shape only to a send naming the header.
 func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -267,14 +239,7 @@ func TestSendCarriesTheListenersDuplicateVerdict(t *testing.T) {
 	}
 }
 
-// LEGION-271. A send that never reached the listener published nothing, so it must not be
-// classed a receipt timeout: that class is what tells a human their message may already have
-// been delivered. Only a request that was written and then went unanswered qualifies. The
-// distinguishing case is a connect that times out - a timeout, but one where nothing was sent.
 func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
-	// 203.0.113.0/24 is TEST-NET-3: reserved, routed nowhere. The dial either times out or is
-	// refused outright; both mean nothing was written, and neither may read as a receipt
-	// timeout. The window ends when the test moves the clock past it, whichever comes first.
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	identity := sendIdentity(t)
 	answered := make(chan error, 1)
@@ -308,12 +273,8 @@ func TestSendDoesNotCallAConnectFailureAReceiptTimeout(t *testing.T) {
 	}
 }
 
-// callerMark is the key of a value a row puts on a call's context, for the transport WithHTTPClient
-// names to read back from the request it is handed.
 type callerMark struct{}
 
-// handedTransport is a listener in memory: it answers a send and a sessions read 200, and records
-// each request it is handed as its method, its path and the callerMark its context carries.
 type handedTransport struct {
 	mu     sync.Mutex
 	handed []string
@@ -339,9 +300,6 @@ func (h *handedTransport) requests() []string {
 	return slices.Clone(h.handed)
 }
 
-// Every listener call is sent through the HTTP client WithHTTPClient names, whose transport is
-// handed each request with the caller's context under it, so it reads what the caller put there.
-// The listener's address refuses every connection, so a call that went around that client fails.
 func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	transport := &handedTransport{}
 	client := New("http://"+testport.Refused(t), WithHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
@@ -358,13 +316,6 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	}
 }
 
-// A send whose request was written and whose answer's read then timed out is a receipt timeout,
-// in either shape net/http gives that one read: the read's own error directly under the client's
-// *url.Error, or that error wrapped first by the transport's read loop as
-// "readLoopPeekFailLocked: %w", which its transport picks by a race between its read and write
-// loops. *url.Error's own Timeout asks only the error it directly wraps, so a rule that stops at
-// it reads the second shape as no timeout, and the send then does not tell a person the message
-// may already be published.
 func TestASentRequestWhoseReadTimedOutIsAReceiptTimeoutInEitherShape(t *testing.T) {
 	read := &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
 	for _, tc := range []struct {
@@ -395,8 +346,6 @@ func TestSessionsMapsListenerRowsAndDefaultsMissingSlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The row this older listener sends names no state; a session it lists is one it holds
-	// live, so the client reads it as live rather than leaving it blank.
 	want := []Session{{
 		SessionID:    "s1",
 		Title:        "planner",
@@ -450,7 +399,6 @@ func TestSessionsReportsUnavailableListener(t *testing.T) {
 		t.Fatalf("500: err = %v, want ErrUnavailable", err)
 	}
 
-	// A port the test holds and nothing listens on: every dial to it is refused.
 	closed := "http://" + testport.Refused(t)
 	if _, err := New(closed).Sessions(context.Background()); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("refused: err = %v, want ErrUnavailable", err)
@@ -498,10 +446,6 @@ func TestListInterestsReportsUnavailableListener(t *testing.T) {
 	}
 }
 
-// The listener refuses a list it cannot stand behind with a 503 whose code is "refilling"
-// (cmd/listener writeListRefilling). Both list reads return that as ErrRefilling carrying the
-// listener's Retry-After, never as ErrUnavailable; any other 503 - another code, no code, a body
-// that is not JSON - stays ErrUnavailable.
 func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	reads := map[string]func(*Client) error{
 		"sessions": func(c *Client) error {
@@ -570,9 +514,6 @@ func TestInterestReturnsOneSessionsTopics(t *testing.T) {
 	}
 }
 
-// A session id the listener refuses as a KV key (400: outside nats.go's key alphabet or holding an
-// empty token; 413: too long) names no interest a read can find, as an unknown one does, so a
-// subscriber removal pending on such an id completes rather than wait on the listener forever.
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -636,10 +577,6 @@ func TestUnsubscribeReportsUnavailableListener(t *testing.T) {
 	}
 }
 func TestRoleAndSendPreserveTheListenerDeliveryContract(t *testing.T) {
-	// A non-loopback listener requires a bearer on every /v1 call: a read takes the shared token,
-	// and the send, the one that reaches a live agent, takes Dispatch's own identity alone, since it
-	// carries the source dispatch (TestEverySendIsMadeOnDispatchsIdentityAlone). So a send on any
-	// other bearer fails delivery in production while every read succeeds.
 	var sent map[string]any
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch got := r.Header.Get("Authorization"); {
@@ -715,10 +652,6 @@ func TestRolePreservesListenerNotFoundText(t *testing.T) {
 	}
 }
 
-// Only the listener's 404 naming a no-holder reason (roleholder.IsNoHolderReason) says the role has
-// no holder. A failure the listener names in its body under any other status - its role read
-// failing on NATS, say - a 404 that names nothing, and a 404 whose body names no such reason say
-// nothing about the holder.
 func TestRoleReportsOnlyTheListener404AsNoHolder(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -744,12 +677,6 @@ func TestRoleReportsOnlyTheListener404AsNoHolder(t *testing.T) {
 	}
 }
 
-// The role lookup's no-holder 404 carries the listener's answering (listenerwire.RoleRefusal.
-// Answering): whether the role token's project says its Legion daemon answers, which RoleAnswers
-// reads off the ErrNoRoleHolder Role returns, for a role no session claims and a holder that
-// lapsed alike. A refusal that leaves the field out, as a listener that predates it or hands
-// nothing off answers, and one that says false, read false, and so does a refusal that is no
-// no-holder answer, whatever its body says, and a publish's 404, which is no lookup.
 func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 	t.Parallel()
 	identity, _ := identityTokenFile(t)
@@ -781,7 +708,6 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 				t.Fatalf("role error = %v (ErrNoRoleHolder %v, RoleAnswers %v), want ErrNoRoleHolder %v and RoleAnswers %v",
 					err, errors.Is(err, ErrNoRoleHolder), RoleAnswers(err), tc.noHolder, tc.answering)
 			}
-			// The publish route's 404 is no lookup: it carries no answering, whatever its body.
 			_, err = New(listener.URL, WithAccountTokenFile(identity)).PublishToRole(context.Background(), RolePublishInput{
 				Role: "legion-planner", Post: testPublishedPost, Message: "m", IdempotencyKey: "k",
 			})
@@ -792,14 +718,6 @@ func TestARoleLookupsNoHolderRefusalCarriesTheListenersAnswering(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-392. The listener's lookup route answers an unresponsive holder with its 404:
-// the role cannot be reached now, its state is named, and claim_released is false because the
-// claim stands (listenerwire.RoleRefusal, pinned by its own
-// TestLookupsAndAReaperPassLeaveAStalledHoldersRoleClaimExactlyAsItWas). A reader that took that
-// refusal for "the role has no holder" dropped every role-routed message to a session that
-// missed its heartbeats - the failure this change exists to remove - so the holder it names is
-// resolved through the session route, which answers an unresponsive record like any other and
-// carries the capabilities a delivery is judged on.
 func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 	var registryReads int
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -838,20 +756,12 @@ func TestARoleRefusedForAnUnresponsiveHolderResolvesToThatHolder(t *testing.T) {
 		t.Fatalf("session reads = %d, want the holder read once", registryReads)
 	}
 
-	// A holder the registry calls gone is the refusal it is: nothing holds the role now.
 	if _, err := client.Role(context.Background(), "legion-reviewer"); err == nil ||
 		err.Error() != "role legion-reviewer holder s9 lapsed; claim retained (last seen 1)" {
 		t.Fatalf("role error for a gone holder = %v, want the listener's own refusal", err)
 	}
 }
 
-// A listener that is starting answers every /v1 route 503 with a JSON reason ("service starting",
-// cmd/listener/starting_gate.go's startingGate), and a gateway in front of one that is gone answers
-// 502 or 504, so on a role lookup, a send and a role publish alike those are ErrUnavailable - a
-// caller's "ask again" - whatever body they carry, and the error keeps the listener's reason
-// because a person reads it. A 4xx is the listener's answer, never unavailable: that is the
-// discriminating control. Each client presents Dispatch's identity, as a deployment's does: a send
-// and a role publish are made on it alone (Send, PublishToRole).
 func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
@@ -928,10 +838,6 @@ func TestSessionPluginReadsOnlyTheRegisteredPluginAndVersion(t *testing.T) {
 	}
 }
 
-// A per-session read is the question "is this session live, and how is it named", so the body it
-// decodes is one row of GET /v1/sessions: the same fields, filled the same way. The listener may
-// leave the id out of its own answer, and leaves a session with no roles or no capabilities
-// without those keys; a caller comparing capabilities must not have to nil-check first.
 func TestSessionDecodesTheListenerRowAndFillsWhatItOmits(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -959,10 +865,6 @@ func TestSessionDecodesTheListenerRowAndFillsWhatItOmits(t *testing.T) {
 			},
 		},
 		{
-			// The answer INFRA-392 turns on: a session past the live window is a 200 with its
-			// own state. A caller that read that 200 as a live session would keep calling a
-			// stalled one live; one that read a missing row as death would retire a session
-			// that is still working.
 			name: "a row the listener names unresponsive",
 			body: `{"session_id":"s1","title":"planner","state":"unresponsive","last_seen":1700000000002}`,
 			want: Session{
@@ -992,12 +894,6 @@ func TestSessionDecodesTheListenerRowAndFillsWhatItOmits(t *testing.T) {
 	}
 }
 
-// The two answers Session must never confuse are "the listener holds no record under that id" -
-// which ends a caller's wait - and "the listener could not say", which only means ask again. A
-// 400 (an id outside nats.go's key alphabet, or holding an empty token) and a 413 (one too long)
-// are the first: NATS refuses such an id as a key, so no session ever registered under it. Every
-// other status, and a 200 whose body does not decode, are the second, and a 503 carries the
-// listener's own reason because a person reads it.
 func TestSessionSeparatesNoRecordFromNoAnswer(t *testing.T) {
 	const busSilent = "envoy: the message bus did not answer: context deadline exceeded"
 	for _, tc := range []struct {
@@ -1030,12 +926,6 @@ func TestSessionSeparatesNoRecordFromNoAnswer(t *testing.T) {
 	}
 }
 
-// The delivery's session read (SessionIncludingStopped) reads the listener's handoff off its 404
-// (listenerwire.NoLiveSessionRefusal.Handoff): whether a send to that session would now be handed
-// to its Legion daemon, which HandsOff reads off the ErrNotFound it returns, in ErrNotFound's own
-// words. A 404 that leaves the field out, as a listener that predates it or hands nothing off
-// answers, one that says false, and one whose body does not decode read false, and so do a 400 and
-// a 413, under which no session can be kept, and every other failure.
 func TestASessionLookupsNotFoundCarriesTheListenersHandoff(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1079,8 +969,6 @@ func TestASessionLookupsNotFoundCarriesTheListenersHandoff(t *testing.T) {
 	}
 }
 
-// A listener that cannot be reached at all says nothing about the session either, so it is the
-// same "ask again" a 503 is - never grounds to call the session gone.
 func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
 	closed := "http://" + testport.Refused(t)
 
@@ -1091,15 +979,9 @@ func TestSessionReportsAnUnreachableListenerAsUnavailable(t *testing.T) {
 	}
 }
 
-// Every session read asks for the unresponsive sessions too. A listener answers the live ones
-// alone unless it is asked (dispatch://INFRA-392), so a read that leaves the selector off reads
-// a stalled session as no session at all: its issue claim looks free, its role looks unheld and
-// a message aimed at it is refused. The stub here answers only when asked, exactly as the
-// listener does.
 func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("include") != "unresponsive" {
-			// The live-only answer: the stalled session is simply not in it.
 			switch r.URL.Path {
 			case "/v1/sessions":
 				_, _ = w.Write([]byte(`[]`))
@@ -1138,8 +1020,6 @@ func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	if session.State != StateUnresponsive || session.LastSeen != 42 {
 		t.Fatalf("session = %#v, want it unresponsive with its last_seen", session)
 	}
-	// A role answer names the holder's state as holder_state, and a holder that is only
-	// unresponsive still holds the role: the caller delivers to it and the message waits.
 	holder, err := client.Role(context.Background(), "legion-planner")
 	if err != nil {
 		t.Fatalf("resolve role: %v", err)
@@ -1149,11 +1029,6 @@ func TestEverySessionReadAsksForTheUnresponsiveSessionsToo(t *testing.T) {
 	}
 }
 
-// Only the delivery's read asks for stopped sessions (INFRA-626). The registry route answers a
-// session it knows by its record alone 200 with state stopped when the include list names
-// stopped, and 404 otherwise; Session, Sessions and Role keep the list without it, so an issue
-// claim's holder, the route roster and role resolution never read a stopped session as one that
-// holds anything, while SessionIncludingStopped finds it, with what its record holds.
 func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	var mu sync.Mutex
 	queries := map[string][]string{}
@@ -1208,9 +1083,6 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	}
 }
 
-// A send's answer says what the listener did with the message - handed to a connected session,
-// or stored for a stopped one - and a send asks connected_only only when its input sets it, so
-// every other send's body leaves the field out.
 func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -1247,13 +1119,6 @@ func TestSendCarriesTheListenersStateAndAsksConnectedOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// The successors of a session are the listener's list and the principal it names them for, read
-// from GET /v1/sessions/<session_id>/successors. A 5xx, a listener outage from in front of it (a
-// 408 or a 429, listenerwire.Outage), a body that does not decode and a listener that cannot be
-// reached are ErrUnavailable: who replaced the session was not read, so a proxy that timed the
-// request out or limited it reads as "ask again". Any other status is the listener's own answer
-// and is not ErrUnavailable: a listener that predates the route answers its GET 405 through the
-// session delete route, and a 403 or a 404 names no successor either.
 func TestSuccessorsReadsTheListenersListAndTellsAnUnansweredRead(t *testing.T) {
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.EscapedPath() != "/v1/sessions/ses-old/successors" {
@@ -1297,13 +1162,6 @@ func TestSuccessorsReadsTheListenersListAndTellsAnUnansweredRead(t *testing.T) {
 	}
 }
 
-// Only what says the listener could not answer now - no connection, or an outage status (a 408 or
-// a 429 from something in front of it, a 502, 503 or 504, any other 5xx but the listener's own 500,
-// listenerwire.FaultStatus) - is ErrUnreachable, the failure a sender may wait out; a status the
-// listener chose (a 401 for a token it refuses, a 403, its 500) and an answer that does not decode
-// are its answer, which asking again repeats. ErrUnreachable is ErrUnavailable too, with the same
-// text, so a caller that asks only for ErrUnavailable reads a take-over exactly as before. Each
-// client presents Dispatch's identity, which a send and a role publish are made on alone.
 func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	identity := sendIdentity(t)
 	calls := map[string]func(*Client) error{
@@ -1370,26 +1228,14 @@ func TestOnlyATakeOverIsUnreachable(t *testing.T) {
 	}
 }
 
-// A role publish is the listener's publish route under a role topic, carrying what a send carries
-// and asking the listener to keep the message: the body names the role's topic, Dispatch as its
-// source, the frame as a JSON string, the key, the urgency, expects_reply, keep true and the post
-// it delivers (dispatch_post), and names no session. It is made on Dispatch's identity, never on
-// the shared token the client also holds. The route's three answers are told apart by status: 200
-// a live holder took it, naming that holder, or the role's Legion daemon was handed it for the
-// role's stopped agent, naming that agent as the recipient; 202 the listener kept it until
-// kept_until, naming no session whatever holder the answer names; 404 nothing was kept -
-// ErrNoRoleHolder carrying the listener's own text. A 200 that names neither, as an older
-// listener's may, names no session.
 func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	const role = "legion-infra-infra-204-planner"
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   string
-		want   RolePublishResult
-		// refusal is the listener's own text a refused publish reports alone, which is not
-		// ErrUnavailable; a failure with none is ErrUnavailable.
+		name     string
+		status   int
+		body     string
+		want     RolePublishResult
 		refusal  string
 		noHolder bool
 	}{
@@ -1484,8 +1330,6 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 	}
 }
 
-// A publish whose answer misses the client's window may have been kept or forwarded, so it is a
-// receipt timeout, as a send's is; a publish refused outright is not.
 func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	identity, _ := identityTokenFile(t)
 	held, reached := make(chan struct{}), make(chan struct{}, 1)
@@ -1538,19 +1382,8 @@ func TestPublishToRoleDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	}
 }
 
-// refusedRolePublishLine is the Error line a client with no identity writes for each publish for a
-// role it refuses (PublishToRole).
 const refusedRolePublishLine = "dispatch: a publish for a role is refused: this Dispatch presents no identity to the Envoy listener"
 
-// The listener keeps a role publish that names no session only for the Dispatch post it names,
-// which it takes from Dispatch's own identity alone, so a role publish is made
-// on that identity and on nothing else. A client that presents none - one holding only the shared
-// token, and one holding no credential - refuses it with ErrNoListenerIdentity, which names the
-// setting and the README section and is not ErrUnavailable, makes no listener call and writes one
-// Error line naming the role. A client whose identity token the listener refuses on both tries
-// fails the publish naming the role, as ErrUnavailable, with one Error line, and never makes it on
-// the shared token it holds, which the stand-in would take. The control is the identity client's
-// publish the listener takes, made on its account token.
 func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
 	identity, account := identityTokenFile(t)
 	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
@@ -1603,11 +1436,6 @@ func TestAPublishForARolesFirstHolderIsMadeOnlyOnDispatchsOwnIdentity(t *testing
 	}
 }
 
-// A listener URL that carries a made-up token as its user name or in its query, with nothing
-// listening: no call's error holds any part of the token, though net/http's error quotes the
-// request URL with only a password masked, and each is still ErrUnavailable and ErrUnreachable.
-// Boot refuses such an ENVOY_URL; the client prints none of it all the same, since the API answers
-// a listener failure with this error's text (503 ENVOY_UNAVAILABLE, 502 ENVOY_UNSUBSCRIBE_FAILED).
 func TestNoListenerCallPrintsATokenInTheListenersURL(t *testing.T) {
 	const token = "madeUpEnvoyToken0123"
 	identity := sendIdentity(t)

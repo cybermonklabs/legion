@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// releasedArtifacts is the checksum of 0009_project_artifacts.up.sql as legion-envoy-v40.30.0
-// holds it, the version's first text, which #7055's comment edit names in its replaces line.
 const releasedArtifacts = "d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25"
 
-// A database Migrate creates from empty records, of each version, the text the embedded set says
-// (AppliedChecksum): for 0009_project_artifacts, which #7055 edited in comments alone, the released
-// text, so legion-envoy-v40.30.0, whose file that text is, boots on it.
 func TestAFreshDatabaseRecordsTheEarlierTextOfEachEditedFile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

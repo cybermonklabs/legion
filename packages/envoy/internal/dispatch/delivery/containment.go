@@ -1,10 +1,3 @@
-// Production deploys (CONTRACT.md "Sources" > "Containment", ported from the delivery-timeline
-// prototype's collector/src/collector/containment.py): which deploy runs of the configured deploy
-// repository reached production, judged by their production jobs. Unlike the prototype, which
-// matches alternate spellings of one job (APPLY_JOBS), this schema configures a list of exact
-// production job names (delivery_settings.production_job_names). Which deploy shipped a pull
-// request is not decided here: it is the first deploy whose commit holds the pull request's merge
-// (pull_request_deploys, deploy_attribution.go).
 package delivery
 
 import (
@@ -14,34 +7,17 @@ import (
 	"time"
 )
 
-// Apply is one successful production deploy: the run that shipped it, when it completed, and when
-// GitHub created the run (DeliveryRun.Created), which bounds the runs a window reads.
 type Apply struct {
 	RunID       int64
 	CompletedAt time.Time
 	CreatedAt   time.Time
 }
 
-// UnmatchedRun is a successfully concluded run that holds no production job and is not shown to
-// have skipped it, with the name of every job ProductionApplies was given of it: a misconfigured
-// or renamed production_job_names setting otherwise produces zero deploys forever, silently, so
-// each caller warns about it, naming every job the run actually has (the Python prototype's own
-// `successful_applies` raises for this case). A caller that read the run's jobs by
-// Production.JudgedJobNames was given none but its skipped callers, so it reads the run's every
-// job before it names them (api's productionApplies).
 type UnmatchedRun struct {
 	Run      DeliveryRun
 	JobNames []string
 }
 
-// JudgedJobNames is every job name ProductionApplies reads of a run under p: each listed name,
-// and each name GitHub lists a skipped call of a reusable workflow holding a listed job under
-// (skippedCaller), which for a listed `deploy / production / apply` is `deploy / production` and
-// `deploy`. Given only a run's jobs of these names (ListRunJobsForRuns), ProductionApplies answers
-// the deploys, the unmatched runs and the runs missing their apply step it answers given every
-// job: Production.Job and Production.Conclusion read listed jobs alone, `real` records listed
-// names alone, and a skipped call is one of the callers named here. Only an unmatched run's
-// JobNames is narrower.
 func (p Production) JudgedJobNames() []string {
 	names := slices.Clone(p.JobNames)
 	for _, name := range p.JobNames {
@@ -54,24 +30,12 @@ func (p Production) JudgedJobNames() []string {
 	return names
 }
 
-// ProductionRuns is ProductionApplies' verdict on a listing of runs: every deploy, in compareApplies'
-// order; every successfully concluded run that holds no production job and is not shown to have
-// skipped it; and every run whose production job succeeded, read for the configured apply step, while
-// listing no step of that name (a misnamed step would otherwise count no deploy, silently).
 type ProductionRuns struct {
 	Applies     []Apply
 	Unmatched   []UnmatchedRun
 	StepMissing []DeliveryRun
 }
 
-// ProductionApplies judges runs by production (Production.Job, Production.Conclusion). A run is a
-// deploy when its production job's conclusion as Production.Conclusion reads it is success and the
-// job has a CompletedAt. A successful run holding no listed job is unmatched unless it skipped the
-// caller of a listed name (skippedCaller) that `real` records: every selected listed name and every
-// listed name a successful job holds in any run. Without that, a typo whose first part names a job a
-// run skipped would read as a skipped call in every run and never be named. The cost is that a
-// listing in which no run holds a listed job, such as a stretch with no production deploy, sets
-// apart each of its successful runs. Unmatched runs keep runs' order.
 func ProductionApplies(runs []DeliveryRun, jobsByRun map[int64][]DeliveryRunJob, production Production) ProductionRuns {
 	var judged ProductionRuns
 	type missing struct {
@@ -135,13 +99,6 @@ func skippedCaller(job DeliveryRunJob, productionJobName string) bool {
 		strings.HasPrefix(productionJobName, job.Name+" / ")
 }
 
-// ComputeDeployedStatus is the PR's deploy state: DeployedStatusNotTracked for a PR of a repository
-// that is neither the deploy repository nor one of deployedRepos, the repositories that have a deploy
-// (ReadDeployedRepositories): there is nothing watching it -- never "waiting", which would inflate a
-// count that should only ever shrink to zero as deploys catch up; DeployedStatusDeployed when a
-// deploy is attributed to it (pr.Deploy); DeployedStatusWaiting otherwise. Named distinctly from the
-// DeployedStatus type (model.go) it returns, since Go does not allow a function and a type to share
-// one identifier.
 func ComputeDeployedStatus(pr DeliveryPullRequest, deployRepo string, deployedRepos map[string]bool) DeployedStatus {
 	if pr.Repo != deployRepo && !deployedRepos[strings.ToLower(pr.Repo)] {
 		return DeployedStatusNotTracked

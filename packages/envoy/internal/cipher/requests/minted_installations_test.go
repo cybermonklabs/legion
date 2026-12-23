@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/minted_installations_test.go
-// A profile served from a github-installations secret: installation tokens a minter outside the
-// broker minted ahead of any request, which the broker hands over and never mints. A target may
-// choose one account of such a profile and never repositories, since a token cannot be cut after
-// it is minted; Create's check before an approval reads the stored tokens as a release would.
 package requests
 
 import (

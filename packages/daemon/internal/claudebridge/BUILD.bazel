@@ -48,7 +48,6 @@ go_test(
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
-    deadline = 900,  # keep
     embed = [":claudebridge"],
     tags = ["x86_64"],  # keep
     deps = [

@@ -25,8 +25,6 @@ func TestMain(m *testing.M) {
 	os.Exit(status)
 }
 
-// migratedStore is a store with every migration applied, its reader running and a user of each
-// reader role, on the servers the environment names (telemetrytest.EnvOptions).
 func migratedStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
@@ -35,9 +33,6 @@ func migratedStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// migratedStoreWith is migratedStore on servers of its own, which telemetrytest.Start makes with
-// options: for a test whose store needs another size than the shared servers'
-// (telemetrytest.Options.ClickHouseMemory).
 func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
 	t.Helper()
 	store := telemetrytest.Start(t, options)
@@ -46,20 +41,10 @@ func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetryte
 	return store
 }
 
-// reaches reports whether the test store's stream and durable accept a publish on the lane.
 func reaches(store *telemetrytest.Store, lane string) bool {
 	return lane == testnatsstream.CIFilter || slices.Contains(store.Carried, lane)
 }
 
-// c-one-record, on one store: each case is delivered twice through the direct sender, in a subtest
-// of its own (telemetrytest.Case.DeliverTwice says what each way asserts, and the controls each
-// case fails on). Then, from the counts the subtests answer: the daemon's events keyed on the
-// envelope's event_id count twice their owner ids, since each publish carries a new one, and keyed
-// on their content count fewer, since the case holds two events of one content; Dispatch's events
-// keyed on their content count fewer than their owner ids; every typed table is reached by
-// some case; and the store holds none of the copy and match tables. A count that is missing
-// or zero fails: a subtest that stopped early answers none. The test stream adds the refused
-// delivery lane; it does not change what the listener's own stream captures.
 func TestOneRecord(t *testing.T) {
 	const refusedLane = "notifications.envoy.refused_message_end.>"
 	options := telemetrytest.EnvOptions()
@@ -110,8 +95,6 @@ func TestOneRecord(t *testing.T) {
 	}
 }
 
-// caseCount is the counts of table that the case testdata/one-record/<name> answered, failing t
-// where it answered none, or no owner id there.
 func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {
 	t.Helper()
 	n, ok := counts[absolute(t, filepath.Join("testdata", "one-record", name))][table]
@@ -121,10 +104,6 @@ func caseCount(t *testing.T, counts map[string]telemetrytest.CaseCounts, name, t
 	return n
 }
 
-// caseDirs are the cases under testdata/one-record and the one TELEMETRY_RIG_EVENTS names
-// (packages/envoy/scripts/telemetry-rig.sh sets it), each once, as absolute paths: the named case
-// is one of those where it holds the same files (telemetrytest.SameCase), as a case under Bazel's
-// runfiles does the checkout's.
 func caseDirs(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join("testdata", "one-record"))
@@ -151,7 +130,6 @@ func caseDirs(t *testing.T) []string {
 	return dirs
 }
 
-// absolute is path made absolute.
 func absolute(t *testing.T, path string) string {
 	t.Helper()
 	abs, err := filepath.Abs(path)

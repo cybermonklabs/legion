@@ -9,7 +9,6 @@ import (
 )
 
 func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
-	// The line as RankLine orders it: A-3 in the decision's first band, A-1 in a later one.
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
@@ -83,8 +82,6 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 	}
 }
 
-// An entry the decision does not rank, in the part it ranks it in, follows the ranked ones in the
-// line's own order with no band or place; a key the line no longer holds takes no place.
 func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-1"}, Part: PartReturned},

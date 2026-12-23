@@ -40,7 +40,6 @@ go_test(
         "undated_writes_test.go",
     ],
     data = glob(["testdata/**"]),
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         ":asof",
@@ -57,7 +56,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["testdata/absent-fields.json"],
