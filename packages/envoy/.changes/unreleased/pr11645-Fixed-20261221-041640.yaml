@@ -50,11 +50,11 @@ body: |-
   that stamps a pull request head it could not complete, and a not-known line can name the earlier
   read its cause rests on (`docs/site/src/content/docs/dispatch/server/access-log.md`).
 
-  Migration `20261220230602` adds the mark a complete write of a pull request's head now stores
+  Migration `20261223050002` adds the mark a complete write of a pull request's head now stores
   beside its credit, and takes trust from every open or merged head row of a source a history can
   change, none of which holds it yet. While a release rolls, an older build's write that changes
   such a row's head, base branch, issue, source or completeness takes the mark away, and one that
-  stores such a row complete with no mark is stored incomplete. Migration `20261221041105` adds
+  stores such a row complete with no mark is stored incomplete. Migration `20261223050004` adds
   where an incomplete row records the read that left it so or last stamped it, with that read's
   error and time; while a release rolls, an older build's write of such a row can clear them.
 time: 2026-12-21T04:16:40Z

@@ -1,11 +1,11 @@
--- 20261220230602_pull_request_heads_whole_read.down.sql
+-- 20261223050002_pull_request_heads_whole_read.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261220230602 serving, after the down files of 20261221041105 and 20261220230603:
--- 20261221041105 replaces this migration's trigger function and adds its own trigger and columns
+-- that carries 20261223050002 serving, after the down files of 20261223050004 and 20261223050003:
+-- 20261223050004 replaces this migration's trigger function and adds its own trigger and columns
 -- to pull_request_heads, and its down file restores that function, so this file run before it
--- would leave 20261221041105's objects and version row, and the next boot would apply this
--- migration again and skip 20261221041105. It restores pull_request_heads as it stood before the
+-- would leave 20261223050004's objects and version row, and the next boot would apply this
+-- migration again and skip 20261223050004. It restores pull_request_heads as it stood before the
 -- up file, with check_states_owe_head_update as 20261206090020 left it, and none of the trigger,
 -- its function, the check constraint or the added columns. Once the trigger is gone, it sets rule
 -- 13 on each incomplete row of an at-risk source, so the release before's reconcile, which offers
@@ -34,4 +34,4 @@ alter table pull_request_heads
 update pull_request_heads set attribution_rule = 13
 where not attribution_complete and attribution_source not in ('branch', 'external_link', 'github_issue_link');
 
-delete from schema_migrations where version = 20261220230602;
+delete from schema_migrations where version = 20261223050002;

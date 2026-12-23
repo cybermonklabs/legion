@@ -1190,7 +1190,7 @@ const unparkLinkedRead = `
 // This statement never names ci_record_expires_at, which the trigger
 // pull_request_heads_ci_record_expiry clears on a write that moves head_sha to another commit.
 //
-// The proof (migration 20261220230602): a complete write stores a fresh marker,
+// The proof (migration 20261223050002): a complete write stores a fresh marker,
 // attribution_whole_read_at, a moment past the row's own, as ForgetAttributionInputs moves
 // updated_at, so the trigger pull_request_heads_whole_read sees the write name it; an incomplete
 // one stores none. The commit keys follow the head the row ends with (upsertHeadKeys), so the check

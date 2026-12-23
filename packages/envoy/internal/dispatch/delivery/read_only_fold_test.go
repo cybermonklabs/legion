@@ -189,7 +189,7 @@ const (
 	foldLegacyRule foldWriter = "a row of rule 0"
 	// foldUnmarked is no writer's write: a delivery's complete write with its whole-read marker
 	// taken off and the whole-read trigger off, which would judge the row incomplete, so the row
-	// is complete with no marker, as 20261220230602's one-time update left a closed row.
+	// is complete with no marker, as 20261223050002's one-time update left a closed row.
 	foldUnmarked foldWriter = "a complete row with no marker"
 	// foldAnswered is no writer: an answer the read-only read's request learned from GitHub.
 	foldAnswered foldWriter = "an answer of the request"

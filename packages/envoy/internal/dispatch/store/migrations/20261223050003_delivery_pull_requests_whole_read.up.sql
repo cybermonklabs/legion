@@ -1,7 +1,7 @@
--- 20261220230603_delivery_pull_requests_whole_read.up.sql
+-- 20261223050003_delivery_pull_requests_whole_read.up.sql
 --
 -- The last of the three migrations that mark which stored rows a whole read of a pull request's
--- commits wrote (20261220230601 says which): it marks the attribution inputs of
+-- commits wrote (20261223050001 says which): it marks the attribution inputs of
 -- delivery_pull_requests. It adds:
 --
 --   delivery_pull_requests.attribution_whole_read_at
@@ -16,14 +16,14 @@
 -- is in the new index.
 --
 -- It changes delivery_pull_requests alone in its transaction, so it never holds one table's lock
--- while it waits for another's (20261220230601 says why). The column is nullable with no default,
+-- while it waits for another's (20261223050001 says why). The column is nullable with no default,
 -- a change to the catalog alone. The alter table takes ACCESS EXCLUSIVE on delivery_pull_requests,
 -- which the runner's transaction holds to the commit.
 --
 -- An image rollback leaves the column, the trigger and the index: the release before names no
 -- marker, so its write of other inputs clears it. The .down.sql restores the schema before this
--- migration; an operator runs it on a lasting rollback, after the down file of 20261221041105
--- and before those of 20261220230602 and 20261220230601.
+-- migration; an operator runs it on a lasting rollback, after the down file of 20261223050004
+-- and before those of 20261223050002 and 20261223050001.
 alter table delivery_pull_requests add column attribution_whole_read_at timestamptz;
 
 create function delivery_pull_requests_whole_read() returns trigger language plpgsql as $$
