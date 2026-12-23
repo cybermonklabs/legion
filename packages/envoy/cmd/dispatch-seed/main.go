@@ -21,8 +21,9 @@
 // spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
 // and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
 // creates each project's partition after creating its projects and before writing vectors, so the
-// server's first partition pass has no seeded vectors to move or owners to repair. The release
-// step (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
+// server's first partition pass has no seeded vectors to move or owners to repair. The seed fails
+// and names the project and cause if it cannot create a partition. The release step
+// (envoy-dispatch migrate, or a step-off boot) still runs, from their start, the release
 // passes the seed does not settle, among them the session_titles fill. A serving process runs the
 // embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
 // fill. None of them writes a document_search or search table row.

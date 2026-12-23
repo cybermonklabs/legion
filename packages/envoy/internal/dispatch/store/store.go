@@ -357,7 +357,10 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // that runs many database subcommands, as cmd/dispatch's tests do, would otherwise read, hash and
 // check every file again at each, about 100 ms of each run on a database that owes no migration.
 func (s *Store) Migrate(ctx context.Context) error {
-	return s.migrateSet(ctx, embeddedMigrations, math.MaxInt)
+	if err := s.migrateSet(ctx, embeddedMigrations, math.MaxInt); err != nil {
+		return err
+	}
+	return secureExistingTextTreeRelations(ctx, s.Pool)
 }
 
 // MigrateForServing checks every recorded version but leaves optional indexes
@@ -367,7 +370,10 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) })
+	if err := s.applyPending(ctx, migrations, func(version int) bool { return !deferredIndexVersion(version) }); err != nil {
+		return err
+	}
+	return secureExistingTextTreeRelations(ctx, s.Pool)
 }
 
 // MigrateDeferredIndexes applies independent index migrations after startup.

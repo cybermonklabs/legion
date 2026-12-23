@@ -12,21 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// VersionFormMigrations are the versions of the three migrations that give a document version its
-// form: 20261222010748_artifact_versions_text_form, 20261222010749_artifact_version_text_functions
-// and 20261222010750_server_processes_version_forms.
-var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750}
+// VersionFormMigrations are the versions omitted by OpenBeforeVersionForm: the two form
+// tables, the document version text functions, and the row security policies on
+// artifact_version_forms. The process registry's form table has no policies.
+var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261222210329}
 
 // beforeVersionFormKey is the key of the template OpenBeforeVersionForm clones.
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
-// OpenBeforeVersionForm returns a store on a new database carrying every embedded migration but
-// the three of the version form (VersionFormMigrations): the schema of the release before the
-// version form, with every migration of main, those numbered after the version form's among them,
-// and without the version form. A tool that reads or fills a database before this release's
-// migrations run meets it (`envoy-dispatch census`, `dispatch-seed --no-migrate`). Each call
-// clones a template made once (OpenFrom), with autovacuum off for embeddings as in Open
-// (migrateWith). It skips t when DISPATCH_TEST_DATABASE_URL is unset.
+// OpenBeforeVersionForm returns a store on a new database with every embedded migration
+// except VersionFormMigrations. This includes later migrations that do not depend on the
+// missing form tables. The census and dispatch-seed --no-migrate use this schema to test
+// reading and filling a database before the version form is installed. Each call clones a
+// template made once (OpenFrom), with autovacuum off for embeddings as in Open (migrateWith).
+// It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, beforeVersionFormKey, func(databaseURL string) error {
@@ -38,10 +37,8 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 	})
 }
 
-// beforeVersionFormSet is the migration set of OpenBeforeVersionForm's template, laid out as the
-// embedded one (store.Migrations): every embedded file but those of VersionFormMigrations. It
-// refuses an embedded set that holds no file of one of them, since a set made from it would not be
-// the schema before the version form.
+// beforeVersionFormSet copies the embedded migration set except for VersionFormMigrations.
+// It requires a forward migration for each omitted version.
 func beforeVersionFormSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -58,7 +55,9 @@ func beforeVersionFormSet() (fs.FS, error) {
 			return nil, fmt.Errorf("read the version of the embedded migration %s: %w", name, err)
 		}
 		if slices.Contains(VersionFormMigrations, version) {
-			leftOut[version] = true
+			if !entry.IsDir() && strings.HasSuffix(name, ".up.sql") {
+				leftOut[version] = true
+			}
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)
@@ -69,7 +68,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 	}
 	for _, version := range VersionFormMigrations {
 		if !leftOut[version] {
-			return nil, fmt.Errorf("the embedded migrations hold no file of %d to leave out", version)
+			return nil, fmt.Errorf("the embedded migrations hold no forward file of %d to leave out", version)
 		}
 	}
 	return set, nil

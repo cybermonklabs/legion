@@ -118,6 +118,39 @@ A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` com
 
 What the pre-merge check refuses in a landed Dispatch migration, a change of a statement or a directive line whatever its replaces lines, is in [`pgmigrate`'s documentation](../../pgmigrate/doc.go), "Checking edits before merge": a change of behaviour is a new migration.
 
+**Class each new table in `RowSecurityClasses`.**
+Class N is only for tables whose rows cannot name or contain a project's data; it has no row security or policies.
+For every other class, enable row security without forcing it and give the table three policies: `viewer` for `dispatch_app`, `other_roles` for all other roles, and a restrictive SELECT policy `limited_reader` for `dispatch_row_limited`.
+Use the wrapper and columns named by `RowSecurityRuleOf` and the registry.
+The wrappers admit all rows until the table's policy changes.
+Apply row security to an existing table in a migration of its own so it holds no other table's lock while waiting for `ACCESS EXCLUSIVE`.
+`EnsureMeaningVectorPartitions` gives each new partition its parent's policies before attach and repairs attached partitions that lack them.
+
+PostgreSQL will not retype a column while a policy depends on it.
+Drop the dependent policies before changing the type or collation and recreate them in the same migration.
+A migration that changes or drops a policy column must sort after the row-security migrations so it works on fresh databases and on databases that already ran them.
+
+**Record each public view's `security_invoker` setting.**
+Update `TestEveryPublicViewHasItsSecurityInvokerSetting` when adding a public view or changing its setting.
+An owner-rights view can read past its tables' row security, so a policy that needs to hold the view's caller must also set the view to invoker rights.
+
+**Close owner-run functions to `PUBLIC`.**
+For each `SECURITY DEFINER` function, revoke `EXECUTE` from `PUBLIC`, grant it to `dispatch_app`, and pin `search_path = pg_catalog, public, pg_temp`.
+Keep `pg_temp` explicit and last so the caller's temporary schema cannot shadow a relation or type.
+Neither `dispatch_app`, `dispatch_row_limited` nor `PUBLIC` may create objects in `public`.
+
+A Dispatch login without `CREATEROLE` needs both roles and permission to set `dispatch_app` before it migrates.
+An administrator creates them and grants membership as follows:
+
+```sql
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+GRANT dispatch_app TO <the Dispatch login> WITH SET TRUE, INHERIT FALSE;
+```
+
+The AWS Dispatch bootstrap provisions the roles before the service starts; deploy the bootstrap with or before the image that needs them.
+A login with `CREATEROLE` can let the migrations create them.
+
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
@@ -375,11 +408,12 @@ A rollback to that build writes no new announcement if the latest already names 
 Right after its migrations the boot checks `text_trees` (`store.CheckTextTreesPartitioned`), as `envoy-dispatch migrate` does and a step-on boot does with no migrations of its own: a plain table while `schema_migrations` records the three partitioning migrations is the state a rollback of INFRA-9244 leaves, in which no partition can be attached, so the boot refuses to start, and the step fails, with an error naming the state and printing `store.TextTreesRecoveryCommand`, the command after which this build's next migrations (`envoy-dispatch migrate`, or a step-off boot) partition the table again.
 A step-off boot then makes the partition of its version right after it records its build, repairing it where it is detach-pending (below), trying again after a lock timeout, or while another process holds the partition key for a repair, for a minute and then logging `dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one` and serving; a store at a version its pool has not made a partition of makes it first, and one whose insert finds none (23514) makes it again and stores once more (`store.EnsureTextTreePartition`, `store.InsertTextTrees`).
 `envoy-dispatch migrate` runs the same ensure after the same check, logging a failure without failing the step, and a step-on boot runs no ensure of its own: where the step's ensure failed, the first store at the version makes a missing partition, whenever that store comes (a store of a row-writing loop can come before a step-on process's readiness gate opens, as one of a request can after), and the fill, which a step-on process starts once its gate has opened, repairs a pending one.
-An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and makes the table with `create table ... (like public.text_trees including all)` and attaches it, the two in one pipelined batch so that the transaction's xid window holds that batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps; the attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write; it drops a standalone table of the partition's name, a cache, before it makes the partition again.
+An ensure first reads the partitions from the catalog, and returns at once where an attached one covers its version. Otherwise it takes an advisory key, reads them again under it, and sends `CREATE TABLE … LIKE`, the child's row-security policies and `ATTACH` in one pipelined batch. The transaction's xid window holds the batch and its COMMIT, as the routes' xid-window tests require of a request-path ensure, and on a keyed request whose handler still runs one statement more, the request's commit step (`store.WithBeforeCommit`), which the detached store's context keeps. The attach takes SHARE UPDATE EXCLUSIVE on `text_trees`, conflicting with no read or write. The ensure drops a standalone table of the partition's name, a cache, before it makes the partition again.
 Where only a partition whose detach is pending covers its version - a newer build's retention was interrupted detaching it, and a rollback brought back a build at that version - a store never repairs it: `store.InsertTextTrees`, which serves every store of a tree (a request's, a row-writing loop's and the fill's), returns at once with an error that names the partition and says `envoy-dispatch migrate`, a step-off boot or the fill finishes it, since FINALIZE waits for every older snapshot in the database and would hold a connection of the shared pool for as long.
 The repair - FINALIZE, then an attach of the same table for its bound, with its rows - runs only where the work is already single and off the request path: a step-off boot's ensure, `envoy-dispatch migrate`'s, the fill pass's ensure before its first store, and retention.
 A repair holds the partition key at session level (`pg_try_advisory_lock`) on its one connection across the FINALIZE and the attach, so one process repairs at a time; a process that does not get the key skips the repair with `store.ErrTextTreePartitionRepairBusy`, and its caller tries again on its next try or pass (the fill logs that skip at INFO, `dispatch: display tree fill skipped its pass: …`, and every other failure of its ensure at ERROR).
 `store.EnsureTextTreePartition` is the stores' plain ensure with the repair on top: it runs the plain ensure, repairs where that answers the version's partition pending, and runs it again, at most three repairs, after which it answers the plain ensure's last error. Each plain ensure makes up to three tries, dropping a standalone table of the partition's name between them.
+`text_trees` and each child have their own class-W policies because the read login can name a child directly. The migration pass repairs older cache tables one relation at a time, including a parent recreated by the recovery command; the boot and fill ensure repair children that older processes attach during a roll. A reattach installs the policies in its attach transaction.
 Retention drops every partition whose upper bound is at or below its bound and reads none of its rows (`store.DropTextTreePartitionsBelow`): first every standalone `text_trees_legacy` or `text_trees_v<N>` below the bound that a pass ending between a detach and its DROP left behind, then a partition whose detach is pending, finished with `detach partition ... finalize` under the partition key, then each partition to drop, detached with `detach partition ... concurrently`.
 A finished pending partition the bound keeps - its detach was interrupted, and a rollback brought back a build that reads its version - is attached again with its rows: FINALIZE leaves a CHECK constraint matching its bound, so that ATTACH reads no row. A pending partition whose key another process holds is left for the next pass, and the pass ends there: Postgres refuses to detach another partition while one is pending (55000, "already pending detach").
 The detach and the FINALIZE run under a session `lock_timeout` of 14 s and `statement_timeout` of 55 s, set and reset on one connection, since neither runs in a transaction block; the lock timeout is set explicitly so a pool's own `lock_timeout` cannot cut a wait shorter.

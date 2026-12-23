@@ -98,10 +98,13 @@ var dispatchBootstrapSource string
 var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.sh.tmpl").Parse(dispatchBootstrapSource))
 
 // bootstrapScript is the bootstrap task's shell: psql as the master, creating Dispatch's login role
-// and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles, and
-// enabling pgvector in it. Each role is a psql variable named by its index, never by the role's own
-// name: a role named dispatch_password, dispatch_username or dispatch_database would otherwise take
-// the variable the template sets after it, and the GRANT would name the login's password as a role,
+// and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles, making
+// the roles dispatch_app and dispatch_row_limited that Dispatch's row-security migrations name and
+// granting dispatch_app to the login WITH SET TRUE, INHERIT FALSE (the login is NOCREATEROLE, so the
+// migrations make neither role), and enabling pgvector in it. Each role is a psql variable named by
+// its index, never by the role's own name: a role named dispatch_password, dispatch_username or
+// dispatch_database would otherwise take the variable the template sets after it, and the GRANT
+// would name the login's password as a role,
 // which PostgreSQL prints back in the error the bootstrap's log keeps. bundle, the RDS roots of the
 // host's region, is empty for a host outside RDS, which the component holds no CA for: the session
 // is then encrypted and unverified rather than refused.

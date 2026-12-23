@@ -24,6 +24,51 @@ const (
 	textTreesPartitionedVersion    = 20261221081302
 )
 
+func TestTextTreeParentPolicyMigrationDoesNotWaitForTheLegacyChild(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openMigratedTestStore(t, textTreeParentPolicyVersion-1)
+	holder := connectForTest(t, ctx, db)
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if _, err := held.Exec(ctx, `lock table only public.text_trees_legacy in share update exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+
+	const name = "20261222210326_row_security_text_trees.up.sql"
+	source, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := connectForTest(t, ctx, db)
+	run := func(sql string) error {
+		t.Helper()
+		tx, err := runner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		migration := pgmigrate.Migration{Version: textTreeParentPolicyVersion, Name: name, SQL: sql}
+		return (pgmigrate.Locking{Timeout: textTreeEnsureLockTimeout}).Exec(ctx, tx, migration, nil)
+	}
+
+	recursive := strings.Replace(string(source), "alter table only ", "alter table ", 1)
+	if recursive == string(source) {
+		t.Fatal("the parent policy migration no longer says ALTER TABLE ONLY")
+	}
+	err = run(recursive)
+	var refusal *pgmigrate.LockTimeoutError
+	if !errors.As(err, &refusal) || !refusal.FirstLock {
+		t.Fatalf("recursive control: got %v, want a first-lock timeout on text_trees_legacy", err)
+	}
+	if err := run(string(source)); err != nil {
+		t.Fatalf("the parent-only policy migration waited for text_trees_legacy: %v", err)
+	}
+}
+
 // insertTextTrees writes count rows of text_trees at version through q, each with a sum of its
 // own that from makes distinct from every other call's, as a store of that version writes them.
 func insertTextTrees(t *testing.T, store *Store, version, count int, from string) {
@@ -651,6 +696,8 @@ func TestARollbackByHandThenTheNextBootPartitionsTextTreesAgain(t *testing.T) {
 	if kind = textTreesKind(t, store); kind != "p" {
 		t.Fatalf("text_trees is of kind %q after the next boot's migrations, want the partitioned parent p", kind)
 	}
+	requireTextTreeRowSecurity(t, store, "text_trees", "")
+	requireTextTreeRowSecurity(t, store, "text_trees_legacy", "text_trees")
 	if err := CheckTextTreesPartitioned(ctx, store.Pool, ""); err != nil {
 		t.Errorf("the boot's check refuses the table the next boot partitioned again: %v", err)
 	}

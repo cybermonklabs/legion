@@ -358,7 +358,12 @@ func coveringTextTreePartition(partitions []TextTreePartition, version int) (Tex
 // answers the plain ensure's last error. Where another session holds the partition key, it skips the
 // repair and answers ErrTextTreePartitionRepairBusy.
 func EnsureTextTreePartition(ctx context.Context, pool *Pool, version int) error {
-	return ensureTextTreePartitionRepairing(ctx, pool, version, attachPendingTextTreePartitionAgain)
+	if err := ensureTextTreePartitionRepairing(ctx, pool, version, attachPendingTextTreePartitionAgain); err != nil {
+		return err
+	}
+	// A preceding release can still attach a child during the roll. Repair those children
+	// on boot and on fill passes, not on the request path.
+	return secureExistingTextTreeRelations(ctx, pool)
 }
 
 // textTreeRepairsPerEnsure bounds the repairs one EnsureTextTreePartition runs, so a partition left
@@ -389,9 +394,9 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 //
 // It first reads the partitions from the catalog, and returns at once where an attached one covers
 // version. Otherwise it runs under TextTreePartitionLockKey (withTextTreePartitionKey) and makes the
-// table with `create table ... (like public.text_trees including all)` and attaches it, the two in
-// one pipelined batch, so that its xid window holds that batch and its COMMIT, and on a keyed
-// request whose handler still runs one statement more: the request's commit step
+// table with `create table ... (like public.text_trees including all)`, gives it its policies and
+// attaches it in one pipelined batch, so its xid window holds that batch and its COMMIT. On a keyed
+// request whose handler still runs, the window includes one statement more: the request's commit step
 // (WithBeforeCommit), which the detached store's context keeps and the transaction takes before its
 // COMMIT. The attach takes SHARE UPDATE EXCLUSIVE on text_trees - no plain read or write conflicts
 // with it - and ACCESS EXCLUSIVE on the new, empty table. CREATE TABLE ... PARTITION OF is not
@@ -511,11 +516,50 @@ func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try string, fn fu
 	return fn(conn)
 }
 
-// attachTextTreePartition attaches the table name to text_trees for the versions from from (MINVALUE
-// where from is math.MinInt, the legacy partition's) up to to, not including it.
-func attachTextTreePartition(ctx context.Context, tx pgx.Tx, name string, from, to int) error {
-	_, err := tx.Exec(ctx, attachTextTreePartitionSQL(name, from, to))
-	return err
+const secureTextTreeRelationSQL = `select public.dispatch_secure_text_tree_relation($1)`
+
+// The recovery command resets the partitioning migrations, not this policy migration. Its
+// recorded version lets the repair tell a rebuilt parent from a pre-policy historical cut.
+const textTreeParentPolicyVersion = 20261222210326
+
+// secureExistingTextTreeRelations secures the current parent and children after migrations.
+// A recovery can recreate the parent without rerunning its recorded policy migration. An old
+// release can attach or detach children during a roll, so include detached tables by name.
+// Only the function takes a table lock, on one relation per transaction.
+func secureExistingTextTreeRelations(ctx context.Context, pool *Pool) error {
+	rows, err := pool.Query(ctx, `
+		select c.relname::text
+		  from pg_catalog.pg_class c
+		 where c.relnamespace = 'public'::regnamespace
+		   and ((c.relname = 'text_trees' and c.relkind = 'p') or
+		        (c.relkind = 'r' and (c.relname = 'text_trees_legacy' or c.relname ~ '^text_trees_v-?[0-9]+$'
+		          or exists (select from pg_catalog.pg_inherits i
+		                      where i.inhparent = to_regclass('public.text_trees') and i.inhrelid = c.oid))))
+		   and exists (select from public.schema_migrations where version = $1)
+		   and exists (select from pg_catalog.pg_class p
+		                where p.oid = to_regclass('public.text_trees') and p.relkind = 'p')
+		   and (not c.relrowsecurity or 3 <> (select count(*) from pg_catalog.pg_policy p
+		         where p.polrelid = c.oid and p.polname in ('viewer', 'other_roles', 'limited_reader')))
+		 order by (c.relname = 'text_trees') desc, c.relname`, int64(textTreeParentPolicyVersion))
+	if err != nil {
+		return fmt.Errorf("list display-tree tables lacking row security: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read display-tree tables lacking row security: %w", err)
+	}
+	for _, name := range names {
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, secureTextTreeRelationSQL, name)
+			return err
+		}); err != nil {
+			return fmt.Errorf("secure display-tree table %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // attachTextTreePartitionSQL is the statement attachTextTreePartition runs.
@@ -547,20 +591,22 @@ func ensureTextTreePartitionInTx(ctx context.Context, pool *Pool, version int, n
 		if held {
 			return errTextTreeNameHeld
 		}
-		// The create and the attach go as one pipelined batch: the create gives the transaction its
-		// xid, and a statement sent after it inside that window would hold back every reader's
-		// snapshot for a round trip more (the INFRA-636 window shape, which the api's route tests
-		// hold a request-path ensure to). Postgres runs the batch's two statements in order, and the
-		// attach does not run where the create failed. The window is the batch and the COMMIT, and on a
-		// keyed request whose handler still runs one statement more: the detached store's context keeps
-		// the request's commit step (WithBeforeCommit), which this transaction takes before its COMMIT.
+		// CREATE gives the transaction its xid. Pipeline CREATE, policy installation and ATTACH
+		// so the new table has its own policies before it becomes visible and no extra round trip
+		// extends the xid window. On a keyed request the detached store's context keeps the
+		// request's commit step (WithBeforeCommit), which this transaction takes before COMMIT.
 		batch := &pgx.Batch{}
 		batch.Queue(`create table ` + pgx.Identifier{"public", name}.Sanitize() + ` (like public.text_trees including all)`)
+		batch.Queue(secureTextTreeRelationSQL, name)
 		batch.Queue(attachTextTreePartitionSQL(name, version, version+1))
 		results := tx.SendBatch(ctx, batch)
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
 			return fmt.Errorf("create %s: %w", name, err)
+		}
+		if _, err := results.Exec(); err != nil {
+			_ = results.Close()
+			return fmt.Errorf("secure %s: %w", name, err)
 		}
 		if _, err := results.Exec(); err != nil {
 			_ = results.Close()
@@ -623,7 +669,13 @@ func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p Text
 			if !standalone {
 				return nil
 			}
-			return attachTextTreePartition(ctx, tx, p.Name, p.From, p.To)
+			// Take the existing ATTACH locks in their usual order. The table is not visible
+			// as a partition until commit, so its policies can be installed after ATTACH.
+			if _, err := tx.Exec(ctx, attachTextTreePartitionSQL(p.Name, p.From, p.To)); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, secureTextTreeRelationSQL, p.Name)
+			return err
 		})
 		if err != nil {
 			return fmt.Errorf("attach %s again: %w", p.Name, err)

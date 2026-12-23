@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -26,12 +28,22 @@ import (
 // holds on a table or view that
 // existed before this change's migrations ran, and it logs every lock above ACCESS SHARE. No
 // migration of this change takes ACCESS EXCLUSIVE on a relation of the held list, the 28 tables
-// that long reads hold. The held list is this test's own rule. Each of this change's migrations
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters the
-// selected set without an edit to this test and is held to the held-list check. The three
-// restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held list admits it,
-// because a sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s.
+// that long reads hold, but a migration that only gives that one table row security: one whose
+// every statement, read from its own SQL (rowSecurityTableOf), is `alter table <t> enable row level
+// security`, `create policy … on <t>` or `alter policy … on <t>`, each naming the one held table t
+// the lock is on. Each of those statements takes ACCESS EXCLUSIVE on its table, and no other form
+// gives a table row security. The admission is safe because it is one table per migration: such a
+// migration holds no other table's lock while it waits for this one, the runner bounds its wait by
+// pgmigrate.LockTimeout, which it cannot raise since it holds no statement but those, and a wait
+// that times out is tried again within the run's retry budget (pgmigrate.LockTimeoutRetryBudget),
+// so a long read on the table stalls the requests queued behind it for one bounded wait at a time
+// and no other table's requests at all. A migration of any other shape, or one that names a second
+// table, keeps the refusal. The held list is this test's own rule. Each of this change's migrations
+// that wantAboveAccessRead names has an exact list of locks above ACCESS SHARE; a later migration
+// added to migrations/ enters the selected set without an edit to this test and is held to the
+// held-list check. The held list leaves out graph_edges, on which the three restatements take ACCESS
+// EXCLUSIVE, because a sample of the production database's locks found graph_edges with no holder
+// in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -239,7 +251,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	// heldRelations is the held list, this test's own rule: the 28 tables that long reads hold, on
-	// which this test refuses an ACCESS EXCLUSIVE lock.
+	// which this test refuses an ACCESS EXCLUSIVE lock to every migration but one that only gives
+	// that one table row security (rowSecurityTableOf). Row security cannot be enabled, nor a policy
+	// made or altered, without that lock, so each held table's row security is a migration of its
+	// own: it holds no other table's lock while it waits for this one, the runner bounds that wait by
+	// pgmigrate.LockTimeout, and a wait that times out is tried again within the run's retry budget.
+	// One migration for several tables would hold the earlier tables' locks while it waited for the
+	// next, and stays refused.
 	heldRelations := map[string]bool{
 		"graph_nodes":             true,
 		"artifacts":               true,
@@ -326,7 +344,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	checkLocks := func(name string, locks, wantAbove map[string][]string, hasWant bool) {
+	// checkLocks holds a migration's locks to the held list and, where hasWant, to wantAbove.
+	// rowSecurityTable is the one table the migration only gives row security (rowSecurityTableOf),
+	// or empty, and is the one held relation on which its ACCESS EXCLUSIVE is admitted.
+	checkLocks := func(name string, locks, wantAbove map[string][]string, hasWant bool, rowSecurityTable string) {
 		t.Helper()
 		aboveRead := map[string][]string{}
 		rels := make([]string, 0, len(locks))
@@ -343,8 +364,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				}
 				t.Logf("%s lock on existing relation %s: %s", name, rel, mode)
 				if heldRelations[rel] && mode == "AccessExclusiveLock" {
-					t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list",
-						name, rel)
+					if rel == rowSecurityTable {
+						t.Logf("%s takes AccessExclusiveLock on %s, a relation of the held list, as a migration that only gives that one table row security",
+							name, rel)
+					} else {
+						t.Errorf("%s took AccessExclusiveLock on %s, a relation of the held list, and is not a migration that only gives that one table row security",
+							name, rel)
+					}
 				}
 				aboveRead[rel] = append(aboveRead[rel], mode)
 			}
@@ -376,6 +402,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
+		rowSecurityTable := rowSecurityTableOf(m.SQL)
 
 		if !m.NonTransactional {
 			tx, err := runnerConn.Begin(ctx)
@@ -391,7 +418,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				_ = tx.Rollback(ctx)
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
-			checkLocks(m.Name, locks, wantAbove, hasWant)
+			checkLocks(m.Name, locks, wantAbove, hasWant, rowSecurityTable)
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
 			}
@@ -480,7 +507,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		if execErr != nil {
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
-		checkLocks(m.Name, observed, wantAbove, hasWant)
+		checkLocks(m.Name, observed, wantAbove, hasWant, rowSecurityTable)
 	}
 }
 
@@ -695,3 +722,172 @@ func TestMigrationLockFixtureKeepsSQLChangesPending(t *testing.T) {
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
+
+// rowSecurityIdentifier is one SQL identifier as a migration writes it: unquoted, or in double
+// quotes with each quote inside it doubled.
+const rowSecurityIdentifier = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
+
+// rowSecurityStatements are the statement forms that give one table row security, each matched
+// against a whole statement as pgmigrate.Statements answers it (trimmed, its comments blanked):
+// `alter table [only] <t> enable row level security`, and `create policy <name> on <t> …` or `alter policy
+// <name> on <t> …` with any clauses after the table. Group 1 is the table's schema, empty where the
+// statement names none, and group 2 the table.
+var rowSecurityStatements = []*regexp.Regexp{
+	regexp.MustCompile(`(?is)^alter\s+table\s+(?:only\s+)?(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)\s+enable\s+row\s+level\s+security$`),
+	regexp.MustCompile(`(?is)^(?:create|alter)\s+policy\s+` + rowSecurityIdentifier + `\s+on\s+(?:(` + rowSecurityIdentifier + `)\s*\.\s*)?(` + rowSecurityIdentifier + `)(?:\s.*)?$`),
+}
+
+// rowSecurityTableOf answers the one table that the migration whose text is sql only gives row
+// security, or empty where it is not such a migration. It is one where every statement of sql
+// (pgmigrate.Statements, which splits at the semicolons outside literals and comments) is one of
+// rowSecurityStatements and every one names the same table, unqualified or in schema public. A
+// migration with no statement, a statement of any other form, a table of another schema, or a
+// second table is none.
+func rowSecurityTableOf(sql string) string {
+	table := ""
+	for _, statement := range pgmigrate.Statements(sql) {
+		var match []string
+		for _, form := range rowSecurityStatements {
+			if match = form.FindStringSubmatch(statement); match != nil {
+				break
+			}
+		}
+		if match == nil {
+			return ""
+		}
+		if match[1] != "" && foldedIdentifier(match[1]) != "public" {
+			return ""
+		}
+		name := foldedIdentifier(match[2])
+		if table != "" && name != table {
+			return ""
+		}
+		table = name
+	}
+	return table
+}
+
+// foldedIdentifier is an identifier as Postgres reads it: an unquoted one lower-cased, a quoted one
+// without its quotes and with each doubled quote made one.
+func foldedIdentifier(identifier string) string {
+	if strings.HasPrefix(identifier, `"`) {
+		return strings.ReplaceAll(identifier[1:len(identifier)-1], `""`, `"`)
+	}
+	return strings.ToLower(identifier)
+}
+
+// TestTheRowSecurityShapeIsOneTablesRowSecurityAlone holds rowSecurityTableOf, the shape on which
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation admits ACCESS EXCLUSIVE on a
+// held table, to the one table a migration only gives row security: a migration of slice 1a's
+// shape, with its header comment, answers its table, and every other shape answers none, each row
+// naming the one thing that makes it other.
+//
+// Negative controls: rowSecurityTableOf's check that every statement names the same table removed
+// fails the row "a second table"; the `$` that ends the enable form removed fails the row "an alter
+// with a second action"; the schema check removed fails the row "a table of another schema".
+func TestTheRowSecurityShapeIsOneTablesRowSecurityAlone(t *testing.T) {
+	t.Parallel()
+	const policies = `create policy viewer on public.issues for all to dispatch_app
+	using (public.dispatch_rule_p(project_key))
+	with check (public.dispatch_rule_p(project_key));
+create policy other_roles on public.issues for all to public
+	using (not public.dispatch_request_role())
+	with check (not public.dispatch_request_role());
+create policy limited_reader on public.issues as restrictive for select to dispatch_row_limited
+	using (public.dispatch_limited_rule_p(project_key));
+`
+	const enable = "alter table public.issues enable row level security;\n"
+	for _, row := range []struct{ name, sql, want string }{
+		{"slice 1a's shape with its header", "-- row security on public.issues; drop table public.asks;\n--\n" + enable + policies, "issues"},
+		{"an alter of a policy", "alter policy viewer on public.issues using (true);", "issues"},
+		{"an unqualified table", "alter table issues enable row level security", "issues"},
+		{"a parent only", "alter table only public.issues enable row level security", "issues"},
+		{"an unquoted name folded", "ALTER TABLE PUBLIC.ISSUES ENABLE ROW LEVEL SECURITY", "issues"},
+		{"a quoted name kept", `alter table "public"."Is""sues" enable row level security`, `Is"sues`},
+		{"a second table", enable + "create policy viewer on public.asks for all to dispatch_app using (true);", ""},
+		{"another statement", enable + policies + "alter table public.issues add column zz int;", ""},
+		{"an alter with a second action", "alter table public.issues enable row level security, add column zz int;", ""},
+		{"forced row security", "alter table public.issues force row level security;", ""},
+		{"a table of another schema", "alter table other.issues enable row level security;", ""},
+		{"a lock timeout of its own", "set local lock_timeout = '16s';\n" + enable, ""},
+		{"a do block", "do $$ begin alter table public.issues enable row level security; end $$;", ""},
+		{"no statement", "-- alter table public.issues enable row level security;\n", ""},
+	} {
+		if got := rowSecurityTableOf(row.sql); got != row.want {
+			t.Errorf("%s: rowSecurityTableOf = %q, want %q", row.name, got, row.want)
+		}
+	}
+}
+
+// rlsOneTableMigration is the name of a one-table row-security migration, its group 1 the table it
+// names: <UTC>_row_security_<table>.up.sql.
+var rlsOneTableMigration = regexp.MustCompile(`^[0-9]{14}_row_security_([a-z0-9_]+)\.up\.sql$`)
+
+// TestEveryOneTableMigrationIsItsShape: the slice line count ("How every slice runs", item 1)
+// leaves out every migration named *_row_security_*.sql or *_rls_key_*.sql, so a file of either
+// name holds no code. Each embedded migration named *_row_security_*.sql is
+// <UTC>_row_security_<table>.up.sql and holds only the statements rowSecurityStatements reads
+// (`alter table [only] … enable row level security`, `create policy … on …` and `alter policy … on …`),
+// each on the table its name names, in schema public (meaning_vectors's on meaning_vectors_default
+// too); and no embedded migration is named *_rls_key_*.sql, a shape no slice holds yet. The test
+// holds each file to its shape alone, not to the tables that carry policies now: a later slice
+// alters a table's policy in a second file named for that table, and a removal slice drops a table
+// whose file stays. Which tables carry policies is TestEveryTableIsClassedForRowSecurity's to hold,
+// against the catalog. A read that finds no file named *_row_security_*.sql fails, so the test
+// cannot pass by reading none.
+func TestEveryOneTableMigrationIsItsShape(t *testing.T) {
+	t.Parallel()
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var files int
+	for _, entry := range entries {
+		name := entry.Name()
+		if key, _ := path.Match("*_rls_key_*.sql", name); key {
+			t.Errorf("%s is a key migration (*_rls_key_*.sql), which the slice line count leaves out and whose shape this test does not hold yet: no slice before the first key slice adds one", name)
+			continue
+		}
+		if oneTable, _ := path.Match("*_row_security_*.sql", name); !oneTable {
+			continue
+		}
+		files++
+		match := rlsOneTableMigration.FindStringSubmatch(name)
+		if match == nil {
+			t.Errorf("%s matches *_row_security_*.sql, which the slice line count leaves out, but is not named <UTC>_row_security_<table>.up.sql", name)
+			continue
+		}
+		table := match[1]
+		tables := []string{table}
+		if table == "meaning_vectors" {
+			tables = append(tables, "meaning_vectors_default")
+		}
+		sql, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		statements := pgmigrate.Statements(string(sql))
+		if len(statements) == 0 {
+			t.Errorf("%s holds no statement", name)
+		}
+		for _, statement := range statements {
+			var groups []string
+			for _, form := range rowSecurityStatements {
+				if groups = form.FindStringSubmatch(statement); groups != nil {
+					break
+				}
+			}
+			switch {
+			case groups == nil:
+				t.Errorf("%s holds %q, which is none of `alter table [only] … enable row level security`, `create policy … on …` and `alter policy … on …`", name, statement)
+			case groups[1] != "" && foldedIdentifier(groups[1]) != "public":
+				t.Errorf("%s holds %q, on a table of schema %s, not public", name, statement, foldedIdentifier(groups[1]))
+			case !slices.Contains(tables, foldedIdentifier(groups[2])):
+				t.Errorf("%s holds %q, on the table %s, where its name names %s", name, statement, foldedIdentifier(groups[2]), strings.Join(tables, " and "))
+			}
+		}
+	}
+	if files == 0 {
+		t.Fatal("the embedded migrations hold no file named *_row_security_*.sql, so this test checks nothing")
+	}
+}

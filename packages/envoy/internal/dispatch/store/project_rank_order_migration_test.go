@@ -23,12 +23,10 @@ const (
 	oneBoardOrderVersion  = 20261207062052
 )
 
-// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the files of each of the three, as
-// the embedded set names them, the forward migration first. A set that leaves out a forward
-// migration leaves out its rollback script too, which the runner refuses without it.
-// rankRevisionSettingFiles are the files of a later migration of this tree that puts a trigger on
-// project_rank_orders: the release before does not hold it either, and it cannot run before the
-// table exists, so the Migrate a test calls applies it after the three.
+// The embedded set names the forward migration first in each list. A fixture that omits a
+// forward migration also omits its rollback file, which the runner cannot load by itself.
+// The rank-revision trigger and row-security migrations need project_rank_orders, so the
+// release-before fixture leaves them out and Migrate applies them once the table exists.
 var (
 	rankOrderFiles           = []string{"migrations/20261201141645_project_rank_order.up.sql"}
 	rankOrderCarryFiles      = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
@@ -37,6 +35,7 @@ var (
 		"migrations/20261212070554_delivery_rank_setting_trigger.up.sql",
 		"migrations/20261212070554_delivery_rank_setting_trigger.down.sql",
 	}
+	rankOrderRowSecurityFiles = []string{"migrations/20261216193745_row_security_project_rank_orders.up.sql"}
 )
 
 // oneBoardOrderDown is the rollback script of oneBoardOrderVersion, which an operator runs by hand.
@@ -61,8 +60,8 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 // openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
 // does not hold this tree's migrations of the setting left it. It applies every embedded migration
-// but the carry's, the widening's and the delivery-rank setting trigger's
-// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
+// but the carry's, the widening's, the delivery-rank setting trigger's and the table's row-security
+// migration, which need the table, and, of rankOrderVersion, either none (first
 // false), as production holds it, having never run that version though it ran versions after it,
 // or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
@@ -79,7 +78,7 @@ func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
 			delete(set, name)
 		}
 	}
-	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles)
+	later := slices.Concat(rankOrderCarryFiles, oneBoardOrderFiles, rankRevisionSettingFiles, rankOrderRowSecurityFiles)
 	every := slices.Concat(rankOrderFiles, later)
 	for _, name := range every {
 		if set[name] == nil {

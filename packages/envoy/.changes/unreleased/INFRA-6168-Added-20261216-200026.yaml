@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch's database carries row security. The migrations make two roles, `dispatch_app`, which a
+  request will run as, and `dispatch_row_limited`, which holds nothing and which the read login is
+  a member of; they make the readers of a request's viewer settings, each of which fails closed
+  where its setting is unset, and no owner-run function; and they enable row security
+  on every table whose rows can name a project's row, with three policies on each: `viewer`, for
+  the request role; `other_roles`, which admits every statement that is not the request role's, so
+  the owner, the release before this one and the read login read and write as they do; and
+  `limited_reader`, a restrictive select policy for the read login's role.
+  Every policy admits every row in this release, so no answer changes and no reader loses a row. A
+  partition of `meaning_vectors` made while the server runs carries the same three policies. A
+  deployment whose Dispatch login lacks CREATEROLE makes the two roles beforehand and grants
+  `dispatch_app` to that login `WITH SET TRUE, INHERIT FALSE`, as the `envoy-infra:aws:Dispatch`
+  bootstrap now does. `dispatch-seed` fails, naming the project and the cause, when it cannot
+  attach a project's `meaning_vectors` partition, where it used to log the failure and exit 0.
+time: 2026-12-16T20:00:26Z
+custom:
+  Issue: INFRA-6168

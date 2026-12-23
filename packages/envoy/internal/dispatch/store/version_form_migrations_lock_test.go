@@ -27,6 +27,10 @@ var versionFormMigrations = []string{
 	"20261222010750_server_processes_version_forms.up.sql",
 }
 
+// This policy needs the new form table. The full migration run applies it after creating that
+// table; the individual lock reads cover only the three migrations of the previous release test.
+const versionFormPolicyMigration = "20261222210329_row_security_artifact_version_forms.up.sql"
+
 // heldTables are the tables the previous release's processes read and write while a deploy
 // applies versionFormMigrations: each read of a document version reads artifact_versions, and
 // every page reads server_processes and every heartbeat writes it.
@@ -52,9 +56,9 @@ var previousReleaseLocks = []struct{ table, mode, lockMode string }{
 
 // No migration of versionFormMigrations takes a lock that waits behind the previous release's
 // reads or writes of artifact_versions or server_processes. Each of the test's two databases is
-// migrated by every embedded migration but versionFormMigrations, a superset of the previous
-// release's set, and holds a document version and a registered server process
-// (previousReleaseStore).
+// migrated by every embedded migration but versionFormMigrations and the policy that needs the
+// new form table. This is a superset of the previous release's set and holds a document version
+// and a registered server process (previousReleaseStore).
 //
 // Each migration's statements run as the runner runs them, in a transaction that reads its own
 // backend's relation locks from pg_locks and then rolls back (migrationLocks). The test logs every
@@ -121,8 +125,8 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 				applied = append(applied, migration.Name)
 			}
 		}
-		if !slices.Equal(applied, versionFormMigrations) {
-			t.Errorf("Migrate applied %v, want the version form migrations, %v", applied, versionFormMigrations)
+		if want := slices.Concat(versionFormMigrations, []string{versionFormPolicyMigration}); !slices.Equal(applied, want) {
+			t.Errorf("Migrate applied %v, want the version form migrations and their policy, %v", applied, want)
 		}
 		for _, problem := range heldLockProblems(t, store, holders) {
 			t.Errorf("after Migrate: %s", problem)
@@ -260,11 +264,10 @@ func freeVersionsBelow(t *testing.T, version, count int) []int {
 	return free
 }
 
-// previousReleaseStore is a database of the test's own migrated by every embedded migration but
-// versionFormMigrations: a copy of the template migrated through the last migration below first,
-// the lowest of them (openMigratedTestStore), moved forward by the rest of that set (applyAbove).
-// The previous release's set is a subset of it. It holds a version of a project document and a
-// registered server process: a row of each of the two tables the previous release reads.
+// previousReleaseStore is a database of the test's own, migrated through the last migration
+// below first (openMigratedTestStore) and then through all later migrations that do not belong
+// to the form rollout (applyAbove). It holds a version of a project document and a registered
+// server process: a row of each of the two tables the previous release reads.
 func previousReleaseStore(t *testing.T, first int) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -276,7 +279,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name)
+		return slices.Contains(versionFormMigrations, migration.Name) || migration.Name == versionFormPolicyMigration
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion, nil)
