@@ -211,8 +211,9 @@ this order, and needs no registered agent session:
 1. `key-dir`: the `key.pem` and `enrollment` a launcher put in `AGENT_SECRETS_KEY_DIR` (default
    `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`, unless the
    directory `AGENT_SECRETS_KEY_DIR` names shows a launcher's enrollment that did not finish: a
-   stale `enrollment.pending`, the launcher's `enrollment.error`, or an `enrollment` with no
-   `key.pem`. That stops the command, as do a `key.pem` that does not parse, one with no
+   stale `enrollment.pending`, the launcher's `enrollment.error`, an `enrollment` with no
+   `key.pem`, or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
+   is, a link to nothing among them. That stops the command, as do a `key.pem` that does not parse, one with no
    `enrollment`, and a fresh `enrollment.pending` still without `key.pem` after
    `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), and a directory `AGENT_SECRETS_KEY_DIR`
    names that cannot be looked in. The default directory is never read that way, since a launcher

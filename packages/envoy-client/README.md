@@ -1573,8 +1573,9 @@ enrollment did not finish (below).
   is enrolled. One that shows a launcher's enrollment that did not finish fails the call and
   trades nothing, before any sign-in on the machine is read. Such a directory holds a stale
   marker, the launcher's `enrollment.error`, `key.pem` or `enrollment` without the other, or an
-  empty `enrollment`, or the client saw a fresh marker there while it waited. Only a directory
-  with no file of a launcher's proves a key of the process's own.
+  empty `enrollment`, or the client saw a fresh marker there while it waited. An entry of one of
+  those names counts whatever it is, a link to nothing among them. Only a directory with no entry
+  of a launcher's name proves a key of the process's own.
 
 Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
 host session names no key directory. Where a person ran `agent-secrets login`

@@ -4,7 +4,7 @@
 // set of values and the Go client (`packages/envoy/internal/cipherclient/environment.go`) and this
 // one are told the same things the same way.
 
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { PROJECT_KEY_PATTERN, PROJECT_KEY_RULE } from "@legion/contracts/dispatch-tools";
 import { isHttpUrl } from "@legion/contracts/log-text";
@@ -462,10 +462,12 @@ async function missingSessionFiles(dir: string): Promise<string> {
  * `key` is whether {@link launcherKey} read a key, which is the key the trade would prove, so the
  * answer never rests on a second look at {@link ROLE_KEY_FILE}. It is "" where that key sits beside
  * a non-empty enrollment, and where no launcher was there: no fresh marker seen while
- * {@link launcherKey} waited (`sawMarker`), and no file a launcher writes ({@link PENDING_MARKER},
- * {@link ENROLLMENT_ERROR_FILE}, {@link ROLE_KEY_FILE} or {@link ENROLLMENT_FILE}). It reads the
- * marker before enrollment.error, since a launcher whose enrollment the broker refused writes
- * enrollment.error before it removes the marker: a look that misses the one finds the other.
+ * {@link launcherKey} waited (`sawMarker`), and no entry of a name a launcher writes
+ * ({@link PENDING_MARKER}, {@link ENROLLMENT_ERROR_FILE}, {@link ROLE_KEY_FILE} or
+ * {@link ENROLLMENT_FILE}). An entry of such a name counts whatever it is, a link to nothing
+ * among them ({@link holds}). It reads the marker before enrollment.error, since a launcher whose
+ * enrollment the broker refused writes enrollment.error before it removes the marker: a look that
+ * misses the one finds the other.
  */
 async function unfinishedEnrollment(
   dir: string,
@@ -477,7 +479,12 @@ async function unfinishedEnrollment(
   const enrollment = await readEnrollmentFile(dir);
   if (key && enrollment !== undefined && enrollment.trim() !== "") return "";
   const launcherWasHere =
-    marker || failed || key || enrollment !== undefined || (await holds(dir, ROLE_KEY_FILE));
+    marker ||
+    failed ||
+    key ||
+    enrollment !== undefined ||
+    (await holds(dir, ROLE_KEY_FILE)) ||
+    (await holds(dir, ENROLLMENT_FILE));
   if (!launcherWasHere) return "";
   const lacks: string[] = [];
   if (!key) lacks.push(`no ${ROLE_KEY_FILE}`);
@@ -486,11 +493,12 @@ async function unfinishedEnrollment(
   return lacks.join(" and ");
 }
 
-/** Whether `dir` holds an entry called `name`: anything but a look that says it does not exist,
- *  so an entry that cannot be looked at counts as there and the box refuses. */
+/** Whether `dir` holds an entry called `name`, looked at without following a link, so a link to
+ *  nothing counts as there; and anything but a look that says it does not exist, so an entry that
+ *  cannot be looked at counts as there too and the box refuses. */
 async function holds(dir: string, name: string): Promise<boolean> {
   try {
-    await stat(join(dir, name));
+    await lstat(join(dir, name));
     return true;
   } catch (error) {
     return readErrorCode(error) !== "ENOENT";

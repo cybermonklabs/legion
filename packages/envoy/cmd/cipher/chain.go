@@ -240,18 +240,19 @@ func keyDirSource(dir string) signerSource {
 	}}
 }
 
-// unfinishedEnrollment says why dir, which holds no key.pem and no fresh marker, shows a launcher's
-// enrollment that did not finish: a stale enrollment.pending (too old for the client to wait on;
-// the launcher may still be retrying), the
-// launcher's enrollment.error, or an enrollment with no key.pem. The reason names
-// enrollment.error and not what it holds, which a launcher may write the key dir's path into. A
-// look at one of those files that fails for another reason than that it does not exist is the
-// error, naming the key dir by its setting and the failure without its path, so a key dir that
-// cannot be looked in stops the chain too. It is "" for a key dir that holds none of them, and for
-// the default key dir, since a launcher always names the key dir it enrolls in
-// AGENT_SECRETS_KEY_DIR. It looks for the marker before enrollment.error, since a launcher whose
-// enrollment the broker refused writes enrollment.error before it removes the marker: a look that
-// misses the one finds the other.
+// unfinishedEnrollment says why dir, which holds no readable key.pem and no fresh marker, shows a
+// launcher's enrollment that did not finish: a stale enrollment.pending (too old for the client to
+// wait on; the launcher may still be retrying), the launcher's enrollment.error, an enrollment
+// with no key.pem, or a key.pem that cannot be read, such as a link to nothing. It looks at each
+// entry without following a link, so an entry of a launcher's name counts whatever it is, a link
+// to nothing among them. The reason names enrollment.error and not what it holds, which a
+// launcher may write the key dir's path into. A look that fails for another reason than that the
+// entry does not exist is the error, naming the key dir by its setting and the failure without its
+// path, so a key dir that cannot be looked in stops the chain too. It is "" for a key dir that
+// holds none of them, and for the default key dir, since a launcher always names the key dir it
+// enrolls in AGENT_SECRETS_KEY_DIR. It looks for the marker before enrollment.error, since a
+// launcher whose enrollment the broker refused writes enrollment.error before it removes the
+// marker: a look that misses the one finds the other.
 func unfinishedEnrollment(dir string) (string, error) {
 	if os.Getenv("AGENT_SECRETS_KEY_DIR") == "" {
 		return "", nil
@@ -260,8 +261,9 @@ func unfinishedEnrollment(dir string) (string, error) {
 		{pendingMarker, "a stale " + pendingMarker},
 		{enrollmentErrorFile, enrollmentErrorFile},
 		{enrollmentFile, "an " + enrollmentFile + " with no key.pem"},
+		{keyFile, "a " + keyFile + " that cannot be read"},
 	} {
-		_, err := os.Stat(filepath.Join(dir, file.name))
+		_, err := os.Lstat(filepath.Join(dir, file.name))
 		switch {
 		case err == nil:
 			return file.why, nil
