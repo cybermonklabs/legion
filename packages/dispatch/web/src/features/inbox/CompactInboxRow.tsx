@@ -9,6 +9,8 @@ import { type ReactNode, useRef } from "react";
 import type { DisplayTree, InboxThreadType, MyReplyRow } from "../../api/types";
 import { CompactAge, Timestamp } from "../../components/list/age";
 import { InboxRowShell } from "../../components/list/InboxRowFrame";
+import { PriorityTag } from "../../components/list/priority";
+import { UrgencyBadge } from "../../components/list/urgency";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -94,7 +96,7 @@ function replyPreview(thread: MyReplyRow, deletedReply: string | undefined): Rea
       fullTitle
       lines={1}
       markdown={reply.first_line}
-      source={textSourceOf(kind, reply.id, thread.issue?.key)}
+      source={textSourceOf(kind, reply.id, thread.issue?.key, reply.question_document)}
       surface="inbox-reply-row"
       taskComments={EMPTY_CUT}
       tree={reply.first_line_tree}
@@ -339,14 +341,9 @@ function CompactInboxRowBody({
         prefixWriter={thread !== undefined}
         previewText={previewText}
         priority={{
-          inheritedFrom: priority.from ?? undefined,
-          level: priority.level,
-          urgency: urgency === "med" ? "medium" : (urgency ?? undefined),
-          urgencyDataAttributes: urgency === null ? undefined : { "data-inbox-urgency": urgency },
+          tag: <PriorityTag priority={priority} />,
+          urgencyBadge: <UrgencyBadge urgency={urgency} />,
         }}
-        priorityDataAttributes={
-          priority.level === null ? undefined : { "data-inbox-priority": `P${priority.level}` }
-        }
         reference={reference}
         referenceContent={referenceContent}
         selection={

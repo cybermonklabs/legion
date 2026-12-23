@@ -71,8 +71,10 @@ export interface CompactRowProps extends RowFrameProps {
   readonly title?: string;
   readonly titleHref?: string;
   readonly titleContent?: ReactNode;
-  readonly priority?: PriorityValue;
-  readonly priorityDataAttributes?: Readonly<Record<`data-${string}`, string>>;
+  readonly priority?: PriorityValue | {
+    readonly tag: ReactElement;
+    readonly urgencyBadge: ReactElement;
+  };
   readonly approval?: RowApproval;
   /** A native time supplied by the host for line one, or the design time for line two. */
   readonly time: TimeValue | { readonly header: ReactElement };
@@ -112,7 +114,6 @@ export function CompactRow({
   titleHref,
   titleContent,
   priority,
-  priorityDataAttributes,
   approval,
   time,
   timeTabIndex,
@@ -233,22 +234,24 @@ export function CompactRow({
             </span>
           </span>
         )}
-        <span
-          {...priorityDataAttributes}
-          className="flex w-9 shrink-0 items-center self-stretch text-xs"
-          data-row-part="priority"
-        >
-          {priority !== undefined && priority.level !== null && (
-            <Priority compact value={priority} />
-          )}
+        <span className="flex w-9 shrink-0 items-center self-stretch text-xs" data-row-part="priority">
+          {priority === undefined
+            ? null
+            : "tag" in priority
+              ? priority.tag
+              : priority.level !== null && <Priority compact value={priority} />}
         </span>
         <span
           className="flex w-14 shrink-0 items-center self-stretch text-xs"
           data-row-part="urgency"
         >
-          {priority?.urgency !== undefined && (
-            <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
-          )}
+          {priority === undefined
+            ? null
+            : "tag" in priority
+              ? priority.urgencyBadge
+              : priority.urgency !== undefined && (
+                  <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
+                )}
         </span>
         {"header" in time ? time.header : null}
       </div>
