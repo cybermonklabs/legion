@@ -57,7 +57,7 @@ private theorem attachedFreezeCuts {s t : RuleRunner.State} {p target issue epoc
     NativeDrain.mirrorsControl, NativeDrain.State.switchAttachedGrants, OpaqueModeDrain.State.fence, priorEpoch]
   rfl
 
-private theorem fenceWritesExactWorkerCut (r : Runner Original) (n issue epoch : Nat) (old target : OpaqueModeDrain.Mode)
+theorem fenceWritesExactWorkerCut (r : Runner Original) (n issue epoch : Nat) (old target : OpaqueModeDrain.Mode)
     {limits : Limits} (configured : (r.state n).native.limits = some limits)
     (before : ActiveStampWindow (r.state n) issue epoch old) (fenced : StartsExactFence r n issue epoch old target) :
     (r.state (n+1)).native.drain.workerCuts = ((r.state n).native.drain.freezeWorkers (timed (r.state n)) issue (epoch+1)).workerCuts := by
@@ -112,8 +112,7 @@ theorem firstFenceSettlesUnallocatedWorker (r : Runner Original) (input : InputT
     ∃ write ≥ n+1, DispositionAt r (project r input) (n+1) write issue (.worker request) .cancelled := by
   let id := source.decision.work.worker
   let epoch := source.decision.modeEpoch
-  obtain ⟨scope, _, _, _, _⟩ : source.decision.key.issue = issue ∧ True ∧ True ∧ True ∧ True :=
-    ⟨congrArg EscalationKey.issue key, trivial, trivial, trivial, trivial⟩
+  have scope : source.decision.key.issue = issue := congrArg EscalationKey.issue key
   cases already : (r.state fence).native.drain.workerCancellations id with
   | some record =>
     obtain ⟨write, past, _, result⟩ := recordedWorkerCancellationDisposesClaim r input boot limits configured
@@ -146,6 +145,7 @@ theorem firstFenceSettlesUnallocatedWorker (r : Runner Original) (input : InputT
       n install issue request source.decision.work ⟨source, _, successor⟩ unclaimed claimed record
     exact ⟨write, past, result⟩
 
+#print axioms fenceWritesExactWorkerCut
 #print axioms recordedWorkerCancellationDisposesClaim
 #print axioms firstFenceSettlesUnallocatedWorker
 

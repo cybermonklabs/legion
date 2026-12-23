@@ -15,12 +15,14 @@ private theorem captureCannotQueueUnsentGrant (d : NativeDrain.State) (f g : Tim
   case send attempt =>
     by_cases same : id = attempt
     · subst attempt
-      simp only [NativeDrain.captureQueue, execution, ite_eq_left rfl]
-      split <;> simp [unsent]
-    · simp [NativeDrain.captureQueue, execution, same]
+      cases a : (NativeDrain.world f).daemon.attempts id <;>
+        cases t : (d.rows issue).effects (.start, id) <;> simp [NativeDrain.captureQueue, a, t, unsent]
+    · simp [NativeDrain.captureQueue, same]
   case base action =>
     cases action <;> try rfl
-    case engine action => cases action <;> try rfl; cases ‹Engine.V6.Event› <;> rfl
+    case engine action =>
+      cases action <;> try rfl
+      case engine e => cases e <;> rfl
     case terminal action => cases action <;> rfl
     case admission action => cases action <;> rfl
 
@@ -55,7 +57,10 @@ private theorem nativeKeepsExecution {d d' : NativeDrain.State} {f g : TimedFlee
   cases move <;> try rfl
   case fleet => cases native
   case finishSwitch | abortSwitch => exact handoverKeepsExecution _ _ _ _ _ _ _
-  all_goals simp only [NativeDrain.State.setRows]; split <;> rfl
+  all_goals
+    simp only [NativeDrain.State.setRows]
+    split <;> rename_i same
+    all_goals first | rfl | (rw [same] <;> rfl)
 
 private theorem uncapturedKeepsExecution {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t) (uncaptured : event.capturedFleet = none) (issue id : Nat) :
