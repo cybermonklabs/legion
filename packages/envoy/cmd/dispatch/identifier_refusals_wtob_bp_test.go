@@ -1174,15 +1174,108 @@ func wtobWB65StoredActor(lRaw, rRaw []byte) ([]byte, error) {
 	return wtobFxSetMemberBytes(rRaw, "resolution", rResolution)
 }
 
+// wtobWB65Refusal permits, on a close by a broker-issued token whose session parameter, trimmed,
+// names another session than the one the token proved, B's refusal beside W's close, and reports
+// whether the case is such a close B refused. askCloser reaches the person through
+// personWithAgent, which first calls actingPerson (api/asks.go:668 at B ccd91893), and that refuses
+// a credential acting for a session of its own whose session parameter names another, 403
+// ACTOR_SESSION_MISMATCH (api/server.go:3009-3013), before any write; W closes the ask as the
+// token's proven session (requireActor, api/ask_transitions.go:414 at W 6cece6d2). W's answer must
+// be its close, with one ask.resolved acted by that session, whose rows, publishes and stream
+// messages are taken out of W's side; B's side holds only its request's own key row with the 403
+// it sent, beside the proof and introspection every broker request spends (WB-9c) and the session
+// tie WB-57 judges. Anything else is an error naming it.
+func wtobWB65Refusal(c *identifierWToBCase, out *identifierWToBRules) (bool, error) {
+	named, _ := wtobFxQuery(c.Request, "session")
+	named = strings.TrimSpace(named)
+	if c.Request.Credential != credBrokerPerson || c.B.Status != http.StatusForbidden || named == "" || named == c.Request.ProvedSession {
+		return false, nil
+	}
+	want := map[string]any{"code": "ACTOR_SESSION_MISMATCH", "error": wtobWB30BSessionMismatchText}
+	if got := identifierDecodedBody(c.B); !jsonEqualExact(got, want) {
+		return true, fmt.Errorf("WB-65: B's refusal is %s, where actingPerson refuses %s", wtobFxShownJSON(got), wtobFxShownJSON(want))
+	}
+	if !wtobFxSucceeded(c.W) {
+		return true, fmt.Errorf("WB-65: W answers %d, where W closes the ask as the token's session", c.W.Status)
+	}
+	w, b, ok := wtobFxObserved(c)
+	if !ok {
+		return true, errors.New("WB-65: a side's request effects were not observed")
+	}
+	closes := wtobWB65Resolved(w)
+	if len(closes) != 1 {
+		return true, fmt.Errorf("WB-65: W's window appended %d ask.resolved events, where its close appends one", len(closes))
+	}
+	if actor, _ := wtobFxImage(closes[0], "after")["actor"].(map[string]any); actor["kind"] != "session" || wtobFxText(actor["id"]) != c.Request.ProvedSession {
+		return true, fmt.Errorf("WB-65: W's close is acted by %s, not the session the token proved, %s", wtobFxShownJSON(actor), c.Request.ProvedSession)
+	}
+	for _, table := range slices.Sorted(maps.Keys(w.Tables)) {
+		if rows := w.Tables[table]; table != "dpop_proofs" && len(rows) > 0 {
+			keys := make([]string, 0, len(rows))
+			for _, row := range rows {
+				keys = append(keys, row.Key)
+			}
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-65", Source: "W's close of the ask B refused", Side: 0, Table: table, Rows: keys})
+		}
+	}
+	if n := len(w.Calls["nats"]); n > 0 {
+		published := make([]int, n)
+		for i := range published {
+			published[i] = i
+		}
+		out.TakeOuts = append(out.TakeOuts, wtobFxTakeCalls("WB-65", "W's publishes of the close B refused", 0, "nats", published, w, "nats_stream_head"))
+	}
+	if n := len(b.Calls["nats"]); n > 0 {
+		return true, fmt.Errorf("WB-65: B's refusal made %d nats calls", n)
+	}
+	for _, table := range slices.Sorted(maps.Keys(b.Tables)) {
+		rows := b.Tables[table]
+		switch {
+		case table == "dpop_proofs" || table == "session_owners" || len(rows) == 0:
+		case table != "request_keys" || c.Request.IdempotencyKey == "" || len(rows) != 1:
+			return true, fmt.Errorf("WB-65: B's refusal changed %s row %s", table, rows[0].Key)
+		default:
+			after := wtobFxImage(rows[0], "after")
+			response, _ := after["response"].(map[string]any)
+			raw, _ := response["raw"].(identifierRawJSONBytes)
+			if status, _ := wtobFxInt(after["status"]); status != http.StatusForbidden || !slices.Equal([]byte(raw), c.B.Body) {
+				return true, fmt.Errorf("WB-65: B's key row %s does not hold the 403 B sent", rows[0].Key)
+			}
+			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-65", Source: "B's key row of its refusal", Side: 1, Table: table, Rows: []string{rows[0].Key}})
+		}
+	}
+	rule := wtobRule("WB-65")
+	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: http.StatusForbidden}
+	rule.UnwrapBody = func(_, right any, _ identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
+		if !jsonEqualExact(right, want) {
+			return nil, nil, false, fmt.Errorf("WB-65 requires B's refusal to be %s", wtobFxShownJSON(want))
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-65"})
+		return nil, nil, true, nil
+	}
+	vary := wtobVaryLines
+	if c.Origin == wtobReplayFresh {
+		vary = wtobVaryMerged
+	}
+	rule.HeaderChecks["Vary"] = wtobHeader("WB-65", "Vary", wtobVaryLines, vary)
+	out.Answer = append(out.Answer, rule)
+	return true, nil
+}
+
 // wtobWB65Answer permits, on a close WB-65 names, B's record of the person where W records the
 // session, at each place the close writes its actor: the answer's resolution and its copy stored
 // under a fresh key (wtobWB65Stored), the ask row's resolution (docs.AskResolution,
 // docs/ask_row.go:136-157 at B ccd91893), the ask node's tuples' who (asks.Resolved's Who,
-// :137-138), and the ask.resolved event with what its actor's kind decides (wtobWB65Event). Any
-// other actor, an own ask's close, or a credential without the person scope stays a difference.
+// :137-138), and the ask.resolved event with what its actor's kind decides (wtobWB65Event); or,
+// where B refuses a broker token's close whose session parameter names another session, that
+// refusal (wtobWB65Refusal). Any other actor, an own ask's close, or a credential without the
+// person scope stays a difference.
 func wtobWB65Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB65Closes(c) {
 		return nil
+	}
+	if refused, err := wtobWB65Refusal(c, out); refused || err != nil {
+		return err
 	}
 	author := func(image map[string]any) any { return image["author"] }
 	if wtobFxSucceeded(c.B) && len(c.B.Body) > 0 {
