@@ -331,9 +331,12 @@ runs the Vite development server for interface work. `bun run test:web <file>` r
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
 
-From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
-in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
-`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit suite.
+Bazel groups most tests by directory and gives each group only its imported files and the
+paths it reads from `web/test-reads.bzl`. For example, run
+`//packages/dispatch:bun_test_web_main_features_refs` for `web/src/features/refs`.
+The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
+`bun_test_web_inbox_send`). Run the sign-out case separately with
 `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
@@ -816,6 +819,7 @@ one with no request.
 
 The whole-step time ends at the first visible draw, even if a live update draws it before the
 HTTP response arrives. A later response can confirm a draw measured before leaving the page.
+An issue comment sent from a document's margin is measured to its saved row in that margin.
 For a live-view Send, that draw is the person's own row once it names its stored message and is
 no longer held: a read that names the message while the write is still out does not end the step.
 Browser request time is the answering attempt's own: from that attempt's start until the browser

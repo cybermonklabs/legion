@@ -169,11 +169,6 @@ func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 	}
 }
 
-// A tester ends its testing turn after the merge closed the issue. Its verdict also names a
-// valid check outcome, but only checkOpenedAt selects a check report. This fieldless call is a
-// phase completion, and a done issue runs no phase. The route refuses it with
-// CHECK_LOOK_NOT_SERVED, which says that a report gives check_opened_at and look_id from the
-// task of its look. It records nothing and leaves the check untouched.
 func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
@@ -190,18 +185,6 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 	theCheckIsUntouched(t, h, facts)
 }
 
-// The same trace one turn later. The tester's testing turn ends, which retires its task and
-// leaves the claim serving run 1 and entry 1; look 1's task is then sent and acknowledged, and no
-// turn starts within the daemon's wait for it (the wait and its take-back are driven in
-// internal/supervise, where the clock moves: TestOnlyTheTurnBoundLeavesTheTaskMarkedAsRead). An
-// Envoy notice — a CI answer — then starts a turn of the tester's own, which confirms nothing, and
-// the tester reports the testing verdict it still owes in it.
-//
-// That verdict names no check and gives no look id, so it is no report on production: read as
-// one, it would close the production check as a pass with nobody having looked at production.
-// Which task the claim holds and whether a turn confirmed it decide nothing of that. And a done
-// issue runs no phase for the verdict to complete either: it is refused CHECK_LOOK_NOT_SERVED,
-// before the phase path, with nothing recorded and the check left open at its look.
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
 	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
@@ -234,19 +217,6 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 	theCheckIsUntouched(t, h, facts)
 }
 
-// A done issue's completion that names no check with checkOpenedAt, from a session that works no
-// retro Legion runs after the close, completes nothing: the issue runs no phase, and whatever the
-// claim serves, a call with no checkOpenedAt is no report. Held to the phase path, an
-// implementer's and a merger's completion that carries no commit is refused for it
-// (MISSING_FIELD), an answer that names a field rather than the cause. The route names the cause
-// instead and says what the agent does next: a report gives check_opened_at and look_id from the
-// task of its look. A late implementer or merger turn after the close lands here, and so does a
-// look's report that left out checkOpenedAt. Nothing is recorded either way, so the answer is the
-// whole of it, and it names whose report the issue takes (INFRA-5602's s4): the check's role,
-// which reports on a look, and the agent of the retro after the close, which reports that retro,
-// so a report of either from any other session says who has one to make. A retro's report from a
-// claim that is not the retro's agent, and a look's report that left out checkOpenedAt where only
-// that retro is open, name that agent rather than saying no role has anything to report.
 func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *testing.T) {
 	t.Parallel()
 	retroReport := retroReportBy("")
@@ -399,13 +369,6 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	return h, facts, implementer
 }
 
-// The other arm of the same refusal, which the sibling above does not reach: a done issue whose
-// production check has closed, or that never had one, has no look to send anybody. So the role
-// that completes here is told it has nothing to report, rather than being pointed at a look task
-// of its own that will never arrive — the answer the open arm gives, where the check names one
-// role, only that role reports on it, and its report gives check_opened_at and look_id from the
-// task of its look. Both ways of having no open check read alike: a check its last report closed,
-// and an issue with no check row at all. Nothing of the call is recorded either way.
 func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -446,10 +409,6 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 	}
 }
 
-// A phase completion carries no wakeAt: the field names when a production check's next look is
-// due, and a phase ends with no look to follow it. The contract says so for every client, so the
-// daemon refuses one rather than dropping the field unread, before any fact is applied, and the
-// same completion without a time is taken.
 func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -472,9 +431,6 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 	}
 }
 
-// A report carries the look its look id names, the check's current one, and not the look the
-// claim serves: the claim's turn is on look 1's task, the record is at look 2, and the report
-// that gives look 2's id is recorded on look 2, with the check it named.
 func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -489,11 +445,6 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 	}
 }
 
-// A report that names an opening at which the issue has no check is no look of the check the issue
-// holds now, whose looks count from one: its report is refused CHECK_NOT_OPEN, with nothing
-// recorded, rather than taken for the open check's look of the same number. The answer names the
-// open check's current look and the rule in the one sentence the engine's refusal gives too
-// (intake.AnotherCheckOpen), and holds neither look id.
 func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)

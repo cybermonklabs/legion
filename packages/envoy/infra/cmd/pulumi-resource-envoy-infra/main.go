@@ -1,5 +1,3 @@
-// Command pulumi-resource-envoy-infra is the envoy-infra Pulumi plugin: Pulumi starts it and
-// talks to it over gRPC.
 package main
 
 import (

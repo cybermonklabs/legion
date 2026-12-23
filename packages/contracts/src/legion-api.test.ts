@@ -1501,7 +1501,7 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "claim recovery",
       LegionClaimRequest,
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
     ],
     ["pod update", LegionPodUpdateRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
@@ -1512,7 +1512,7 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "claim recovery of a role of the issue's plan",
       LegionClaimRequest,
-      { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
+      { grantId: "grant-208", claim: "legion-legion-legion-209-checker" },
     ],
     [
       "gate register",
@@ -2242,10 +2242,6 @@ test("a claim, a registration and an operator's claim take a role of the issue's
   expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
   expect(
-    LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })
-      .success
-  ).toBeFalse();
-  expect(
     LegionRegisterResponse.safeParse({ ...registration, role: "Checker" }).success
   ).toBeFalse();
 });
@@ -2437,6 +2433,22 @@ test("a state message's events run from firstSeq to seq, under a project key", (
       .success
   ).toBeFalse();
   expect(legionStateMessage.safeParse({ ...message, project: "infra" }).success).toBeFalse();
+});
+
+test("claim actions require a non-empty claim token and accept no other selector", () => {
+  const grantId = "grant-208";
+  const request = { grantId, claim: "legion-legion-legion-209-implementer-2" };
+  expect(LegionClaimRequest.parse(request)).toEqual(request);
+  for (const body of [
+    { grantId },
+    { grantId, claim: "" },
+    { grantId, claim: 7 },
+    { ...request, issue: "LEGION-209" },
+    { ...request, role: "implementer" },
+    { ...request, planTask: "b" },
+  ]) {
+    expect(LegionClaimRequest.safeParse(body).success).toBeFalse();
+  }
 });
 
 test("an action racing project release decodes both suspension sources", () => {
