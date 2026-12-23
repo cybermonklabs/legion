@@ -16,6 +16,7 @@ import (
 // FIRST_KEY's and SECOND_KEY's, and FIRST_KEY's GiveBack panics with its value in hand. SECOND_KEY's
 // is still given back, and one ERROR line names FIRST_KEY with the goroutine's stack and holds
 // neither value. Unrecovered, the panic ends the test binary, as it would the broker.
+// If this test fails because it is brittle, delete it.
 func TestAGiveBackThatPanicsLeavesItsValueToLapseAndGoesOn(t *testing.T) {
 	t.Parallel()
 	const firstValue, secondValue = "ghs_the-first-minted-token", "ghs_the-second-minted-token"

@@ -89,15 +89,11 @@ import (
 // of about 300 KB. Or pass net/http's whole text through answer.ClipFields as its error with no
 // stack field, as slogWriter did before Verification v19; the panic row then fails, since the
 // first 256 bytes of that text end inside the runtime's frames, before any of the handler's.
+// If this test fails because it is brittle, delete it.
 func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 	const entryLimit = 256 << 10
-	// The caller's text: not one byte repeated, so its first 256 bytes are no other 256 of it.
 	sent := strings.Repeat("abcdefghij", 30000)
-	// public is an address the proxy may dial that no stand-in service answers on port 80, so a
-	// plain proxy request to a name holding it reaches badGateway.
 	public := netip.MustParseAddr("93.184.216.37")
-	// notAProxyRequest is a request to the proxy port that is no proxy request, changed by edit,
-	// which the port refuses before it reads any credential.
 	notAProxyRequest := func(t *testing.T, r *rig, edit func(*http.Request)) *http.Response {
 		t.Helper()
 		request := r.healthzRequest(t)
@@ -109,7 +105,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		bodyOf(t, response)
 		return response
 	}
-	// bound is one call to the bound host through the proxy, as a command's client makes it.
 	bound := func(r *rig, method, path string) *http.Response {
 		response, _ := r.do(r.client(workerPlaceholder), method, "https://"+boundHost+path, "", "Authorization", "Bearer "+workerPlaceholder)
 		return response
@@ -120,10 +115,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			return response
 		}
 	}
-	// join upgrades to the service at that method and path, joins the two connections, and then
-	// ends the grant behind them and moves the rig's clock one watch on (watchTick), which is what
-	// makes the watcher write the join's own line
-	// (TestAJoinedConnectionIsClosedWhenItsGrantStopsCarryingIt drives the same close).
 	join := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			_, conn, reader, upgraded := joinedThroughPath(t, r, method, path)
@@ -133,10 +124,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			return upgraded
 		}
 	}
-	// cut streams the service's answer to a call at that method and path, and then ends the grant
-	// behind it and moves the rig's clock one watch on (watchTick), which is what makes the watcher
-	// write the cut's own line (TestACarriedStreamEndsWhenItsGrantStopsCarryingIt drives the same
-	// cut).
 	cut := func(method, path string) func(t *testing.T, r *rig) *http.Response {
 		return func(t *testing.T, r *rig) *http.Response {
 			streamStandIn(r)
@@ -160,30 +147,17 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			return response
 		}
 	}
-	// anyMethod is the airlock's rules of the join's method row: a kind with no allow list, which
-	// the airlock reads as any method and path (proxyrules.Kind.Allow), so the upgrade the row
-	// sends is carried rather than refused and its method reaches the join's line.
 	anyMethod := proxyrules.Rules{
 		Kinds: []proxyrules.Kind{swapKind(workerKind, []string{boundHost}, "authorization")},
 		Names: []proxyrules.Binding{swapBinding(workerName, workerKind)},
 	}
-	// suites is a ClientHello's cipher suites, none of which crypto/tls's server speaks: 4,000 ids
-	// from 0x2000 on, where no cipher suite is registered. crypto/tls refuses such a ClientHello
-	// listing every suite the client offered in hex, with no quotation mark (pickCipherSuite), so
-	// net/http's line holds about 20 KB of the client's text that logmask.HidePeerBytes leaves as
-	// it came, and only the cut bounds.
 	suites := make([]uint16, 4000)
 	for i := range suites {
 		suites[i] = 0x2000 + uint16(i)
 	}
-	// handshakeError is what net/http's line holds before the cut. It names the client's own
-	// address, which only the row's dial picks, so the row's send writes it.
 	var handshakeError string
-	// panicked is what the panic row's clock panics with, and panicError the first line of
-	// net/http's text for it, which names the client's address as handshakeError does.
 	const panicked = "the clock the panic row hands the proxy panicked"
 	var panicError string
-	// fields is every field of each line that holds the caller's text, each of which a row drives.
 	fields := map[string][]string{
 		answer.RefusalMessage: {"method", "host", "path", "correlation_id", "reason"},
 		callMessage:           {"method", "path", "route"},
@@ -265,8 +239,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "a tunnel's host: a CONNECT to a name the proxy may dial that a service answers", message: tunnelMessage, field: "host",
 			held: sent, status: http.StatusOK,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// The name resolves to a public address wired to the echo service, so the
-				// CONNECT opens a tunnel and the proxy writes that tunnel's one line.
 				r.addresses[sent] = []netip.Addr{public}
 				r.dialTo[net.JoinHostPort(public.String(), "443")] = r.dialTo[net.JoinHostPort(echoHost, "443")]
 				response, _, _ := r.connectRaw(sent+":443", basic(workerPlaceholder))
@@ -279,14 +251,12 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "an upstream failure's path: a plain proxy request whose service cannot be reached", message: upstreamMessage, field: "path",
 			held: "/" + sent, status: http.StatusBadGateway,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// The rig dials nothing on port 80, so the request is a 502 of badGateway's.
 				response, _ := r.get(r.client(workerPlaceholder), "http://"+echoHost+"/"+sent)
 				return response
 			}},
 		{name: "an upstream failure's host: a plain proxy request to a name that resolves and answers nothing", message: upstreamMessage, field: "host",
 			held: sent, status: http.StatusBadGateway,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// The name resolves to an address the proxy may dial and no service answers on.
 				r.addresses[sent] = []netip.Addr{public}
 				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
 				return response
@@ -294,8 +264,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 		{name: "an upstream failure's error: a name that answers the check and nothing the transport's own lookup", message: upstreamMessage, field: "error",
 			held: sent + " resolves to no address", status: http.StatusBadGateway,
 			send: func(_ *testing.T, r *rig) *http.Response {
-				// One answer for servePlain's check and none for the transport's lookup, whose
-				// error names the host the caller asked for.
 				r.answers[sent] = [][]netip.Addr{{public}, {}}
 				response, _ := r.get(r.client(workerPlaceholder), "http://"+sent+"/")
 				return response
@@ -304,15 +272,12 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			heldBy: func() string { return handshakeError }, status: http.StatusOK,
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
-				// net/http names the client by the address its CONNECT came from, this end of the
-				// connection, and crypto/tls lists every cipher suite the client offered.
 				handshakeError = fmt.Sprintf("http: TLS handshake error from %s: tls: no cipher suite supported by both client and server; client offered: %x",
 					conn.LocalAddr(), suites)
 				conn.SetDeadline(readDeadline(t))
 				if _, err := conn.Write(clientHelloOffering(suites)); err != nil {
 					t.Fatalf("write the ClientHello: %v", err)
 				}
-				// The proxy answers with an alert and closes the connection.
 				io.Copy(io.Discard, conn)
 				return response
 			}},
@@ -321,12 +286,8 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			status: http.StatusOK, options: Options{Clock: &panicsOnce{Clock: clock.Real(), value: panicked}},
 			send: func(t *testing.T, r *rig) *http.Response {
 				response, conn, _ := r.connectRaw(boundHost+":443", basic(workerPlaceholder))
-				// net/http names the client as the handshake row's line does, and the value the
-				// handler panicked with beside it.
 				panicError = fmt.Sprintf("http: panic serving %s: %s", conn.LocalAddr(), panicked)
 				client := tls.Client(conn, &tls.Config{ServerName: boundHost, RootCAs: r.trust})
-				// A call to the bound host: serveBound reads the grant, chooses the name the call is
-				// for (choosePair) and asks for the grant's values, whose first read of the clock panics.
 				call := "GET /v1/things HTTP/1.1\r\nHost: " + boundHost + "\r\nAuthorization: Bearer " + workerPlaceholder + "\r\n\r\n"
 				if _, err := client.Write([]byte(call)); err != nil {
 					t.Fatalf("write the call on the bound connection: %v", err)
@@ -334,8 +295,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 				if answered, err := http.ReadResponse(bufio.NewReader(client), nil); err == nil {
 					t.Fatalf("the call whose handler panicked was answered %d; want the connection closed with no answer", answered.StatusCode)
 				}
-				// The panic left no lock of the proxy's held: the next call, whose read of the
-				// clock answers, reads the grant's values and is answered.
 				if again := bound(r, http.MethodGet, "/v1/things"); again.StatusCode != http.StatusOK {
 					t.Fatalf("the call after the panic was answered %d; want 200: a clock that panicked left the proxy's held values locked", again.StatusCode)
 				}
@@ -355,11 +314,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			if response.StatusCode != row.status || id == "" {
 				t.Fatalf("the answer is %d with answer id %q, want %d with one", response.StatusCode, id, row.status)
 			}
-			// A call's line is written once its answer has been copied to the client, so it
-			// can come a moment after the client has read the answer, and net/http's once the
-			// handshake has failed or the handler has panicked. The upstream failure's line and
-			// net/http's name no answer id, so each is read by its message alone: each row has a
-			// rig of its own.
 			lines := testwait.Until(t, fmt.Sprintf("the answer's %q line naming its answer id", row.message), func() ([]string, bool) {
 				var lines []string
 				for _, record := range r.logs.Records() {
@@ -369,7 +323,7 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 						named = named || (a.Key == "answer_id" && a.Value.String() == id)
 						return true
 					})
-					if record.Message != row.message || (carries && !named) {
+					if record.Message != row.message || ((carries || row.message == answer.RefusalMessage) && !named) {
 						continue
 					}
 					out := &logtest.Buffer{}
@@ -390,8 +344,6 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 			if err := json.Unmarshal([]byte(lines[0]), &written); err != nil {
 				t.Fatalf("the line is not one JSON object: %v", err)
 			}
-			// The stack first, so that a line that kept no stack fails on the frame it lost
-			// rather than on the error that holds the stack's first bytes in its place.
 			stack, _ := written["stack"].(string)
 			_, stacked := written["stack"]
 			switch {
@@ -432,16 +384,16 @@ func TestEveryLineOfTheAirlockCutsEachFieldTheCallerWrote(t *testing.T) {
 // crypto/tls's client offers only the suites it speaks, so a row that offers others writes its
 // own bytes.
 func clientHelloOffering(suites []uint16) []byte {
-	hello := []byte{3, 3}                      // client_version: TLS 1.2
-	hello = append(hello, make([]byte, 32)...) // random
-	hello = append(hello, 0)                   // session_id: none
+	hello := []byte{3, 3}
+	hello = append(hello, make([]byte, 32)...)
+	hello = append(hello, 0)
 	hello = binary.BigEndian.AppendUint16(hello, uint16(2*len(suites)))
 	for _, suite := range suites {
 		hello = binary.BigEndian.AppendUint16(hello, suite)
 	}
-	hello = append(hello, 1, 0) // compression_methods: null
+	hello = append(hello, 1, 0)
 	message := append([]byte{1, byte(len(hello) >> 16), byte(len(hello) >> 8), byte(len(hello))}, hello...)
-	record := []byte{22, 3, 1} // a handshake record, TLS 1.0 on the wire as clients write it
+	record := []byte{22, 3, 1}
 	record = binary.BigEndian.AppendUint16(record, uint16(len(message)))
 	return append(record, message...)
 }

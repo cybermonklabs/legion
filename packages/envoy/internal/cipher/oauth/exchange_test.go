@@ -723,8 +723,9 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // no reason, session, subject or holder; take the answer's hint as reason, and the reason holds
 // the name.
 //
-//nolint:paralleltest // logtest.SetDefault
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) {
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})

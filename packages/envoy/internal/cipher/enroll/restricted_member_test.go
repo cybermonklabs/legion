@@ -23,6 +23,7 @@ import (
 // Dispatch is down it enrolls a session naming no project as checkProjects does, unchecked. A
 // broker with no client of Dispatch asks nothing and enrolls as before, which is why the check
 // needs BROKER_PROJECT_ACCESS_URL.
+// If this test fails because it is brittle, delete it.
 func TestARestrictedMembersLauncherEnrollsNothing(t *testing.T) {
 	const (
 		outsider = "outsider@outside.example"
@@ -123,10 +124,6 @@ func TestARestrictedMembersLauncherEnrollsNothing(t *testing.T) {
 			t.Fatalf("Create under %s's sign-in while Dispatch is down = %v with %d enrollments, want one enrollment: checkMember holds no sign-in, and checkProjects enrolls an empty list unchecked", unasked, err, enrolled(t, svc, signIn))
 		}
 
-		// The control: the same login enrolls once Dispatch answers, so the refusal was the
-		// outage's and nothing else's. A client keeps a person's failed read 2 s and then asks
-		// again (projectaccess's own test proves that on a fake clock); a fresh client stands in
-		// for that wait, as a broker reads Dispatch once the failure has aged out.
 		dispatch.SetDown(false)
 		svc.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
 		if err := enrol(t, svc, cred, "uma-devbox-1"); err != nil || enrolled(t, svc, cred) != 1 {

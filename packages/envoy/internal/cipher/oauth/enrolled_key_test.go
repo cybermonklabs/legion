@@ -296,6 +296,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 //     temporarily_unavailable, naming no one.
 //   - While Dispatch refuses the broker's own account, a trade with the key is server_error, as
 //     every trade that asks Dispatch is, and one without it again meets the plain refusal.
+//
 // If this test fails because it is brittle, delete it.
 func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 	t.Parallel()
@@ -340,8 +341,9 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 // line naming the session, the holder, the trade's principal and the enrollment, after it
 // commits. Control: a refused trade under the same name writes none.
 //
-//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestABoxsWriteUnderItsSessionNameIsLogged(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)

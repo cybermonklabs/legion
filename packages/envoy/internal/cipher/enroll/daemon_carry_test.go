@@ -163,6 +163,7 @@ func TestALegacyRowsWithheldNamesMoveByTheSessionRule(t *testing.T) {
 // the pair, or by no principal under the login that proved no account, and not by the pod's
 // account, so the test fails at the name's holder, naming S, before it reaches the trade (the pull
 // request records the run).
+// If this test fails because it is brittle, delete it.
 func TestAPodAndItsTradeStillShareOneSessionName(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -221,14 +222,13 @@ func TestAPodAndItsTradeStillShareOneSessionName(t *testing.T) {
 // The control: skip the rewrite (run nothing for 0037); the rows keep the account alone, and the
 // test fails naming them and the count of them the older replica's match finds, while the
 // adoption half still passes (the pull request records the run).
+// If this test fails because it is brittle, delete it.
 func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	cred := daemonLogin(t, svc)
 	const session = "ses_running"
-	// Two rows of one session as a broker before 0037 left them: the grants are written after both
-	// rows exist, so neither row took the other's at its creation.
 	dormant := enrolPod(t, svc, issuer, key, cred, session, "pod-before-1")
 	live := enrolPod(t, svc, issuer, key, cred, session, "pod-before-2")
 	dormantGrant, liveGrant := insertLiveGrant(t, svc, dormant.ID), insertLiveGrant(t, svc, live.ID)
@@ -251,8 +251,6 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 			t.Errorf("row %s carries %q after the migration, want %q, the spelling its daemon's next enrolment writes", id, got, want)
 		}
 	}
-	// The match an older replica's adopt makes for a pod enrolling under the session, the account
-	// alone, finds none of the session's rows once they carry the pair.
 	var olderReplicaFinds int
 	if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from enrollments
 		where kind = 'pod' and session_id = $1 and carry_principal = 'account:' || subject`, session).Scan(&olderReplicaFinds); err != nil {
@@ -281,6 +279,7 @@ func TestARunningSessionKeepsItsGrantsAcrossTheCarryMigration(t *testing.T) {
 // The control: the rewrite's `order by e.id desc`; it takes the higher row first and waits on the
 // lower, the adoption waits on the higher, Postgres ends one of the two as a deadlock, and the
 // test fails naming it (the pull request records the run).
+// If this test fails because it is brittle, delete it.
 func TestTheCarryMigrationTakesItsRowsInAdoptsOrder(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)

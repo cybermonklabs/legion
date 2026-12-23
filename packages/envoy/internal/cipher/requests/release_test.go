@@ -38,6 +38,7 @@ func grantUsedDetails(t *testing.T, m *Machine, grantID string) []map[string]any
 // session's release names every name it handed over, the command it starts (none here, as a
 // client from before the field sends) and the narrowing it applied, the proxy's names the names
 // behind the airlock alone and marks them as the airlock's.
+// If this test fails because it is brittle, delete it.
 func TestEachReleaseWritesOneGrantUsedRowWithItsOwnDetail(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))

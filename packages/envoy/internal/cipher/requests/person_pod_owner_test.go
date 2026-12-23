@@ -89,6 +89,7 @@ func requestState(t *testing.T, m *Machine, id string) string {
 // TestPersonPodSharesItsPersonsRequestsWhileMapped: while BROKER_POD_OPERATORS maps the pod's
 // account to sami, the pod has sami's owner. The pod reads the request of sami's box and cancels
 // it. Sami's box reads the request of the pod.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

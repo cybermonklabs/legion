@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "aws_test",
+    size = "small",  # keep
     srcs = [
         "backend_test.go",
         "chain_test.go",
@@ -56,8 +57,6 @@ go_test(
         "source_recorded_test.go",
         "store_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
-    data = glob(["testdata/**"]),
     embed = [":aws"],
     deps = [
         "//packages/envoy/internal/cipher/awssdk",

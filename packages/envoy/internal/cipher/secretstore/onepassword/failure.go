@@ -1,10 +1,3 @@
-// How the 1Password store words a call that failed: the call, and words of this program's own for
-// the class of its failure (ErrDenied, ErrRateLimited, a deadline, or any other), never the text
-// 1Password, the SDK or op wrote, which can quote what the call sent. The classes are read where
-// each client sees its failure: sdk.go reads the SDK's errors, and op.go op's exit and its
-// standard error, so this file imports no SDK package and builds on every system agent-secrets
-// does.
-
 package onepassword
 
 import (

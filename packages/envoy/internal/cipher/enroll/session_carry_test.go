@@ -211,6 +211,7 @@ func TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding(t *test
 // its pending requests cancelled, and its own enrollment.carry_expired audit row naming why — and
 // the end it already had is the one it keeps, since the box ended then and not now. A second
 // sweep finds it no longer dormant and changes nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses(t *testing.T) {
 	svc := newService(t)
 	svc.Carry = time.Hour
@@ -296,6 +297,7 @@ func TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce(t *testing.T) {
 // login, a service's login, or their sign-in on a box means every secret that login reached, so
 // the grant is revoked and the pending request cancelled in the same transaction, with no
 // dormancy and nothing left for another box to adopt.
+// If this test fails because it is brittle, delete it.
 func TestAPersonsRevokeTakesTheSessionsGrantAtOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

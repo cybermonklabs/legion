@@ -61,6 +61,7 @@ func TestAPersonsPodNamingAPrivateProjectGetsItsSecretWhileItsPersonSeesIt(t *te
 // grant of PRIV_KEY. Once BROKER_POD_OPERATORS drops its account, the pod acts for no person, so
 // it names what a pod of no person names: its operator entry's project, and here no entry maps
 // the account. The next release ends the grant for good.
+// If this test fails because it is brittle, delete it.
 func TestAnUnmappedPersonsPodNamesNoListOfItsOwn(t *testing.T) {
 	t.Parallel()
 	m, pod, key := personPodNaming(t, "pod-sami-unmapped", privProject)

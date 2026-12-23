@@ -70,8 +70,9 @@ func TestASiblingRoleCannotTradeForAnotherRolesSession(t *testing.T) {
 // shows this refusal as it shows an expired grant or a registration not yet written. Neither
 // admitted trade logs it, and no line repeats the subject token.
 //
-//nolint:paralleltest // logtest.SetDefault
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestASiblingRolesRefusedTradeLogsALineOfItsOwn(t *testing.T) {
 	logs := capturedLog(t)
 	f := newExchangeFixture(t, func(*oauth.Config) {})

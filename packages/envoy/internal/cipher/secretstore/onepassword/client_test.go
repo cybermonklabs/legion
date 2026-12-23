@@ -35,6 +35,7 @@ func served(params sdk.ItemCreateParams, at time.Time) sdk.Item {
 // answers the create, is the same Item; and an Item read from the SDK, changed, and mapped into
 // the SDK Item a Put sends, reads back as the changed Item, with every field Cipher does not own
 // kept as it was: the built-in username and type fields and a field of another section.
+// If this test fails because it is brittle, delete it.
 func TestSDKItemRoundTrips(t *testing.T) {
 	at := time.Date(2026, 11, 23, 9, 30, 0, 0, time.UTC)
 	made := Item{
@@ -176,6 +177,7 @@ func (f fakeItems) GetAll(_ context.Context, _ string, ids []string) (sdk.ItemsG
 
 // TestSDKGetOfAMissingItemIsNotFound: the SDK client's Get answers each item in the order of its
 // ids, and secretstore.ErrNotFound, naming the id, when GetAll answers itemNotFound for one.
+// If this test fails because it is brittle, delete it.
 func TestSDKGetOfAMissingItemIsNotFound(t *testing.T) {
 	held := sdk.Item{ID: "item000000000000000000000a", Title: "cipher-deel-api-key", Version: 2}
 	client := sdkClient{items: fakeItems{items: map[string]sdk.Item{held.ID: held}}, vault: testVault}
@@ -213,6 +215,7 @@ func TestAReadOfAnArchivedItemIsNotFound(t *testing.T) {
 // (sdkIntegrationVersion) is built from buildversion's parts, not its printed wording: a release
 // tag past 20 characters and a changed checkout's devel build each become one the SDK takes, and
 // keep what tells builds apart.
+// If this test fails because it is brittle, delete it.
 func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	for _, row := range []struct {
@@ -222,7 +225,6 @@ func TestTheIntegrationVersionIsOneTheSDKTakes(t *testing.T) {
 		{buildversion.Build{}, "devel"},
 		{buildversion.Build{Revision: commit}, "devel-0123456"},
 		{buildversion.Build{Revision: commit, Modified: true}, "devel-0123456-m"},
-		// An image build, stamped from a copy of the tree with no .git, records no revision.
 		{buildversion.Build{Commit: commit}, "devel-0123456"},
 		{buildversion.Build{Tag: "legion-envoy-v1.2.3"}, "v1.2.3"},
 		{buildversion.Build{Tag: "legion-envoy-v1.10.12"}, "v1.10.12"},

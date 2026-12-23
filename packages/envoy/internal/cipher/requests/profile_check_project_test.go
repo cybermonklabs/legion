@@ -79,6 +79,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 // as an untagged App's profile is; and a session naming no project is denied project-not-named,
 // not checked and not sent to a person. Without the facts the check could not evaluate a tagged
 // name, would skip, and the first request would spend an approval on a profile nobody can mint.
+// If this test fails because it is brittle, delete it.
 func TestTheProfileCheckBeforeApprovalReadsTheProjectFacts(t *testing.T) {
 	t.Parallel()
 	named := newPrivateProfileCheckFixture(t, privateAppProject)

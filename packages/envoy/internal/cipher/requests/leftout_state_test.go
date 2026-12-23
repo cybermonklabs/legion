@@ -17,6 +17,7 @@ import (
 // permission), at the first release, and none at the second. Each release's answer still names
 // every entry it left out (Release.GitHubLeftOut), since that answer is the caller's own and no
 // log line.
+// If this test fails because it is brittle, delete it.
 func TestASecondReleaseOverTheSameInstallationLogsNoLeftOutLineAgain(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")

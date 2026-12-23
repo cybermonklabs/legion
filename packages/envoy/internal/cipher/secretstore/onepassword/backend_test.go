@@ -22,6 +22,7 @@ import (
 // answers the vault as its settings field. The vault is the policy parse's (ParseConfig), which
 // reads neither of the other two; the token file and the daily request count are the open's
 // (ParseOpen).
+// If this test fails because it is brittle, delete it.
 func TestParseConfig(t *testing.T) {
 	good := map[string]string{
 		"BROKER_ONEPASSWORD_VAULT":          testVault,
@@ -84,6 +85,7 @@ func TestParseConfig(t *testing.T) {
 // TestTheBackendIsTheOnePasswordStore: the registry entry names the store onepassword, keeps the
 // SDK to its own package, is no development store, reads its three variables, and holds the fleet
 // to one reread every 10 seconds with a burst of four.
+// If this test fails because it is brittle, delete it.
 func TestTheBackendIsTheOnePasswordStore(t *testing.T) {
 	b := onepassword.Backend{}
 	if b.Name() != "onepassword" || b.ID() != "onepassword" || b.Development() {

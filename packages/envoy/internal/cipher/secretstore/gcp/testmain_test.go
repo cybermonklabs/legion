@@ -1,5 +1,3 @@
-//go:build !gcplive
-
 package gcp_test
 
 import (

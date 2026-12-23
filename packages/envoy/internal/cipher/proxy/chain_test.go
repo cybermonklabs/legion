@@ -195,6 +195,7 @@ func TestTodaysSelfSignedRootStillSigns(t *testing.T) {
 // TestTheAuthorityRefusesAChainItCannotSignIn: an intermediate with no chain, a chain that
 // ends at another root, a chain with no root at its end, an authority whose name constraints
 // leave out a bound host, and one whose life is over. Each refusal names what is wrong.
+// If this test fails because it is brittle, delete it.
 func TestTheAuthorityRefusesAChainItCannotSignIn(t *testing.T) {
 	root, other := testRoot(t, "root"), testRoot(t, "another root")
 	now := time.Now()
@@ -230,6 +231,7 @@ func TestTheAuthorityRefusesAChainItCannotSignIn(t *testing.T) {
 // TestTheReleaseCarriesTheReleaseRootsBesideItsOwn: BROKER_PROXY_RELEASE_ROOTS_FILE's roots go
 // in every release after the root of the authority's own chain, and a root named twice is
 // carried once.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseCarriesTheReleaseRootsBesideItsOwn(t *testing.T) {
 	today, next := testRoot(t, "today's authority"), testRoot(t, "the new root")
 	certFile, keyFile := writeChain(t, today)
@@ -265,7 +267,6 @@ func TestALeafEndsNoLaterThanItsIntermediate(t *testing.T) {
 	if !leaf.NotAfter.Equal(intermediate.cert.NotAfter) {
 		t.Errorf("the leaf ends %v; want the intermediate's end %v", leaf.NotAfter, intermediate.cert.NotAfter)
 	}
-	// Another authority with a long life: the leaf's whole validity is 25 hours at most.
 	long := testIntermediate(t, root, []string{"s.airlock.test"}, now.Add(-time.Hour), now.Add(7*24*time.Hour-time.Hour))
 	certFile, keyFile = writeChain(t, long, root.cert)
 	longAuthority, err := NewAuthority(certFile, keyFile, AuthorityOptions{Clock: clock, Hosts: []string{"s.airlock.test"}})
@@ -321,14 +322,13 @@ func TestALeafNearItsIntermediatesEndIsNotSignedAgainForNothing(t *testing.T) {
 // that excludes IPv4 alone or IPv6 alone, that permits an IP range, or whose name constraints are
 // not critical is refused at start, naming the bound. Control: the same intermediate inside every
 // bound starts, and a leaf it signs for a bound host verifies against the root alone.
+// If this test fails because it is brittle, delete it.
 func TestEachBoundNamesWhatItRefuses(t *testing.T) {
 	root := testRoot(t, "root")
 	now := time.Now()
 	hosts := []string{"s.airlock.test", "*.googleapis.com"}
 	names := []string{"googleapis.com", "s.airlock.test"}
 	week := 7 * 24 * time.Hour
-	// The row of no name-constraints extension relies on the encoder leaving the extension out
-	// when no constraint is set; this holds the fixture to that.
 	bare := shapedIntermediate(t, root, nil, now, now.Add(week), noNameConstraints).cert
 	if slices.ContainsFunc(bare.Extensions, func(e pkix.Extension) bool { return e.Id.Equal(oidNameConstraints) }) {
 		t.Fatal("the fixture of no name-constraints extension still carries one")

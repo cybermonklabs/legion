@@ -132,15 +132,13 @@ func TestTheCallLineOfAnAnswerTheChooserMadeNamesItsRoute(t *testing.T) {
 	if answer, body := rr.call(http.MethodPost, "/graphql", read, rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusBadGateway {
 		t.Fatalf("the node read answered %d %q; want the chooser's 502", answer.StatusCode, body)
 	}
-	// The call's line names its route though the chooser answered it: every call line of a call to
-	// the GitHub API host does (callFields).
 	if got := rr.logs.callsAtLeast(t, 1)[0].fields["route"]; got != "graphql query node" {
 		t.Errorf("the 502's call line names the route %#v; want graphql query node", got)
 	}
 }
 
 // TestAnOwnerLookupLineNamesItsCallerRouteAndRate: an owner lookup the chooser sends for a call
-// (TestAnOwnerLookupWritesItsOwnCallLine) is a call GitHub counts as it counts the call itself,
+// (TestNodeIDOnlyMutationGoesToTheNodesInstallation) is a call GitHub counts as it counts the call itself,
 // so its line names what the call's line names of it: the caller the proxy user names, the route
 // /repositories/{id}, and the rate resource, remaining and used GitHub answered the lookup with.
 // Here acme's lookup of beta's pull request, answered 404, then beta's, answered 200, sent for an

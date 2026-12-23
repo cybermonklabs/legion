@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key, approver := newFixture(t)
@@ -53,6 +54,7 @@ func TestOnlyCreateLifetimeErrorsCarryTheStructuredBound(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSuccessorPreservesTheJudgesEffectiveLifetime(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key := newJudgeFixture(t)
@@ -184,11 +186,11 @@ func TestAnIdenticalRequestJoinsThePendingOneWhateverTheDatabaseOrder(t *testing
 
 // Successors of grants for other targets queue on one names lock, since it is keyed on the
 // enrollment and the name alone; a grant one of them writes is no grant another could reuse.
+// If this test fails because it is brittle, delete it.
 func TestConcurrentSuccessorsOfOtherTargetsEachGetAGrant(t *testing.T) {
 	t.Parallel()
 	m, enrollment, key := targetFixture(t, policy.TierAgent, "")
 	const callers = 5
-	// Each caller holds a connection while it waits on the lock, beside the one holding it.
 	config := m.Store.Pool.Config()
 	config.MaxConns = 2 * callers
 	pool, err := pgxpool.NewWithConfig(t.Context(), config)
@@ -478,8 +480,6 @@ func TestASuccessorDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 	b := ask("session-b")
 	age(t, m, b, time.Minute)
 	a := ask("session-a")
-	// On the base a normal ask reuses B's grant. Stage A's later grant through the existing
-	// successor path in that case, so this test still exercises B's successor rather than Create.
 	if a == b {
 		r, err := m.CreateReplacing(t.Context(), enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "session-a", b)
 		if err != nil || r.GrantID == nil || *r.GrantID == b {

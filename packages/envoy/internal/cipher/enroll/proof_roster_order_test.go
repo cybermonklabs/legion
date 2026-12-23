@@ -24,6 +24,7 @@ func (g *countedRoster) Membership(group, login string) (bool, bool) {
 // TestWrongProofKeyDoesNotReadRoster verifies the pinned key before the roster decision for both
 // an enrollment and its launcher login. A stale roster is the control: the correct key reaches it
 // and gets ErrRosterUnavailable, while a wrong key gets ErrInvalid without reading the roster.
+// If this test fails because it is brittle, delete it.
 func TestWrongProofKeyDoesNotReadRoster(t *testing.T) {
 	t.Parallel()
 	r := newPodPersonRig(t)

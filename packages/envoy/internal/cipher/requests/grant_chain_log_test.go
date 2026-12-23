@@ -110,6 +110,7 @@ func objectParts(compacts ...string) []string {
 // TestAReleaseOfAGrantWhoseChainFailsIsLogged: the session's release of a grant whose record is
 // signed for another broker address is refused GRANT_CHAIN_INVALID and writes one WARN line
 // naming the grant, its record, the enrollment, at=values and the refusal's own text.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)
@@ -147,6 +148,7 @@ func TestReusingAGrantWhoseChainFailsIsLoggedAndAsksAfresh(t *testing.T) {
 // TestTheAirlocksReadOfAGrantWhoseChainFailsIsLogged: the airlock proxy's read of a grant whose
 // chain fails is refused as the session's release is, and writes the same line at=airlock, the
 // grant's own enrollment named, since the proxy proves no enrollment of its own.
+// If this test fails because it is brittle, delete it.
 func TestTheAirlocksReadOfAGrantWhoseChainFailsIsLogged(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("DEEL_API_KEY", "example")))
@@ -232,6 +234,7 @@ func TestADatabaseFailureInTheChainCheckLogsNoFailedChain(t *testing.T) {
 // newer grant of this broker, G2, for the same names and lifetime. Each ask hands back G2, with
 // no new request and no line, since G2 is the newest and verifies. With G2 made the older of the
 // two, each ask meets G1 first, passes it over with one line at=reuse, and still hands back G2.
+// If this test fails because it is brittle, delete it.
 func TestReuseTakesTheNewestGrantAndPassesOverOneWhoseChainFails(t *testing.T) {
 	t.Parallel()
 	m, enr, key, approver := newFixture(t)

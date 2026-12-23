@@ -73,21 +73,10 @@ func TestOtherPeoplesRowsCostTheListOneBound(t *testing.T) {
 	if n := kinds.Load(); n != 1 {
 		t.Errorf("the list read %s's member kind %d times; want once", insider, n)
 	}
-	// Without the clock the list asks one question per row and the reader's once (21 here,
-	// 6.3 s). With it, the 300 ms questions start at 0, 300, ..., 1800 ms of the fake, and the
-	// seventh, the sixth row's, moves it past the 2 s clock: 7 questions, and no row after the
-	// sixth asks one. The fake moves only as the questions move it, so the count is exact. The
-	// test does not read listFallbackBound, so a clock taken away, or one as long as Dispatch's
-	// 5 s wait, fails it.
 	const asks = 7
 	if asked.Load() != asks {
 		t.Fatalf("the list asked Dispatch %d questions for %d other people's rows; want %d", asked.Load(), rows, asks)
 	}
-	// The first row is read whole in two questions and every later one in one, the reader's
-	// answer kept for the list. Rows 7 to 20 start after the clock ended, and are left off before
-	// their read. The sixth row's question is the move of the fake that ends the clock, and its
-	// answer and the clock's end reach the row together, so that row is either read or cut: the
-	// clock left off 14 or 15 rows.
 	wantNoLine(t, capture, rowUnansweredMessage, fallbackUnreadMessage)
 	cut := linesOf(capture, fallbackCutMessage)
 	if len(cut) != 1 {
@@ -195,6 +184,7 @@ func wantUnreadLine(t *testing.T, capture *logtest.Recorder, recordID string) {
 //
 // Dispatch still answers each reader's member kind in both outages; a list whose reader's kind
 // cannot be read holds none of their secret requests (TestAnApproverWhoseMemberKindCannotBeReadIsNoApprover).
+// If this test fails because it is brittle, delete it.
 func TestTheFallbackFailsClosed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {
@@ -335,8 +325,6 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 		release: make(chan struct{}),
 	}
 	m.Projects = held
-	// The rows' seam (testRowRead): the own row's read comes on ownRead with the fake's moment as
-	// it ended, and every other row's on otherReads, counted in cut where the read failed.
 	type ownRowRead struct {
 		at     time.Time
 		listed bool
@@ -368,13 +356,9 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	if cut.Load() == 0 {
 		t.Fatal("the list read every other person's row whole: its clock for them never ran out, so the test is blind")
 	}
-	// A read the first clock cuts ends only once the move that fired the clock has reached its
-	// deadline, so the fake is at least there now; short of it, the rows ended for another reason.
 	if now := fake.Now(); now.Before(fallbackEnd) {
 		t.Fatalf("every other person's row was read %s into the list; want the %s clock for those rows to have run out", now.Sub(start), listFallbackBound)
 	}
-	// The move that fired that clock still stands at its deadline until it reaches its target, so
-	// the fake is read once it has.
 	fake.AwaitArmedWhere(t, "the move that ended the first clock to pass that clock's end", func([]time.Time) bool { return fake.Now().After(fallbackEnd) })
 	if now := fake.Now(); !now.Before(ownEnd) {
 		t.Fatalf("every other person's row was read %s into the list; want it short of the %s clock for the reader's own rows", now.Sub(start), listOwnRowsBound)

@@ -381,8 +381,9 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 // its own writes the warning the exchange writes for the same take, once the claim has committed,
 // naming the session, whom it took the name from and who has it now.
 //
-//nolint:paralleltest // logtest.SetDefault
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // logtest.SetDefault
 func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
 	const session, holder = "ada-box-paired", "account:system:serviceaccount:legion:earlier"

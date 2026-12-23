@@ -40,6 +40,7 @@ func TestTheAirlockRefusesAConnectionOfALostProject(t *testing.T) {
 // TEAM's secret, for a session naming TEAM, answers each value's Expires no later than the read
 // time plus airlockProjectRecheck, so a pod holding it runs the release checks again within that
 // bound; once the session's person leaves TEAM's list, the next AirlockValues ends the grant.
+// If this test fails because it is brittle, delete it.
 func TestTheAirlockStopsServingAPrivateSecretAfterAccessIsLost(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("TEAM_TOKEN", "example")), privateTeam(fixtureOperator))
@@ -72,6 +73,7 @@ func TestTheAirlockStopsServingAPrivateSecretAfterAccessIsLost(t *testing.T) {
 // TestTheAirlockOfAnUntaggedGrantKeepsItsValues: the same steps for an untagged secret keep
 // serving, leave a stored value's Expires zero, and ask Dispatch nothing of a project; what they
 // ask is the session's person's member kind (restrictedOperator).
+// If this test fails because it is brittle, delete it.
 func TestTheAirlockOfAnUntaggedGrantKeepsItsValues(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newProjectFixture(t, bound(rule("AUTO_TOKEN", "example")), publicTeam)

@@ -143,7 +143,6 @@ func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 	if _, err := svc.CredentialForKey(ctx, id, "tp-proved"); !errors.Is(err, ErrNoCredential) {
 		t.Fatalf("CredentialForKey under a key the row has left = %v, want ErrNoCredential", err)
 	}
-	// The row is there and live: the key that holds it now reads it, and nothing was revoked.
 	if _, err := svc.CredentialForKey(ctx, id, "tp-moved"); err != nil {
 		t.Fatalf("CredentialForKey under the key the row holds now: %v", err)
 	}
@@ -155,6 +154,7 @@ func TestACredentialReadByItsKeyIsGoneOnceThatKeyMoves(t *testing.T) {
 // what makes the session its fleet's and nobody's (requests.Machine.requester). Nothing here is
 // refused for want of a person: secret authority follows the access token, and a person reaches
 // their own secrets on that machine only through their own sign-in.
+// If this test fails because it is brittle, delete it.
 func TestAMachineEnrolsASessionThatActsForItsFleetAndNoPerson(t *testing.T) {
 	ctx := context.Background()
 	svc := newService(t)
@@ -260,9 +260,6 @@ func TestAMachineSessionRenewsOnlyWhileItsMachineLoginIsLive(t *testing.T) {
 		t.Fatalf("the renewal after the account was listed again: %v; want it renewed", err)
 	}
 
-	// RetireCredential is the one operation that ends a credential by its expiry and leaves
-	// the enrollments it made alone, which is exactly the state a machine that has stopped
-	// trading reaches when its last Google identity token runs out.
 	if err := svc.RetireCredential(ctx, cred.ID.String(), "broker"); err != nil {
 		t.Fatalf("RetireCredential: %v", err)
 	}
@@ -323,7 +320,6 @@ func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 		t.Fatalf("the renewal of a person's sign-in session while its credential is live: %v; want it renewed", err)
 	}
 
-	// The expiry passes with no trade, as on a box whose person Google no longer answers for.
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, credID); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +334,6 @@ func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 		t.Fatalf("the renewal after the person's identity was traded again: %v; want it renewed", err)
 	}
 
-	// The box's fleet is taken out of the settings while the credential is live.
 	svc.Policy = fleets(map[string]string{})
 	if _, err := svc.Renew(ctx, id, ""); !errors.Is(err, ErrSignInCredentialEnded) {
 		t.Fatalf("the renewal of a person's sign-in session on a delisted box = %v, want ErrSignInCredentialEnded", err)
@@ -348,8 +343,6 @@ func TestAPersonsSignInSessionRenewsOnlyWhileItsSignInIsTraded(t *testing.T) {
 		t.Fatalf("the renewal after the box's account was listed again: %v; want it renewed", err)
 	}
 
-	// A machine login a person approved names the person and no subject, and lasts as long as
-	// it refreshes: its sessions are not held to its expiry.
 	approved := uuid.New()
 	if _, err := svc.Store.Pool.Exec(ctx, `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
 		values ($1, $2, 'example-host-devbox', 'tp-approved', '{}'::jsonb, now() + interval '1 hour')`, approved, person); err != nil {

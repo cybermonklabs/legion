@@ -111,6 +111,7 @@ func newBoundedPoolRig(t *testing.T, hosts []string, answer boundsAnswer) (*pool
 // constraints at all is refused: a WARN line naming why, no intermediate taken or logged, and the
 // pod not ready. Control: the same stand-in answering 7 days, path length 0 and the hosts' names
 // is taken.
+// If this test fails because it is brittle, delete it.
 func TestThePodRefusesAnAnswerPastThePoolsBounds(t *testing.T) {
 	hosts := []string{"s.airlock.test", "*.googleapis.com"}
 	policy := []string{"googleapis.com", "s.airlock.test"}

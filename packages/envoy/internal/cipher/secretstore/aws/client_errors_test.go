@@ -34,6 +34,7 @@ func (f failingCalls) GetSecretValue(context.Context, *secretsmanager.GetSecretV
 	return nil, f.err
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	ctx := context.Background()
 	const id = "example/agent-secrets/deel-api-key"
@@ -71,6 +72,7 @@ func TestClientWordsAnswerTheClientsFailure(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClientWordsWordAValueThatIsNotText(t *testing.T) {
 	const source = "arn:aws:secretsmanager:us-east-1:1:secret:binary"
 	binary := binaryValue{awstest.NewLocal()}

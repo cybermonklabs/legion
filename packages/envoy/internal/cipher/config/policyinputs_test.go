@@ -67,8 +67,9 @@ func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {
 // image's default (uppercaseNamesDefault), and a changed default changes the descriptor, in
 // LoadPolicyInputs and in Load alike, since both read the one parse.
 //
-//nolint:paralleltest // it writes the package variable uppercaseNamesDefault.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it writes the package variable uppercaseNamesDefault.
 func TestAnImageDefaultChangesTheSharedPolicyDescriptor(t *testing.T) {
 	previous := uppercaseNamesDefault
 	t.Cleanup(func() { uppercaseNamesDefault = previous })

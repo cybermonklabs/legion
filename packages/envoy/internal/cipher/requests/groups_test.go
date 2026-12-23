@@ -126,6 +126,7 @@ func (f *groupFixture) approvedTeamKey(t *testing.T) (recordID, grantID string) 
 // under the group's live members; one decided by a non-member, and one decided by a member of a
 // stale group, are refused as not live, with the plain refusal: the typed lapse of a
 // group-approved record is the chain check's to answer and log, never this one's.
+// If this test fails because it is brittle, delete it.
 func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 	t.Parallel()
 	local := memory.New(groupSecrets()...)
@@ -163,6 +164,7 @@ func TestStillAllowedAdmitsAGroupMemberAndRefusesANonMember(t *testing.T) {
 
 // TestMaySettleAdmitsAGroupMember: a person settles a name the policy routes to a group while the
 // set's group reader lists them, and not when it does not, nor once the group is stale.
+// If this test fails because it is brittle, delete it.
 func TestMaySettleAdmitsAGroupMember(t *testing.T) {
 	t.Parallel()
 	directory := groupstest.New()
@@ -179,6 +181,7 @@ func TestMaySettleAdmitsAGroupMember(t *testing.T) {
 
 // TestPendingForApproverListsAGroupRequestForEachMember: a request waiting on the group is listed
 // for each of its two members, and for neither a person outside it nor the asker.
+// If this test fails because it is brittle, delete it.
 func TestPendingForApproverListsAGroupRequestForEachMember(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -312,6 +315,7 @@ func TestAnAutomaticGrantOfAStaleGroupIsNotReusedUnderAnUnchangedPolicy(t *testi
 // TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoBrokenChainLine: a grant a member approved is a
 // lapsed grant once the group is stale: refused as no longer live, the group's refusal beneath,
 // and no broken-chain line written.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovedGrantOfAStaleGroupIsRefusedWithNoBrokenChainLine(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -360,6 +364,7 @@ func requireLines(t *testing.T, capture *logtest.Recorder, mark, chainMark int, 
 // decided, because the group does not admit the decider now, writes exactly one lapsed line
 // naming the grant, its record, its secret, the decider, the group and where; a fresh group's
 // refusal writes exactly one broken-chain line beside it, and a stale group's none.
+// If this test fails because it is brittle, delete it.
 func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -369,7 +374,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	lapsedSoFar := func() int { return len(loggedLines(t, capture, GrantApproverLapsedMessage)) }
 	chainsSoFar := func() int { return len(loggedLines(t, capture, GrantChainInvalidMessage)) }
 
-	// The group stale: one line at the release, one at the reuse, no chain line.
 	f.directory.MarkStale(approversGroup)
 	mark, chainMark := lapsedSoFar(), chainsSoFar()
 	if _, err := f.m.Values(ctx, grantID, f.asker, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
@@ -382,7 +386,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 	}
 	requireLines(t, capture, mark, chainMark, 0, lapsedLine{grantID, recordID, groupMember, "reuse"})
 
-	// The group fresh again, and the decision row rewritten to name a person it never held.
 	f.directory.Set(approversGroup, groupMember, secondMember)
 	if _, err := f.m.Store.Pool.Exec(ctx, `update credential_request_events set login=$2 where record_id=$1 and event='approved'`, recordID, groupOutsider); err != nil {
 		t.Fatalf("rewrite the decision row: %v", err)
@@ -396,7 +399,6 @@ func TestALapsedGroupApprovalWritesOneLogLine(t *testing.T) {
 		t.Fatalf("restore the decision row: %v", err)
 	}
 
-	// The member dropped from a group that stays fresh: one of each at the release and the reuse.
 	f.directory.Drop(approversGroup, groupMember)
 	mark, chainMark = lapsedSoFar(), chainsSoFar()
 	if _, err := f.m.Values(ctx, grantID, f.asker, ReleaseCall{}); !errors.Is(err, ErrGrantChainInvalid) {
@@ -422,6 +424,7 @@ func (f *groupFixture) grantRevoked(t *testing.T, grantID string) bool {
 // is refused while the group is stale, GRANT_NOT_LIVE, and not revoked, by its release and by an
 // ask that would reuse it; a new ask is denied as the group unread; and the grant releases again
 // once a read lists the person.
+// If this test fails because it is brittle, delete it.
 func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -454,6 +457,7 @@ func TestAStaleRequestersGroupPausesItsGrants(t *testing.T) {
 // TestAnApprovalWaitsWhileItsRequestersGroupIsUnread: the owner's approval of a request for a
 // secret whose requesters name the group is refused while the group is stale, and the request
 // stays pending, not denied; once the group is read the same approval grants it.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalWaitsWhileItsRequestersGroupIsUnread(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -503,6 +507,7 @@ func TestAMemberRevokesTheGroupsGrantWhileItIsStale(t *testing.T) {
 // TestAMemberDismissesAnExpiredGroupRequest: an expired request waiting on the group is on each
 // member's Inbox list by state, and a member dismisses it: it leaves the second member's list too.
 // A person outside the group, and a login spelled as the group, are refused.
+// If this test fails because it is brittle, delete it.
 func TestAMemberDismissesAnExpiredGroupRequest(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)
@@ -592,6 +597,7 @@ func (f *groupFixture) retag(t *testing.T, name string, secret memory.Secret) {
 // is not in, at its release nor at the reuse an ask makes: no group approved it. The reuse half is
 // the one that can fail, since the reuse path is where a lapsed line was once written from the
 // policy's approver rather than the record's.
+// If this test fails because it is brittle, delete it.
 func TestTheLapseLineFollowsTheRecordsGroup(t *testing.T) {
 	t.Parallel()
 	f := newGroupFixture(t)

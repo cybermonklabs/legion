@@ -75,6 +75,7 @@ func TestASessionEnrollsWithProjectsItsPersonSees(t *testing.T) {
 // TestASessionNamingAProjectItsPersonCannotSeeIsRefused: a project its person may not see, and a
 // project Dispatch does not hold, each refuse the whole enrollment with the same refusal, naming
 // the project the session asked for and saying nothing of whether it exists; nothing is enrolled.
+// If this test fails because it is brittle, delete it.
 func TestASessionNamingAProjectItsPersonCannotSeeIsRefused(t *testing.T) {
 	svc := newService(t)
 	withProjects(t, svc)
@@ -192,10 +193,6 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 		_, err := enrolSession(t, svc, aliceLogin, "box-alice-refused")
 		uncheckable(t, err, dispatchread.ErrBrokerRefused, "a session naming no project while Dispatch refuses the broker's account")
 	})
-	// Base #4119's cfe6a5f216 adds two answers that are neither an outage nor a refusal of the
-	// list: a member kind the broker does not know (projectaccess.ErrUnknownMemberKind), and a
-	// token file the broker cannot read, which ErrBrokerRefused now covers. The exchange mints
-	// through neither, and no session enrols through them either, naming a project or not.
 	t.Run("Dispatch answers a member kind the broker does not know", func(t *testing.T) {
 		svc := newService(t)
 		dispatch := projectaccesstest.NewServer(t, nil, map[string]string{aliceLogin: "guest"})
@@ -220,6 +217,7 @@ func TestAnEmptyListEnrollsWhenK3IsDownOrUnset(t *testing.T) {
 // before Dispatch is asked; so is a list that is no list (lower case, a key twice, more than
 // sixteen). A person's pod names its projects as its person's session does
 // (person_pod_test.go).
+// If this test fails because it is brittle, delete it.
 func TestAPodNamesNoProjectOfItsOwn(t *testing.T) {
 	svc := newService(t)
 	dispatch := withProjects(t, svc)

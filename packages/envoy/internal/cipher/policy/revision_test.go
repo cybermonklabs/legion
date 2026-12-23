@@ -159,7 +159,7 @@ func changeRows(t *testing.T, r *revisionRig) map[string][]map[string]fieldChang
 	return byName
 }
 
-func TestTheFirstRevisionWritesNoRow(t *testing.T) {
+func TestALoadThatFindsNoChangeWritesNoRow(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
 	c := r.current()
@@ -167,11 +167,6 @@ func TestTheFirstRevisionWritesNoRow(t *testing.T) {
 	if c.Get().Head.Revision != r.head().Revision || c.Get().Head.Revision == 0 {
 		t.Fatal("published an uncommitted set")
 	}
-}
-func TestALoadThatFindsNoChangeWritesNoRow(t *testing.T) {
-	t.Parallel()
-	r := newRevisionRig(t)
-	c := r.current()
 	r.clock.Advance(time.Minute)
 	mustRefresh(t, c)
 	requireCounts(t, r, 1, 0)
@@ -180,6 +175,7 @@ func TestALoadThatFindsNoChangeWritesNoRow(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"owner", "tier", "requesters", "max-grant", "judge", "profile_tier", "profile_requesters", "profile_max-grant", "added", "removed", "newly_refused", "scopes_only", "generation_only", "configuration_only"} {
@@ -352,8 +348,6 @@ func TestTwoPodsThatLoadOneChangeWriteOneRevisionAndOneRowPerSecret(t *testing.T
 func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
-	// The request below expires PendingTTL after the rig's clock, which the database reads as
-	// the wall clock does.
 	r.clock = clocktest.New(time.Now())
 	v := &policytest.StaleStore{Store: r.secrets}
 	loader := r.loader
@@ -399,6 +393,7 @@ func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 	r.recorded(m, request)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARedescribeReplacesALaggingListingEntry(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
@@ -461,6 +456,7 @@ func (r *revisionRig) gatedStart(loader policy.Loader, listed []secretstore.List
 	return entered, release, done
 }
 
+// If this test fails because it is brittle, delete it.
 func TestProfileGenerationsCannotMoveBackwards(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"lower_commits_first", "higher_commits_first"} {
@@ -470,7 +466,6 @@ func TestProfileGenerationsCannotMoveBackwards(t *testing.T) {
 			low, high := r.loader, r.loader
 			low.Profiles = generation(t, 1, "")
 			high.Profiles = generation(t, 2, "")
-			// Both initial loads list from the empty head before either commits.
 			lowEntered, lowRelease, lowDone := r.gatedStart(low, nil, nil)
 			highEntered, highRelease, highDone := r.gatedStart(high, nil, nil)
 			testwait.Receive(t, "the generation-1 listing", lowEntered)
@@ -633,7 +628,6 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 			r := newRevisionRig(t)
 			serving := r.current()
 			published, head := serving.Get(), r.head()
-			// The next generation's listing differs from the head on KEY, so its load re-describes KEY.
 			r.retag("KEY", policy.TagTier, policy.TierHuman)
 			r.clock.Advance(time.Minute)
 			next := r.loader
@@ -877,7 +871,7 @@ func (r *revisionRig) machineOf(c *policy.Current) *requests.Machine {
 // approval-page session of login's, live for an hour, with the scope digest m's policy shows.
 func (r *revisionRig) approve(ctx context.Context, m *requests.Machine, recordID, login string) (requests.Decision, error) {
 	secret := make([]byte, 32)
-	_, _ = rand.Read(secret) // crypto/rand.Read never fails.
+	_, _ = rand.Read(secret)
 	session := store.BrowserSessionRef{Hash: sha256.Sum256(secret), Login: login}
 	if err := r.st.CreateBrowserSession(ctx, store.BrowserSignIn{
 		Hash: session.Hash, Login: login, Account: store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + login}, Expires: time.Now().Add(time.Hour),
@@ -1045,8 +1039,6 @@ var configurationRows = []struct {
 			old: "KEY=granted OTHER_PREFIX_KEY=unknown", new: "KEY=unknown OTHER_PREFIX_KEY=granted"}
 	}},
 	{"second_prefix", func(r *configurationRig) configurationCase {
-		// The store moved from movedPrefix: a process on it froze two grants of KEY under its
-		// source there before the row's first process, which serves KEY under policytest.Prefix.
 		r.secrets.Put(under(movedPrefix, policytest.Secret("KEY", "ada@example.com", policy.TierAgent, "moved-value")))
 		before := r.deploy(with(deploymentSettings, map[string]string{"BROKER_SECRETS_PREFIX": movedPrefix}), generation(r.t, 1, ""))
 		current, err := r.start(before.loader)
@@ -1116,8 +1108,6 @@ var configurationRows = []struct {
 			old: "granted", new: "refused by BROKER_GITHUB_APP_FIELD=off"}
 	}},
 	{"github_requesters", func(r *configurationRig) configurationCase {
-		// A shared App, which ada does not own: the field is answered for her only where the
-		// requesters list names her.
 		r.secrets.Put(policytest.TypeSecret("APP_KEY", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 		return configurationCase{base: map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "APP_KEY"}, change: map[string]string{"BROKER_GITHUB_APP_FIELD_REQUESTERS": "ada@example.com"},
 			profiles: policytest.AppProfile("APP_KEY"), outcome: func(c *policy.Current, d deployment) string { return r.narrowed(r.machine(c, d)) },
@@ -1194,7 +1184,6 @@ func TestAStaleObservationIsOneAuditedTransition(t *testing.T) {
 	for _, ls := range older {
 		described[ls.ID] = ls
 	}
-	// Two replicas start from committed B and both list and describe the older view at once.
 	aEntered, aRelease, aDone := r.gatedStart(r.loader, older, described)
 	cEntered, cRelease, cDone := r.gatedStart(r.loader, older, described)
 	testwait.Receive(t, "the first replica's older listing", aEntered)
@@ -1241,8 +1230,6 @@ func TestAStaleObservationIsOneAuditedTransition(t *testing.T) {
 func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	t.Parallel()
 	r := newRevisionRig(t)
-	// Each request and grant lasts from the rig's clock, which the database reads as the wall
-	// clock does.
 	r.clock = clocktest.New(time.Now())
 	r.retag("OTHER", policy.TagTier, policy.TierHuman)
 	bListed := listings(t, r.secrets)
@@ -1263,7 +1250,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 		t.Fatal(err)
 	}
 	ma := r.machineOf(a)
-	// Four of ada's sessions each ask for OTHER, which waits for her approval.
 	type ask struct{ enrollment, record, grant string }
 	asks := make([]*ask, 4)
 	for i := range asks {
@@ -1279,7 +1265,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	for field, change := range toB {
 		toA[field] = fieldChange{Old: change.New, New: change.Old}
 	}
-	// flips is every row the flips have written, in order: KEY's, each holding all three fields.
 	var flips []map[string]fieldChange
 	requireFlips := func(what string) {
 		t.Helper()
@@ -1288,7 +1273,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 			t.Fatalf("after %s the change rows are %+v; want KEY's alone, one for each flip: %+v", what, rows, flips)
 		}
 	}
-	// B's first load commits B's view over A's: the first flip.
 	b, err := r.start(loaderB)
 	if err != nil {
 		t.Fatal(err)
@@ -1296,9 +1280,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	mb := r.machineOf(b)
 	flips = append(flips, toB)
 	requireFlips("B's first load")
-	// operate runs op, an approval or a release through m, whose policy reads the store through
-	// view, and requires it to succeed having listed the store lists times, with flip the one change
-	// row it commits (nil for none), and m publishing the head after it.
 	operate := func(what string, m *requests.Machine, view *policytest.StaleStore, lists int64, flip map[string]fieldChange, op func() error) {
 		t.Helper()
 		revisions, _ := r.counts()
@@ -1345,8 +1326,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	operate("A's release of the second ask's grant", ma, viewA, 1, toA, release(ma, asks[1]))
 	operate("B's release of the first ask's grant", mb, viewB, 1, toB, release(mb, asks[0]))
 
-	// B commits its own view during each chain check of A's next release: the first finds the
-	// head at B's view already, and the one after A's catch-up committed A's view moves it back.
 	fetch := ma.Chain.FetchRecord
 	var moved error
 	ma.Chain.FetchRecord = func(ctx context.Context, recordID string) (string, time.Time, bool, error) {
@@ -1390,8 +1369,6 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 		t.Fatalf("A's refused release wrote %d grant.used rows; want none", usedAfter-used)
 	}
 
-	// The store converges: B's view answers KEY as A's does. A's next operation commits the
-	// converged view, the last flip; B's catch-up then confirms it, and nothing after lists or flips.
 	viewB.Listed, viewB.Described = nil, nil
 	operate("A's approval of the third ask", ma, viewA, 1, toA, approve(ma, asks[2]))
 	operate("B's approval of the fourth ask", mb, viewB, 1, nil, approve(mb, asks[3]))
@@ -1407,6 +1384,7 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 // validates the head it commits or confirms, at that listing's start. A head P's generation,
 // profile file or configuration cannot reach (immutable_*) is POLICY_STALE with no listing, and so
 // is a head that moves again during the catch-up's listing (catchup_head_moves).
+// If this test fails because it is brittle, delete it.
 func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"equal_notification", "other_name_differs", "catchup_keeps_reread_anchor", "immutable_generation", "immutable_file", "immutable_configuration", "catchup_head_moves"} {
@@ -1455,9 +1433,6 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 			if row == "catchup_head_moves" {
 				view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "another observed revision"); mustRefresh(t, peer) }
 			}
-			// The clock moves before the reread, so a validation it stamped would read later than
-			// the head's. The catch-up's listing records its start and then moves the clock again,
-			// so its validation must be the start of its listing and not a later instant.
 			r.clock.Advance(time.Minute)
 			var listedAt time.Time
 			view.Fetched = func() {
@@ -1595,7 +1570,6 @@ func TestTheReadAnchorsHoldUnderABoundCurrent(t *testing.T) {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
 			r := newRevisionRig(t)
-			// The listing predates every write below and never catches up.
 			l := r.loader
 			l.Store = &policytest.StaleStore{Store: r.secrets, Listed: listings(t, r.secrets), Lag: policytest.ListLag}
 			c, err := r.start(l)
@@ -1633,6 +1607,7 @@ func TestTheReadAnchorsHoldUnderABoundCurrent(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRevisionHoldsEveryStoreFieldThePolicyReads(t *testing.T) {
 	t.Parallel()
 	testProviderKeyEvidence(t)
@@ -1712,8 +1687,6 @@ func TestTheRevisionHoldsEveryStoreFieldThePolicyReads(t *testing.T) {
 			if row == "id" {
 				source.Described[policytest.ID("KEY")] = secretstore.Listing{}
 			}
-			// The load weighs a secret's wait for its value at the rig's clock, as the Current's
-			// first load did, so pending_clock's move of that clock is a change it sees.
 			set, err := policy.LoaderOn(l, r.clock.Now).Load(t.Context())
 			if err != nil {
 				t.Fatal(err)

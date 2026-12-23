@@ -21,6 +21,7 @@ var clientTargets = []string{"linux/amd64", "linux/arm64", "linux/386", "darwin/
 // way for darwin, linux and windows alone (its internal.GetSharedLibCore has no file for other
 // systems without cgo), so sdk.go is built for those three and sdk_other.go everywhere else; a
 // build line that lets the SDK into another system's build fails here on freebsd/amd64.
+// If this test fails because it is brittle, delete it.
 func TestTheOnePasswordPackageBuildsForEachClientTarget(t *testing.T) {
 	for _, target := range clientTargets {
 		t.Run(target, func(t *testing.T) {
