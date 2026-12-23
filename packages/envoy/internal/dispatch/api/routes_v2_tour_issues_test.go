@@ -127,6 +127,10 @@ func issuesTourSteps() []tourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
 			Setup: onIssue(url.Values{"exclude": {"artifacts"}}, nil), Missing: issueMissing,
 		},

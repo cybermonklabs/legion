@@ -178,7 +178,7 @@ The merge window reconcile runs a repair pass at start and every five minutes (`
 It starts with the repository whose last first turn was longest ago, or one never first, in configuration order.
 It records each attempt and the first turn in `merge_window_reconcile_attempts` before starting its read.
 Replicas share the rotation across lease handoffs; a repository started near the deadline still gets a first turn on a later pass, and one the deadline leaves unstarted is a failure of the pass, logged as not started.
-For each repository the repair pass reads the merge queue, which also answers the default branch and its head, so a push to the base whose event was lost is repaired there, and the default branch's rules, since no event the listener's App receives says a ruleset changed.
+For each repository the repair pass reads the merge queue, which also answers the default branch and its head, and the default branch's rules. These reads can find a lost push or policy change.
 It then reads directly, at most 40 a pass and the longest owed first, each open pull request that owes a read: each `merge_window_repairs` row, each whose head row holds another head than its facts, each with its state, reviews, stack or approval check unread, in a repository whose merge bot mode is not `off` each open head row with no facts, and in check mode each whose head's checks name a run of the check the last read does not hold.
 It reads the CODEOWNERS file only where a push to the base touched a path GitHub reads it at or says too little to tell (forced, created, deleted, no commits or as many as GitHub lists, a commit naming no paths).
 A pass reads pull requests' changed files in one step after every repository's read, for every repository it read, a complete read or a repair, quiet or not (`readPassFiles`).
@@ -201,17 +201,18 @@ Only a delivery lowers that count by one and only a stored message raises it, so
 A purge while no intake runs, or one that as many new messages mask between two deliveries, shows no fall; the slow reconcile bounds it.
 A failed HTTP delivery never reaches the stream; Dispatch's webhook redelivery sweep has GitHub send it again, and the window applies it then.
 A lost event that leaves no other evidence, a dismissal or request for changes, a draft flip, a retarget or stack change, a close, or an `opened` of a pull request no other event names, is caught by a gap where one is recorded, and otherwise by the slow reconcile, so no lost event leaves a pull request's state wrong longer than an hour.
-The complete read reads the list of open pull requests, 100 a page.
+The ordinary complete read lists open pull requests and their review facts 100 per page.
 From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
-In a repository whose merge bot mode is not `off`, it records every pull request the list answers (`WindowReconcile.WithEveryPullRequest`).
+In a repository whose merge bot mode is not `off`, it records every pull request the list answers, without another request for pull requests whose reviews end on the list's page (`WindowReconcile.WithEveryPullRequest`).
+`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
+It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
 
 Within the pass or refresh deadline, each GitHub read that times out or returns HTTP 502 or 504 is tried up to three times, with waits of one second and then two seconds.
 This applies to installation and permission lookups, queue and branch-rule pages, the open list and direct pull request reads, further review pages, and the mergeability and CODEOWNERS queries.
 Each GraphQL attempt takes its slot again, and it releases that slot before any retry wait.
 The retry rule does not apply if a local slot wait ends before the query is sent.
 The retry rule does not apply to a rate limit, cancellation, GraphQL field error or unreadable response.
-`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
-It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread, and, in a repository whose merge bot mode is not `off`, each one whose head row is open.
+
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
 It reads paginated rules in full.
 A branch-rule read that still fails does not refresh the stored rule facts.
@@ -228,7 +229,9 @@ No read writes `approval_check_asked`, so a read that stored a run still running
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
 An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's (`answerApprovalCheckAsks`), and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next repair pass reads it, since its check is unread.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
-The repair passes, the cold starts and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so none runs beside another.
+The repair passes, cold starts and ordinary refreshes share their original reconcile lease.
+A separate reader takes the pull requests whose GitHub observations an event invalidated.
+It takes its own connection, so a delayed census does not stop that work.
 A pull request whose reviews are unread is not read again by a refresh: the next repair pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due.
 If the queue read still fails after the applicable retries, the next repair pass reads the queue again, subject to GitHub's wait after a rate limit.
@@ -307,11 +310,32 @@ A run of that name by another App is read again at each pass while the head's ch
 Approval-check repair adds no reads in review mode or with no check configured, and without that configuration its selection remains the selection of a window without the check.
 The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-The listener's CI record supplies the checks of approved heads, each one failed, passed or still running, without a GitHub check rollup.
+The listener's CI record still supplies checks for the existing approval path.
 It also supplies the checks of a head with a run of the approval check read there.
 In reconciliation a request for a CI record has a deadline of ten seconds or the remaining time in the pass, whichever is shorter.
 A timed-out reconcile read has the same retry waits and attempt limit as a GitHub read.
 Dispatch does not retry an absent, expired or malformed record, and neither that nor a read that still fails establishes readiness.
+
+The independent readiness sweep records GitHub's review decision, effective review and check rules, check results with their App, and conflict state for an observed head and target base.
+It reads the complete merge queue and lists every open pull request.
+It reads the default branch's effective rules once and asks for check rollups in batches of 20, only for possible candidates whose trunk is that branch.
+For a native stack, the trunk can be the default branch even when the pull request's immediate base is another branch.
+Other pull requests count toward coverage without a rules or rollup read.
+A review dismissal leaves approval unread until GitHub reports the named review dismissed and confirms the aggregate for the observed head.
+A ruleset event leaves the rules unread until the default branch's rules reflect the delivered policy.
+A status or check-run event can leave a required check unread before the combined check result settles.
+That invalidation applies to the observed head or validated test merge, and a check run from an App other than the one required by the rule does not replace its result.
+Check events on a pull request already known not to be a candidate do not start a repair.
+Before the first observation, the last recorded default-branch rules can filter check events for a pull request targeting that branch, if no ruleset event has arrived.
+When an observed candidate's rules become unread, the window keeps check events without starting another repair.
+It discards events for checks not required by the new rules only after those rules are verified.
+Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
+It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
+The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
+A missing page is not coverage.
+An explicit `UNKNOWN` conflict result covers its pull request but is not a mergeable result.
+Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
+The independent observations do not change admission in this release.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.

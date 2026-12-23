@@ -2122,7 +2122,8 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 const githubHearsNoRepository = "notifications.github.-.-"
 
 // githubFilters hear webhook and settlement topics for each repository, plus an explicit
-// Event Streams follow for the conflict, read and unwatched facts. Raw CI copies are not decoded.
+// Event Streams follow for the conflict, read and unwatched facts. They exclude raw CI
+// copies and merge window readiness.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
