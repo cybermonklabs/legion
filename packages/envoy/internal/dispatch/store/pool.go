@@ -1206,7 +1206,9 @@ const graphQLSlotSQLKey = `hashtextextended('dispatch/github/graphql:' || $1::bi
 
 // TakeGraphQLSlot takes a local gate before it acquires a session and takes the cross-process
 // advisory lock. A local waiter uses no session, so one installation cannot fill a lane's pool.
-// The caller defers release until it has processed its GitHub response.
+// The lock's holder keeps it across its GitHub request, so the session waits for it in tries of
+// SessionLockTry, each its own implicit transaction (WaitForSessionLock), and no transaction stays
+// open for that request. The caller defers release until it has processed its GitHub response.
 func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (release func(), err error) {
 	local := p.graphQLLocalSlot(graphQLSlotKey{installation, bulk})
 	select {
@@ -1235,11 +1237,16 @@ func (p *Pool) TakeGraphQLSlot(ctx context.Context, installation int64, bulk boo
 		return nil, err
 	}
 	index := p.trackGraphQLConnection(lane, installation)
-	if _, err := conn.Exec(ctx, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, installation, bulk); err != nil {
-		// Cancellation can race the server granting the lock. Do not reuse that session.
+	held, err := WaitForSessionLock(ctx, conn, `select pg_advisory_lock(`+graphQLSlotSQLKey+`)`, `select pg_advisory_unlock(`+graphQLSlotSQLKey+`)`, installation, bulk)
+	if err != nil {
+		p.forgetGraphQLConnection(lane, index)
+		if !held {
+			conn.Release()
+			return nil, err
+		}
+		// The session may hold the lock (WaitForSessionLock). Do not reuse it.
 		cleanup, cancel := duty.LeaseCall()
 		defer cancel()
-		p.forgetGraphQLConnection(lane, index)
 		return nil, errors.Join(err, conn.Hijack().Close(cleanup))
 	}
 	return func() {
