@@ -1,0 +1,52 @@
+name: Tracked repository spawn trace
+
+on:
+  push:
+    branches: [scratch/infra-6469-tracked-spawn-trace]
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Trace the tracked repository spawn
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v strace || sudo apt-get install -y strace
+          uname -m
+          nproc
+          source .github/scripts/ci-tools.sh
+          test "$(cat .bazelversion)" = "$(ci_tools_field bazel-aarch64 version)"
+          bazel="$RUNNER_TEMP/bazel"
+          ci_tools_fetch bazel-aarch64 "$bazel"
+          chmod +x "$bazel"
+          export TRACE_BAZEL="$bazel"
+          trace="$RUNNER_TEMP/tracked-spawn"
+          mkdir -p "$trace"
+          status=0
+          strace -ff -q -s 320 -e trace=execve,chdir,unlink,unlinkat,rmdir,rename,renameat,renameat2,mkdir,mkdirat -o "$trace/syscalls" bash -euo pipefail -c '
+            trap '\''"$TRACE_BAZEL" shutdown'\'' EXIT
+            install_base=$("$TRACE_BAZEL" info install_base)
+            output_base=$("$TRACE_BAZEL" info output_base)
+            stat -- "$install_base/process-wrapper"
+            for i in {1..12}; do
+              echo "Tracked repository fetch $i"
+              "$TRACE_BAZEL" fetch --force --repo=@tracked_files
+              reason=("$output_base"/external/*+tracked_files/reason)
+              test "${#reason[@]}" = 1
+              test -f "${reason[0]}"
+              if [[ -s "${reason[0]}" ]]; then
+                cat "${reason[0]}"
+                stat -- "${reason[0]%/reason}" "$install_base/process-wrapper"
+                exit 1
+              fi
+              test -s "${reason[0]%/reason}/listing"
+            done
+          ' || status=$?
+          grep -hE 'chdir\("[^\"]*tracked_files|execve\("[^\"]*/process-wrapper.*tracked-files[.]sh|/(install/[^/]+/process-wrapper|external/[^/]*tracked_files).*ENOENT' "$trace"/syscalls.* || true
+          exit "$status"
