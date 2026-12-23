@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -120,6 +121,65 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 		select count(*) from asks a join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
 		where length(e.payload->>'question') > $1`, asks.InputUnits).Scan(&stored); err != nil || stored == 0 {
 		t.Fatalf("seed stored %d asks whose opened question is over the create cap, want some; %v", stored, err)
+	}
+	overCap, err := database.Pool.Query(t.Context(), `
+		select a.id::text, e.payload->>'question', coalesce(a.issue_key, ''), coalesce(ar.project_key, ''), coalesce(ar.slug, ''),
+		       array(select b.block_id from ask_blocks b where b.ask_id = a.id and b.type = 'question' and b.position is not null),
+		       s.owed_at is not null
+		         or exists (select from refs_forms_owed f where f.kind = 'ask' and f.id = a.id)
+		         or exists (select from refs_grammar_owed g where g.kind = 'ask' and g.id = a.id)
+		from asks a join events e on e.type = 'ask.opened' and e.payload->>'id' = a.id::text
+		left join artifacts ar on ar.id = a.artifact_id
+		left join ask_block_state s on s.ask_id = a.id
+		where length(e.payload->>'question') > $1`, asks.InputUnits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type overCapAsk struct {
+		id, question, ref string
+		blocks            []string
+		owed              bool
+	}
+	var seeded []overCapAsk
+	for overCap.Next() {
+		var ask overCapAsk
+		var issue, project, slug string
+		if err := overCap.Scan(&ask.id, &ask.question, &issue, &project, &slug, &ask.blocks, &ask.owed); err != nil {
+			t.Fatal(err)
+		}
+		ask.ref = "dispatch://" + project + "/artifact/" + slug + "/ask/" + ask.id
+		if issue != "" {
+			ask.ref = "dispatch://" + issue + "/ask/" + ask.id
+		}
+		seeded = append(seeded, ask)
+	}
+	if err := overCap.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, ask := range seeded {
+		if ask.owed {
+			t.Errorf("ask %s still owes its block index, references' forms or grammar after the seed", ask.id)
+		}
+		if len(ask.blocks) != 1 {
+			t.Fatalf("ask %s holds question parts %v, want one", ask.id, ask.blocks)
+		}
+		pinned := ask.ref + "#b-" + ask.blocks[0] + "@v1"
+		var read struct {
+			Node struct {
+				Pin *struct {
+					Text string `json:"text"`
+				} `json:"pin"`
+			} `json:"node"`
+		}
+		if err := writer.request(t.Context(), "GET", "/api/v1/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case read.Node.Pin == nil:
+			t.Errorf("%s answers no pin", pinned)
+		case read.Node.Pin.Text != ask.question:
+			t.Errorf("%s reads %d bytes of the question, want the %d the ask.opened event holds", pinned, len(read.Node.Pin.Text), len(ask.question))
+		}
 	}
 	if got := dismissWrites.Load(); got != 3 {
 		t.Fatalf("seed sent %d bulk dismissals, want one for the first reader and two for the second", got)

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func readCommittedAsksCensus(t *testing.T) (asksCensus, []byte) {
@@ -41,6 +44,23 @@ func TestTheAsksCensusReadsItsOneShape(t *testing.T) {
 	if len(p.ordinaryRefs) != 2000 || p.ordinaryRefs[len(p.ordinaryRefs)-1].count != 91 ||
 		len(p.largestRefs) != 20 || p.issues[len(p.issues)-1].count.count != 324 {
 		t.Fatal("committed census plan did not preserve the ordinary maximum, largest references or largest issue")
+	}
+	for _, row := range []struct {
+		max     int
+		refused bool
+	}{
+		{contracts.DispatchEventBodyMax - len(seedAnswerOption), false},
+		{contracts.DispatchEventBodyMax - len(seedAnswerOption) + 1, true},
+	} {
+		longest := c
+		longest.Populations = maps.Clone(c.Populations)
+		questions := longest.Populations["ask_question_bytes"]
+		questions.Max = row.max
+		longest.Populations["ask_question_bytes"] = questions
+		_, err := makeAskSeedPlan(longest, previewAskSeed())
+		if refused := err != nil && strings.Contains(err.Error(), "ask_question_bytes"); refused != row.refused || !refused && err != nil {
+			t.Fatalf("a census whose longest question is %d bytes: %v, want refused %v", row.max, err, row.refused)
+		}
 	}
 	var full map[string]json.RawMessage
 	if err := json.Unmarshal(body, &full); err != nil {

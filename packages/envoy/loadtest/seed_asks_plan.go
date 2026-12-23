@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 )
 
 const (
@@ -55,6 +56,11 @@ func (a *plannedAsk) writeRequests() int {
 		n++
 	}
 	if a.answers.count == 0 && a.turn == "" {
+		n++
+	}
+	// The read that stores the display tree of a question over the create's cap
+	// (askSeedWriter.storeQuestion).
+	if a.question > asks.InputUnits {
 		n++
 	}
 	return n
@@ -214,6 +220,11 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	if err != nil {
 		return p, err
 	}
+	// The seed stores a question over the create's cap below the route, as data written before
+	// the cap, and no write ever took a question and its option past the event body's bound.
+	if largest := slices.Max(questionBytes); largest+len(seedAnswerOption) > contracts.DispatchEventBodyMax {
+		return p, fmt.Errorf("ask_question_bytes: a %d-byte question and its option exceed the %d units Dispatch ever took for an ask's wording", largest, contracts.DispatchEventBodyMax)
+	}
 	rng.Shuffle(len(questionBytes), func(i, j int) { questionBytes[i], questionBytes[j] = questionBytes[j], questionBytes[i] })
 	answerTotal, replyTotal, linkTotal := 0, 0, 0
 	for i, a := range p.asks {
@@ -221,7 +232,6 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 		answerTotal += a.answers.count
 		replyTotal += a.replies.count
 		linkTotal += a.links.count
-		p.requests += a.writeRequests()
 	}
 	answerText, err := ranks("answer_text_bytes", answerTotal)
 	if err != nil {
@@ -282,6 +292,9 @@ func makeAskSeedPlan(c asksCensus, sf seedFile) (askSeedPlan, error) {
 	}
 	if inboxBytes < c.Largest.Inbox {
 		return p, fmt.Errorf("largest Inbox needs %d text bytes, can seed %d", c.Largest.Inbox, inboxBytes)
+	}
+	for _, a := range p.asks {
+		p.requests += a.writeRequests()
 	}
 	p.requests += len(p.docs) + blockRequests(linkTotal)
 
