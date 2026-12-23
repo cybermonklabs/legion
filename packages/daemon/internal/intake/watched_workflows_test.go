@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 	"google.golang.org/api/option"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -266,6 +268,46 @@ func TestAWatchedRunsAlertTheTopicRefusesIsDeliveredAgain(t *testing.T) {
 	attempts, taken := topic.state()
 	if attempts < 3 || taken[0]["key"] != "legion/CAPTURE/run/acme/gadgets/51/1" {
 		t.Fatalf("the topic saw %d publishes and took %v, want the run's alert taken at the third publish or later", attempts, taken)
+	}
+}
+
+func TestAWatchedRunAlertKeepsItsGiveUpBoundWithoutAnIssueReceipt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	run := productionRun(t, pool, logs, clocktest.New(now))
+	run.spec.GiveUpDeliveries, run.spec.GiveUpAfter = 2, 0
+	run.spec.watched = newWatchedRuns([]config.WatchedWorkflow{{
+		Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"},
+	}})
+	topic := &alertTopic{refuse: 3}
+	run.spec.Alerts = alertRoute(t, run.spec.Logger, topic)
+	consumer := githubConsumerName(run.spec.Project)
+	const subject = "notifications.github.acme.gadgets.default_branch.workflow.nightly_yaml.completed.schedule"
+	data := watchedRunEnvelope(t, "watched-run-bound", map[string]any{
+		"repo": "acme/gadgets", "path": ".github/workflows/nightly.yaml", "event": "schedule",
+		"conclusion": "timed_out", "run_id": "51",
+	})
+	apply := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+		t.Error("a watched-run alert reached an issue fact handler")
+		return Result{}, errAlwaysFails
+	})
+	first := newDelivery(t, consumer, subject, data, 50, now)
+	consumeDelivery(t.Context(), first, run, apply)
+	if acks, terms, naks := first.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
+		t.Fatalf("first alert attempt = %d ACKs, %d TERMs, NAKs %v; want retry", acks, terms, naks)
+	}
+	last := first.deliveredAgain(2)
+	consumeDelivery(t.Context(), last, run, apply)
+	attempts, taken := topic.state()
+	if acks, terms, naks := last.asked(); attempts != 2 || len(taken) != 0 || acks != 0 || terms != 1 || len(naks) != 0 {
+		t.Fatalf("alert at bound = %d attempts, %d accepted, %d ACKs, %d TERMs, NAKs %v; want exact-bound termination", attempts, len(taken), acks, terms, naks)
+	}
+	given, found := intakeRecordOf(t, pool, consumer, 50)
+	if !found || given.GiveUpReason != record.GiveUpBound || given.FailureClass != "" ||
+		len(readFailureRecipientNotices(t, pool)) != 0 {
+		t.Fatalf("alert failure = %+v (found %t); want bounded failure with no ownership class or notice", given, found)
 	}
 }
 
