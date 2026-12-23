@@ -90,11 +90,9 @@ private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.Sta
     cases act <;> try simp at service
     case enqueue =>
       cases move
-      cases ‹V7.Step _ _ _ _› <;> first
-      | obtain ⟨_, _, found⟩ : ∃ k dt, (body merge clock epoch).fleet.engine.eligibleSince k = some dt := ⟨_, _, by assumption⟩
-        cases found
-      | obtain ⟨_, _, found⟩ : ∃ k dt, (body merge clock epoch).fleet.engine.retries k = some dt := ⟨_, _, by assumption⟩
-        cases found
+      cases ‹V7.Step _ _ _ _›
+      case overdueChild => expose_names; cases queued
+      case reportRepeatedFailure => expose_names; cases recorded
     case engine act =>
       cases act <;> try simp at service
       case nudgeArchitect =>

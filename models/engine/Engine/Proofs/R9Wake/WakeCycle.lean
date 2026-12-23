@@ -96,7 +96,7 @@ private theorem frameTick {merge : OpaqueMerge.State} {s : RuleRunner.State} {cl
   constructor <;> simp only [tickReplay, changesCursor, GapControls.Cursor.withFleet,
     RuleRunner.NativeState.captureGap, f.limits, RuleRunner.NativeState.captureFleet,
     RuleRunner.NativeState.afterFleet, NativeDuties.State.captureFleet, ↓reduceIte,
-    Option.isSome_some, ite_true, tickKeepsRows]
+    Option.isSome_some, tickKeepsRows]
   all_goals first | exact nextFleet | exact f.unattached | exact f.request | exact f.limits | exact f.quiet |
     exact f.ordinary | exact f.control | exact f.duties | exact f.finalization | exact f.saved | exact f.workerSource
 
