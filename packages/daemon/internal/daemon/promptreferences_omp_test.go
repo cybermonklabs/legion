@@ -32,13 +32,12 @@ import (
 // is an operator's provider nothing listens on, so no credential the machine carries decides the
 // run (no probe here makes a model call). The Envoy plugin is the test fixture's, publishing the
 // interface as the real one does; the real one loads in TestTheRealPluginsOnTheRealOhMyPi. Every
-// path the test hands Oh My Pi sits under testbin.OMPDir rather than the caller's TMPDIR: Bun,
+// path the test hands Oh My Pi sits under testbin.OMPDirForChild rather than the caller's TMPDIR: Bun,
 // which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
 // pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
 // load, and its error then names Bun's limit.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	noAgent := "finds no task agent thermonuclear-deep-review (dispatched by dist/skills/legion-worker/SKILL.md)"
 	noRubric := "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md)"
@@ -61,7 +60,8 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			settings: "skills:\n  ignoredSkills:\n    - thermonuclear-deep-review\n", refusal: noRubric},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			root, envoyRoot := referencePlugin(t, dir, testCase.agent, testCase.rubric), testEnvoyPlugin(t, dir, nil)
@@ -76,7 +76,7 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			environ := []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
+			environ := []string{"HOME=" + home, "TMPDIR=" + dir, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 			if testCase.settings != "" {
 				config, err := os.OpenFile(filepath.Join(agentDir, "config.yml"), os.O_APPEND|os.O_WRONLY, 0)
 				if err != nil {
@@ -97,12 +97,12 @@ func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
 			log := slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))
 			var err error
 			if testCase.onPod {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log})
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot, RoleReferences: promptrefs.New(), Log: log, probeTempDir: dir})
 			} else {
 				installPlugins(t, omp, environ, envoyRoot, root)
 				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
 				// probes it.
-				err = pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+				err = pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 					contract: 3, log: log}.verify(context.Background())
 			}
 
@@ -140,9 +140,8 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
 // reads are the ones the entries write.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
@@ -157,7 +156,8 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=11\n", "LEGION_ENVOY_INTERFACE=11\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			dir := testbin.OMPDir(t)
+			t.Parallel()
+			dir := testbin.OMPDirForChild(t)
 			home := filepath.Join(dir, "home")
 			testbin.OMPHome(t, omp, home)
 			agentDir := filepath.Join(home, ".omp", "profiles", "legion", "agent")
@@ -166,7 +166,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 					"    apiKey: unused\n    models:\n      - id: probe-test\n        name: Probe test\n",
 				"config.yml": "modelRoles:\n  default: operator/probe-test\n",
 			})
-			environ := []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
+			environ := []string{"HOME=" + home, "TMPDIR=" + dir, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 			installPlugins(t, omp, environ, testCase.installed...)
 			env := map[string]string{}
 			for _, pair := range environ {
@@ -198,7 +198,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 			// The gate, in a pane's lane, against the contract the packed pi-legion declares: this
 			// daemon's. The image build's probe skips the agents' models, and so does this, since
 			// the profile configures none of the roles the shipped agents name.
-			gate := pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
+			gate := pluginGate{env: env, workDir: dir, probeTempDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
 				contract: api.DaemonAPIVersion(), skipAgentModels: true, log: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil))}
 			err := gate.verify(context.Background())
 			switch {
@@ -271,7 +271,7 @@ func pluginDir(t *testing.T) string {
 // gets its own unpack, so a test may take a file out of the release it was handed and reach no
 // other test's copy of it. The unpack (pluginDir) sits outside the checkout as well as off a path
 // that holds a '?' or a '\' (Bun loads no module from the one and reads the other as a separator,
-// testbin.OMPDir), so Oh My Pi resolves none of the plugin's imports from the repository's
+// testbin.OMPDirForChild), so Oh My Pi resolves none of the plugin's imports from the repository's
 // node_modules: a bundle missing a dependency fails here as it would where it is installed.
 func packedPlugin(t *testing.T, name string) string {
 	t.Helper()
@@ -293,11 +293,7 @@ func packedPlugin(t *testing.T, name string) string {
 // checkout, so parallel pack calls never modify the source manifest.
 //
 // A pack is shared while at least one test holds it, since packing builds Bun bundles and
-// tarballs. It is packed into a directory of the test that made it (pluginDir), which testtmp
-// removes when that test ends, so no holder may outlive that test. None of its callers does: each
-// of them, or a subtest of it, calls testbin.OMPDir, which sets TMPDIR for the whole process
-// (t.Setenv), so they run serially and a parent test outlives its subtests. The last holder
-// removes the pack's directory as well.
+// tarballs. The last holder removes the pack's directory.
 func packedRelease(t *testing.T, name string) string {
 	t.Helper()
 	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
@@ -308,7 +304,10 @@ func packedRelease(t *testing.T, name string) string {
 		defer packs.Unlock()
 		held := packs.byName[name]
 		if held == nil {
-			dir := pluginDir(t)
+			dir, err := os.MkdirTemp(filepath.Dir(pluginDir(t)), "legion-plugin-pack-")
+			if err != nil {
+				t.Fatalf("place the pack of %s: %v", name, err)
+			}
 			held = &packedTarball{dir: dir, done: make(chan struct{})}
 			packs.byName[name] = held
 			go func() {

@@ -126,7 +126,8 @@ type pluginGate struct {
 	env map[string]string
 	// workDir is the probes' working directory: the state directory, under which every pane's
 	// workspace lives, rather than wherever the operator started the daemon.
-	workDir string
+	workDir      string
+	probeTempDir string
 	// invocation is the OMP invocation, a shell fragment (omplaunch.ResolveInvocation's).
 	invocation string
 	// prefix is `omp_launch_prefix`.
@@ -1011,7 +1012,7 @@ func (g pluginGate) verifyClaude(ctx context.Context) error {
 
 // writeProbe writes an extension probe into a directory of its own, which the caller removes.
 func (g pluginGate) writeProbe(pattern string, source []byte) (string, string, error) {
-	dir, err := os.MkdirTemp("", pattern)
+	dir, err := os.MkdirTemp(g.probeTempDir, pattern)
 	if err != nil {
 		return "", "", fmt.Errorf("%s: create a probe directory: %w", g.label(), err)
 	}
@@ -1176,7 +1177,8 @@ type ImageProbe struct {
 	// only the contract probe and the plugin load probe, with the prompt references and the agents'
 	// models, and not the pi.agents probe, the session-storage probe or the Claude lane, which the
 	// image build's run (false) makes beside them.
-	BootRun bool
+	BootRun      bool
+	probeTempDir string
 }
 
 // defaultProbeTimeout is each image-probe and controller-probe attempt's budget: the default
@@ -1208,7 +1210,7 @@ func ProbeImage(ctx context.Context, p ImageProbe) error {
 		return errors.New("image probe: ImageProbe.ClaudeRoot and ImageProbe.ClaudeCodePin go together: the Claude lane checks the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs both of")
 	}
 	g := pluginGate{
-		env: p.Env, workDir: p.WorkDir, invocation: p.Omp, timeout: defaultProbeTimeout,
+		env: p.Env, workDir: p.WorkDir, probeTempDir: p.probeTempDir, invocation: p.Omp, timeout: defaultProbeTimeout,
 		retry: bootprobe.Image, contract: p.Contract,
 		pluginRoot: p.PluginRoot, envoyPluginRoot: p.EnvoyPluginRoot, claudeRoot: p.ClaudeRoot, claudeCodePin: p.ClaudeCodePin,
 		roleReferences: p.RoleReferences, skipAgentModels: p.SkipAgentModels,
