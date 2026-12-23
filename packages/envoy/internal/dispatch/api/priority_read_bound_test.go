@@ -27,9 +27,12 @@ import (
 const (
 	prioritiesReadReads    = 200
 	prioritiesReadQuantile = 0.9
-	// The corpus cites issues alone, so description references add one statement in one round
-	// trip (refs.TargetNames). The resolver takes the caller's existing viewer from the request
-	// (withRequestViewer) instead of reading it again.
+	// prioritiesReadReferenceStatements and prioritiesReadReferenceRoundTrips are what resolving
+	// the corpus's description references adds to the full form (readPriorityReferences), as a
+	// run of this test measured them on PostgreSQL 18.6 (2026-12-18): the corpus cites issues
+	// alone, so the resolver reads the cited issues (refs.TargetNames), a statement and a round
+	// trip. What the caller sees it takes from the sight gate's one read (referenceTargets,
+	// requestViewer), which requireShape counts beside the read's own.
 	prioritiesReadReferenceStatements = 1
 	prioritiesReadReferenceRoundTrips = 1
 )
@@ -73,12 +76,13 @@ const (
 // scan of events_issue_key_seq_key in the read's plans (prioritiesStatementPlan.eventProbes). fields
 // and pair say where the form's statement takes its member issues' fields and their newest-event
 // pair from, priority_members or issues, as a write of them onto priority_members alone shows
-// (prioritiesReadSources). In steady state the full read sends three statements in three round
-// trips, including its reference lookup, and the summary sends two in two. Each request also
-// sends the sight gate's one resolve in its own round trip (prioritiesRequest.requireShape).
-// The test fails if a read probes an event or takes a member issue's fields or its pair from
-// anywhere but priority_members. End-to-end time includes the gate; the database subtotal and
-// read plans do not. The gate's plan is logged separately (c-both-forms: gate).
+// (prioritiesReadSources). This is the steady state: the test fails, before it reads anything of
+// the read's statements, where a request sends other than the read's own 2 statements in 2 round
+// trips and the sight gate's one resolve of what the caller sees in 1 beside them
+// (prioritiesRequest.requireShape); and it fails where it probes an event, and where it takes a
+// member issue's fields or its pair from anything but priority_members. The resolve is no part of
+// the read's database time, plans or bound, which are the read's own as they were before the gate
+// sent it; a line of its own says what it took (c-both-forms: gate).
 //
 // Last, it holds each form's own statement to the two plans reading alike, the rule this read is
 // held under wherever its plans are read (planBuffersRatio), which this test holds for the
@@ -148,15 +152,17 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	target := form.target(nil)
 	described := form.called + " under " + served.plan.called
 	answer, request := served.warm(t, target)
-	// The request's shape first, every statement it sent counted: the read's own and the gate's one
-	// resolve beside them (requireShape). What follows reads the read's own statements by their
-	// text, so a request of other statements would time, plan and EXPLAIN those instead.
+	// The request's shape first, every statement it sent counted: the read's own, with the full
+	// form's resolve of the references its descriptions hold (prioritiesReadReferenceStatements),
+	// and the gate's one resolve beside them (requireShape). What follows reads the read's own
+	// statements by their text, so a request of other statements would time, plan and EXPLAIN
+	// those instead.
 	wantOwn := priorityBodyStatements + prioritiesReadReferenceStatements
-	wantOwnRoundTrips := priorityReadRoundTrips + prioritiesReadReferenceRoundTrips
+	wantOwnTrips := priorityReadRoundTrips + prioritiesReadReferenceRoundTrips
 	if form.summary {
-		wantOwn, wantOwnRoundTrips = prioritySummaryStatements, priorityReadRoundTrips
+		wantOwn, wantOwnTrips = prioritySummaryStatements, priorityReadRoundTrips
 	}
-	request.requireShape(t, form.called, wantOwn, wantOwnRoundTrips)
+	request.requireShape(t, form.called, wantOwn, wantOwnTrips)
 	statements, roundTrips := request.own, request.roundTrips-viewerResolveRoundTrips
 	if faults := readCorpusAnswerFaults(decodeBody[displaymodel.Priorities](t, answer), form.summary); len(faults) > 0 {
 		t.Fatalf("%s answers what the corpus was not built to answer, so its time would show nothing: %v", described, faults)
@@ -194,7 +200,9 @@ func measurePrioritiesRead(t *testing.T, corpus readCorpus, served prioritiesRea
 	for index, statement := range statements {
 		plans[index] = served.explain(t, statement)
 	}
-	// Report the gate separately from the database subtotal for the read's own statements.
+	// The gate's resolve is a statement of every request and no part of the read's own time,
+	// plans or bound, which are the read's alone, as they were before the gate sent it; its own
+	// line says what it took beside them.
 	resolve := served.explain(t, request.resolve)
 	t.Logf("c-both-forms: gate: form=%s plan=%s %s, 1 statement in 1 round trip beside the read's own: EXPLAIN (ANALYZE, BUFFERS) %.1f ms executing and %.1f planning, %.0f shared buffers (hit %.0f, read %.0f)\n%s",
 		form.name, served.plan.name, request.resolve.name, resolve.milliseconds, resolve.planning, resolve.buffers(), resolve.hit, resolve.read,

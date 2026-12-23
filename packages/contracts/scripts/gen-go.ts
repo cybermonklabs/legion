@@ -10,6 +10,13 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  ASSIGNEE_ACCEPTANCE_GENERATION,
+  ASSIGNEE_ACCEPTANCE_KIND,
+  ASSIGNEE_ACCEPTANCE_PLACE,
+  ASSIGNEE_ACCEPTANCE_ROLE,
+  ASSIGNEE_ACCEPTANCE_TASK,
+} from "../src/assignee-acceptance";
+import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
@@ -175,7 +182,7 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
-import { MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
+import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
   LISTENER_CALL_ATTEMPTS,
@@ -228,6 +235,7 @@ import {
   legionStateSubject,
   legionWakeSubject,
   MESSAGE_NOT_SENT_PREFIX,
+  mergeBotRunSubject,
   NO_PROJECT,
   roleSubject,
   SUBJECT_MAX_BYTES,
@@ -368,6 +376,14 @@ const legionStateSubjectText = goConcat(
   splitAtSentinels(legionStateSubject(projectSentinel), projectSentinel),
   ["token"]
 );
+const mergeBotRunSubjectText = goConcat(
+  splitAtSentinels(
+    mergeBotRunSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["token", "event"]
+);
 
 // job_recorded is the one case of CHECK_CI_CASES_ENDED that is no conclusion GitHub writes, so it
 // is the one ended case Go takes from the list: Go reads the ended conclusions from cievidence's
@@ -474,6 +490,9 @@ const IssueClaimUnresponsiveGrace = ${ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS} * time.
 // naming its event. Generated from MINTED_DEDUPE_KEY_PATTERN in packages/contracts, which the
 // hosts' dedupe reads too, so the stream and the hosts answer one question the same way.
 const MintedDedupeKeyPattern = ${JSON.stringify(MINTED_DEDUPE_KEY_PATTERN)}
+
+// GithubPushForcedField is the optional force flag in the GitHub push payload.
+const GithubPushForcedField = ${JSON.stringify(GITHUB_PUSH_FORCED_FIELD)}
 
 // ReceiptTimeoutCause is what a delivery attempt records when the listener never answered its
 // send. Generated from RECEIPT_TIMEOUT_CAUSE in packages/contracts so the string Dispatch writes
@@ -909,6 +928,14 @@ const (
 	StepInputCode      = ${JSON.stringify(STEP_INPUT_CODE)}
 	StepWriterCode     = ${JSON.stringify(STEP_WRITER_CODE)}
 	StepOtherIssueCode = ${JSON.stringify(STEP_OTHER_ISSUE_CODE)}
+)
+
+const (
+	AssigneeAcceptanceTask       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_TASK)}
+	AssigneeAcceptancePlace      = ${ASSIGNEE_ACCEPTANCE_PLACE}
+	AssigneeAcceptanceKind       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_KIND)}
+	AssigneeAcceptanceRole       = ${JSON.stringify(ASSIGNEE_ACCEPTANCE_ROLE)}
+	AssigneeAcceptanceGeneration = ${ASSIGNEE_ACCEPTANCE_GENERATION}
 )
 
 // The states of a step of an issue's plan in the steps read beside the results of a run that
@@ -1391,6 +1418,16 @@ const LegionStateSuffix = ${JSON.stringify(LEGION_STATE_SUFFIX)}
 
 func LegionStateSubject(token string) string {
 	return ${legionStateSubjectText}
+}
+
+// MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
+// project token is token: started, finished or unavailable, as
+// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
+// the merge bot reads it on its durable of the notification stream; "*" in both places names the
+// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
+// the runner's publish and the bot's filter name one family.
+func MergeBotRunSubject(token, event string) string {
+	return ${mergeBotRunSubjectText}
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -198,6 +201,126 @@ func TestAPersonalTokenOfASpelledOwnerIsHeld(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAHoldDropsCachedCredentialsOnTheWritingProcess(t *testing.T) {
+	hold := newGoogleHold(t)
+	const person = "ada@" + holdDomainOfTheseTests
+	hold.signIn(person, "g-ada")
+	token := personalTokenOwnedBy(t, hold.database, person, model.ScopePerson)
+	generation, err := hold.sessions.EnsureSession(t.Context(), person)
+	if err != nil {
+		t.Fatalf("ensure the signed-in generation: %v", err)
+	}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person, generation, testSigningKey, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Now())
+	first, second := identity.NewCache(fake), identity.NewCache(fake)
+	hold.membership.Cache = first
+	build := func(cache *identity.Cache) (http.Handler, identity.CookieIdentity) {
+		membership := &identity.Membership{
+			People: hold.people, Sessions: hold.sessions, SignIn: hold.flow, Rule: hold.rule, Cache: cache,
+		}
+		handler, _, _ := newTestServer(t, testServerOptions{store: hold.database, standing: membership, identityCache: cache})
+		return handler, identity.CookieIdentity{SigningKey: testSigningKey, Sessions: hold.sessions, Membership: membership, Cache: cache}
+	}
+	writer, writerCookie := build(first)
+	reader, readerCookie := build(second)
+	askToken := func(server http.Handler) *httptest.ResponseRecorder {
+		return agentRequest(t, server, http.MethodGet, "/api/v1/whoami", nil, token)
+	}
+	askCookie := func(browser identity.CookieIdentity) (string, error) {
+		r := httptest.NewRequest(http.MethodGet, "https://dispatch.example/", nil)
+		r.AddCookie(cookie)
+		return browser.Login(r)
+	}
+	requireLive := func(what string, server http.Handler, browser identity.CookieIdentity) {
+		t.Helper()
+		if response := askToken(server); response.Code != http.StatusOK {
+			t.Fatalf("%s token = %d %s, want 200", what, response.Code, response.Body.String())
+		}
+		if who, err := askCookie(browser); err != nil || who != person {
+			t.Fatalf("%s cookie = %q, %v, want %s", what, who, err, person)
+		}
+	}
+	requireRefused := func(what string, server http.Handler, browser identity.CookieIdentity) {
+		t.Helper()
+		requireHeldRefusal(t, askToken(server), what+" personal token")
+		if who, err := askCookie(browser); !errors.Is(err, identity.ErrNoIdentity) || who != "" {
+			t.Fatalf("%s cookie = %q, %v, want no identity", what, who, err)
+		}
+	}
+	requireLive("first process before the hold", writer, writerCookie)
+	requireLive("second process before the hold", reader, readerCookie)
+	hold.google.RefuseRefreshOf(person)
+	hold.confirmedAgo(person, 2*identity.MembershipMaxAge)
+	if _, err := hold.membership.Confirm(t.Context(), person); !errors.Is(err, identity.ErrEndedHeld) || !hold.recordsAHold(person) {
+		t.Fatalf("refresh did not commit the hold: %v", err)
+	}
+	requireRefused("writing process immediately after the hold", writer, writerCookie)
+	fake.Advance(identity.IdentityCacheTTL - time.Nanosecond)
+	requireLive("second process just before its entries expire", reader, readerCookie)
+	fake.Advance(time.Nanosecond)
+	requireRefused("second process at the cache deadline", reader, readerCookie)
+	requireRefused("second process reusing its refreshed held entry", reader, readerCookie)
+}
+
+func TestBrokerHoldCacheAndLockedWrite(t *testing.T) {
+	hold := newGoogleHold(t)
+	const person = "ada@" + holdDomainOfTheseTests
+	const token = "adas-broker-token-with-a-cached-hold"
+	hold.signIn(person, "g-ada")
+	fake := clocktest.New(time.Now())
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := newBrokerCaller(t)
+	answer := liveNamedTokenAt(caller.jkt, fake.Now())
+	answer.Person = person
+	broker.Says(token, answer)
+	build := func(cache *identity.Cache) *server {
+		return &server{deps: Deps{Store: hold.database, Standing: hold.membership, People: hold.people,
+			IdentityCache: cache, Clock: fake, BrokerTokens: stubBrokerTokens(t, broker, func(options *ciphertoken.Options) { options.Now = fake.Now })(hold.database)}}
+	}
+	hold.membership.Cache = identity.NewCache(fake)
+	writer, reader := build(hold.membership.Cache), build(identity.NewCache(fake))
+	check := func(server *server) error {
+		request := caller.presenting(t, http.MethodGet, "/ws/live", token, nil).WithContext(t.Context())
+		return server.brokerTokenStillLive(request)
+	}
+	requireHeld := func(what string, err error) {
+		t.Helper()
+		var refused *apiError
+		if !errors.As(err, &refused) || refused.code != apicode.MembershipHeld {
+			t.Fatalf("%s: %v, want MEMBERSHIP_HELD", what, err)
+		}
+	}
+	for _, process := range []*server{writer, reader} {
+		if err := check(process); err != nil {
+			t.Fatalf("warm both broker hold entries: %v", err)
+		}
+	}
+	hold.google.RefuseRefreshOf(person)
+	hold.confirmedAgo(person, 2*identity.MembershipMaxAge)
+	if _, err := hold.membership.Confirm(t.Context(), person); !errors.Is(err, identity.ErrEndedHeld) || !hold.recordsAHold(person) {
+		t.Fatalf("refresh did not commit the hold: %v", err)
+	}
+	requireHeld("writing process's first broker socket check after the hold", check(writer))
+	if err := check(reader); err != nil {
+		t.Fatalf("second process with an unexpired broker hold entry: %v, want still live", err)
+	}
+	relay := caller.presenting(t, http.MethodPost, "/api/v1/credential-requests/rec1/approve", token, nil).WithContext(t.Context())
+	write, err := reader.beginPersonCredentialWrite(relay, model.BrowserActor(person), nil, "", true)
+	if err == nil {
+		write.close()
+	}
+	requireHeld("second process's transaction-locked relay with a warm broker entry", err)
+	fake.Advance(identity.IdentityCacheTTL - time.Nanosecond)
+	if err := check(reader); err != nil {
+		t.Fatalf("second process's broker socket check just before the cache deadline: %v, want still live", err)
+	}
+	fake.Advance(time.Nanosecond)
+	requireHeld("second process's broker socket check at the cache deadline", check(reader))
 }
 
 // TestARuleThatHoldsNobodyLeavesARecordedHoldUnread: only the Google sign-in rule holds anyone
@@ -489,13 +612,14 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 		resolutions := clocktest.New(time.Now())
 		opened := resolutions.Now()
 		rig := newLiveSocketRig(t, testServerOptions{clock: resolutions, liveSocketClock: clocktest.Held(), standing: standingAnswers{}}, nil)
-		heartbeat := rig.served.deps.StreamHeartbeat
+		heartbeat := rig.served.deps.CredentialCheck
 		token := personalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
 		client := rig.dial(t, withBearer(token))
 
 		next := driveHeartbeats(t, rig.served, resolutions, opened.Add(heartbeat), 3, heartbeat, 1)
 		client.sentNothingUnread(t, "the socket of alice's personal token while she is not held")
 		holdPerson(t, rig.database, "alice", "")
+		rig.served.deps.IdentityCache.ForgetLogin("alice")
 		requireClosedByTheHeartbeatAfter(t, resolutions, client, next, heartbeat, "the socket of alice's personal token")
 	})
 	t.Run("a broker token's socket, held through introspection alone", func(t *testing.T) {
@@ -505,7 +629,7 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 		opened := fake.Now()
 		broker := ciphertokentest.NewStubBroker(t)
 		rig := newLiveSocketRig(t, testServerOptions{
-			clock: fake, liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(), streamHeartbeat: heartbeat,
+			clock: fake, liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(), credentialCheck: heartbeat,
 			brokerTokens: stubBrokerTokens(t, broker, func(options *ciphertoken.Options) { options.Now = fake.Now }),
 			standing:     standingAnswers{},
 		}, nil)
@@ -525,6 +649,67 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 			t.Fatalf("alice's row records a hold (%t, %v): the socket was to close on the broker's answer alone", recorded, err)
 		}
 	})
+}
+
+// The writing process drops its entry before its first check. The other process proves the
+// cache lifetime part of the bound, since nobody drops its warmed entry.
+func TestAPersonalTokenSocketClosesWithinNineSecondsOfAHold(t *testing.T) {
+	for _, sameProcess := range []bool{true, false} {
+		name := "second process reaches the cache deadline"
+		if sameProcess {
+			name = "writing process drops before the next check"
+		}
+		t.Run(name, func(t *testing.T) {
+			hold := newGoogleHold(t)
+			const person = "ada@" + holdDomainOfTheseTests
+			hold.signIn(person, "g-ada")
+			fake := clocktest.New(time.Now())
+			cache := identity.NewCache(fake)
+			hold.membership.Cache = cache
+			if !sameProcess {
+				hold.membership.Cache = identity.NewCache(fake)
+			}
+			rig := newLiveSocketRig(t, testServerOptions{
+				store: hold.database, standing: hold.membership, identityCache: cache, clock: fake,
+				liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(),
+			}, nil)
+			check := rig.served.deps.CredentialCheck
+			if budget := identity.IdentityCacheTTL + check + defaultSocketCheckBound; budget > 9*time.Second {
+				t.Fatalf("credential cache + next check + check time = %s, want at most 9s", budget)
+			}
+			token := personalTokenOwnedBy(t, hold.database, person, model.ScopePerson)
+			client := rig.dial(t, withBearer(token))
+			heldAt := fake.Now()
+			first := heldAt.Add(check)
+			awaitArmedAt(t, fake, "the first credential check", first)
+			hold.google.RefuseRefreshOf(person)
+			hold.confirmedAgo(person, 2*identity.MembershipMaxAge)
+			if _, err := hold.membership.Confirm(t.Context(), person); !errors.Is(err, identity.ErrEndedHeld) || !hold.recordsAHold(person) {
+				t.Fatalf("refresh did not commit the hold: %v", err)
+			}
+			next := first
+			if !sameProcess {
+				for next.Before(heldAt.Add(identity.IdentityCacheTTL)) {
+					next = driveHeartbeats(t, rig.served, fake, next, 1, check, 1)
+				}
+			}
+			fake.Set(next.Add(-time.Nanosecond))
+			if !client.open() {
+				t.Fatal("the socket closed before the first check that could see the hold")
+			}
+			awaitArmedAt(t, fake, "the first credential check that can see the hold", next)
+			fake.Set(next)
+			if _, ended := testwait.Within(client.ended, 9*time.Second-next.Sub(heldAt)); !ended {
+				t.Fatal("the socket remained open at the nine-second hold bound")
+			}
+			if code, _ := client.closeCode(t); code != gws.ClosePolicyViolation {
+				t.Fatalf("the first check that could see the hold closed with %d, want 1008", code)
+			}
+			if elapsed := next.Sub(heldAt) + defaultSocketCheckBound; elapsed > 9*time.Second {
+				t.Fatalf("close-check bound after the hold = %s, want at most 9s", elapsed)
+			}
+		})
+	}
 }
 
 // TestAMintAtAnAddressAnotherAccountHoldsIsRefused: while another Google account's sign-in holds

@@ -561,9 +561,10 @@ func revokeUnkeptGitHubToken(ctx context.Context, client *githuboauth.Client, to
 // and the verified browser principal the request's own credential names for that person
 // (identity.PrincipalIdentity's Principal, which signs nobody in again); an identity that names no
 // principal (a header identity, a server nobody signs in to) answers its person, or its refusal,
-// and none.
+// and none. The sign-in is a span of the request's authentication time (api.TimeSignIn), which
+// the mount's Background.TimeAuth observes, as r.login's is.
 func (r *router) browserPrincipal(req *http.Request) (string, auth.Principal, bool, error) {
-	email, err := r.ctx.Identity.Login(req)
+	email, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		return "", auth.Principal{}, false, err
 	}

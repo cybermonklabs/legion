@@ -149,9 +149,10 @@ func (s prioritiesReadServer) read(t *testing.T, target string) time.Duration {
 	return took
 }
 
-// warm makes one read of target to cache its display trees (displayTreeReader.resolve), then
-// the counted read and subsequent reads, prioritiesReadWarmReads in all after the cache fill.
-// It returns the counted read's response and what it sent (prioritiesRequest).
+// warm makes one read of target, which reads every description's display tree into the process
+// (displayTreeReader.resolve), as a deployment's first read after it starts does, then the
+// counted read and the reads after it, prioritiesReadWarmReads in all, and answers the counted
+// read's response and what it sent (prioritiesRequest).
 func (s prioritiesReadServer) warm(t *testing.T, target string) (*httptest.ResponseRecorder, prioritiesRequest) {
 	t.Helper()
 	s.read(t, target)
@@ -193,11 +194,12 @@ func newPrioritiesRequest(t *testing.T, sent []speedStatement, roundTrips int) p
 	return request
 }
 
-// requireShape stops t unless the request sent the read's own statements in the expected
-// round trips plus the gate's one resolve. The failure names every statement.
-func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wantOwnRoundTrips int) {
+// requireShape stops t unless the request was the read's own wantOwn statements in wantOwnTrips
+// round trips and the gate's one resolve beside them, the whole request held at once so its count
+// is every statement it sent; the failure names each statement and which is the resolve.
+func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wantOwnTrips int) {
 	t.Helper()
-	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, wantOwnRoundTrips+viewerResolveRoundTrips
+	wantStatements, wantRoundTrips := wantOwn+viewerResolveStatements, wantOwnTrips+viewerResolveRoundTrips
 	if len(r.sent) == wantStatements && r.roundTrips == wantRoundTrips {
 		return
 	}
@@ -206,7 +208,7 @@ func (r prioritiesRequest) requireShape(t *testing.T, called string, wantOwn, wa
 		named[index] = fmt.Sprintf("%d. %s (%.60s…)", index+1, statement.name, strings.Join(strings.Fields(statement.sql), " "))
 	}
 	t.Fatalf("%s sends %d statements in %d round trips, want %d in %d, the read's own %d in %d and the sight gate's resolve (access.Resolve) in %d: %s",
-		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, wantOwnRoundTrips, viewerResolveRoundTrips,
+		called, len(r.sent), r.roundTrips, wantStatements, wantRoundTrips, wantOwn, wantOwnTrips, viewerResolveRoundTrips,
 		strings.Join(named, "; "))
 }
 

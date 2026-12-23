@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // productionCheckColumns reads the look id's three columns and opened_generation, which an older
@@ -138,16 +139,15 @@ func (s *Postgres) CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, 
 }
 
 func (s *Postgres) OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error) {
-	return openProductionChecks(ctx, tx, "", "list the open production checks")
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	return listProductionChecks(ctx, tx, `where closed_at is null order by opened_at, issue`, "list the open production checks")
 }
 
 func (s *Postgres) OpenProductionChecksOfTree(ctx context.Context, tx pgx.Tx, tree string) ([]ProductionCheck, error) {
-	return openProductionChecks(ctx, tx, tree, fmt.Sprintf("list the open production checks of tree %s", tree))
-}
-
-// openProductionChecks is every open check, of tree when tree is not "", oldest opened first.
-func openProductionChecks(ctx context.Context, tx pgx.Tx, tree, describe string) ([]ProductionCheck, error) {
-	return listProductionChecks(ctx, tx, `where closed_at is null and ($1::text = '' or tree = $1::text) order by opened_at, issue`, describe, tree)
+	return listProductionChecks(ctx, tx, `where closed_at is null and tree = $1 order by opened_at, issue`,
+		fmt.Sprintf("list the open production checks of tree %s", tree), tree)
 }
 
 func listProductionChecks(ctx context.Context, tx pgx.Tx, clause, describe string, values ...any) ([]ProductionCheck, error) {

@@ -176,9 +176,10 @@
 // admits the browser's sign-in cookie or an access token the secrets broker issued under
 // DPoP (Demonstrating Proof of Possession). A token admits a read-only connection. The handler
 // reads no other Authorization header. During the connection it rechecks only the credential that
-// admitted it. A room of a document of a project that credential cannot see answers 404 as a room
-// no document has, and an open socket closes at its next heartbeat once that credential can no
-// longer see the project.
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
+// 404 as a room no document has, and an open socket whose credential can no longer see the project
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -278,6 +279,9 @@
 //
 // The socket rotates with code 4001 at a random age from contracts.LiveSocketMinAge
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
+// A credential check that must retry through a new upgrade also closes the live socket
+// with 4001 and reason credential expired.
+//
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
 //

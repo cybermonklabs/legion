@@ -46,6 +46,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -339,6 +341,16 @@ type providerConfig struct {
 	// personSignIns gives the exchange the two writers a person's sign-in on a machine needs, for
 	// a registry NewRig built with WithPersonSignIn's Google issuer in it.
 	personSignIns bool
+	// keysWaitArm is WithKeysWaitArm's arm, testwait.BoundArm(t) unless a test replaces it.
+	keysWaitArm oidc.WaitArm
+}
+
+// WithKeysWaitArm replaces the arm NewOAuthProvider gives the registry it builds
+// (bootIdentities: the boot's keys and the Kubernetes provider's own issuer set) and the exchange's
+// keys deadline. The default is testwait.BoundArm(t); nil keeps those production bounds. It does
+// not change an injected registry, including NewRig's, or ClusterCallers' and ClusterPods' arms.
+func WithKeysWaitArm(arm oidc.WaitArm) ProviderOption {
+	return func(c *providerConfig) { c.keysWaitArm = arm }
 }
 
 // WithSecondCluster names second beside the provider's own cluster issuer, as a broker with
@@ -553,7 +565,13 @@ func WithStoreCheck(check func(ctx context.Context) error) Option {
 // routes Dispatch's server calls, and mounts api.Register on an httptest.Server as
 // cmd/cipherd/main.go and api_test.go's newTestServer mount it, but with no answer recorder in
 // front (answer.Middleware): its answers carry no answer id, and its Registry counts none of
-// them. It skips t when BROKER_TEST_DATABASE_URL is unset (storetest.Open's own contract).
+// them. It moves these bounds to t's give-up: each route's bound, the member-kind read and the
+// edge's health ping (its server clock's WithTimeout, clocktest.TimeoutsAtGiveUp), the exchange's
+// keys deadline and every read of its registry's issuers (testwait.BoundArm); the identity keys
+// deadline, the request's deadline less a reserve, follows the route's bound to near the give-up.
+// A test of one of those bounds registers a server of its own with api.Register, on a clock whose
+// WithTimeout is not wrapped and with no arm. It skips t when BROKER_TEST_DATABASE_URL is unset
+// (storetest.Open's own contract).
 func NewRig(t *testing.T, options ...Option) *Rig {
 	t.Helper()
 	config := rigConfig{lease: time.Hour, accessLifetime: 15 * time.Minute}
@@ -684,6 +702,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	// The rig's identity registry is built once here: it reads every launcher credential's subject
 	// and spells every pod principal enrollment and requests act on, and the OAuth provider's
 	// exchange trades through the same one, as cmd/cipherd gives all three the one registry.
+	arm := testwait.BoundArm(t)
 	signInDomain := ""
 	if config.personSignIn != nil {
 		signInDomain = SignInDomain
@@ -698,7 +717,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	for setting, value := range config.exchangeListings {
 		exchangeListings[setting] = value
 	}
-	booted := newIdentities(t, issuer, config.personSignIn, second, signInDomain, exchangeListings)
+	booted := newIdentities(t, issuer, config.personSignIn, second, arm, signInDomain, exchangeListings)
 	identities := booted.Registry
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: config.lease, Pod: booted.Pods, Issuers: booted.Issuers,
@@ -793,6 +812,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: prefix, SettingsFields: storeFields,
 		Approval: NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate)),
 		Hold:     gate,
+		Clock:    clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 	}
 	// The reread buckets of WithRereadBudget's or the opened store's budget, as cipherd builds
 	// them from the store it mounts; otherwise the api's default limits.
@@ -892,11 +912,9 @@ const MachineLoginURL = "https://dispatch.example/credentials/machine"
 // accounts and the one workflow the Rig's constants name. With google nil it lists no machine, so
 // there is no box a person could have signed in on and no domain to hold one to. A google issuer
 // adds the google provider WithGoogleIssuer describes: google as BROKER_GOOGLE_OIDC_ISSUER, its
-// machine and person audiences, and the one fleet BROKER_SIGNIN_DEVICE_AUDIENCE needs. A person
-// signing in on that fleet's machine is held to signInDomain (BROKER_SIGNIN_DOMAIN), and an empty
-// one admits nobody. A second cluster issuer names the two first and second, both taken by the
-// exchange (WithSecondCluster).
-func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, signInDomain string, listings ...map[string]string) identityboot.Boot {
+// machine and person audiences, its fleet and the allowed sign-in domain.
+// The arm reaches every read of these issuers; nil keeps the production bounds.
+func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer, arm oidc.WaitArm, signInDomain string, listings ...map[string]string) identityboot.Boot {
 	t.Helper()
 	env := map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE": podAudience,
@@ -924,14 +942,16 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer,
 		env["BROKER_SIGNIN_DEVICE_AUDIENCE"] = GooglePersonAudience
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
-	return bootIdentities(t, env, identity.Shared{SignInDomain: signInDomain})
+	return bootIdentities(t, env, arm, identity.Shared{SignInDomain: signInDomain})
 }
 
 // bootIdentities uses the test context so issuer retry workers stop before the fixture closes.
-func bootIdentities(t testing.TB, env map[string]string, shared identity.Shared) identityboot.Boot {
+func bootIdentities(t testing.TB, env map[string]string, arm oidc.WaitArm, shared identity.Shared) identityboot.Boot {
 	t.Helper()
-	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(shared),
-		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	b, err := identityboot.Open(t.Context(), identitySettings(t, env).WithShared(shared).WithWaitArm(arm),
+		func(ctx context.Context, url string) (*oidc.Keys, error) {
+			return oidc.NewKeys(ctx, url, oidc.WithWaitArm(arm))
+		})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -944,7 +964,7 @@ func bootIdentities(t testing.TB, env map[string]string, shared identity.Shared)
 // (Subjects) of another package's rig need, so such a rig names no provider package itself.
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	return bootIdentities(t, nil, identity.Shared{}).Registry
+	return bootIdentities(t, nil, testwait.BoundArm(t), identity.Shared{}).Registry
 }
 
 // ClusterCallers is what the identity registry hands the broker's API for a cluster whose
@@ -964,10 +984,11 @@ func ClusterPods(t testing.TB, issuer, audience string) identity.PodVerifier {
 }
 
 // clusterBoot is the identity registry of a broker told about one cluster, whose projected tokens
-// issuer signs, held to audience.
+// issuer signs, held to audience. Its reads of that issuer wait at t's give-up (testwait.BoundArm,
+// through bootIdentities): no caller measures their bounds.
 func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
-	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, identity.Shared{})
+	return bootIdentities(t, map[string]string{"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience}, testwait.BoundArm(t), identity.Shared{})
 }
 
 // identitySettings is every identity provider's settings read from env, as the broker reads them
@@ -1006,7 +1027,7 @@ const DeviceLifetime = 15 * time.Minute
 // WithGoogleIssuer, it takes a machine's and a person's Google identity tokens too.
 func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, opts ...ProviderOption) *oauth.Provider {
 	t.Helper()
-	var config providerConfig
+	config := providerConfig{keysWaitArm: testwait.BoundArm(t)}
 	for _, opt := range opts {
 		opt(&config)
 	}
@@ -1019,7 +1040,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	}
 	identities := config.identities
 	if identities == nil {
-		identities = newIdentities(t, issuer, config.google, config.secondCluster, "").Registry
+		identities = newIdentities(t, issuer, config.google, config.secondCluster, config.keysWaitArm, "").Registry
 	}
 	// The enrollment service the provider revokes a reused login's credential through and, given
 	// WithGoogleIssuer, mints a machine's credential and records a person's sign-in through, as
@@ -1035,9 +1056,10 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 		t.Fatalf("OAuth secret: %v", err)
 	}
 	exchangeConfig := oauth.ExchangeConfig{
-		Registry: identities,
-		Projects: config.projectAccess,
-		Hold:     config.hold,
+		Registry:    identities,
+		Projects:    config.projectAccess,
+		Hold:        config.hold,
+		KeysWaitArm: config.keysWaitArm,
 	}
 	if config.google != nil || config.personSignIns {
 		exchangeConfig.MachineCredentials = enrollments.MachineCredentials()

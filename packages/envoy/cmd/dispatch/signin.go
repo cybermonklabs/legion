@@ -1,13 +1,11 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -18,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
-
-// plainRefreshTokenRetireTimeout bounds the boot's retirement of the refresh tokens people holds
-// in plain text, so a sign-in pool that does not answer delays the start by this much at most.
-const plainRefreshTokenRetireTimeout = 30 * time.Second
 
 // googleIssuer is Google's OpenID Connect issuer, the one issuer whose ID tokens carry `hd`, the
 // Workspace domain of the account. go-oidc also accepts a token whose `iss` is Google's schemeless
@@ -69,10 +63,17 @@ func signInSettingNames() string {
 // whose tokens carry no `hd`, unless a test serves that issuer in Google's place
 // (boot.TestSignInDomainIssuer); a domain that is not a lowercase DNS name; a group under Google's
 // issuer, whose tokens carry no `cognito:groups`. A deployment with the issuer, client ID, client
-// secret and group of a Cognito pool reaches none of them.
-func checkSignInSettings(boot bootConfig, identityMode string) error {
-	if err := oidc.IssuerRefusal("DISPATCH_SIGNIN_ISSUER", boot.SignInIssuer); err != nil {
-		return err
+// secret and group of a Cognito pool reaches none of them. Beside an identityMode resolveIdentity
+// refuses, which a fix may make any identity, it refuses only what every identity refuses
+// (checkSignInSettingsBesideRefusedIdentity).
+func checkSignInSettings(boot bootConfig, identityMode string, problems *settingProblems) {
+	const issuer = "DISPATCH_SIGNIN_ISSUER"
+	const group = "DISPATCH_SIGNIN_GROUP"
+	const domain = "DISPATCH_SIGNIN_DOMAIN"
+	problems.invalid(issuer, oidc.IssuerRefusal(issuer, boot.SignInIssuer))
+	if identityModeRefusal(identityMode) != nil {
+		checkSignInSettingsBesideRefusedIdentity(boot, problems)
+		return
 	}
 	var set []string
 	for _, setting := range signInSettings(boot) {
@@ -81,10 +82,18 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 		}
 	}
 	if strings.HasPrefix(identityMode, "header:") && len(set) > 0 {
-		return fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", "))
+		problems.group("conflict", fmt.Errorf("%s must be unset because header identity and Google sign-in cannot share a deployment: header identity is only for tests and local harnesses", strings.Join(set, ", ")), set...)
+		return
 	}
 	if boot.SignInGroup != "" && boot.SignInDomain != "" {
-		return errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
+		err := errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
+		// A domain that is no lowercase DNS name is refused itself, and its fix to unset leaves
+		// the group alone, which cookie identity takes, so the group is named only beside a
+		// domain that is one.
+		if checkDomainShape(boot.SignInDomain) == nil {
+			problems.add(group, "conflict", err)
+		}
+		problems.add(domain, "conflict", err)
 	}
 	if len(set) > 0 {
 		var missing []string
@@ -93,28 +102,44 @@ func checkSignInSettings(boot bootConfig, identityMode string) error {
 				missing = append(missing, setting.name)
 			}
 		}
-		if boot.SignInGroup == "" && boot.SignInDomain == "" {
-			if len(missing) == 0 {
-				return fmt.Errorf("Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
-			}
-			missing = append(missing, signInRuleChoice)
+		ruleMissing := boot.SignInGroup == "" && boot.SignInDomain == ""
+		var err error
+		switch {
+		case ruleMissing && len(missing) == 0:
+			err = fmt.Errorf("the Google sign-in needs %s: %s set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing", signInSettingNames(), strings.Join(set, ", "))
+		case ruleMissing:
+			err = fmt.Errorf("the Google sign-in needs %s: %s set, %s, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "), signInRuleChoice)
+		case len(missing) > 0:
+			err = fmt.Errorf("the Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
 		}
-		if len(missing) > 0 {
-			return fmt.Errorf("Google sign-in needs %s: %s set, %s missing", signInSettingNames(), strings.Join(set, ", "), strings.Join(missing, ", "))
+		problems.group("required", err, missing...)
+		if ruleMissing {
+			problems.group("required", err, group, domain)
 		}
 	}
 	if boot.SignInDomain != "" {
-		if boot.SignInIssuer != googleIssuer && !boot.TestSignInDomainIssuer {
-			return fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer))
+		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer && !boot.TestSignInDomainIssuer {
+			problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
 		}
-		if err := checkDomainShape(boot.SignInDomain); err != nil {
-			return err
-		}
+		problems.invalid(domain, checkDomainShape(boot.SignInDomain))
 	}
 	if boot.SignInGroup != "" && boot.SignInIssuer == googleIssuer {
-		return fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer)
+		problems.add(group, "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from %s carries none; set DISPATCH_SIGNIN_DOMAIN instead", googleIssuer))
 	}
-	return nil
+}
+
+// checkSignInSettingsBesideRefusedIdentity reports conflicts shared by all supported choices.
+// A malformed domain is refused on its own, so fixing it to be unset may leave a valid group.
+func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *settingProblems) {
+	domainTaken := false
+	if boot.SignInDomain != "" {
+		err := checkDomainShape(boot.SignInDomain)
+		problems.invalid("DISPATCH_SIGNIN_DOMAIN", err)
+		domainTaken = err == nil
+	}
+	if boot.SignInGroup != "" && (domainTaken || boot.SignInIssuer == googleIssuer) {
+		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and header identity takes no group", googleIssuer))
+	}
 }
 
 // checkDomainShape refuses a DISPATCH_SIGNIN_DOMAIN that is not a lowercase DNS name
@@ -155,8 +180,8 @@ func parseOriginList(name, value string) ([]string, error) {
 }
 
 // parseAddressLists reads DISPATCH_SERVED_ORIGINS and DISPATCH_FORMER_ORIGINS from env, each list
-// as parseOriginList reads it, for main's boot (resolveBootConfig) and rebuild-refs
-// (rebuildRefsOrigins) alike.
+// as parseOriginList reads it, for rebuild-refs (rebuildRefsOrigins); the boot reads each list
+// beside the other settings (collectBootFeatures).
 func parseAddressLists(env settingValues) (served, former []string, err error) {
 	if served, err = parseOriginList("DISPATCH_SERVED_ORIGINS", env.get("DISPATCH_SERVED_ORIGINS")); err != nil {
 		return nil, nil, err
@@ -186,6 +211,12 @@ func parseAddressLists(env settingValues) (served, former []string, err error) {
 // Main checks it once the canonical origin resolves, and rebuild-refs before it opens the database
 // (rebuildRefsOrigins). Two empty lists pass.
 func checkServedOrigins(boot bootConfig, serverURL string) error {
+	var problems settingProblems
+	collectServedOrigins(boot, serverURL, &problems)
+	return problems.first()
+}
+
+func collectServedOrigins(boot bootConfig, serverURL string, problems *settingProblems) {
 	lists := []struct {
 		name    string
 		entries []string
@@ -197,14 +228,21 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 		}
 	}
 	if len(set) == 0 {
-		return nil
+		return
 	}
-	if boot.DevSignIn {
-		return fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and "))
+	if boot.DevSignIn && !problems.has("DISPATCH_DEV_SIGNIN") {
+		problems.group("conflict", fmt.Errorf("%s must be unset with DISPATCH_DEV_SIGNIN=1, which answers every Host but DISPATCH_SERVER_URL's 421 HOST_MISMATCH, so Dispatch could serve no other address", strings.Join(set, " and ")), set...)
+		return
+	}
+	if problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		return
 	}
 	canonical, err := url.Parse(serverURL)
 	if err != nil || canonical.Hostname() == "" {
-		return fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", set[0])
+		for _, name := range set {
+			problems.add(name, "conflict", fmt.Errorf("%s: needs DISPATCH_SERVER_URL (or dispatch.serverUrl in envoy.json), the canonical origin each address is beside", name))
+		}
+		return
 	}
 	const ownHost = "each address of Dispatch's must be on a host name of its own"
 	held := []taken{{canonical, "DISPATCH_SERVER_URL's", ownHost}}
@@ -224,13 +262,10 @@ func checkServedOrigins(boot bootConfig, serverURL string) error {
 			if former {
 				others = slices.Concat(held, proofs)
 			}
-			if err := refuseTakenHost(list.name, index, len(list.entries), origin, others); err != nil {
-				return err
-			}
+			problems.add(list.name, "conflict", refuseTakenHost(list.name, index, len(list.entries), origin, others))
 			held = append(held, taken{origin, fmt.Sprintf("%s entry %d's", list.name, index+1), ownHost})
 		}
 	}
-	return nil
 }
 
 // taken is an address of Dispatch's whose host name an entry of a setting may not have: whose
@@ -298,7 +333,7 @@ func signInFlowOn(boot bootConfig, c clock.Clock, options ...oidc.LazyOption) *o
 // signed with (sessionSigningKey): the store seals each refresh token under the current key and
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
-// token, which stays for the next boot.
+// token, which stays for the next repair pass.
 func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*peoplestore.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
@@ -311,19 +346,6 @@ func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.
 	return peoplestore.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
 }
 
-// retirePlainRefreshTokens is the boot's retirement of the refresh tokens people holds in plain
-// text (peoplestore.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
-// that does not answer, or has not been discovered, fails each token not yet revoked, and the start
-// goes on. It logs the counts, never a token; each token the pool did not revoke has its own ERROR
-// line, and stays for the next boot.
-func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleStore, clk bootClock, timeout time.Duration) {
-	bootTask(ctx, clk, timeout, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
-		func(ctx context.Context) ([]any, error) {
-			retired, failed, err := people.RetirePlainRefreshTokens(ctx)
-			return []any{"retired", retired, "failed", failed}, err
-		})
-}
-
 // requestIdentityFor is how a browser request names its person under boot: a header-identity
 // server takes the header's email. A cookie server verifies its signed session cookie and, with
 // sign-in configured, confirms at least hourly that the person is still in DISPATCH_SIGNIN_GROUP
@@ -334,20 +356,23 @@ func retirePlainRefreshTokens(ctx context.Context, people *peoplestore.PgPeopleS
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn. The cookie identity reads browser principals from
 // people where it keeps them (auth.PrincipalStore: peoplestore.PgPeopleStore does), so a verified
-// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal). Each
+// identity, and the cookie identity's membership, keeps and drops its entries in cache, the
+// process's one identity cache, which main gives the router too, so the API's personal tokens,
+// its sign-out and its sign-in callback share it.
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow, cache *identity.Cache) identity.Identity {
 	if boot.IdentityHeader != "" {
-		return identity.HeaderIdentity{People: people}
+		return identity.HeaderIdentity{People: people, Cache: cache}
 	}
 	if boot.SignInIssuer == "" && !boot.DevSignIn {
 		return identity.NoBrowserIdentity{}
 	}
-	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions, Cache: cache}
 	if principals, ok := people.(auth.PrincipalStore); ok {
 		cookieIdentity.Principals = principals
 	}
 	if signIn != nil {
-		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
+		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot), Cache: cache}
 	}
 	return cookieIdentity
 }

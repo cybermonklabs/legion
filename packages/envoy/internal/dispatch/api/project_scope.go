@@ -73,7 +73,8 @@ package api
 // this refusal, and so does an object of a private project that the credential does not name. So
 // a scoped caller can tell an object it may write from an id nobody holds, but not an id nobody
 // holds from an object it cannot see. Nothing is read out that way: no GET route is
-// project-scoped. The sight gate reads the viewer before this check (sight.go).
+// project-scoped. What every caller sees, a credential that names no project included, is the
+// sight gate's to hold, just inside this check on a write and on every read (sight.go).
 //
 // Beside the list, this check holds three kinds of write to what its caller reads now: one whose
 // path names a document by its id (readsDocumentByID), one whose path names an ask by its id, and a
@@ -82,10 +83,13 @@ package api
 // reuses), gets this refusal too, so it answers as an id no document has, the answer the document
 // check gives every other caller (withinSeenDocument); and so do an ask and an issue the
 // hidden-target layer outside marked (withinSeenTarget), which answer as an id no ask has and a
-// key no issue has. For other writes, a named token of a full member can pass this check on a
-// private project it lists even if its person is not on the project's access list. The handler
-// still applies its own visibility checks. A restricted member's token is limited to its named
-// projects, public or private.
+// key no issue has. On every other write the list alone decides here, and the check reads no
+// caller's projects: a token naming a private project, held by a person that the project's access
+// list does not name, passes this check. A document such a write names by its issue's or its
+// project's key is then the document check's to answer, with the 404 of a document, an issue or a
+// project that does not exist, where a key nobody holds gets this refusal; and its other writes of
+// the project's issues, comments, messages and results reach their handlers, a gap left to row
+// security.
 //
 // A third check stands outside both, in front of every mutating row whatever its class
 // (writeNeedsASignedInPerson): a broker credential that names a service and no person writes only
@@ -111,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -351,7 +356,7 @@ func (s *server) projectOfAsk(ctx context.Context, q queryer, r *http.Request) (
 func askProject(ctx context.Context, q queryer, id string) (string, bool, error) {
 	return scanProjectKey(q.QueryRow(ctx, `
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
-		from asks a`+askedOfPersonJoins+`
+		from asks a`+inboxsql.AskedOfPersonJoins+`
 		where a.id = $1
 	`, id))
 }
@@ -367,7 +372,7 @@ func commentProject(ctx context.Context, q queryer, id string) (string, bool, er
 		select coalesce(i.project_key, ar.project_key, ''), coalesce(p.visibility = 'private', false)
 		from comments c
 		left join issues i on i.key = c.issue_key
-		left join artifacts ar on ar.id = c.artifact_id`+ownerProjectJoin+`
+		left join artifacts ar on ar.id = c.artifact_id`+inboxsql.OwnerProjectJoin+`
 		where c.id = $1
 	`, id))
 }
@@ -473,8 +478,10 @@ func unaddressed(err error) bool {
 // that project alone. A target that resolves to no project or to nothing is refused, so the check
 // fails closed, and an object of a private project that the credential does not name gets that
 // same refusal.
-// Named documents and asks, and the issue of a new comment, are also held to the caller's sight.
-// A restricted member's token cannot write another project's rows, even if that project is public.
+// A write whose path names a document or an ask by its id, and a comment's create on an issue, is
+// held to its caller's own projects too, as the file comment says. A restricted member's token is
+// read as restricted as a results token is, as its person reads the projects it is listed on
+// alone: its write of a public project's row it does not list is refused as one outside its scope.
 func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	switch route.Scope {
 	case scopeProject:
@@ -533,8 +540,10 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
-				// Give an unread document the same refusal as a missing target, including for
-				// a delegated write. The document check reuses the viewer on this request.
+				// The file comment's write of a document by its id, held to what its caller reads,
+				// answered as a target that resolves to nothing is, a delegated write's refusal
+				// included. The document check behind reads the projects this reads
+				// (withRequestViewer).
 				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}

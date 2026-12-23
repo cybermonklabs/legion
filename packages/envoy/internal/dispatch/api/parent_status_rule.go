@@ -18,10 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// R24, the parent-status rule, is rule 1 of the issue tree, as the proved model in
-// packages/daemon/internal/core/lean/Cores/Tree states it: a closed issue of a project the rule
-// holds in has no open issue below it, at any depth and in any project. Dispatch keeps it with
-// three refusals and one move:
+// R24, the parent-status rule: a closed issue in a listed project has no open issue below it,
+// at any depth and in any project. Dispatch enforces it with three refusals and one move:
 //
 //   - the close of an issue of such a project is refused while an issue below it is open
 //     (parentStatusConflictOf);
@@ -547,44 +545,65 @@ func parentStatusConflictOf(ctx context.Context, q pgx.Tx, plan issueWritePlan, 
 	return conflict, nil
 }
 
-// seenConflictIssues filters the answer by both the credential's project scope and the
-// request's sight. The rule judges all related issues, so it can refuse a write without
-// naming any of them.
+// seenConflictIssues is issues without each issue of a project that caller, the one project the
+// request's credential names, does not cover (seenBy), and without each issue of a project the
+// request's viewer does not see (seenByViewer). The rule already judged every issue, so a conflict
+// refuses the write even if its answer lists none. parentStatusConflictOf answers through here.
+// createParentConflict names only the parent, which the create's readCreateParent has already
+// refused as not found where the caller cannot see it.
 func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue, caller string) []parentStatusConflictIssue {
 	projectOf := func(issue parentStatusConflictIssue) (string, bool) { return issue.project, issue.private }
-	return seenBy(ctx, caller, issues, projectOf)
+	return seenByViewer(ctx, seenBy(ctx, caller, issues, projectOf), projectOf)
 }
 
-// answerProjectSeen holds a result to the request's sight and, for a scoped credential, its
-// project scope as well. It does not change which issues the parent rule judges or updates.
-func answerProjectSeen(ctx context.Context, caller string) func(project string, private bool) bool {
-	seen := referenceSeen(ctx)
-	if caller == "" {
-		return func(project string, _ bool) bool { return seen(project) }
-	}
-	credential := listedCredential(ctx, caller)
-	return func(project string, private bool) bool {
-		return seen(project) && access.CredentialCovers(credential, project, private)
-	}
-}
-
-// seenBy filters rows before answering the caller.
-func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
-	if caller == "" && !viewerHidesRows(ctx) {
+// seenByViewer is items without each item of a project the viewer the sight gate carried on ctx
+// does not see; every item where that viewer sees every row, or ctx carries none.
+func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
 		return items
 	}
-	visible := answerProjectSeen(ctx, caller)
+	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
+		project, _ := projectOf(item)
+		return !slices.Contains(viewer.Sees, project)
+	})
+}
+
+// seesAnswerProject reports whether an answer may name an issue of project: caller, the one project
+// a request's credential names, covers it (access.CredentialCovers over listedCredential: a private
+// project it does not name, and for a restricted member's credential any project it does not name,
+// is not covered; a caller that names no project, "", covers every project), and the viewer the
+// sight gate carried on ctx sees it (seenByViewer's rule).
+func seesAnswerProject(ctx context.Context, caller, project string, private bool) bool {
+	if caller != "" && !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
+		return false
+	}
+	viewer, held := viewerFrom(ctx)
+	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+}
+
+// seenBy filters an answer by the named project scope: items without each item of a project that
+// caller does not cover (access.CredentialCovers over listedCredential), projectOf reading an
+// item's project and whether that project is private. A caller with no named project scope sees
+// every item. The rule checks all issues before the answer hides any of them.
+func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
+	if caller == "" {
+		return items
+	}
+	credential := listedCredential(ctx, caller)
 	seen := make([]T, 0, len(items))
 	for _, item := range items {
-		if project, private := projectOf(item); visible(project, private) {
+		if project, private := projectOf(item); access.CredentialCovers(credential, project, private) {
 			seen = append(seen, item)
 		}
 	}
 	return seen
 }
 
-// createParentConflict refuses an open issue under a closed parent when the rule holds for that
-// parent or a closed ancestor. chain was read under the deployment dependency lock, parent first.
+// createParentConflict is the conflict of a new issue, which is in triage and so open, with its
+// parent: the parent is closed, and it or an issue above it is a closed issue of a project rule
+// holds in. chain is the parent and the issues above it, parent first, which the create read
+// plainly under the deployment dependency lock (readRuleChain).
 func createParentConflict(chain []issueWriteRow, rule ParentStatusRule) *parentStatusConflict {
 	if !closedUnderTheRule(chain, rule.holds) {
 		return nil
@@ -717,10 +736,9 @@ type reopenedIssues []reopenedIssue
 // appendEntries records the same visible issues in the live answer and the request's recovery point.
 // During recovery the write batch supplies the event sequence; a finished write already has it.
 func (moved reopenedIssues) appendEntries(ctx context.Context, entries []statusChangeEntry, caller string, seqOf func(string) int) []statusChangeEntry {
-	seen := answerProjectSeen(ctx, caller)
 	for _, move := range moved {
 		issue := move.issue
-		if !seen(issue.Project, move.private) {
+		if !seesAnswerProject(ctx, caller, issue.Project, move.private) {
 			continue
 		}
 		if seqOf != nil {
@@ -748,10 +766,9 @@ func previewReopenAbove(ctx context.Context, tx pgx.Tx, writer issueWriter, rule
 	if err != nil {
 		return nil, err
 	}
-	seen := answerProjectSeen(ctx, writer.callerProject)
 	var entries []statusChangeEntry
 	for row := range rule.ancestorsToReopen(above, rows) {
-		if seen(row.project, row.private) {
+		if seesAnswerProject(ctx, writer.callerProject, row.project, row.private) {
 			entries = append(entries, statusChangeEntry{Key: row.key, Status: "in_progress", Parent: row.parent, PreviousLastSeq: row.lastSeq})
 		}
 	}

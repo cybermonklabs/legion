@@ -244,18 +244,13 @@ export const stubSpecs = /\.stub\.e2e\.ts$/;
 // runs them alone, in Chromium, since every other spec runs against one server already.
 export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
-/** The specs of the verified OIDC two-process profile beside its two sign-in specs, each by the
- *  part of its file name that is its own: the GitHub line snippets' access and display rows, the
- *  account-link rows and the shared-cache rows. Each needs a verified issuer and subject, two
- *  Dispatch processes behind the round-robin proxy and the fake GitHub's OAuth, so it runs only
- *  under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2` (e2e/harness-signin.ts), and
- *  every other project ignores it: the one-process projects, which would otherwise see the
- *  snippet spec, and the dev-sign-in two-process project, which would see the other two. A row
- *  then runs in one profile, never in two. */
+/** The GitHub specs that run beside the two sign-in specs in the verified two-process profile:
+ *  snippets, account links, shared cache, and webhook bodies. Other profiles exclude them. */
 export const verifiedGithubSpecNames: readonly string[] = [
   "github-line-snippets",
   "github-account-link.multiprocess",
   "github-snippet-cache.multiprocess",
+  "github-bodies.multiprocess",
 ];
 
 export const verifiedGithubSpecs = new RegExp(

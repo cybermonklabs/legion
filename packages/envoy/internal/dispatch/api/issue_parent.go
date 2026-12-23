@@ -662,11 +662,15 @@ func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, cal
 	return openForeignChildrenError{issue: key, children: seenForeignChildren(ctx, children, caller)}
 }
 
-// seenForeignChildren filters the answer by both the credential's project scope and the
-// request's sight. The write is refused even if no child can be named.
+// seenForeignChildren is children without each child of a project that caller, the one project
+// the request's credential names, does not cover (seenBy), and without each child of a project the
+// request's viewer does not see (seenByViewer), as seenConflictIssues leaves such an issue out of a
+// 409 PARENT_STATUS_CONFLICT. A caller whose credential names no project is held by its viewer
+// alone. The children are read already, so the write is refused whatever this leaves, and the
+// list can be empty.
 func seenForeignChildren(ctx context.Context, children []foreignChildOpen, caller string) []foreignChildOpen {
 	projectOf := func(child foreignChildOpen) (string, bool) { return child.Project, child.private }
-	return seenBy(ctx, caller, children, projectOf)
+	return seenByViewer(ctx, seenBy(ctx, caller, children, projectOf), projectOf)
 }
 
 // waitNode is one half of an issue in the dependency graph. An issue starts after its blocked_by

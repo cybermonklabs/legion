@@ -372,6 +372,7 @@ PRIVATE_SWITCH_UNAVAILABLE 409 # INFRA-7414, no release before E6b makes a proje
 PROJECTS_REQUIRED 400 # INFRA-7414, a restricted member's agent token lists its projects
 PROJECT_ACCESS_INPUT 400 # INFRA-7414, owners and admins manage who sees a project
 PROJECT_OWNER_REQUIRED 403 # INFRA-7414, owners and admins manage who sees a project
+PROOF_STORE_UNAVAILABLE 503 # #6834, a broker token's proof that Dispatch's proof store could not record is refused 503 naming that store
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
 READER_WORDS_FORBIDDEN 403 # a person reads their own recorded words alone
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
@@ -409,6 +410,7 @@ STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
+TOKEN_EXPIRED 401 # #6834, a personal token is refused from its expires_at on
 TOKEN_PROJECTS_INPUT 400 # INFRA-7414, a personal agent token lists the projects it reads
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
@@ -423,6 +425,4 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # REPO_PROJECT_IN_USE 409 # #3730, a mapping issues name as their repository is moved and deleted like any other
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
-# DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725's refusal is gone: any credential that may write a project writes the spec and Verification document, the children and the parent of an issue Legion runs
-# LEGION_STATUS_SCOPE_REQUIRED 403 # #4601's refusal is gone: any credential that may write a project writes a Legion issue's status, its legion label and its parent
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT

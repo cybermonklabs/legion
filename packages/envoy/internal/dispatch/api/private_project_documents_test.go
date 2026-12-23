@@ -37,6 +37,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -113,9 +114,9 @@ type privateDocumentRig struct {
 	private, public documentPlace
 }
 
-func newPrivateDocumentRig(t *testing.T, serving testServerOptions) *privateDocumentRig {
+func newPrivateDocumentRig(t *testing.T, serving testServerOptions, options ...func(*ciphertoken.Options)) *privateDocumentRig {
 	t.Helper()
-	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, serving)}
+	rig := &privateDocumentRig{privateProjectRig: newPrivateProjectRig(t, serving, options...)}
 	rig.public = rig.place(t, brokerTestProject)
 	rig.private = rig.place(t, privateTestProject)
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
@@ -187,15 +188,6 @@ func (place documentPlace) targetOf(route apiRoute) string {
 		return place.issue
 	}
 	return place.project
-}
-
-// rawDispatchRequest is newDispatchRequest with body sent as written, malformed JSON included, and
-// no body where it is empty.
-func rawDispatchRequest(method, target, body, login string) *http.Request {
-	request := httptest.NewRequest(method, target, strings.NewReader(body))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Dispatch-User", login)
-	return request
 }
 
 // probeAs is route's request at path from login's browser: the probe body of a write

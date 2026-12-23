@@ -86,7 +86,7 @@ var (
 	// until a project is private (sightUntilPrivate), a person's read state of a document and the
 	// target of a document mark, are held behind the gate by a check of their own, on the viewer
 	// the gate resolved: a route that reads the document by its id runs its handler marked
-	// (markDocumentHidden), whose read by id gives the 404 of an id no document has, and the other
+	// (markedByID), whose read by id gives the 404 of an id no document has, and the other
 	// is answered from the caller's own spelling of the path (withinSeenDocument,
 	// missingDocumentAnswer). A read whose query or body names a document answers it the same way
 	// (hiddenDocumentRefs, all in api's document_project.go). A short id that only such items carry
@@ -285,8 +285,8 @@ var (
 	// attribute to an empty list or one with an invalid entry: a literal Git branch name or
 	// <owner>/<repo>:<branch> with a valid GitHub owner and repository name, the repository's
 	// name not ending in .git in any letter case, entries separated by whitespace. The error names
-	// the block and, if present, the invalid name. This build serves block schema version 19 and
-	// creates branches, so a write may add or change it in any document. A build at version 18
+	// the block and, if present, the invalid name. This build creates branches, so a write may add
+	// or change it in any document. A build at version 18
 	// reads branches and creates none: there a write that adds branches to a document that does
 	// not already hold it is refused earlier as INVALID_MARKDOWN (an element that build cannot
 	// create yet). A markdown round trip without new_document is judged as a replacement over a
@@ -411,7 +411,7 @@ var (
 	// Idempotency-Key layer records and replays the missing one's 404. A short ask id is held to
 	// the same rule: one only such asks carry answers NotFound as a short id no ask has, and one
 	// it shares with an ask the caller sees names that ask alone, never ID_AMBIGUOUS (refs'
-	// andItemReads). A body that names the ask answers alike: an ask or a thread item of PATCH
+	// andReads). A body that names the ask answers alike: an ask or a thread item of PATCH
 	// /api/v2/me/marks, a reply: row of POST /api/v1/me/inbox/dismiss (a row the caller does not
 	// hold), and a Define of an ask (POST /definitions with ask_id), which calls no model. A
 	// project-scoped broker token whose person cannot see the project gets [ProjectScope], the
@@ -537,6 +537,12 @@ var (
 	// see and no rule of its own for them, among them every route whose rows are not yet held to
 	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
 	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
@@ -629,6 +635,7 @@ var (
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)
@@ -986,6 +993,14 @@ var (
 	// readsProjectRepositories (project_repositories.go).
 	ProjectRepositoryReaderRequired = v2Only("PROJECT_REPOSITORY_READER_REQUIRED", http.StatusForbidden)
 
+	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
+	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)
+	GoingRunNotEnded         = v2Only("GOING_RUN_NOT_ENDED", http.StatusConflict)
+	GoingRunNotFound         = v2Only("GOING_RUN_NOT_FOUND", http.StatusNotFound)
+	GoingRunNotLatest        = v2Only("GOING_RUN_NOT_LATEST", http.StatusConflict)
+	GoingRunQueueFull        = v2Only("GOING_RUN_QUEUE_FULL", http.StatusTooManyRequests)
+	GoingRunReadersFull      = v2Only("GOING_RUN_READERS_FULL", http.StatusTooManyRequests)
+
 	// The objects a v2 path names that have no not-found code of their own under /api/v1, each
 	// the 404 of a path whose object does not exist (dispatch://INFRA-4071/spec R7). The broker's
 	// ids answer the broker's own 404 as one of these. AskNotFound also answers an ask its caller
@@ -1133,12 +1148,13 @@ var (
 	// code, and those edits may be the only copy of what a person typed.
 	ArtifactTextNotFound = v1Only("ARTIFACT_TEXT_NOT_FOUND", http.StatusNotFound)
 
-	// The refusals of a read at a past time that answers as_of, which only a /api/v1 route is:
-	// /api/v2 stands at main's freeze
-	// (dispatch://INFRA-4071/spec R2). InvalidAsOf is an as_of the gate cannot read, one sent more
-	// than once, or a cut later than the database's present time (asOfGate); AsOfSearchNotFilled
-	// is a search at a cut that the keyword table's fill has not reached (writeSearchNotFilled).
-	InvalidAsOf         = v1Only(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
+	// The refusals of a read at a past time that answers as_of: every such /api/v1 route, and the
+	// one /api/v2 row that answers it, GET /api/v2/me/inbox (dispatch://INFRA-1152/artifact/plan-md,
+	// decision 18); the rest of /api/v2 stands at main's freeze (dispatch://INFRA-4071/spec R2).
+	// InvalidAsOf is an as_of the gate cannot read, one sent more than once, or a cut later than
+	// the database's present time (asOfGate); AsOfSearchNotFilled is a search at a cut that the
+	// keyword table's fill has not reached (writeSearchNotFilled).
+	InvalidAsOf         = both(contracts.DispatchInvalidAsOf, http.StatusBadRequest)
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a

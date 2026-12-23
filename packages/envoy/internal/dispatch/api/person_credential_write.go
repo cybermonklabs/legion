@@ -261,11 +261,11 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 	return pre, nil
 }
 
-// The lock prevents revocation or narrowing from committing between this read and
-// the action. A scope change can name a different token, so lock both in ID order.
+// Lock in ID order so revocation and narrowing cannot race the action. The presenting
+// token must still be live when the locks are acquired, even if it passed admission.
 func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, target string) ([]string, error) {
 	hash := sha256.Sum256([]byte(token))
-	rows, err := tx.Query(ctx, `select owner, revoked_at is not null, scopes, token_hash = $1
+	rows, err := tx.Query(ctx, `select owner, revoked_at is not null, scopes, token_hash = $1, expires_at
 		from agent_tokens where token_hash = $1 or (owner = $2 and id = nullif($3, '')::uuid)
 		order by id for no key update`, hash[:], person, target)
 	if err != nil {
@@ -274,15 +274,17 @@ func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, 
 	defer rows.Close()
 	var current []string
 	var found, revoked bool
+	var expiry *time.Time
 	for rows.Next() {
 		var owner string
 		var thisRevoked, presenting bool
 		var scopes []string
-		if err := rows.Scan(&owner, &thisRevoked, &scopes, &presenting); err != nil {
+		var thisExpiry *time.Time
+		if err := rows.Scan(&owner, &thisRevoked, &scopes, &presenting, &thisExpiry); err != nil {
 			return nil, fmt.Errorf("read the presenting personal token: %w", err)
 		}
 		if presenting && model.CanonicalLogin(owner) == person {
-			found, revoked, current = true, thisRevoked, scopes
+			found, revoked, current, expiry = true, thisRevoked, scopes, thisExpiry
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -293,6 +295,18 @@ func lockPresentingPersonalToken(ctx context.Context, tx pgx.Tx, token, person, 
 	}
 	if revoked {
 		return nil, errorf(apicode.TokenRevoked, "agent token has been revoked")
+	}
+	if expiry != nil {
+		// A lock wait can outlive the token. now() is the start of this transaction.
+		rows.Close()
+		var expired bool
+		if err := tx.QueryRow(ctx, `select clock_timestamp() >= $1`, *expiry).Scan(&expired); err != nil {
+			return nil, fmt.Errorf("recheck the presenting personal token's expiry: %w", err)
+		}
+		if expired {
+			return nil, errorf(apicode.TokenExpired,
+				"agent token expired at %s; its owner mints a new one in Settings", expiry.UTC().Format(time.RFC3339Nano))
+		}
 	}
 	return current, nil
 }

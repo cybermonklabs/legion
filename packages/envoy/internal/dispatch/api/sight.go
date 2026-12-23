@@ -28,7 +28,9 @@ const (
 	sightUnset sightClass = iota
 	// sightPath is a route whose path names one row (ProjectOf): a caller that does not see that
 	// row is answered as for a row nobody holds, and every other caller reaches the handler, which
-	// answers its own 404 for a row that does not exist (sightOf).
+	// answers its own 404 for a row that does not exist (sightOf). A route the hidden-target check
+	// holds (seenTargetOf: an ask by its {id}, and a comment's create by its issue) is held there
+	// alone, for every caller, and the gate reads no second check of that row.
 	sightPath
 	// sightFiltered is a route whose handler's statements bind the caller's viewer themselves
 	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
@@ -112,11 +114,19 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 
 // holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
 // (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
-// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself.
+// viewer, that read, seeing listed, the project the token names, as well (holdListed).
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || viewerSeesEveryRow(viewer) {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		holdListed(lazy, viewer, listed)
+	}
+}
+
+// holdListed records listed on lazy, so a later read of the same caller's grants in a snapshot
+// holds it again (snapshotViewerOf), and holds viewer, lazy's read, seeing listed as well. A viewer
+// that sees every row, or sees listed already, needs no hold, and the holds read viewer itself.
+func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
+	lazy.listed.Store(&listed)
+	if viewerSeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
@@ -501,7 +511,7 @@ func viewerReadRefusal(err error) error {
 // answer is written, alike for both.)
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.holdToSightClass(route, next)
-	if route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment {
+	if holdsEveryCaller(route) {
 		return held
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -524,6 +534,13 @@ func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.Handler
 	}
 }
 
+// holdsEveryCaller reports whether holdToSight holds route to its class for every caller, leaving
+// no project-scoped credential's write to the project check: every read, every write that is no
+// project's (scopeProject), and a route of the caller's own rows or of the deployment's.
+func holdsEveryCaller(route apiRoute) bool {
+	return route.Method == http.MethodGet || route.Scope != scopeProject || route.Sight == sightOwn || route.Sight == sightDeployment
+}
+
 // holdToSightClass is the hold route's sight class states, for every caller holdToSight does not
 // leave to the project check.
 func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -532,14 +549,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 	case sightOwn, sightDeployment, sightRosterGrant:
 		return next
 	case sightFiltered:
-		return func(w http.ResponseWriter, r *http.Request) {
-			r, _, _, err := s.requestViewerOf(r)
-			if err != nil {
-				s.writeAuthenticationError(w, r, err)
-				return
-			}
-			next(w, r)
-		}
+		return s.carryViewer(next)
 	case sightUntilPrivate:
 		if snapshotsHoldSight(name) {
 			return func(w http.ResponseWriter, r *http.Request) {
@@ -570,6 +580,13 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			next(w, r)
 		}
 	case sightPath:
+		if s.heldByTheHiddenTargetCheck(route) {
+			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			// every caller by that row's own clause, and the project check behind it holds a
+			// project-scoped token's write to it: a second read of the row here would judge it
+			// twice. The gate carries the viewer that check read.
+			return s.carryViewer(next)
+		}
 		read, addressed := s.sightOf(route.ProjectOf)
 		if !addressed {
 			// register refuses such a table (sightClassRefusals); a route built by hand is
@@ -588,13 +605,21 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				next(w, r)
 				return
 			}
+			if route.AccessAccountsReach {
+				// This handler admits only an issuer-and-subject match. A verified workload
+				// that misses its list receives the same refusal for any project key.
+				r = s.withResolvedCaller(r)
+				if caller, _, err := s.optionalActor(r); err == nil && caller.Credential != nil && caller.Credential.ServiceAccount {
+					next(w, r)
+					return
+				}
+			}
 			r, viewer, resolved, err := s.requestViewerOf(r)
 			if err != nil {
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
-				route.AccessAccountsReach && s.isAccessAccount(r) {
+			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) {
 				next(w, r)
 				return
 			}
@@ -640,13 +665,29 @@ func snapshotSightViewer(ctx context.Context, q store.Queryer, caller model.Acto
 	return viewer, err
 }
 
+// carryViewer is next behind a read of its caller's viewer (requestViewerOf), which it carries on
+// the request for every layer behind and the handler: a credential that does not resolve is
+// refused as the gate refuses it, and nothing else is.
+func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, _, _, err := s.requestViewerOf(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
 // holdUntilPrivate admits every caller of a sightUntilPrivate route but a restricted member, whom
 // it answers 403 RESTRICTED_MEMBER naming what, the route. A full member is admitted whatever is
 // private, since no statement holds these rows to a viewer yet and a gate that refused a full
 // member here would refuse a caller production serves. What the route answers once admitted is its
 // own: a read of it that holds a row to its caller still holds it. viewerOf reads the caller's
-// viewer. A caller viewerOf could not read is refused with refuse and reaches nothing behind.
-// Both sockets stand behind it, since what they relay is held to no viewer yet.
+// viewer: requestViewer for a route of the table and the live socket, documentSocketViewer for the
+// document socket, which reads the credential that admitted it. A caller viewerOf could not read is
+// refused with refuse and reaches nothing behind. The two sockets stand behind it (register),
+// since what they relay is held to no viewer yet.
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -662,6 +703,25 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 		}
 		next(w, r)
 	}
+}
+
+// documentSocketViewer is r carrying what the credential that admitted a document socket sees, and
+// that viewer: the person a sign-in names, read as that person's browser, or a broker-issued
+// token's caller, as the credential rule and the token's caller put it on the request
+// (documentSocketReaderKey). The document check behind it reads the viewer r carries (roomReadBy,
+// viewerAt), so an upgrade resolves its viewer once. resolved is false for a request no credential
+// was judged for, which the check behind refuses, and for a server with no store.
+func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+	if !judged || s.deps.Store == nil {
+		return r, model.Viewer{}, false, nil
+	}
+	r = requestWithViewer(r, reader)
+	viewer, err := s.requestViewer(r.Context())
+	if err != nil {
+		return r, model.Viewer{}, false, err
+	}
+	return r, viewer, true, nil
 }
 
 // sightResolver reads the row a request's path names and whether viewer sees it: found is false

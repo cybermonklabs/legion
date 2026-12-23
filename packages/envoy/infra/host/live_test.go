@@ -18,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/heldport"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -42,12 +43,12 @@ var dockerProvider = map[string]any{
 }
 
 // holdListenerPort holds a loopback port the kernel chooses for one listener container and hands
-// its listening socket to every start and restart of the container (pulumitest.HoldPort), so no
+// its listening socket to every start and restart of the container (heldport.HoldPort), so no
 // other program can take the port while the test runs. Call it before pulumitest.NewStack: the
 // cleanups run in reverse, so the stack's destroy removes the container before the port is let go.
 func holdListenerPort(t *testing.T) int {
 	t.Helper()
-	return pulumitest.HoldPort(t).Addr().(*net.TCPAddr).Port
+	return heldport.HoldPort(t).Addr().(*net.TCPAddr).Port
 }
 
 // containerName returns a container name no other run uses.
@@ -356,8 +357,8 @@ func goOutput(t *testing.T, dir string, args ...string) string {
 // line of ../go.mod and every module it requires, at its version, but each module it replaces,
 // since the consumer copies none of its replace directives. The go.sum is the union of the sums
 // the workspace this module is tested in keeps, each line once and in sorted order, as a go.sum
-// is: that workspace is the repository's go.work (four directories up), and it keeps the sums of
-// its modules' graphs in the go.sum of each module it uses and in its go.work.sum.
+// is. The repository's go.work (four directories up) names the modules. A module with no required
+// dependencies has no go.sum to contribute; a missing sum from a module with requirements fails.
 func writeConsumerModule(t *testing.T, dir string) string {
 	t.Helper()
 	var mod struct {
@@ -389,13 +390,21 @@ func writeConsumerModule(t *testing.T, dir string) string {
 	work := goOutput(t, ".", "work", "edit", "-json", filepath.Join(root, "go.work"))
 	var workspace struct{ Use []struct{ DiskPath string } }
 	require.NoError(t, json.Unmarshal([]byte(work), &workspace), "go work edit -json %s:\n%s", filepath.Join(root, "go.work"), work)
-	sumFiles := []string{filepath.Join(root, "go.work.sum")}
+	workSum := filepath.Join(root, "go.work.sum")
+	sumFiles := []string{workSum}
 	for _, use := range workspace.Use {
 		sumFiles = append(sumFiles, filepath.Join(root, use.DiskPath, "go.sum"))
 	}
 	var sums []string
 	for _, file := range sumFiles {
 		b, err := os.ReadFile(file)
+		if os.IsNotExist(err) && file != workSum {
+			modPath := filepath.Join(filepath.Dir(file), "go.mod")
+			var member struct{ Require []json.RawMessage }
+			require.NoError(t, json.Unmarshal([]byte(goOutput(t, ".", "mod", "edit", "-json", modPath)), &member))
+			require.Empty(t, member.Require, "%s is missing but %s declares dependencies", file, modPath)
+			continue
+		}
 		require.NoError(t, err)
 		for line := range strings.Lines(string(b)) {
 			if line = strings.TrimSpace(line); line != "" {

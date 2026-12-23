@@ -102,11 +102,19 @@ func (e *ErrPrefixAmbiguous) Error() string {
 // line is cut around as references (FirstLine); an index-time resolver, which keeps no first line,
 // has none.
 //
-// Projects is the request's viewer. A candidate the viewer cannot see never counts as a match.
-// Asks and comments use their issue's or document's owner, including the conversation for an
-// agent's file (access.OwnedRowClause, access.ItemOwnerClause). Messages use their issue or
-// parties, and documents and blocks use their document's project or conversation. The zero
-// viewer sees no project; a viewer with All sees every row.
+// Projects is what the caller sees, as access.Resolve answers it for the request's credential, and
+// this is the one statement of the rule every reader of a short id holds a candidate to by it: a
+// candidate the caller does not see is none - an ask or a comment by its issue's or its
+// document's project, or by the conversation of the file it is on (access.OwnedRowClause), a
+// message by its issue's project or by its parties (access.MessageClause), and a document, or a
+// block by its document, by the document's project or its conversation (access.DocumentClause) -
+// left out of the read before the matches are counted (queryArgs.andReads), so a prefix such
+// candidates alone carry matches nothing and one they share with a candidate the caller sees names
+// that one, and neither their ids nor their first lines are answered. The zero value sees no
+// project, so a Viewer that sets none reads no candidate a project owns, and a read of every row
+// names that explicitly: model.ServerViewer (All), which the index-time resolver reads with
+// (Reader.resolveItem), since it resolves a stored text's short ids for its writer, and which a
+// request's caller that sees every row reads with too (resolveIDPrefixes).
 type Viewer struct {
 	Human    bool
 	Session  string
@@ -253,8 +261,8 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
 // scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is an item its viewer cannot see (access.OwnedRowClause). Its errors name the
-// table it reads, which kind chooses and does not spell (ResolvePrefix).
+// of them, nor is one reads does not see (Viewer.Projects, access.OwnedRowClause). Its errors name
+// the table it reads, which kind chooses and does not spell (ResolvePrefix).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {

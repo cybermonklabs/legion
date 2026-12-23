@@ -243,19 +243,30 @@ func throughChain(t *testing.T, served *server, reads *projectReads, name string
 
 // TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed: the unlisted person's
 // broker token that names the private project is held to its list alone on every project-scoped
-// write here: an issue PATCH, posting and editing a message, resolving a comment, retracting a
-// result, and setting gated steps. It also runs the delivery-rank and related-searches POST reads.
-// Each chain reads the caller's projects once for the sight gate and reaches its handler. The
-// related-searches handler still answers the hidden project as unknown. The separate document and
-// ask tests cover writes that name a hidden document or ask by id and must answer as missing.
+// write whose path names no document and no ask by its id: an issue's PATCH, a message posted on
+// the issue and the edit of a message its own session posted, a comment's resolve, the retraction
+// of a result its own session recorded, the delivery-rank and related-searches POST reads, and
+// gated-steps, a write of the project's key. Each reaches its handler through the route's own
+// chain, which decides it by the list and reads what the caller reads of the projects once, the
+// sight gate's read for the handler's holds (holdToSight, throughChain), and the whole server
+// answers each as the route's handler answers it: each write is taken, the delivery rank is read,
+// and the related-item check's handler answers a project its caller does not read 404
+// PROJECT_NOT_FOUND, as an unknown project. That such a token writes the objects of a project its
+// person does not read is R-33's open gap, which the project check leaves to row security; a write
+// whose path names a document by its id answers it as a missing id
+// (TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads), and so does one whose path names
+// an ask by its id (TestARequestForAPrivateProjectsAskAnswersAsAMissingOne).
 func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *testing.T) {
 	t.Parallel()
 	reads := &projectReads{}
 	rig := newPrivateProjectRig(t, testServerOptions{tracer: reads})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-	// File the issue, comment, result and message while the project is still public.
+	// The private project's issue, its ask, its comment, a result the token's session recorded and
+	// a message it posted, filed while the project is still public, as a person, the shared token
+	// and the token write them.
 	hidden := projectFixture{key: privateTestProject, issue: rig.issue(t, privateTestProject, "Written by no token of the unlisted person",
 		map[string]any{"spec": "# Spec\n\nA passage."})}
+	hidden.ask = seededID(t, rig.brokerTokenRig, "ask", "/api/v1/issues/"+hidden.issue+"/asks", map[string]any{"question": "Which way?"})
 	hidden.comment = seededID(t, rig.brokerTokenRig, "comment", "/api/v1/issues/"+hidden.issue+"/comments", map[string]any{"body": "A remark."})
 	hidden = seedCheckResult(t, rig.brokerTokenRig, hidden)
 	unlisted := rig.namingTokenOf(unlistedPerson)

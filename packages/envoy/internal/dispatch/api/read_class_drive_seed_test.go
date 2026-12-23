@@ -23,12 +23,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,6 +90,9 @@ type driveWorld struct {
 	// the pre-check's read of it (precheck).
 	untiedReadOnly string
 	values         map[string]string
+	// entries is the clock of the server's identity cache, which each personal pair moves past
+	// the entries the requests before it kept (startPersonalPair).
+	entries *clocktest.Fake
 }
 
 // fill is target with every $name it names replaced by the world's value, failing for a name
@@ -137,7 +143,7 @@ func newDriveWorld(t *testing.T) *driveWorld {
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
-	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}}
+	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("generate the GitHub App's key: %v", err)
@@ -149,6 +155,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 		tracer:                world.tracer,
 		testHooks:             true,
 		searchItemsWorkerRuns: true,
+		identityCache:         identity.NewCache(world.entries),
 		app:                   &auth.AppConfig{ClientID: driveAppClientID, PEM: pemText},
 		githubAPIBase:         githubBase,
 		// The sign-in's header identity runs on the untraced store, so the record of the person
@@ -276,7 +283,9 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 // the writer's request makes none however late in the run it comes and no row of the drive checks
 // agentTokenUse's minute. Both answers then read one state: the read-only request's own write is
 // under each, and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens)
-// shows. It writes through the untraced store, before the window opens.
+// shows. It writes through the untraced store, before the window opens, and moves the server's
+// identity cache past every entry it holds (identity.IdentityCacheTTL), so each request of the
+// pair looks its token up and reads the last use written here.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
 	for _, statement := range []struct {
@@ -290,6 +299,7 @@ func (w *driveWorld) startPersonalPair(t *testing.T) {
 			t.Fatalf("set the last use of %s's personal tokens (%s): %v", drivePerson, statement.text, err)
 		}
 	}
+	w.entries.Advance(identity.IdentityCacheTTL)
 }
 
 // expireLinkedAccount links P's verified principal (drivePrincipal) to a GitHub account through
@@ -356,6 +366,27 @@ func idOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 		t.Fatalf("the seeded %s has no id: %s", what, response.Body.String())
 	}
 	return id
+}
+
+// stoppedGoingRun starts a command-bar run as P and stops it, through the routes a person does both
+// on, and answers the run's id. Both are sent with P's personal token holding person: a run's grant
+// is its person's own sign-in or personal token (goingGrantOf), and this rig's sign-in is no
+// identity a grant names. The run is stopped so that a read of its frames sends the run's ending
+// and closes, as no worker of this rig takes a queued run.
+func (w *driveWorld) stoppedGoingRun(t *testing.T) string {
+	t.Helper()
+	send := func(method, target string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		w.rig.handler.ServeHTTP(response, brokerRequest(t, method, target, body, "Bearer "+w.personalWriter, ""))
+		if response.Code != want {
+			t.Fatalf("seed %s %s as P's personal token: status=%d body=%s, want %d", method, target, response.Code, response.Body.String(), want)
+		}
+		return response
+	}
+	run := idOf(t, "command-bar run", send(http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "What does the drive read?"}, http.StatusCreated))
+	send(http.MethodPut, "/api/v2/going-runs/"+run+"/state", map[string]any{"state": "stopped"}, http.StatusOK)
+	return run
 }
 
 // driveSpec is the drive issue's spec: a requirement, a paragraph the anchors quote, and a task.
@@ -546,6 +577,9 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.as(t, ada, http.MethodPut, "/api/v1/me/documents/"+notes.Artifact.ID+"/read", map[string]any{"version": 1}, http.StatusOK)
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
+	// P's command-bar run, stopped, which the run's read and its frame stream read.
+	w.values["goingRun"] = w.stoppedGoingRun(t)
+
 	// The results: a verification document with a before_merge, an after_merge and a
 	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
 	// request whose head is the before_merge result's commit, merged into integration/x, which
@@ -603,7 +637,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	if _, err := w.raw.Pool.Exec(context.Background(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
-		`, driveWindowRepo, runLeft(t).Seconds(), []string{mergewindow.CheckRunName}); err != nil {
+		`, driveWindowRepo, runLeft(t).Seconds(), []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", driveWindowRepo, err)
 	}
 	if _, err := w.raw.Pool.Exec(context.Background(), `

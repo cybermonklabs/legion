@@ -208,12 +208,15 @@ func (rig *privateDocumentRig) hiddenStatementFaults(t *testing.T, trace *hidden
 // (targetWildcard), test hooks out, sent the private project's document by every credential that
 // does not read the project (deniedCallers, credentialCallers), its id in each spelling Postgres
 // reads as that id, with each of the walk's bodies (hiddenStatementFaults), reaches its handler,
-// marked (markPathIDHidden), exactly where the same request for a missing document reaches it.
-// At least one request reaches the handler on each route that the sight gate does not hold by the
-// document row. No statement sent from a marked handler names that document (by id or address),
-// and removal and restoration send no statement at all. The controls fault a chain that bypasses
-// every handler where one must be reached and a marked handler that reads the document directly.
-// A request with no mark is not heard.
+// marked (markPathIDHidden), exactly where the same request of a document that does not exist
+// reaches it, and on each route the sight gate does not hold on the document's row at least one
+// request does; and no statement sent on that request's context names the document, by its id in
+// any spelling or by its address (hiddenDocumentStatements): every read of the document the handler
+// makes goes through the read by id that answers the marked id as missing (loadArtifactRowByID).
+// The removal and the restore send no statement at all on it: no lock, no write, no event and no
+// read. The controls: a chain that hands no request to the handler fails every route for it; a
+// handler that reads the document's row by its id past that read is heard naming it on the same
+// chain, and the same read for the owner, whose request carries no mark, is not heard.
 func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 	t.Parallel()
 	trace := &hiddenDocumentStatements{}

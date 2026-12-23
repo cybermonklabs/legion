@@ -37,8 +37,8 @@ type ShortID struct {
 // kind's own predicate bound into the statement of that kind ahead of its limit (VisibleKind,
 // through queryArgs.andVisible). So an id that such an item alone carries names nothing, and an
 // id that it shares with one item who may see names that item and is not ambiguous. A nil who
-// is no person and reads every item. A row the request's viewer cannot see (Viewer.Projects)
-// is also excluded before the limit, by the same ownership and conversation rules as ResolvePrefix.
+// is no person and reads every item. Nor is an item viewer's projects leave out a candidate
+// (Viewer.Projects), by the predicate ResolvePrefix binds in the same place (queryArgs.andReads).
 //
 // The first answer, whole, holds the one item that each id names, under that id. An id that
 // nothing carries has no entry. Nor has an id that ResolvePrefix answers as no match without a

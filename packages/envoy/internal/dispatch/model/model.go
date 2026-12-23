@@ -95,13 +95,20 @@ var ReadTokenScopes = []string{ScopeRead, ScopePerson}
 //
 // SessionProven distinguishes a session the credential proved, including a delegation's daemon,
 // from one the request named. Older records carry no mark.
+//
+// Agent and Run identify a command-bar run that acted with the person's credential.
 type ActorAct struct {
 	Session       string   `json:"session,omitempty"`
 	SessionProven bool     `json:"session_proven,omitempty"`
 	TokenID       string   `json:"token_id,omitempty"`
 	TokenName     string   `json:"token_name,omitempty"`
 	Scopes        []string `json:"scopes,omitempty"`
+	Agent         string   `json:"agent,omitempty"`
+	Run           string   `json:"run,omitempty"`
 }
+
+// ActAgentCommandBar identifies an act made by the command bar on a person's behalf.
+const ActAgentCommandBar = "command-bar"
 
 // Holds reports whether the act was made under one scope, as Credential.Holds reports it of the
 // live credential. A nil act is the person themselves acting, who holds every scope, so it holds
@@ -134,6 +141,10 @@ type Credential struct {
 	// TokenID and TokenName name a personal token, and are empty for every other credential.
 	TokenID   string
 	TokenName string
+	// TokenExpiresAt is a personal token's expires_at, in UTC, and the zero time for every other
+	// credential. Each answer to a request the token makes names it (api's tokenExpiresHeader),
+	// so its holder reads when it stops working from any answer.
+	TokenExpiresAt time.Time
 	// ReadOnly is a credential that may only read. Two credentials set it: a broker-issued token
 	// its verifier decided is read-only (ciphertoken.Caller.ReadOnly), which the secrets broker
 	// minted from a read entry or narrowed to reading because its trade asked for read; and a
@@ -455,7 +466,9 @@ type ActorOrigin struct {
 
 // AgentToken is the safely displayable metadata for a human-owned agent token. Scopes is the
 // OAuth scopes the token holds, the set its bearer may act within, and Projects the projects it
-// lists, sorted and [] for none (access.CredentialCovers says what a list decides).
+// lists, sorted and [] for none (access.CredentialCovers says what a list decides). ExpiresAt is
+// the moment the token stops working: from then on every request with it is refused 401
+// TOKEN_EXPIRED.
 type AgentToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -465,6 +478,7 @@ type AgentToken struct {
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
 }
 
 // Anchor identifies a document mark at a particular named version.
@@ -1235,19 +1249,19 @@ type SearchCoverageCounts struct {
 }
 
 // DispatchLimits is what GET /api/v1/limits and GET /api/v2/limit-set answer: the bounds the server
-// holds a write to, each read from the constant that enforces it. BlockUnits and AskUnits are
-// UTF-16 code units, as is EventBodyUnits, the longest body an event carries whole; ItemBlocks is
-// the most blocks one body may hold and AskOptions the most options one ask may have;
-// RequestBytes, DocumentBytes and HandoffBytes are UTF-8 bytes.
+// holds a write to, each read from the constant that enforces it. Fields named Units count
+// UTF-16 code units; fields named Bytes count UTF-8 bytes.
 type DispatchLimits struct {
-	BlockUnits     int   `json:"block_units"`
-	ItemBlocks     int   `json:"item_blocks"`
-	AskOptions     int   `json:"ask_options"`
-	AskUnits       int   `json:"ask_units"`
-	EventBodyUnits int   `json:"event_body_units"`
-	RequestBytes   int64 `json:"request_bytes"`
-	DocumentBytes  int   `json:"document_bytes"`
-	HandoffBytes   int   `json:"handoff_bytes"`
+	BlockUnits           int   `json:"block_units"`
+	ItemBlocks           int   `json:"item_blocks"`
+	AskOptions           int   `json:"ask_options"`
+	AskUnits             int   `json:"ask_units"`
+	AskQuestionUnits     int   `json:"ask_question_units" description:"Maximum length in UTF-16 code units of a question submitted to an ask creation endpoint."`
+	ApprovalSummaryUnits int   `json:"approval_summary_units" description:"Maximum length in UTF-16 code units of a summary submitted to an approval request endpoint."`
+	EventBodyUnits       int   `json:"event_body_units"`
+	RequestBytes         int64 `json:"request_bytes"`
+	DocumentBytes        int   `json:"document_bytes"`
+	HandoffBytes         int   `json:"handoff_bytes"`
 }
 
 // DuplicateCandidate is a potential duplicate issue proposed before creation.
@@ -1782,10 +1796,8 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
-	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
-	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
-	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1822,7 +1834,9 @@ const (
 // of a pull request the issue links there, and a branch of it where the issue has a merged
 // linked pull request. It is empty for every other basis, which is of the repository the
 // check's issue resolves to or is the commit a reader named, so a reader can tell pull request
-// #7 or branch main of the linked repository from those of the issue's own.
+// #7 or branch main of the linked repository from those of the issue's own. A `pull_request` basis
+// of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
+// fork's (HeadRepo).
 //
 // MergeCommit is set on a `branch` basis where Dispatch holds the merge of the issue's work on
 // that branch: the merge commit of the issue's newest merged pull request in that basis's
@@ -1842,6 +1856,11 @@ type CheckBasis struct {
 	PullRequest *int            `json:"pull_request,omitempty"`
 	Merged      bool            `json:"merged,omitempty"`
 	LearnedAt   *BasisLearnedAt `json:"learned_at,omitempty"`
+	// HeadRepo is, for a `pull_request` basis of a pull request of a fork's parent, the repository
+	// its head commit is of: the fork Dispatch learned the pull request through, which a result's
+	// commit is compared with in place of Repo (api's resultBasisAt). "" for every other basis.
+	// It is never sent.
+	HeadRepo string `json:"-"`
 }
 
 // BasisLearnedAt is when Dispatch last learned a pull request's head and which time that is
@@ -2091,8 +2110,8 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. With no named commit, Dispatch reads it at each subject, and each subject carries its
 // own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
-// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
-// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// the sole merged subject. A check that carries `ci_repo` is read at the heads of the issue's
+// pull requests in that repository
 // alone.
 //
 // With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
@@ -2555,7 +2574,7 @@ func StateFileTokens(kind string, versions []Version) {
 // under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
 // keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
 // counted only where the artifact has no row there: one whose versions were all written before
-// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// the triggers and that the release's fill (store.FillVersionCounts) has not reached, or one with no
 // version written since its creation. Postgres reads the count's subquery only for such an
 // artifact, so a kept count reads no version. At a cut the table answers no row (asof's
 // noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the

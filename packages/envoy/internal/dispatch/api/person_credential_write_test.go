@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -83,5 +84,68 @@ func TestBrokerCredentialMintGuardTimesOutBeforeStoring(t *testing.T) {
 	}
 	if count() != 0 {
 		t.Fatal("the expired direct mint stored a token")
+	}
+}
+
+func TestAPausedPersonalTokenMintRechecksExpiry(t *testing.T) {
+	requireHoldDatabase(t)
+	handler, database, _ := newTestServer(t, testServerOptions{standing: standingAnswers{}})
+	const person = "alice"
+	token := personalTokenOwnedBy(t, database, person, model.ScopePerson)
+	if _, err := database.Pool.Exec(t.Context(), `insert into people (email) values ($1) on conflict do nothing`, person); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	lock, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, `select email from people where email = $1 for update`, person); err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answers <- agentRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "paused mint"}, token)
+	}()
+	blocker := int32(lock.Conn().PgConn().PID())
+	early := testwait.Until(t, "personal mint to wait behind its person's lock", func() (*httptest.ResponseRecorder, bool) {
+		select {
+		case w := <-answers:
+			return w, true
+		default:
+		}
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1 = any(pg_blocking_pids(pid)))`, blocker).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return nil, waiting
+	})
+	if early != nil {
+		t.Fatalf("mint returned before waiting on the person row: %d %s", early.Code, early.Body)
+	}
+	hash := sha256.Sum256([]byte(token))
+	var expiry time.Time
+	if err := lock.QueryRow(ctx, `update agent_tokens set expires_at = clock_timestamp() + interval '1 second'
+		where token_hash = $1 returning expires_at`, hash[:]).Scan(&expiry); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "database clock to pass the credential's expiry", func() (time.Time, bool) {
+		var now time.Time
+		if err := lock.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now, !now.Before(expiry)
+	})
+	if err := lock.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "mint after expiry", answers); got.Code != 401 || gateRefusalOf(got).Code != "TOKEN_EXPIRED" {
+		t.Fatalf("the token expired while its mint waited: %d %s, want 401 TOKEN_EXPIRED", got.Code, got.Body)
+	}
+	var stored int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from agent_tokens where owner = $1 and name = 'paused mint'`, person).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("paused mint stored %d tokens (%v), want none", stored, err)
 	}
 }

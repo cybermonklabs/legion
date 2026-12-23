@@ -1384,12 +1384,13 @@ func requireWaitsOnBackend(t *testing.T, hold gateHold, pid, holder uint32, lock
 	}
 }
 
-// A socket that outlives its request resolves its caller again on every heartbeat, and that
+// A socket that outlives its request resolves its caller again at every credential check, and that
 // resolution names no one on the line: a shared-token bearer's re-resolution would otherwise
 // replace the session the socket was admitted as with a nameless shared token. The socket stays
 // open until ten of those resolutions have returned, so the line is written after them. The
-// heartbeats are the server's own, at the production interval, on the server's clock: a fake the
-// handler moves through ten of them (driveHeartbeats), each only once the socket has armed it.
+// checks are the server's own, at the production interval (CredentialCheck), on the server's
+// clock: a fake the handler moves through ten of them (driveHeartbeats), each only once the socket
+// has armed it.
 func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -1397,13 +1398,13 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 	logged, logger := serverLog()
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake, logger: logger})
 	served := directServer(deps)
-	heartbeat := deps.StreamHeartbeat
-	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(served.callerStillResolves, func(w http.ResponseWriter, r *http.Request) {
+	check := deps.CredentialCheck
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(served.callerStillResolves, nil, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
-		driveHeartbeats(t, served, fake, opened.Add(heartbeat), 10, heartbeat, 1)
+		driveHeartbeats(t, served, fake, opened.Add(check), 10, check, 1)
 		if r.Context().Err() != nil {
-			t.Fatalf("the socket closed after %d heartbeat resolutions: %v", served.heartbeatChecks.Load(), context.Cause(r.Context()))
+			t.Fatalf("the socket closed after %d check resolutions: %v", served.heartbeatChecks.Load(), context.Cause(r.Context()))
 		}
 	}), nil, logger)
 	request := httptest.NewRequest(http.MethodGet, "/ws/live", nil)

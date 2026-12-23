@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -483,10 +482,19 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	// A credential that names one project writes, in a step, an issue of every project that
 	// access.CredentialCovers covers. The check above decided the issue the path names, and a
-	// descendant can belong to another project. Before either a dry run or a write, check
-	// each issue the cascade walks against both the credential's scope and the viewer's sight.
-	// Leave out an unread issue and every step reachable only through it (leftOut). The
-	// parent rule still judges open descendants that the plan leaves as they stand.
+	// parent may be an issue of another project (validateIssueParent), so a descendant that
+	// include_children moves or unlink_children unlinks can belong to another. Each other issue
+	// that the cascade walks is asked about here, as this transaction read it under the owner
+	// locks, before the first step and for a dry run as well: each step's issue, and each issue
+	// that the cascade passes on its way to one, which need not be a step's. A step whose issue is
+	// in a private project that the credential does not name is left out of the plan, and so is
+	// each step whose issue the cascade reaches only through such an issue, below it
+	// (statusChangeRead.leftOut). The call does not move or unlink those issues, and neither its
+	// answer nor its dry run names them. The parent status rule still judges each issue below an
+	// issue that the plan closes, a left-out issue included (parentStatusConflictOf reads it as it
+	// stands). A caller whose viewer does not see every row (viewerHidesRows) is held the same way
+	// to the projects it sees, whatever its credential names, so a cascade neither moves nor names
+	// an issue of a project it does not see.
 	viewer, _ := viewerFrom(ctx)
 	hides := viewerHidesRows(ctx)
 	var keys []string
@@ -769,7 +777,7 @@ func (run *statusChangeRun) namedComment() string {
 			options = append(options, move.Option)
 		}
 	}
-	room := itemblocks.Units16("\n" + movesLeftOutLine(len(moves)))
+	room := text.Units16("\n" + movesLeftOutLine(len(moves)))
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
@@ -778,7 +786,7 @@ func (run *statusChangeRun) namedComment() string {
 		if index < len(moves)-1 {
 			bound -= room
 		}
-		if units += itemblocks.Units16(line); units > bound {
+		if units += text.Units16(line); units > bound {
 			left = len(moves) - index
 			break
 		}

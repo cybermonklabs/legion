@@ -31,11 +31,20 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
-// withinSeenDocument holds a route whose path names one document (documentRowOf) and whose
-// sight gate admits full members without holding the row (sightUntilPrivate). It answers a
-// hidden document exactly as a missing one. A handler that reads by id receives the hidden id
-// marked (markedByID), so its lookup finds no document and its earlier checks run as usual.
-// The sight gate itself holds routes declared sightPath to the named row before the handler.
+// withinSeenDocument holds a route the sight gate admits every full member to while no statement
+// holds its rows (sightUntilPrivate) and whose path names one document (documentRowOf) - a person's
+// read state of a document and a mark of one - to the projects its caller reads
+// (readsDocumentProjectOf). A document of a project the caller does not read now answers exactly as
+// a document that does not exist - the status, every byte of the body and every header - by
+// construction: the route, whose handler reads the document by the id its path names
+// (readsDocumentByID), reaches its handler for a hidden document too, marked with that document's id
+// (markedByID), and the handler's read of the document by its id answers the marked id as an id no
+// document has (loadArtifactRowByID), so every refusal the handler makes before that read, of the
+// credential, the body or the input, is the one a missing id gets, and the 404 is the missing id's
+// own. Every other route whose path names a document is sightPath on that document's row, where the
+// gate is the document's one rule and answers a hidden document and a missing one alike before any
+// key is claimed or any body decoded; the census of every route that names a document
+// (documentCheckFaults) holds the table to that.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	of := documentRowOf(route)
 	if route.Sight != sightUntilPrivate || of == projectPathNone {
@@ -52,8 +61,9 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 // of a project its caller does not read: for a route whose handler reads the document by its id
-// (readsDocumentByID), the handler with the request marked (markedByID). If the path's {id}
-// cannot be marked, or the handler does not read by id, it gives the route's missing answer.
+// (readsDocumentByID), the handler, with the request marked, or where the mark cannot read the
+// path's {id}, the answer of a document that does not exist, so the check fails closed (markedByID);
+// for any other, the answer of a document that does not exist (missingDocumentAnswer).
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
@@ -71,8 +81,11 @@ func readsDocumentByID(route apiRoute, of projectPath) bool {
 	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// missingDocumentAnswer is the route's 404 for a missing document or document mark, in the
-// route's own words where it declares them. The closure holds only the answer, not the route.
+// missingDocumentAnswer writes what route answers a document that does not exist, named by its id
+// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
+// names none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's own words where it
+// declares them (idRoute.NotFoundMessage). The answer is chosen from the route's facts at mount,
+// so the closure holds no apiRoute.
 func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
 	code, message := apicode.ArtifactNotFound, "artifact not found"
 	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
@@ -94,11 +107,21 @@ type documentSocket interface {
 	RefuseHiddenDocument(http.ResponseWriter)
 }
 
-// seenDocumentSocket holds the room to the sight of the admitted browser or broker credential
-// (documentSocketReaderKey). The upgrade carries that credential's viewer for the room check
-// (roomReadBy); the document service reads no credential of its own. A hidden room is refused
-// as a missing one, and an invalid room spelling is left to the service. No credential verdict
-// means no upgrade.
+// seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
+// routes to, for the credential that admitted the socket: the person a sign-in names, read as that
+// person's browser, or a broker-issued token's caller as the upgrade decided it, with the token's
+// credential and its list (documentSocketReaderKey, which the credential rule and the token's
+// caller (decideDocumentSocketCaller) put on the request beside the caller they hand the
+// service). It asks whether that credential reads the room's document (roomReadBy). A room it
+// reads is handed to the service, which takes the caller handed on the request and reads no
+// credential of its own; one it does not read is refused as the service refuses a room no
+// document has (docs.Service.RefuseHiddenDocument), so the access log names the same caller for
+// both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
+// to the service, which refuses it before it reads anything. A request that reaches this with no
+// credential judged, which the mounted chain never sends, is refused as a credential the socket
+// does not admit, so the service opens no socket the check did not judge. What that credential
+// sees was resolved by the sight gate in front of this (documentSocketViewer) and is carried on
+// the request, so an upgrade resolves it once.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)

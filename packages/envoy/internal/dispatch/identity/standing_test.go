@@ -292,7 +292,7 @@ func TestHoldTriggerRefusals(t *testing.T) {
 			if tc.held {
 				ended = ErrEndedHeld
 			}
-			if err := r.membership.Confirm(ctx, email); !errors.Is(err, ended) || !errors.Is(err, ErrNoIdentity) {
+			if _, err := r.membership.Confirm(ctx, email); !errors.Is(err, ended) || !errors.Is(err, ErrNoIdentity) {
 				t.Fatalf("%s: the hourly confirmation answered %v, want %v, which is ErrNoIdentity", tc.name, err, ended)
 			}
 			if asked := r.refresher.calls.Load() == 1; asked != tc.asked {
@@ -395,7 +395,10 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 		}
 		r.confirmedAgo(ada, 2*time.Hour)
 		ended := make(chan error, 1)
-		go func() { ended <- r.membership.Confirm(context.Background(), ada) }()
+		go func() {
+			_, err := r.membership.Confirm(context.Background(), ada)
+			ended <- err
+		}()
 		testwait.Receive(t, "the refresh to read ada's token and ask Google", asking)
 		r.signIn(googleClaims(adaEmail, adaSubject))
 		signedIn := r.row(ada)
@@ -461,7 +464,7 @@ func TestHoldTriggerHoldsNobodyElse(t *testing.T) {
 			t.Fatalf("Standing of a plain-text token 25 hours after the confirmation = %+v, want held by the unopenable rule", standing)
 		}
 		boot := peoplestore.NewPgPeopleStore(r.database.Pool, testSigningKey, revokesEveryToken{})
-		if retired, failed, err := boot.RetirePlainRefreshTokens(ctx); retired != 1 || failed != 0 || err != nil {
+		if retired, failed, err := boot.RetirePlainRefreshTokens(ctx, r.membership.Cache.ForgetLogin); retired != 1 || failed != 0 || err != nil {
 			t.Fatalf("the boot's retirement = %d retired, %d failed, %v; want ada's one token retired", retired, failed, err)
 		}
 		if row := r.row(ada); row.HeldSince != nil || row.RefreshToken != nil {
@@ -834,7 +837,7 @@ func TestARefreshThatPanicsIsARefreshThatFailed(t *testing.T) {
 	r.confirmedAgo(ada, 25*time.Hour)
 	before := r.row(ada)
 	generation := r.generation(ada)
-	if err := r.membership.Confirm(context.Background(), ada); !errors.Is(err, ErrSignInUnavailable) || errors.Is(err, ErrNoIdentity) {
+	if _, err := r.membership.Confirm(context.Background(), ada); !errors.Is(err, ErrSignInUnavailable) || errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("Confirm when the refresh panics: err = %v, want ErrSignInUnavailable and not ErrNoIdentity", err)
 	}
 	if line, found := logtest.LineWhere(logtest.JSONLines(t, logged.String()), func(line map[string]any) bool {

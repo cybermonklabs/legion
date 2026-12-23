@@ -145,7 +145,7 @@ func (p MembershipPass) confirmDue(ctx context.Context, c clock.Clock, counts *P
 			return claimed
 		}
 		claimed++
-		switch err := p.Membership.Confirm(ctx, email); {
+		switch _, err := p.Membership.Confirm(ctx, email); {
 		case err == nil:
 			counts.Confirmed++
 		case errors.Is(err, ErrEndedHeld):

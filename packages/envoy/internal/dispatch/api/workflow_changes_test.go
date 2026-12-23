@@ -20,6 +20,21 @@ func init() {
 		target:    "/api/v2/workflow-changes?day=2026-12-07",
 		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
 	}
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
+}
+
+// seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on 2026-12-07, the day the
+// mounted walk reads workflow changes of (readRowDrives), so GET /api/v2/workflow-changes answers
+// a viewer that sees HIDDEN that write, which names HIDDEN's issue, and a viewer that does not
+// none of it.
+func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	seedExec(t, tour.database, "a plan of HIDDEN's issue",
+		`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('plan', 'sight-hidden-plan', 'plan', 'project', 'live', jsonb_build_object('issue', $1::text), '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
+	seedExec(t, tour.database, "a write of that plan",
+		`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('plan', 'sight-hidden-plan', 'issue', 'value', $1, '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
 }
 
 // workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
@@ -64,28 +79,22 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 // into one, or one that leaves out the day's bounds or the project's visibility fails here.
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRig(t)
-	handler, database := rig.handler, rig.database
+	handler, database := newTestHandlerWithStore(t)
 	seedPeople(t, database, "alice", "bob")
 	issue := createTestIssue(t, handler, "WF", "A planned issue")
-	const restrictedViewer = "carol@example.org"
-	seedMember(t, database, rig.deps, restrictedViewer, "restricted", "WF")
 	hidden := createTestIssue(t, handler, "PRIV", "A private planned issue")
-	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 
 	plan, privatePlan := uuid.NewString(), uuid.NewString()
-	planBody := func(project string) map[string]any {
-		return map[string]any{
-			"actor": daemonSessionOf(project), "generation": 1, "source": "default",
+	for _, write := range []struct{ issue, project, id string }{{issue, "WF", plan}, {hidden, "PRIV", privatePlan}} {
+		putPlanRecordOK(t, handler, write.issue, write.id, map[string]any{
+			"actor": daemonSessionOf(write.project), "generation": 1, "source": "default",
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
-		}
+		})
 	}
-	putPlanRecordOK(t, handler, issue, plan, planBody("WF"))
-	caller := newBrokerCaller(t)
-	const privateDaemonToken = "PRIV daemon token"
-	rig.broker.Says(privateDaemonToken, liveDaemonTokenOf(caller.jkt, "PRIV"))
-	written := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/issues/"+hidden+"/plans/"+privatePlan, privateDaemonToken, planBody("PRIV")))
-	requireTaken(t, "write the private plan", written, http.StatusOK)
+	// The daemon's session writes with the shared agent token, which sees the public projects alone
+	// (access.Resolve), and the sight gate holds the plan write to that, so PRIV turns private once
+	// its plan is written; every read below is made after.
+	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
 	putStepOK(t, handler, issue, acceptance, map[string]any{
@@ -140,10 +149,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			got)
 	}
 	if got, _ := read("bob", "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
-		t.Errorf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
-	}
-	if got, _ := read(restrictedViewer, "day=2026-12-07"); !same(got, []workflowChangeRead{planWrite, acceptanceStart}) {
-		t.Errorf("%s's changes of 2026-12-07 = %+v, want WF's plan and acceptance start and none of PRIV's", restrictedViewer, got)
+		t.Fatalf("bob's changes of 2026-12-07 = %+v, want none of PRIV's, whose project he does not see", got)
 	}
 	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
 		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)

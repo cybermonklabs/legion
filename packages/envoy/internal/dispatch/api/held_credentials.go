@@ -63,18 +63,23 @@ func (s *server) personHold(ctx context.Context, email string, facts identity.Ro
 	return answer, nil
 }
 
-// recordedHold is the hold email's people row records, and nothing more: a check that asks no
-// refresh, a broker token's or a browser's, reads that alone. It reads nothing where the server
-// holds nobody.
+// recordedHold reads or reuses the hold an address records, without refreshing Google.
+// The same cache's ForgetLogin invalidates the hold on this process after a hold write.
 func (s *server) recordedHold(ctx context.Context, email string) (identity.Standing, error) {
 	if !s.holdsPeople() {
 		return identity.Standing{}, nil
 	}
-	facts, err := s.personRowFacts(ctx, email)
+	recorded, err := s.deps.IdentityCache.JoinHold(ctx, email, func(ctx context.Context) (identity.Standing, error) {
+		facts, err := s.personRowFacts(ctx, email)
+		if err != nil {
+			return identity.Standing{}, err
+		}
+		recorded, _ := identity.DecideFromRow(true, identity.RowFacts{Held: facts.Held, EarlierAccount: facts.EarlierAccount, ReadAt: facts.ReadAt})
+		return recorded, nil
+	})
 	if err != nil {
 		return identity.Standing{}, identityUnavailable(err)
 	}
-	recorded, _ := identity.DecideFromRow(true, identity.RowFacts{Held: facts.Held, EarlierAccount: facts.EarlierAccount, ReadAt: facts.ReadAt})
 	return recorded, nil
 }
 
