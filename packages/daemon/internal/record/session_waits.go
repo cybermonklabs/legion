@@ -85,7 +85,9 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	stored, found, err = readEngineWait(tx.QueryRow(ctx, `insert into declared_waits
 		(attempt_id, wait_id, issue_key, run_epoch, mode_epoch, session_id, waiting_on, ends_on,
 		 deadline, state, declared_at, declared_event_seq)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10, $11) returning `+declaredWaitColumns,
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'open', $10,
+		 greatest($11, (select max(applied_event_seq) from engine_obligations where issue_key = $3)))
+		returning `+declaredWaitColumns,
 		w.AttemptID, w.ID, w.Issue, w.RunEpoch, w.ModeEpoch, w.SessionID, w.WaitingOn, ends,
 		w.Deadline, w.DeclaredAt, w.DeclaredEventSeq))
 	if err != nil {
@@ -94,6 +96,16 @@ func RegisterEngineWait(ctx context.Context, tx pgx.Tx, w EngineWait) (EngineWai
 	_, err = tx.Exec(ctx, `update session_attempts set state = 'waiting' where attempt_id = $1`, w.AttemptID)
 	return stored, found && err == nil, err
 }
+
+// Each query refers to the same matching obligations. The deadline query needs them
+// even before they can wake the session, so it can arm the timer for the earliest one.
+const matchingEngineWaitObligations = `from jsonb_array_elements(w.ends_on) p
+	join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
+	where p->>'type' = 'work.obligation_opened'
+	  and (p->>'id' is null or p->>'id' = o.obligation_id::text)`
+
+// Dispatch republishes a deferral at a new sequence, but preserves its owed_since.
+const newlyOpenedEngineWaitObligation = `(o.applied_event_seq > w.declared_event_seq and o.owed_since >= w.declared_at)`
 
 // ResolveEngineWait locks the same attempt first as registration. A queued timer cannot end
 // a newer wait, and an event committed while a wait registers is visible to the next read.
@@ -113,11 +125,8 @@ func ResolveEngineWait(ctx context.Context, tx pgx.Tx, attemptID, waitID string,
 		  and w.fact_recorded_at is not null
 		  and not exists (select 1 from engine_issues i where i.issue_key = w.issue_key
 		      and (i.run_epoch <> w.run_epoch or i.mode_epoch <> w.mode_epoch or i.mode <> 'a2'))
-		  and (w.deadline <= $3 or exists (
-		      select 1 from jsonb_array_elements(w.ends_on) p
-		      join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
-		      where p->>'type' = 'work.obligation_opened'
-		        and (p->>'id' is null or p->>'id' = o.obligation_id::text)))`, attemptID, waitID, at)
+		  and (w.deadline <= $3 or exists (select 1 `+matchingEngineWaitObligations+`
+		      and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $3)))`, attemptID, waitID, at)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -155,9 +164,8 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2' where w.state = 'open'
 		and w.fact_recorded_at is not null
-		and (w.deadline <= $1 or exists (select 1 from jsonb_array_elements(w.ends_on) p
-		 join engine_obligations o on o.issue_key = w.issue_key and o.state = 'open'
-		 where p->>'type' = 'work.obligation_opened' and (p->>'id' is null or p->>'id' = o.obligation_id::text)))
+		and (w.deadline <= $1 or exists (select 1 `+matchingEngineWaitObligations+`
+		 and (`+newlyOpenedEngineWaitObligation+` or o.deadline <= $1)))
 		order by w.deadline, w.attempt_id`, at)
 	if err != nil {
 		return nil, err
@@ -167,7 +175,7 @@ func ReadyEngineWaits(ctx context.Context, tx pgx.Tx, at time.Time) ([]EngineWai
 
 func NextEngineWaitDeadline(ctx context.Context, tx pgx.Tx) (*time.Time, error) {
 	var deadline *time.Time
-	err := tx.QueryRow(ctx, `select min(w.deadline) from declared_waits w
+	err := tx.QueryRow(ctx, `select min(least(w.deadline, (select min(o.deadline) `+matchingEngineWaitObligations+`))) from declared_waits w
 		join session_attempts s on s.attempt_id = w.attempt_id and s.state = 'waiting'
 		join engine_issues i on i.issue_key = w.issue_key and i.run_epoch = w.run_epoch
 		  and i.mode_epoch = w.mode_epoch and i.mode = 'a2'
