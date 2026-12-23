@@ -177,6 +177,7 @@ _RLOCATIONPATH = "$(rlocationpath "
 _RUNNER = "//bazel/bun:runner.sh"
 _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_PRELOAD = "//bazel/bun:case-caps.ts"
+_CASE_TABLE_TITLE = "//bazel/bun:case-table-title.ts"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
@@ -284,7 +285,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     # directory's manifest as a file of the package and as the label above) is named once: Bazel
     # refuses a label given twice in one attribute, however each is written.
     named = {}
-    case_data = ([_CASE_CHECKER, _CASE_PRELOAD] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
+    case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TABLE_TITLE] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
     case_data.append("//bazel/bun:case-hook.ts")
     for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []) + case_data:
         named.setdefault(_canonical(label), label)

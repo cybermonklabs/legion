@@ -7,6 +7,7 @@ exports_files(
         "build.sh",
         "case-caps.ts",
         "case-hook.ts",
+        "case-table-title.ts",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
@@ -65,6 +66,8 @@ harness_test(
     src = "case-cap.test.sh",
     data = [
         "case-caps.ts",
+        "case-table-title.ts",
+        "case-table-title.fixture.ts",
         "runner.sh",
         "//bazel/casecap:check",
         "@bun//:bun",

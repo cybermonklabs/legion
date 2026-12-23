@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import * as native from "bun:test";
+import { junitTitle, tableTitle } from "./case-table-title";
 
 type Registration = (...args: unknown[]) => unknown;
 const MODES = ["skip", "todo", "failing", "only", "concurrent", "serial"];
@@ -69,7 +70,7 @@ function enterFile(): void {
 function scoped(title: string, callback: Registration): Registration {
   return function (this: unknown, ...args) {
     const parent = activeScope;
-    activeScope = parent?.children.get(title);
+    activeScope = parent?.children.get(junitTitle(title));
     try {
       return Reflect.apply(callback, this, args);
     } finally {
@@ -83,38 +84,11 @@ function timeoutFor(title: unknown, options: unknown) {
   if (object && ("retry" in object || "repeats" in object || "repeat" in object)) {
     throw new Error(`Bun case caps: retry and repeat are not allowed (${activeFile}: ${title})`);
   }
-  const cap = typeof title === "string" ? activeScope?.cases.get(title) : undefined;
+  const cap = typeof title === "string" ? activeScope?.cases.get(junitTitle(title)) : undefined;
   if (cap === undefined) return options;
   const given = typeof options === "number" ? options : (object as {timeout?: number} | undefined)?.timeout;
   const timeout = typeof given === "number" && given > 0 ? Math.min(given, cap) : cap;
   return object ? { ...object, timeout } : timeout;
-}
-
-// The pinned runner renders table titles before it registers rows. Keep native table
-// registration (including the callback's done argument); use its title formatting for lookup.
-function tableTitle(template: string, row: unknown, index: number) {
-  const args = Array.isArray(row) ? row : [row];
-  let at = 0;
-  return template.replace(/\$[$A-Z_a-z][$\w]*(?:\.[$\w]+)*|%[sidfjop#%]/g, (part) => {
-    const value = args[at];
-    if (part.startsWith("$")) {
-      let property: unknown = args[0];
-      for (const name of part.slice(1).split(".")) {
-        property = property != null ? (Object(property) as Record<string, unknown>)[name] : undefined;
-      }
-      return property == null ? part : typeof property === "string" ? property : Bun.inspect(property);
-    }
-    if (at >= args.length) return part;
-    if (part === "%#") return String(index);
-    if (part === "%%") return "%";
-    at++;
-    if (part === "%s" && typeof value !== "string") return part;
-    if (part === "%i" && !Number.isInteger(value)) return part;
-    if ((part === "%d" || part === "%f") && typeof value !== "number") return part;
-    if (part === "%j" || part === "%o") return JSON.stringify(value) ?? "undefined";
-    if (part === "%p") return Bun.inspect(value);
-    return String(value);
-  });
 }
 
 function wrap(fn: Registration, describe: boolean): Registration {
@@ -154,24 +128,40 @@ function wrap(fn: Registration, describe: boolean): Registration {
         return each.call(fn, rows)(title, body, timeoutFor(describe ? undefined : title, options));
       }
       const names = rows.map((row, index) => tableTitle(title, row, index));
-      const timeouts = describe ? [] : names.map((name) => timeoutFor(name, options));
-      if (!describe && timeouts.every((timeout) => Object.is(timeout, timeouts[0]))) {
+      if (describe) {
+        // Bun collects table describes in row order. Keep its original title and
+        // callbacks' arguments; the matching title only selects the child cap map.
+        const parent = activeScope;
+        let index = 0;
+        const collect = function (this: unknown, ...values: unknown[]) {
+          const previous = activeScope;
+          activeScope = parent.children.get(junitTitle(names[index++]));
+          try {
+            return Reflect.apply(body, this, values);
+          } finally {
+            activeScope = previous;
+          }
+        };
+        Object.defineProperty(collect, "length", { value: body.length });
+        return each.call(fn, rows)(title, collect, timeoutFor(undefined, options));
+      }
+      const timeouts = names.map((name) => timeoutFor(name, options));
+      if (timeouts.every((timeout) => Object.is(timeout, timeouts[0]))) {
         return each.call(fn, rows)(title, body, timeouts[0]);
       }
       for (const [index, row] of rows.entries()) {
+        if (!title.includes("%#")) {
+          each.call(fn, [row])(title, body, timeouts[index]);
+          continue;
+        }
         const name = names[index];
-        const label = "%s";
-        // Prepend the formatted name as an extra parameter, preserving native call binding.
-        // Preserve the residual arity, which is how Bun recognizes the optional done callback.
+        // An individual native table would restart %# at 0. Prepend the complete
+        // title and preserve residual callback arity, including Bun's done argument.
         const call = function (this: unknown, _name: string, ...values: unknown[]) {
           return Reflect.apply(body, row, values);
         };
         Object.defineProperty(call, "length", { value: body.length + 1 });
-        const callback = describe ? scoped(name, call as Registration) : call;
-        if (describe) Object.defineProperty(callback, "length", { value: call.length });
-        each.call(fn, [[name, ...(Array.isArray(row) ? row : [row])]])(
-          label, callback, describe ? timeoutFor(undefined, options) : timeouts[index],
-        );
+        each.call(fn, [[name, ...(Array.isArray(row) ? row : [row])]])("%s", call, timeouts[index]);
       }
     },
   });
