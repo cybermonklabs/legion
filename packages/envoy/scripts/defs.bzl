@@ -300,7 +300,7 @@ git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 # third-party-notices the web build's vite config imports (with its zod, since #10528).
 # release-install-tar.sh adds each cyclic bin link Bun skipped (bazel/bun/finalize-cyclic-bins.mjs,
 # as bun_install does), then writes the tar, so every install of one commit gives one tar.
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion' --filter '!./packages/pi-shared' --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion'__PI_SHARED_FILTER__ --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
 bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
 # which go_module_proxy runs over this tree: in its released mode, the workspace's choices and
@@ -324,7 +324,7 @@ def _dispatch_release_source_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
     out = ctx.actions.declare_directory(ctx.label.name)
     ctx.actions.run_shell(
-        command = _SOURCE_COMMAND,
+        command = _SOURCE_COMMAND.replace("__PI_SHARED_FILTER__", "" if ctx.attr.include_pi_shared else " --filter '!./packages/pi-shared'"),
         arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._pinned.path, ctx.file._downloader.path, ctx.attr.remote, ctx.attr.commit, out.path, ctx.attr.floor, ctx.file._install_tar.path, ctx.file._cyclic_bin_finalizer.path],
         inputs = depset(
             [ctx.file._bun, ctx.file._pinned, ctx.file._downloader, ctx.file._install_tar, ctx.file._cyclic_bin_finalizer, sdk.go, sdk.root_file, sdk.package_list],
@@ -343,6 +343,7 @@ dispatch_release_source = rule(
     attrs = {
         "commit": attr.string(mandatory = True, doc = "The full sha of the commit to fetch."),
         "floor": attr.string(mandatory = True, doc = "The full sha of the floor release (FLOOR_COMMIT of dispatch-build-pins.txt), which must be an ancestor of commit or commit itself."),
+        "include_pi_shared": attr.bool(doc = "Include pi-shared's dependencies for a proof that loads the archived daemon client."),
         "remote": attr.string(mandatory = True, doc = "The public repository the action fetches the commit from."),
         "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
         "_cyclic_bin_finalizer": attr.label(default = Label("//bazel/bun:finalize-cyclic-bins.mjs"), allow_single_file = True, doc = "The pass bun_install runs after a fresh install, which adds each cyclic bin link Bun skipped."),

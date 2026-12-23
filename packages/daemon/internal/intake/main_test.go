@@ -15,14 +15,11 @@ import (
 // intakeTestParallelism is how many of this package's tests run at once when the command line
 // names no -parallel. Every test calls t.Parallel but those whose assertion holds only inside a
 // wall-clock margin that other tests' load can eat (each gives its reason in a `//nolint:paralleltest` directive above the function),
-// which run first, one at a time. Each parallel test clones a database and holds one of the eight
-// NATS servers its target's nats_jetstream_pool service runs, and go test's default of GOMAXPROCS
-// would run as many at once as the machine has cores: four on CI's runner, hundreds on a dev box,
-// where they would clone that many databases at once and queue for the eight servers. Four is the
-// runner's own count, the one the race step's measurements were taken at.
+// which run first, one at a time. Cap the parallel tests at the number of NATS servers in the
+// target's pool so the tests can use all eight without making more database clones wait for NATS.
 //
 // go test parses its flags inside m.Run, so a -parallel on the command line still wins.
-const intakeTestParallelism = 4
+const intakeTestParallelism = 8
 
 // TestMain drops the migrated template this package's tests — the internal ones and the external
 // intake_test ones, which share this binary — clone their databases from (testpg.Main), removes

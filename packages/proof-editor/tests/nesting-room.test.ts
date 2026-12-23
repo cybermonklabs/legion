@@ -12,15 +12,11 @@ import { nestingRoom, nestingRoomPlugin } from "../src/nesting-room";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
-/** What drawFonts replaced, put back after each test. Every happy-dom Window in this process
- *  shares one HTMLElement class, so a replacement left in place would measure the elements of the
- *  test files that run after this one, and shadow their own stubs of Element's method. */
 const restores: (() => void)[] = [];
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
 });
 
-/** Happy-dom lays nothing out; the probes use 100px for body text and 300px for headings. */
 function drawFonts(view: EditorView): void {
   const document = view.dom.ownerDocument;
   const window = document.defaultView;
@@ -41,7 +37,6 @@ function drawFonts(view: EditorView): void {
   });
 }
 
-/** Waits out the frames the editor's reading of its fonts runs in. */
 async function frames(view: EditorView): Promise<void> {
   const window = view.dom.ownerDocument.defaultView;
   if (window === null) throw new Error("the editor's document has no window");
@@ -52,13 +47,11 @@ async function frames(view: EditorView): Promise<void> {
   }
 }
 
-/** Resolve the gate's inherited room in the same synthetic font metrics as drawFonts. */
 function rooms(view: EditorView, selector: string): number[] {
   const window = view.dom.ownerDocument.defaultView;
   if (window === null) throw new Error("the editor's document has no window");
   return [...view.dom.querySelectorAll<HTMLElement>(selector)].map((element) => {
     const style = window.getComputedStyle(element);
-    // Happy-dom exposes own custom properties only; the browser inherits these declarations.
     let room = "";
     for (let at: HTMLElement | null = element; at !== null && room === ""; at = at.parentElement) {
       room = at.style.getPropertyValue("--proof-nesting-room").trim();
@@ -74,7 +67,6 @@ test("every list item above a heading keeps room for twenty zeros of the heading
     "- a\n  - b\n    - # Heading\n      c\n",
     async ({ view }) => {
       await frames(view);
-      // The outer item holds the heading; the items inside inherit its room.
       expect(rooms(view, "li")).toEqual([300, 300, 300]);
     },
     { beforeBuild: drawFonts }
@@ -141,9 +133,6 @@ test("new view props refresh fonts on existing heading elements", async () => {
   );
 });
 
-/** Runs `run` on a view of `markdown`, drawn in `drawFonts`'s fonts, whose one plugin is this
- *  module's, once its first reading is done: every frame the view asks for, every font it reads
- *  and every room it writes is this plugin's. */
 async function withRoomsView(
   markdown: string,
   run: (view: EditorView, plugin: Plugin<DecorationSet>) => Promise<void>
@@ -165,8 +154,6 @@ async function withRoomsView(
   });
 }
 
-/** Six frames include a room write and any reading it accidentally schedules. The wait uses the
- *  unwrapped frame method, so only production work counts, including other installed plugins. */
 async function workFor(
   view: EditorView,
   plugin: Plugin<DecorationSet>,
@@ -267,8 +254,6 @@ test("CSSOM changes inside a kept group and sheet refresh contextual heading fon
       group.deleteRule(0);
       group.insertRule("h2#headingax { font-size: 40px; }", 0);
       group.insertRule("body:has(h2#headingax) blockquote h1 { font-size: 45px; }", 1);
-      // happy-dom does not invalidate computed styles after CSSOM edits. Reassigning the same
-      // adopted sheets changes neither the editor DOM nor the dependency snapshot.
       document.adoptedStyleSheets = [...document.adoptedStyleSheets];
       const read = new Set<Element>();
       await workFor(
@@ -320,8 +305,6 @@ test("a decoration's class refreshes the fonts under it with no change of docume
   });
 });
 
-/** A heading drawn by a node view that keeps its element while its attributes change, and whose
- *  attributes ProseMirror does not read back as an edit. */
 const retainedHeading: NodeViewConstructor = (node, view) => {
   const dom = view.dom.ownerDocument.createElement(`h${node.attrs.level}`);
   return { contentDOM: dom, dom, ignoreMutation: (record) => record.type === "attributes" };
@@ -356,7 +339,6 @@ test("an attribute on a kept heading refreshes contextual fonts outside its subt
     const heading = view.dom.querySelector("h1");
     if (heading === null) throw new Error("the heading is not drawn");
     expect(rooms(view, "blockquote")).toEqual([300, 100]);
-    // happy-dom retains negative :has() matches after descendant attributes change.
     view.dom.ownerDocument.head.append(sheet);
     heading.setAttribute("data-large", "true");
     await frames(view);
@@ -400,8 +382,6 @@ test("a transaction that replaces the document and keeps its elements gets its r
   await withRoomsView("> # Heading\n", async (view) => {
     const heading = view.dom.querySelector("h1");
     expect(rooms(view, "blockquote")).toEqual([300]);
-    // The collaboration binding writes another reader's change so: the whole document replaced by
-    // the same nodes, which maps every node decoration away while ProseMirror keeps the elements.
     view.dispatch(
       view.state.tr.replaceWith(0, view.state.doc.content.size, view.state.doc.content)
     );
@@ -423,8 +403,6 @@ test("a room write hides no font change drawn with it, and starts no reading of 
     const before = plugin.getState(view.state);
     let classes = DecorationSet.empty;
     view.setProps({
-      // Another plugin's class that the first room write from here on brings in, so that the
-      // view draws the class and the room in one update.
       decorations: (state) => {
         if (plugin.getState(state) !== before) classes = larger;
         return classes;
@@ -434,8 +412,6 @@ test("a room write hides no font change drawn with it, and starts no reading of 
     await frames(view);
     const heading = view.dom.querySelector("h1");
     if (heading === null) throw new Error("the heading is not drawn");
-    // The first reading reads the heading at 35px and writes 350px, which brings in the class; the
-    // second reads it at 45px and writes 450px, and nothing after that asks for a frame.
     const work = await workFor(view, plugin, () => heading.setAttribute("data-mid", "true"));
     expect(classes).toBe(larger);
     expect(view.dom.querySelector("h1")).toBe(heading);

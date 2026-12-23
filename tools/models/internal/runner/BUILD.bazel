@@ -97,7 +97,6 @@ go_srcs(
     name = "nested_replay_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/modelreplay/fixturelock",
         "//packages/envoy/modelreplay/roleepoch:roleepoch_test",
     ],
 )

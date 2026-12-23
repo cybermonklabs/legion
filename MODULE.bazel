@@ -417,6 +417,22 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+# The migrations of envoy's stores at the change base, each directory the edited-migrations command
+# reads (a store's and a moved store's former), and the path of every file the base holds whose name
+# is a forward migration's: //packages/envoy:edited_migrations compares each store's set with the
+# head's and asks where the base holds a new store's files, and //packages/envoy:squawk_migrations
+# lints the migrations of the head that the base holds at no such path.
+change_base(
+    name = "envoy_migrations_base",
+    names = ["*.up.sql"],
+    paths = [
+        "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/store/migrations/",
+        "packages/envoy/internal/dispatch/store/migrations/",
+        "packages/envoy/internal/dispatch/telemetry/schema/",
+    ],
+)
+
 change_base(
     name = "ci_images_base",
     paths = [".github/ci-images.yaml"],
@@ -525,3 +541,7 @@ dispatch_build_pins(
     name = "dispatch_build_pins",
     pins = "//packages/envoy/scripts:dispatch-build-pins.txt",
 )
+
+owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
+
+owner_order(name = "owner_order")
