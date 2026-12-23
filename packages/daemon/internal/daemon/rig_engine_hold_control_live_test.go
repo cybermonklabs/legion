@@ -5,6 +5,7 @@ package daemon
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -24,8 +25,12 @@ func testEngineHoldControl(t *testing.T) {
 	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", engineHoldSetting, engineLoseSetting)
 	tap := r.startTap(false)
 	issue := createScratchDispatchIssue(t, d.base)
-	subject := "notifications.dispatch.issue.LEGION." + issue + ".issue.updated"
-	tap.await("notifications.dispatch.issue.LEGION."+issue+".issue.created", "")
+	subjects := func(kind string) []string {
+		return []string{"notifications.dispatch.issue." + issue + "." + kind, "notifications.dispatch.issue.LEGION." + issue + "." + kind}
+	}
+	created := subjects("issue.created")
+	creation := tap.await(created[0], "")
+	tap.await(created[1], creation.EventID)
 
 	ctx, cancel := replyContext(t)
 	defer cancel()
@@ -49,24 +54,69 @@ func testEngineHoldControl(t *testing.T) {
 	}
 
 	heldID := update("held across restart")
-	if testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return tap.count(subject, heldID) > 0 }) {
-		t.Fatalf("hold-control: %s arrived on %s with both test settings enabled, before restart", heldID, subject)
+	status, answer := dispatchAnswerAs(t, d.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]string{"body": "A comment committed after the held issue update."}, asPerson)
+	if status != http.StatusCreated {
+		t.Fatalf("comment on %s: HTTP %d: %s", issue, status, answer)
+	}
+	var later, count int64
+	if err := db.QueryRow(ctx, `select coalesce(min(id), 0), count(*) from events where issue_key = $1 and type = 'comment.created'`, issue).Scan(&later, &count); err != nil || count != 1 {
+		t.Fatalf("read the committed comment: id=%d count=%d err=%v", later, count, err)
+	}
+	laterID := fmt.Sprintf("dispatch-%d", later)
+	if testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool {
+		tap.requireRunning()
+		return slices.ContainsFunc(tap.readRows(), func(row engineTapRow) bool {
+			return row.EventID == heldID || row.EventID == laterID
+		})
+	}) {
+		t.Fatalf("hold-control: %s or later event %s appeared before restart: %+v", heldID, laterID, tap.readRows())
 	}
 	var pending bool
-	if err := db.QueryRow(ctx, `select published_at is null and attempt_count = 0 and next_attempt_at is null from events where 'dispatch-' || id = $1`, heldID).Scan(&pending); err != nil || !pending {
-		t.Fatalf("held update %s is not untouched in the outbox: pending=%t, err=%v", heldID, pending, err)
+	if err := db.QueryRow(ctx, `
+		select count(*) = 2 and bool_and(published_at is null and attempt_count = 0
+		    and next_attempt_at is null and publish_error is null and cardinality(published_destinations) is not distinct from 0)
+		from events where 'dispatch-' || id in ($1, $2)`, heldID, laterID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("%s and %s were not untouched in the outbox: pending=%t, err=%v", heldID, laterID, pending, err)
 	}
 
+	updateSubjects, commentSubjects := subjects("issue.updated"), subjects("comment.created")
 	r.restartDispatch()
-	tap.await(subject, heldID)
+	for i, subject := range updateSubjects {
+		tap.await(subject, heldID)
+		tap.await(commentSubjects[i], laterID)
+	}
 	r.restartDispatch(engineHoldSetting, engineLoseSetting)
 	ungatedID := update("published without the test gate")
-	tap.await(subject, ungatedID)
-	if n := tap.count(subject, heldID); n != 1 {
-		t.Fatalf("%s reached %s %d times after both restarts, want 1", heldID, subject, n)
+	for _, subject := range updateSubjects {
+		tap.await(subject, ungatedID)
 	}
-	if n := tap.count(subject, ungatedID); n != 1 {
-		t.Fatalf("%s reached %s %d times with no gate, want 1", ungatedID, subject, n)
+	rows := tap.readRows()
+	assertSubjects := func(id string, expected []string) {
+		t.Helper()
+		var actual []string
+		for _, row := range rows {
+			if row.EventID == id {
+				actual = append(actual, row.Subject)
+			}
+		}
+		slices.Sort(actual)
+		if want := slices.Sorted(slices.Values(expected)); !slices.Equal(actual, want) {
+			t.Fatalf("%s reached %v, want exactly once on each of %v", id, actual, want)
+		}
 	}
-	t.Logf("hold-control: %s stayed pending for 10s, arrived once after restart; %s arrived with the gate unset", heldID, ungatedID)
+	assertSubjects(heldID, updateSubjects)
+	assertSubjects(laterID, commentSubjects)
+	assertSubjects(ungatedID, updateSubjects)
+	index := func(id, subject string) int {
+		return slices.IndexFunc(rows, func(row engineTapRow) bool {
+			return row.EventID == id && row.Subject == subject
+		})
+	}
+	for i, subject := range updateSubjects {
+		if index(heldID, subject) >= index(laterID, commentSubjects[i]) {
+			t.Fatalf("later event %s overtook %s on the %s subject family", laterID, heldID, subject)
+		}
+	}
+	t.Logf("hold-control: %s and %s stayed pending for 10s, arrived once in order on both subject families after restart; %s arrived with the gate unset", heldID, laterID, ungatedID)
 }
