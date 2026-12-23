@@ -160,7 +160,7 @@ test("the engine subject includes engine facts and not architect-only events", (
       }
     }
   }
-  expect(architectOnly.size).toBe(9);
+  expect(architectOnly.size).toBe(8);
 });
 
 test("the replay header requires an issue epoch and a known mode", () => {

@@ -18,6 +18,11 @@ test("the parent plan and child steps show the same original attempts without gr
   const request = "5baa472e-a407-4af7-b7b9-b9f047674e00";
   const failed = "31fda1f5-bd3c-4359-b655-eb5abb047f09";
   const replacement = "7df964c9-07e1-44de-aace-d4dbecd233d9";
+  const sharedRequests = [{ request_id: request, task_id: "subsystem", task_issue_key: child }];
+  const sharedFacts = [
+    { request_id: request, session_attempt: failed, role: "implementer", state: "failed" },
+    { request_id: request, session_attempt: replacement, role: "implementer", state: "running" },
+  ];
   client.setQueryData(["issue", parent, "work-record"], {
     tasks: [
       {
@@ -28,8 +33,8 @@ test("the parent plan and child steps show the same original attempts without gr
       },
     ],
     issue_key: parent,
-    session_requests: [],
-    session_facts: [],
+    session_requests: sharedRequests,
+    session_facts: sharedFacts,
     reports: [],
     checks: [],
   });
@@ -37,10 +42,7 @@ test("the parent plan and child steps show the same original attempts without gr
     tasks: [{ ...emptyTask, task_id: "original-build", state: "done" }],
     issue_key: child,
     session_requests: [{ request_id: request, task_id: "original-build", task_issue_key: child }],
-    session_facts: [
-      { request_id: request, session_attempt: failed, role: "implementer", state: "failed" },
-      { request_id: request, session_attempt: replacement, role: "implementer", state: "running" },
-    ],
+    session_facts: sharedFacts,
     reports: [{ request_id: request, session_attempt: replacement, outcome: "pass", late: false }],
     checks: [{ evidence_id: "original-check", check_id: "integration", standing: "stale" }],
   });
@@ -65,6 +67,8 @@ test("the parent plan and child steps show the same original attempts without gr
     "href",
     `/issues/${child}/steps`
   );
+  expect(plan.getAllByText(failed)).toHaveLength(1);
+  expect(plan.getAllByText(replacement)).toHaveLength(1);
   const steps = within(screen.getByRole("region", { name: "Child view" }));
   for (const view of [plan, steps].map((side) =>
     within(side.getByRole("region", { name: `${child} work record` }))
@@ -75,7 +79,8 @@ test("the parent plan and child steps show the same original attempts without gr
     expect(view.getByText("failed")).toBeInTheDocument();
     expect(view.getByText("pass")).toBeInTheDocument();
     const checks = within(view.getByRole("list", { name: "Recorded checks" }));
-    expect(checks.getByText("integration: stale")).toBeInTheDocument();
-    expect(checks.queryByText(/holds|pass/)).not.toBeInTheDocument();
+    expect(checks.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "integration: stale",
+    ]);
   }
 });

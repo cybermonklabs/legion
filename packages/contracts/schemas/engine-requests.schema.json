@@ -170,6 +170,13 @@
         { "properties": { "state": { "const": "starting" }, "cause": { "const": "starting" } } },
         {
           "properties": {
+            "state": { "const": "starting" },
+            "cause": { "const": "keyed_session_lost" },
+            "request_id_of_session": { "$ref": "engine-events.schema.json#/$defs/UUID" }
+          }
+        },
+        {
+          "properties": {
             "state": { "const": "running" },
             "cause": { "const": "running" },
             "session_id": { "$ref": "engine-events.schema.json#/$defs/SessionKey" },

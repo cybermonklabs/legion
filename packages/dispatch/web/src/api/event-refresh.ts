@@ -2720,7 +2720,13 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   ) {
     targets.push({ queryKey: issueWorkRecordQuery(event.issue_key).queryKey, exact: true });
   }
-  if (event.type === "work.report_recorded" && event.payload.task_issue_key !== undefined) {
+  if (
+    (event.type === "work.report_recorded" ||
+      event.type === "work.session_requested" ||
+      event.type === "work.session_cancelled" ||
+      event.type === "session.fact_recorded") &&
+    event.payload.task_issue_key !== undefined
+  ) {
     targets.push({
       queryKey: issueWorkRecordQuery(event.payload.task_issue_key).queryKey,
       exact: true,

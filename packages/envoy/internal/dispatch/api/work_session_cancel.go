@@ -10,17 +10,18 @@ import (
 )
 
 func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, decision engineevent.EngineWorkDecision, action engineevent.EngineSessionCancelAction) error {
-	var session *string
+	var session, taskIssue *string
 	err := tx.QueryRow(ctx, `
 		update work_session_requests set state = 'cancelled'
 		where issue_key = $1 and request_id = $2 and run_epoch = $3 and mode_epoch = $4 and state = 'wanted'
-		returning coalesce(session_id, (
+		returning coalesce((
 		    select f.payload->>'session_id' from issue_session_facts f
 		    where f.issue_key = $1 and f.run_epoch = $3 and f.payload->>'request_id' = $2::text
-		      and f.payload->>'state' = 'starting' and nullif(f.payload->>'session_id', '') is not null
-		    order by f.recorded_at desc, f.fact_id desc limit 1
-		))
-	`, issue.Key, action.RequestID, issue.RunEpoch, issue.ModeEpoch).Scan(&session)
+		      and (f.payload->>'state' = 'starting' or f.proves_running)
+		      and nullif(f.payload->>'session_id', '') is not null
+		    order by `+newestSessionReservation+` limit 1
+		), session_id), task_issue_key
+	`, issue.Key, action.RequestID, issue.RunEpoch, issue.ModeEpoch).Scan(&session, &taskIssue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -28,12 +29,12 @@ func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineI
 		return err
 	}
 	if session != nil && *session != "" {
-		// The request ID also identifies the message, so the daemon can wait for its receipt
-		// without reading the message or carrying its text in the cancellation event.
 		if _, err := tx.Exec(ctx, `insert into work_cancel_messages(request_id,session_id,mode,record_revision)
 			values ($1,$2,$3,$4)`, action.RequestID, *session, issue.Mode, decision.RecordRevision); err != nil {
 			return err
 		}
+		// The request ID also identifies its reason message. The daemon waits for
+		// that receipt without receiving the message text.
 		input := createMessageInput{Body: action.Reason, Target: new("session:" + *session), Delivery: new("steer")}
 		delivery, err := validateCreateMessage(&input)
 		if err != nil {
@@ -50,5 +51,6 @@ func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineI
 	}
 	payload := engineevent.WorkSessionCancelledArchitect{}.Payload
 	payload.RequestID, payload.RecordRevision, payload.DecisionID, payload.Reason = action.RequestID, decision.RecordRevision, decision.DecisionID, action.Reason
+	payload.TaskIssueKey = taskIssue
 	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventWorkSessionCancelled, payload)
 }

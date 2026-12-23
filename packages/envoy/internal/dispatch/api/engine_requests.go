@@ -21,18 +21,20 @@ type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
 	MayClose                              bool
+	LocksWorkTree                         bool
 }
 
 type engineIssue struct {
 	Key, Project, Mode, Custodian string
 	RunEpoch, ModeEpoch, Revision int64
+	Parent                        *string
 }
 
-const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq`
+const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq, parent_key`
 
 func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 	var issue engineIssue
-	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision)
+	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &issue.Parent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issue, errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -129,7 +131,7 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
-	if req.Kind == "work_decision" || req.MayClose && s.deps.ParentStatusRule.On() {
+	if req.LocksWorkTree || (req.MayClose && s.deps.ParentStatusRule.On()) {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
@@ -163,15 +165,6 @@ func (s *server) storeEngineRequest(
 		Scan(&matches, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
 	if err == nil {
 		if matches {
-			if req.Kind == "report" && authorize != nil {
-				reason, err := authorize(ctx, tx, issue, actor)
-				if err != nil {
-					return answer, false, err
-				}
-				if reason != "" {
-					return engineRequesterRefusal(req, issue, reason), false, nil
-				}
-			}
 			return answer, false, nil
 		}
 		return engineRequesterRefusal(req, issue, "writer_not_permitted"), false, nil
