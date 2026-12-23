@@ -94,7 +94,8 @@ theorem replayRunTakesOnlyScript {faulty : Bool} {merge : OpaqueMerge.State}
     change (p.join tail uniform atCut mailbox).owner (24 + d) = actor (24 + d) ∧
       (p.join tail uniform atCut mailbox).event (24 + d) = label (24 + d) ∧
       (p.join tail uniform atCut mailbox).senderEvent (24 + d) = senderLabel (24 + d)
-    rw [Prefix.joinOwnerAtTail, Prefix.joinEventAtTail, Prefix.joinSenderEventAtTail]
+    rw [p.joinOwnerAtTail tail uniform atCut mailbox d, p.joinEventAtTail tail uniform atCut mailbox d,
+      p.joinSenderEventAtTail tail uniform atCut mailbox d]
     have normalized : actor (24 + d) = .daemon ∧ label (24 + d) = .gap (.fleet .tick) ∧
         senderLabel (24 + d) = none := by
       rw [Nat.add_comm 24 d]
@@ -184,7 +185,11 @@ theorem replayCausalInputs {faulty : Bool} {merge : OpaqueMerge.State}
     sample_cases n <;> simp
     intro same
     subst id
-    exact ⟨6, by decide, key, by rw [(states 6 (by decide)).1, (states 7 (by decide)).1]; exact ⟨rfl, rfl, rfl⟩⟩
+    refine ⟨6, by decide, key, ?_⟩
+    change Seen r 6 (.send 3) ∧ (timed (r.state 7)).sent 3 = some () ∧
+      (world (r.state 7)).daemon.runtimeOutbox 3 = some key
+    have state7 : r.state 7 = p.state 7 := (states 7 (by decide)).1
+    exact ⟨(congrArg timedEvent (takes 6)).trans rfl, state7 ▸ rfl, state7 ▸ rfl⟩
   · intro n stop
     rw [takes]
     sample_cases n <;> simp
@@ -192,10 +197,18 @@ theorem replayCausalInputs {faulty : Bool} {merge : OpaqueMerge.State}
     sample_cases n <;> simp
     · intro same
       subst req
-      exact ⟨19, by decide, by rw [(states 19 (by decide)).1]; intro h; cases h⟩
+      refine ⟨19, by decide, ?_⟩
+      have state19 : r.state 19 = p.state 19 := (states 19 (by decide)).1
+      rw [state19]
+      intro h
+      cases h
     · intro same
       subst req
-      exact ⟨22, by decide, by rw [(states 22 (by decide)).1]; intro h; cases h⟩
+      refine ⟨22, by decide, ?_⟩
+      have state22 : r.state 22 = p.state 22 := (states 22 (by decide)).1
+      rw [state22]
+      intro h
+      cases h
 
 def epochProbe : EpochProbe :=
   ⟨⟨key, .person 0, 1⟩, 3, ⟨key, .architect, .running⟩, ⟨0, 1⟩, 9⟩

@@ -77,4 +77,16 @@ theorem overdueWithoutDutyRefutesParentRemedy {rules : Rules} {r : Runner rules}
 #print axioms nativeParentEnqueueFork
 #print axioms overdueWithoutDutyRefutesParentRemedy
 
+theorem nativeEnvelopeProjectsDue {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n : Nat) (key : ParentDutyKey) (entry : ParentDuty)
+    (envelope : NativeTiming.parentEnvelope (r.state n).fleet (r.state (n + 1)).fleet key r.limits)
+    (before : (fleet (r.state n)).engine.pending key = none)
+    (after : (fleet (r.state (n + 1))).engine.pending key = some entry) :
+    ParentDue (r.state n) (project r input) key ∧
+      entry.owedSince = (timed (r.state n)).now ∧
+      entry.deadline = (timed (r.state n)).now + r.limits.replace key.parent.issue :=
+  envelope entry before after
+
+#print axioms nativeEnvelopeProjectsDue
+
 end Engine.V7.Proofs.R12b
