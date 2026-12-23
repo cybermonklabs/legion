@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "/legion/scratch/tmp/i8446/ws-resolution/packages/envoy/internal/bus/nats.go": "/legion/scratch/tmp/i8446/r10/res2/ctl/i8446-controls/mutations/Client-publishStoredEnvelope-drop-header-1a7cbfd7/nats.go"
+  }
+}
