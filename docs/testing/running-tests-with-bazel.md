@@ -204,6 +204,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
+- `//packages/daemon/internal/workspace:workspace_test` runs `TestVirtualWorkspaceOf` with the checksum-pinned Debian Bubblewrap package from `bazel/deb/packages.lock.json`.
+  The test executes its `LEGION_TEST_BWRAP` runfile under `TEST_SRCDIR`, not a program from `PATH`.
+  The package is unpacked without an installation script or sysctl changes.
+  The target keeps the default Bazel sandbox.
+  A refusal to create the test's namespaces fails the test.
+
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
@@ -223,6 +229,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `GOPROXY=file://` that tree, `GOSUMDB=off` (its bytes are those `go.sum` pins), `GOTOOLCHAIN=local`, `GOFLAGS=-modcacherw`, and `GOMODCACHE`, `GOCACHE` and `GOPATH` under the test's `TEST_TMPDIR`, so a module the tree lacks fails to download instead of reaching the network or the runner's caches.
   The declared go's caches are the test's own, so each run compiles what it builds from nothing.
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
+
+- `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
+  It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.
+  The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
+  `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  An edit below a file's imports does not invalidate its result.
+  It and `go` both set the proxy's variable, so a target names one of them.
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 

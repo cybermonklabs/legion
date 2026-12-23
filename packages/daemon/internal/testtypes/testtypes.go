@@ -36,6 +36,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // ExportDataEnv names the manifest of a go_export_data target (bazel/go/export_data.bzl) as a
@@ -101,12 +102,8 @@ func listExports(patterns []string) (importer.Lookup, error) {
 	}
 	list := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Export"}, patterns...)...)
 	list.Dir = dir
-	listed, err := list.Output()
+	listed, err := testgo.Output(list)
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return nil, fmt.Errorf("ask the go command where the dependencies of %s were compiled: %w: %s", named, err, exit.Stderr)
-		}
 		return nil, fmt.Errorf("ask the go command where the dependencies of %s were compiled: %w", named, err)
 	}
 	exports := make(map[string]string)
