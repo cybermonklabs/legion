@@ -110,12 +110,8 @@ private theorem answerStep (merge : OpaqueMerge.State) :
         · have absent : (world s).agents.decisions id = none := by
             change put (fun _ : Nat => none) 9 (some decision) id = none
             simp [put, same]
-          change (match (world s).agents.decisions id with
-            | some d => decide (0 = i ∧ d.key.issue = i ∧ d.request = workKey ∧
-                (world s).dispatch.decided id = none ∧ (NativeDrain.world t).dispatch.decided id = some d.work)
-            | none => false) = true at consumed
-          rw [absent] at consumed
-          cases consumed
+          simp [NativeDrain.captureCommit, answerLabel, absent]
+            at consumed
       subst id
       have atIssue : i = 0 := by
         change decide ((0 : IssueId) = i ∧ (0 : IssueId) = i ∧ workKey = workKey ∧
