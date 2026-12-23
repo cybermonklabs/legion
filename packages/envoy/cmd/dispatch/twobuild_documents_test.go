@@ -565,30 +565,40 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
 	fleet := builds.fleet(t)
 	type corpusDocument struct{ file, artifactID string }
-	var created []corpusDocument
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
-	holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
-	artifacts := "/api/v1/issues/" + holder + "/artifacts"
-	for _, file := range files {
-		markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
+	created := make([]corpusDocument, len(files))
+	const workers = 3
+	t.Run("write corpus", func(t *testing.T) {
+		for worker := range workers {
+			t.Run(strconv.Itoa(worker), func(t *testing.T) {
+				t.Parallel()
+				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
+				artifacts := "/api/v1/issues/" + holder + "/artifacts"
+				for index := worker; index < len(files); index += workers {
+					file := files[index]
+					markdown, err := os.ReadFile(filepath.Join(writer.corpus, file))
+					if err != nil {
+						t.Fatalf("read %s: %v", file, err)
+					}
+					if corpusSkips(file, markdown) {
+						continue
+					}
+					if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
+						t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
+						continue
+					}
+					name := fmt.Sprintf("corpus-%d.md", index)
+					artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
+					if version != 1 {
+						t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
+					}
+					created[index] = corpusDocument{file: file, artifactID: artifactID}
+				}
+			})
 		}
-		if corpusSkips(file, markdown) {
-			continue
-		}
-		if reason, skipped := skipsWhereTheReaderLacksTheFix(t, builds, writer, reader, file); skipped {
-			t.Logf("%s: left out where the %s writes and the %s reads: %s", file, writer.name, reader.name, reason)
-			continue
-		}
-		name := fmt.Sprintf("corpus-%d.md", len(created))
-		artifactID, version := uploadText(t, writer.process, artifacts, name, string(markdown), nil)
-		if version != 1 {
-			t.Fatalf("%s: the %s stored the corpus document at version %d, want 1", file, writer.name, version)
-		}
-		created = append(created, corpusDocument{file: file, artifactID: artifactID})
-	}
+	})
+	created = slices.DeleteFunc(created, func(document corpusDocument) bool { return document.artifactID == "" })
 	t.Logf("created the corpus documents in %s", time.Since(phase))
 	phase = time.Now()
 	ids := make([]string, len(created))
