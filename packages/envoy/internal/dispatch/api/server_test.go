@@ -492,6 +492,10 @@ type testServerOptions struct {
 	// (server.graphExcerptLogs); nil is testServerLogger's. A test that counts a read's events
 	// passes a logger of its own, so it runs beside the others.
 	graphExcerptLogs *slog.Logger
+	// floorUnwaited makes buildTestServer return before the server's start raise of every
+	// project's visibility revision ends, for a test that holds the raise and reads what waits on
+	// it; false, the default, returns once the raise has ended, so no answer waits behind it.
+	floorUnwaited bool
 }
 
 // testTakeoverWindow is the listener take-over window of a test server that sets none. A send to
