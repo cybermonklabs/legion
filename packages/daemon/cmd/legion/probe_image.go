@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -32,26 +32,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// imageClaudeRoot and imageClaudeCodePin are where the worker image carries the claude-envoy root
-// and the Claude Code pin (packages/daemon/docker/worker.Dockerfile; claudePluginDir and
-// claudeCodePin, internal/runtime/sandbox/names.go, which a Claude role's pod names): the defaults
-// of --claude-root and --claude-code-pin.
 const (
 	imageClaudeRoot    = "/opt/legion/claude-envoy"
 	imageClaudeCodePin = "/opt/legion/claude-code"
 )
 
-// digits is what --daemon-api-version accepts before it is read as a number.
 var digits = regexp.MustCompile(`^[0-9]+$`)
 
-// workingCopyOption is the --working-copy option as `jj workspace add --help` lists it, a word of
-// its own on its line.
 var workingCopyOption = regexp.MustCompile(`(?m)(^|\s)--working-copy(\s|=|$)`)
 
-// checkVirtualWorkingCopy refuses an image whose jj cannot register a virtual workspace, which
-// workspace-init does with `jj workspace add --working-copy vws` (workspace.ProvisionVirtual): a
-// virtual-mode pod runs lattice's jj, which takes the option, and the fork release's jj, which
-// Legion's own worker image carries, lists none. run runs `jj workspace add --help` in dir.
 func checkVirtualWorkingCopy(ctx context.Context, run workspace.Runner, dir string) error {
 	help, err := workspace.RunChecked(ctx, run, []string{"jj", "workspace", "add", "--help"}, nil, dir)
 	if err != nil {
@@ -63,11 +52,6 @@ func checkVirtualWorkingCopy(ctx context.Context, run workspace.Runner, dir stri
 	return nil
 }
 
-// virtualSessionRefusal refuses, for --virtual-workspace, an image whose Oh My Pi does not take
-// --session-id (mark, the omp-session-id mark the probe read): the worker shim names each fresh
-// session of a virtual-mode pod with it, so that every call to vwsd names its session
-// (internal/shim's agentSession). "" is a read the probe's deadline cut, which has no verdict and
-// refuses nothing.
 func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	if mark == "" || mark == bootprobe.OmpFlagTaken {
 		return nil
@@ -75,83 +59,6 @@ func virtualSessionRefusal(mark bootprobe.OmpFlagState) error {
 	return fmt.Errorf("--virtual-workspace: this image's Oh My Pi takes no --session-id (omp-session-id=%s), with which the worker shim names each fresh session of a virtual-mode pod", mark)
 }
 
-// newProbeImageCommand is `legion probe-image`, run inside the worker image: by its build's final step
-// (packages/daemon/docker/worker.Dockerfile), and with the daemon's own contract by the daemon's
-// probe Sandbox, which reads the OK line back from the pod's log (internal/runtime/sandbox,
-// ProbeImage). Both pass --plugin-root and --envoy-plugin-root, the Legion and Envoy plugin
-// directories a pod loads as its two explicit extensions, and the command refuses a run without
-// either (exit 2): the probe certifies the lane a pod uses, so a build line that lost a flag fails
-// the build instead of probing a lane no pod loads. LEGION_IMAGE_PROBE_RUN
-// (bootprobe.ImageProbeRunVariable), read from the command's own process env, says which of two
-// runs this is. With no value, it is the image build's run, which makes every launch probe. With
-// boot (bootprobe.ImageProbeRunBoot), which the daemon's probe Sandbox sets in its container's
-// env, it is the daemon's boot run: of the launch probes it makes only the contract probe and the
-// plugin load probe, not pi.agents, the session-storage probe or the Claude lane, and its OK line
-// says session-storage=skipped. Any other value is refused as a bad flag is, exit 2, before any
-// check runs. Both runs take --claude-root, the claude-envoy package root the image carries, and
-// --claude-code-pin, the directory of the Claude Code pin a pod installs Claude Code from at
-// launch, both defaulting to where the worker image carries them; the daemon's probe Sandbox
-// names neither. The image build's run checks them in the Claude lane. The image carries no Claude
-// Code — its licence grants no redistribution and the image is public — so the lane holds the
-// root's built channel server and every role plugin's manifest, and its manifest to the same
-// contract, and holds the pin to one a pod can install and verify, exact and checksummed
-// (daemon.ProbeImage, whose verifyClaude says why it reads the pin rather than installing from it).
-// In both runs the claude-code capability row checks the root's files and the pin, but not the
-// root's contract.
-// It runs the launch probes of its run under the image's own environment (daemon.ProbeImage), then
-// the capability check (capabilities.CheckImage) under the same environment and launch: every
-// image-site capability of the list every worker is held to (LEGION-578), with the whole table
-// printed, one line per capability, before anything else — so the probe pod's log reads as the
-// declared list — and a missing one named on stderr, exit 1, after the table. Then it reads
-// whether the image's Oh My Pi falls back to another model (capabilities.ReadModelFallback): a
-// failure to read it is not a refusal — the probe writes the failure to stderr and carries on
-// with the mark bootprobe.ModelFallbackUnread, so the deployment's capability report shows that
-// row open rather than the probe's own line going missing. It then reads the image's Oh My Pi's
-// version and, from one read of its help, whether it takes --session-id and --resume-in-cwd
-// (capabilities.ReadOmpVersion and ReadOmpSessionFlags), onto the OK line's omp-version,
-// omp-session-id and omp-resume-in-cwd marks, each `unread` with the failure on stderr when its
-// read fails before the deadline: the daemon that reads the marks decides which flags its
-// deployment requires and refuses the image without them. A read the deadline cut has no verdict,
-// like every other check. When every check passes, it prints bootprobe.OKLine with the
-// session-storage, capabilities, model-fallback, omp-version, omp-session-id and omp-resume-in-cwd
-// marks; a failed capability is the probe's message, exit 1, so a broken image never publishes.
-// Each check is judged as it returns, by the deadline --probe-budget sets: what it saw fail before
-// the deadline is exit 1, while a check the deadline cut, a capability row among them
-// (capabilities.StatusUnanswered), has no verdict, which ends nothing, so the later checks still
-// run. Where nothing failed and something has no verdict, it prints bootprobe.NoVerdictLine, naming
-// each, to stderr and exits bootprobe.NoVerdictExit, which asks the daemon's probe Sandbox for
-// another attempt rather than refusing the image. Unlike the TypeScript command, the contract is
-// always checked: with none named, against this binary's own DaemonAPIVersion, which the plugin
-// packed from the same commit must declare. The load probe also holds every task agent the prompts
-// dispatch to its own model; the OK line says so (agent-models=resolved), or that the build's
-// probe, which has no operator model configuration, skipped it (--skip-agent-models).
-// With --skip-browser, the build of an image for a deployment that turns Oh My Pi's browser off
-// (`browser.enabled: false`), which carries no Chromium, the capability check leaves the browser
-// row unchecked, and the OK line's capabilities mark says so (capabilities=browser-skipped, which
-// the daemon's probe Sandbox refuses: it never passes the flag, and passes only an image whose
-// whole capability list was checked). The
-// probe Sandbox starts it on the pod baseline's variables, with no state home of its
-// own: with --pod-safety, as a worker's shim starts Oh My Pi (podsafety.Apply: the two
-// session-placing variables where the pod leaves them unset, and no overlay of Legion's own,
-// since it writes none, so the probe reads the role's own PI_CONFIG_FILES as its pod carries
-// it), but not the per-agent state home the shim makes (podsafety.EnsureStateHome): the probe
-// pod runs one container, so no broker lock collides; with --provider-env-dir, each
-// provider key exported after it as the shim exports them (shim.ReadProviderEnv); and with
-// --role-references, the references of the role prompts the daemon inlines into its pods
-// (promptrefs.Encode's encoding, decoded as the flags are read). Without it, the probe resolves the
-// references of the role prompts this binary embeds (prompts.RoleReferences). When its environment
-// names a NATS nkey seed (a probe pod's NATS_NKEY_SEED_FILE, the providers Secret's key), that seed
-// is read as the daemon reads its own (natsauth.Seed) and must be a user's, and the line before the
-// OK line names that user's public key (bootprobe.NATSUserLine), never the seed, for the daemon to
-// compare with its own. With --role-namespaces, which the probe Sandbox passes and the image build
-// does not (a build's container may not make the namespaces), it first runs one role generation as
-// an issue pod's launcher runs every role, its own `legion version` as the shim, over a layout of
-// its own in that directory (launcher.CheckRoleNamespaces), and refuses, exit 1, when the
-// namespaces, a mount role-init makes or the shim fails there. That layout's home is an empty
-// directory on the probe's volume carrying no mount, so the check does not bind a home's volume
-// back or copy a config home. With --virtual-workspace, which the probe Sandbox passes for a
-// deployment that runs virtual-mode pods, it refuses, exit 1, an image whose jj cannot register a
-// virtual workspace (checkVirtualWorkingCopy).
 func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:    "probe-image --plugin-root <dir> --envoy-plugin-root <dir>",
@@ -181,7 +88,6 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-// probeImageFlags are `legion probe-image`'s flag values, as cobra reads them.
 type probeImageFlags struct {
 	omp, contract, pluginRoot, envoyPluginRoot, claudeRoot, claudeCodePin, providerEnvDir string
 	roleReferences, roleNamespaces, testPostgres                                          string
@@ -207,14 +113,9 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintln(stderr, "legion probe-image: --claude-root and --claude-code-pin each name a directory: the claude-envoy plugin and the Claude Code pin a worker on the `claude` backend needs, which the image build's Claude lane and the `claude-code` row check")
 		return 2
 	}
-	// LEGION_IMAGE_PROBE_RUN is read from this process's own env, here with the other usage checks
-	// and before --pod-safety and --provider-env-dir change the env the probes run under.
-	// newProbeImageCommand's comment says what each value means. The value is compared exactly: no
-	// case folding and no trim.
 	bootRun := false
 	switch run := os.Getenv(bootprobe.ImageProbeRunVariable); run {
 	case "":
-		// The image build's run.
 	case bootprobe.ImageProbeRunBoot:
 		bootRun = true
 	default:
@@ -242,17 +143,12 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			return 1
 		}
 	}
-	// The pod's own test database, under the runtime a pod runs on: the probe pod is the first
-	// place this deployment's gVisor starts the server, so a runtime it cannot run under refuses
-	// the boot probe rather than every pod's first Postgres test.
 	if f.testPostgres != "" {
 		if err := launcher.CheckTestPostgres(f.testPostgres); err != nil {
 			fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 			return 1
 		}
 	}
-	// The role prompts a pod is handed: the daemon's, when it passes their references, else the
-	// ones this binary embeds.
 	var references promptrefs.Names
 	if f.roleReferences == "" {
 		references = prompts.RoleReferences()
@@ -264,9 +160,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		}
 		references = decoded
 	}
-	// --omp and LEGION_OMP_PATH each name the OMP executable, a path, as LEGION_OMP_PATH is for the
-	// daemon (omplaunch.ResolveInvocation). Every launch below is shell text, so the path goes in as
-	// one shell word: a path holding a space or a glob character still names the one file.
 	omp := f.omp
 	if omp == "" {
 		omp = os.Getenv("LEGION_OMP_PATH")
@@ -286,9 +179,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 		return 1
 	}
-	// The seed a pod's Envoy connections authenticate with: a probe pod's NATS_NKEY_SEED_FILE names
-	// the providers Secret's NATS_NKEY_SEED, which must be a user's seed, and whose user the daemon
-	// compares with its own seed's. The image build's probe names none.
 	natsUser := ""
 	if seed, err := natsauth.Seed("", os.LookupEnv); err != nil {
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
@@ -317,12 +207,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			env[name] = value
 		}
 	}
-	// From here on each step is judged as it returns: a failure it saw while ctx was alive ends
-	// the probe with exit 1, and what the probe's deadline (--probe-budget) cut has no verdict,
-	// which ends nothing, so the later steps still run and a failure they see still fails. noVerdict
-	// names each step with no verdict; where nothing failed, they make the exit
-	// bootprobe.NoVerdictExit. The launch probes are the ones of this run (BootRun); every step
-	// after them runs in both runs alike.
 	var noVerdict []string
 	err = daemon.ProbeImage(ctx, daemon.ImageProbe{
 		Omp: invocation, Contract: expected, Env: env, WorkDir: workDir, PluginRoot: f.pluginRoot, EnvoyPluginRoot: f.envoyPluginRoot,
@@ -337,8 +221,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: %v\n", err)
 		return 1
 	}
-	// The jj a virtual workspace is registered with, found on the PATH the launch probes ran under,
-	// as workspace-init finds it on the image's (workspaceProcess.tools).
 	if f.virtualWorkspace {
 		jj := workspaceProcess{environ: environ, newRunner: noReaperRunner}
 		tools, err := jj.tools("jj", "git")
@@ -355,10 +237,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			return 1
 		}
 	}
-	// The capability check reads the environment the launch probes ran under — the pod baseline's
-	// and the provider keys' included — so a PATH or a PUPPETEER_EXECUTABLE_PATH the operator's pod
-	// env sets is checked as a worker's Oh My Pi would honour it. The table is printed whole even
-	// when a row is missing: the operator reads what was checked, then why it failed.
 	img := capabilities.Image{
 		Launch:        invocation,
 		Env:           environ,
@@ -385,14 +263,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 		fmt.Fprintf(stderr, "legion probe-image: model-fallback not read; the deployment's capability report shows the row open: %v\n", err)
 		modelFallback = bootprobe.ModelFallbackUnread
 	}
-	// Which Oh My Pi the image carries, whether it takes the --session-id a daemon under an
-	// exchange audience starts each new role with, and whether it takes the --resume-in-cwd every
-	// Oh My Pi resume carries. A read that fails before the deadline refuses nothing: its marks say
-	// unread, with the failure on stderr, and the daemon that reads the marks decides. A read that
-	// failed once ctx ended has no verdict, as checkRoleOverlays judges a role's read: the deadline
-	// stops the read's process group, so the failure may be its own doing, and an unread mark it
-	// would leave is one a daemon refuses for good. A read that answered keeps its answer, whenever
-	// it returned.
 	ompVersion, err := capabilities.ReadOmpVersion(ctx, img)
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -418,8 +288,6 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 			return 1
 		}
 	}
-	// Each role's own overlays, read as that role's Oh My Pi will start on them, after the table so
-	// the log still reads as the declared list first.
 	roleImage := capabilities.Image{Launch: invocation, Env: environ, WorkDir: workDir}
 	code, overlaysNoVerdict := checkRoleOverlays(ctx, f.roleOverlays, func(value, alone []string) (string, error) {
 		overlays := append(capabilities.OverlayEntries(envValue(environ, "PI_CONFIG_FILES")), value...)
@@ -452,19 +320,11 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	return 0
 }
 
-// roleOverlays is one --role-config-files value: a role and its own overlays, in order.
 type roleOverlays struct {
 	role  string
 	files []string
 }
 
-// roleConfigFilesFlag is every --role-config-files value, in the order given, one entry per
-// occurrence: a role is named once per whole PI_CONFIG_FILES tail it starts on, so a deployment
-// that declares two arms naming overlays passes that role one value per arm, and each is read on
-// its own — the union of two arms is a configuration no launch produces. The probe loads no
-// settings, so the flag knows a role by its name alone: a name of the role grammar (claim.IsRole:
-// one of Legion's or a role an issue's plan defines) or the controller. Any other name, and a file
-// that is not an absolute path, are refused as the flag is read.
 type roleConfigFilesFlag []roleOverlays
 
 func (f *roleConfigFilesFlag) String() string {
@@ -495,8 +355,6 @@ func (f *roleConfigFilesFlag) Set(value string) error {
 	return nil
 }
 
-// envLookup is the value environ gives name and whether it gives one, the last entry winning where
-// a name is set twice, as os/exec builds a child's environment from such a list.
 func envLookup(environ []string, name string) (string, bool) {
 	for _, pair := range slices.Backward(environ) {
 		if found, v, _ := strings.Cut(pair, "="); found == name {
@@ -506,31 +364,11 @@ func envLookup(environ []string, name string) (string, bool) {
 	return "", false
 }
 
-// envValue is the value environ gives name, "" when it gives none (envLookup).
 func envValue(environ []string, name string) string {
 	value, _ := envLookup(environ, name)
 	return value
 }
 
-// checkRoleOverlays runs check on each role's whole PI_CONFIG_FILES value in order and answers
-// the exit code: 1, after printing the role's RoleOverlaysRefusedLine, for the first value check
-// refuses, else 0. A run check reports as unanswered (a timeout) is printed and does not stop
-// that value's verdict: a refusal found after it still refuses.
-//
-// Each call of check is judged by ctx, the probe's, as it returns. One that returned after ctx
-// ended has no verdict, whether it answered a refusal or left a run unanswered, since a refusal
-// read then may be the deadline's own doing: the end of ctx stops the read's process group with a
-// SIGTERM (procgroup), and an Oh My Pi that then exits on its own with a non-zero status reads as
-// refusing (capabilities.CheckOverlays). noVerdict names each such call, "role overlays: <role>:
-// <the refusal or the error>", for the next attempt to read again; it fails nothing.
-//
-// check takes the whole value and, beside it, the overlays of that value to read on their own.
-// Each distinct value is read once and each distinct overlay is read alone once, over every
-// entry (capabilities.OverlayReads, which the boot gate's own read holds too): a role's own
-// files stand in the value of every arm the project declares, and Oh My Pi gives one file the
-// same answer whichever value it stands in, so a deployment that declares arms would otherwise
-// pay for the thing it added at every probe. The refusal still names the first role holding the
-// refused value, since the loop reaches it before any other role of it.
 func checkRoleOverlays(ctx context.Context, entries []roleOverlays, check func(value, alone []string) (string, error), stderr io.Writer) (code int, noVerdict []string) {
 	reads := capabilities.OverlayReads{}
 	for _, entry := range entries {

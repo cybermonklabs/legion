@@ -28,13 +28,6 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
-// seedTwoTasks gives key, at generation 1, an owner's plan of two tasks, each with the steps
-// implementer and tester, each step its own agent's: task a's steps are of the agents implementer-2
-// and tester, and it stands at its tester's step 2 at pass 3; task b's are of implementer and
-// tester-2, and it stands at its implementer's step 1 at pass 1. The issue stands in implementing,
-// where b works (the first phase of its running tasks in today's order). Each task's step started,
-// so each runs open under the claim of its step's role, as the start writes it (workflow's
-// startStep, stepClaim).
 func seedTwoTasks(t *testing.T, h *harness, key string) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -100,12 +93,6 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 	}
 }
 
-// seedReviewedTasks gives key, at generation 1, an owner's plan of two tasks: task a, `implementer
-// reviewer`, its steps implementer-2's and the reviewer's own claim's; and task m, which needs a and
-// so merges (record.StoredPlan.MergingTask), `implementer tester`, each step its role's own
-// claim's, and where mReviews `implementer tester reviewer`, its review reviewer-2's. a's review
-// asked for changes, which moved a back to its implementer's step at pass 1, where it runs, and m
-// waits for a.
 func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 	t.Helper()
 	ctx, records := context.Background(), record.NewStore()
@@ -161,6 +148,7 @@ func seedReviewedTasks(t *testing.T, h *harness, key string, mReviews bool) {
 // its own task's (its control: the route's read of the plan's one task, which a plan of two
 // refuses, and the issue's phase in the key).
 func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-211"
 	seedTwoTasks(t, h, key)
@@ -201,6 +189,7 @@ func TestACompletionsKeyNamesItsTasksPhase(t *testing.T) {
 // with no plan rows is (its control: the route's refusal of a completion of no task removed, under
 // which the completion is applied naming no task).
 func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-224"
 	ctx, records := context.Background(), record.NewStore()
@@ -258,6 +247,7 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 // task the implementer's phases row names rather than the one that completed (its control: the
 // route telling the hook no task).
 func TestTheCompletionHookIsToldTheCompletingTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const several, one = "LEGION-211", "LEGION-213"
 	seedTwoTasks(t, h, several)
@@ -287,6 +277,7 @@ func TestTheCompletionHookIsToldTheCompletingTask(t *testing.T) {
 // name none and the read judges its task by the implementer's phases row (its control: the route
 // naming no task for a plan of one task).
 func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const delivered, waiting = "LEGION-213", "LEGION-214"
 	for _, key := range []string{delivered, waiting} {
@@ -319,10 +310,6 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	}
 }
 
-// ranStep records a run of task's step at place on key, run by token at generation 1, as the
-// daemon's start writes it (record.Store.StartRun), open, or else ended as the move or stop that
-// ended it leaves it (record.Store.EndRun): the run a completion of token is of, a late one where
-// it ended (record.Store.RunOfClaim).
 func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.Token, open bool) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -362,6 +349,7 @@ func ranStep(t *testing.T, h *harness, key, task string, place int, token claim.
 // The faults are reading only the running step, which loses the ended run, and selecting the
 // latest run of the role rather than the actual claim, which confuses the two reviewers.
 func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const one, several, reviewed, reviewedTwice = "LEGION-212", "LEGION-211", "LEGION-227", "LEGION-228"
 	ctx, records := context.Background(), record.NewStore()
@@ -369,8 +357,6 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 	seedIssueAt(t, h, one, phase.Implementing)
 	seedTwoTasks(t, h, several)
 	seedIssueAt(t, h, several, phase.Implementing)
-	// Task a's tester's step ended: a moved back to its implementer's step, which runs, and the
-	// move ended the run of a's tester's step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, several, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
@@ -405,7 +391,6 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 			if tc.key != several {
 				ranStep(t, h, tc.key, "a", 2, worker.token, false)
 			}
-			// The report row is separate from the ended run that identifies its worker.
 			if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutPhase(ctx, tx, record.PhaseRow{Issue: tc.key, Role: tc.role, Claim: worker.token, StepTask: "a", StepPlace: 2})
 			}); err != nil {
@@ -442,6 +427,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 // handoffPosition leaving pos.issue the issue itself for a plan of several tasks, in place of
 // record.StandingOfTask, under which the completion is keyed as task a's).
 func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-219"
 	ctx, records := context.Background(), record.NewStore()
@@ -480,8 +466,6 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 	}
 	seedIssueAt(t, h, key, phase.Implementing)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	// The row the start of b's tester's step raised, which names the tester's claim and b's step;
-	// then the owner's stop of b, which keeps b at that step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "b", StepPlace: 2}); err != nil {
 			return err
@@ -518,6 +502,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedByThatTask(t *testing.T) {
 // that the issue is done while it runs (its control: the route's done refusal reading the task's
 // standing again).
 func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-223"
 	ctx, records := context.Background(), record.NewStore()
@@ -554,7 +539,6 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 	}
 	seedIssueAt(t, h, key, phase.Implementing)
 	tester := newLiveClaim(t, h, key, claim.RoleTester)
-	// The row the start of a's tester's step raised, which names the tester's claim and a's step.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: tester.token, StepTask: "a", StepPlace: 2})
 	}); err != nil {
@@ -583,16 +567,12 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 // retry after the issue moves takes another key and is applied again (its control: the route's key
 // built from the issue's phase rather than the completion's).
 func TestACompletionOfAPlanOfOneTaskIsKeyedByThePhaseItIsOf(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const key = "LEGION-220"
 	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning, place: 2, pass: 2})
 	seedIssueAt(t, h, key, phase.Testing)
-	// The start of a's tester's step opened its run under the tester's claim, which the move into
-	// awaiting_children below ends: the run the tester's completion is of (record.Run.Phase).
-	// The task stood at that step before the seed, so the seed opened no run of its own there.
 	ranStep(t, h, key, "a", 2, freshSessionToken(t, key, claim.RoleTester), true)
-	// The move into awaiting_children writes a plan of one task's wait on the issue alone, holding
-	// the start of the step its task stands at.
 	setIssue(t, h, key, func(issue *record.Issue) {
 		issue.Phase = phase.AwaitingChildren
 		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Continue " + key + ". Phase: testing.", Reason: "its children are open",
@@ -623,6 +603,7 @@ func TestACompletionOfAPlanOfOneTaskIsKeyedByThePhaseItIsOf(t *testing.T) {
 // The fault it catches is the move of a plan of one task read as no task's, so its fact names none
 // (its control: the route reading no task for a plan of one task).
 func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := newArchitectHarness(t, nil, nil)
 	const one = "LEGION-216"
 	seedTaskPlan(t, h, one, taskStanding{task: "a", state: record.TaskRunning, place: 2})
@@ -651,6 +632,7 @@ func TestAWorkersMoveBackOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 // The fault it catches is a refusal that tells one task's pass as the issue's, so the worker reading
 // it cannot say whose pass it was (its control: the task left out of the refusal's words).
 func TestACompletionSentAgainIsRefusedNamingItsTask(t *testing.T) {
+	t.Parallel()
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	const several, one = "LEGION-211", "LEGION-222"
 	seedTwoTasks(t, h, several)

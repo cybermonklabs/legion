@@ -10,14 +10,6 @@ import (
 	"time"
 )
 
-// slowStateAnswer is how long the daemon in this test takes to answer `GET /legion/v1/state`.
-// It is under the time a live deployment takes and over the budget the command reads with: the
-// INFRA daemon, 2368 issues and 610 of them waiting, answered that route in 7.05 s, 7.06 s and
-// 7.30 s to the first byte, measured from an issue pod of its own project on 2026-11-12, with
-// the whole 4.0 MB body in 7.07 s, 7.08 s and 7.32 s. A command that reads such a daemon with a
-// five-second budget prints no state at all, so the waiting line this change adds to the plain
-// output, and the `--json` body of the issue's two after-merge checks, reach nobody on that
-// deployment.
 const slowStateAnswer = 6 * time.Second
 
 // TestStateReadsADaemonSlowerThanTheOldBudget holds `legion state` to the one thing its reader
@@ -44,8 +36,6 @@ func TestStateReadsADaemonSlowerThanTheOldBudget(t *testing.T) {
 	}))
 	defer daemon.Close()
 
-	// A process of its own, which the daemon's address reaches through its own environment, so
-	// the six-second wait runs beside the package's other tests.
 	code, printed, stderr := legionIn(t, t.TempDir(), map[string]string{"LEGION_DAEMON_URL": daemon.URL}, "", "state")
 	if code != 0 {
 		t.Fatalf("legion state = %d, want 0; stderr %s", code, strings.TrimSpace(stderr))

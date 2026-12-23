@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The topology makes the listener state bucket with the listener's age and settings, so the
-// listener's open needs neither a stream create nor an update.
 func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -65,8 +63,6 @@ func TestApplyMakesTheListenerStateBucketAsItsListenerOpensIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("open the bucket as the listener does: %v", err)
 	}
-	// Both connections use the same member. It queues the watch's copy of a request before
-	// JetStream answers, so this flush puts every write the completed open sent in writes.
 	if err := watch.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the stream write watch: %v", err)
 	}

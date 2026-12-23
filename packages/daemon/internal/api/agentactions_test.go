@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// agentActionRoutes is four of the controller's six agent actions, each by its route and the
-// words its refusal of the role `controller` gives.
 var agentActionRoutes = []struct {
 	name        string
 	route       string
@@ -26,13 +24,13 @@ var agentActionRoutes = []struct {
 	{"resume", "/legion/v1/agents/resume", resumeOp.invalidRole},
 }
 
-// askAgentAction posts one of the controller's agent actions with a fresh controller grant.
 func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Role) *httptest.ResponseRecorder {
 	t.Helper()
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
 }
 
 func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	readyImplementer(t, h)
 	grant := controllerGrant(t, h)
@@ -50,8 +48,6 @@ func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
 	}
 }
 
-// wantAgentActionAnswer holds a success of the controller's agent actions to its status and
-// its body: the claim's state after the request.
 func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, status int, want AgentActionResponse) {
 	t.Helper()
 	if recorder.Code != status {
@@ -64,8 +60,6 @@ func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, st
 	}
 }
 
-// operatorSuspendedImplementer is readyImplementer suspended through the operator's own route,
-// whose suspension only the operator lifts.
 func operatorSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -75,8 +69,6 @@ func operatorSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// controllerSuspendedImplementer is readyImplementer suspended through the controller's own
-// route, which records the suspension as the controller's.
 func controllerSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -89,8 +81,6 @@ func controllerSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
-// workingImplementer is readyImplementer in a turn: the claim stored working whose process the
-// fake runtime answers for as running.
 func workingImplementer(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
@@ -115,6 +105,7 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 // supervises no claim for, which is what LEGION-777's tester is here. That is the only form such
 // a claim can take, so NO_CLAIM is the only answer it can get.
 func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsProject(t *testing.T) {
+	t.Parallel()
 	for _, op := range agentActionRoutes {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -141,7 +132,6 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 			refused(t, askAgentAction(t, h, op.route, "LEGION-209", claim.Role("checker")),
 				http.StatusNotFound, "NO_CLAIM")
 
-			// Another project's claim: only an issue this daemon supervises no claim for.
 			refused(t, askAgentAction(t, h, op.route, "LEGION-777", claim.RoleTester),
 				http.StatusNotFound, "NO_CLAIM")
 
@@ -157,6 +147,7 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 // the agent's process stops, its session is kept, and the answer and the store name the
 // controller. Its own resume lifts it, and starts the agent again in that session.
 func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := readyImplementer(t, h)
 
@@ -171,8 +162,6 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 		t.Fatal("the controller's suspension does not hold against the daemon's rules")
 	}
 
-	// The resume answers once its start is under way, 202 with the claim launching
-	// (dispatch://INFRA-5649 R4); the start is read once it ended.
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/resume", "LEGION-209", claim.RoleImplementer),
 		http.StatusAccepted, AgentActionResponse{State: "launching"})
 	startEnded(h, token)
@@ -184,6 +173,7 @@ func TestTheControllerSuspendsAnAgentAsItsOwnAndResumesIt(t *testing.T) {
 // A suspension that reaches an agent in a turn is held for that turn's end, as the operator's is,
 // and answered 202 with the hold named as the controller's.
 func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := workingImplementer(t, h)
 
@@ -202,6 +192,7 @@ func TestTheControllersSuspensionOfAnAgentInATurnIsHeldForTheTurn(t *testing.T) 
 // retired. The controller's plain retry then starts a stopped phase worker through its issue's
 // phase, as the operator's retry does, and asks for no fresh session.
 func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
+	t.Parallel()
 	facts := &phaseRestarter{}
 	h := freshSessionHarness(t, facts)
 	token := readyImplementer(t, h)
@@ -212,8 +203,6 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
 	}
 
-	// The issue holds no admission slot here, so the phase's start waits for one and the answer
-	// names the wait (dispatch://INFRA-5649 R1).
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleImplementer),
 		http.StatusAccepted, AgentActionResponse{State: "retired", PhaseNotRestarted: string(token) + " stays retired, and the start of its phase implementing " +
 			"waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state"})
@@ -234,6 +223,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 // recoveries give a claim stored working, the retry before anything is asked and the resume from
 // the machine's own refusal, with nothing of the claim changed.
 func TestTheControllersRetryAndResumeRefuseAnAgentInATurn(t *testing.T) {
+	t.Parallel()
 	for _, op := range []struct {
 		route string
 		op    agentAction
@@ -256,32 +246,21 @@ func TestTheControllersRetryAndResumeRefuseAnAgentInATurn(t *testing.T) {
 	}
 }
 
-// controllerHoldActions is the actions of the controller's door that the operator's own
-// suspension refuses: every one of the agent door's but the one it lets past, the compaction
-// (compactOp.controllerPassesHold).
 var controllerHoldActions = slices.DeleteFunc(slices.Clone(agentDoorActions), func(op agentDoorAction) bool {
 	return op.as.controllerPassesHold
 })
 
-// operatorHoldRefusal is the sentence of SUSPENDED_BY_OPERATOR for operation by caller that the
-// operator's suspension refused before it changed anything (api's refuseHold, nothingChanged).
 func operatorHoldRefusal(token claim.Token, operation, caller string) string {
 	return string(token) + " is held by the operator's own suspension, which only the operator lifts, so " + operation +
 		" by " + caller + " is refused and nothing of the claim changed. Ask the operator: `legion claims resume --claim " +
 		string(token) + "` is theirs to run"
 }
 
-// operatorLifts is how a compaction's refusal of an agent the operator's suspension holds, asked
-// by a caller that suspension outranks, ends: it names the holder and the operator's resume, in
-// the words of the hold's own refusal (api's holdSentences), where the claim's own refusal would
-// name the fresh session the agent door refuses that caller.
 func operatorLifts(token claim.Token) string {
 	return "it is held by the operator's own suspension, which only the operator lifts. Ask the operator: `legion claims resume --claim " +
 		string(token) + "` is theirs to run"
 }
 
-// operatorHeldCompactionRefusal is the compaction's refusal of an agent the operator's suspension
-// is held over, asked by the controller (api's refuseHeldSuspension).
 func operatorHeldCompactionRefusal(token claim.Token) string {
 	return string(token) + " has a suspension held over it, and a compaction reaches no agent a suspension waits over, whatever state it is in; " +
 		operatorLifts(token)
@@ -293,6 +272,7 @@ func operatorHeldCompactionRefusal(token claim.Token) string {
 // it. Each of the five is refused SUSPENDED_BY_OPERATOR with nothing of the claim changed, and the
 // operator's own resume then lifts the suspension as before.
 func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
+	t.Parallel()
 	for _, op := range controllerHoldActions {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -328,6 +308,7 @@ func TestTheControllerCannotGetPastTheOperatorsSuspension(t *testing.T) {
 // suspension — so the controller would read an agent it may ask again for where only the operator
 // can act (agentDoor).
 func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
+	t.Parallel()
 	for _, op := range controllerHoldActions {
 		t.Run(op.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
@@ -364,6 +345,7 @@ func TestTheControllerCannotGetPastTheOperatorsHeldSuspension(t *testing.T) {
 // The negative control is refuseState with no hold read (a nil hold for refuseNotRunning and
 // refuseHeldSuspension): both rows then name fresh_session as what starts the agent again.
 func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T) {
+	t.Parallel()
 	t.Run("landed", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := operatorSuspendedImplementer(t, h)
@@ -404,6 +386,7 @@ func TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension(t *testing.T
 // retry --fresh-session of an agent the operator suspended starts it in a new session, and the
 // operator's resume lifts the controller's suspension.
 func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
+	t.Parallel()
 	t.Run("the operator's fresh session of its own suspension", func(t *testing.T) {
 		h := freshSessionHarness(t, &phaseRestarter{})
 		token := operatorSuspendedImplementer(t, h)
@@ -431,6 +414,7 @@ func TestTheOperatorLiftsItsOwnSuspensionAndTheControllers(t *testing.T) {
 // The controller's fresh session of an agent it suspended itself runs: the suspension is its own,
 // and so is the resume that starts the agent in a new session.
 func TestTheControllersFreshSessionLiftsItsOwnSuspension(t *testing.T) {
+	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	token := controllerSuspendedImplementer(t, h)
 
@@ -444,16 +428,12 @@ func TestTheControllersFreshSessionLiftsItsOwnSuspension(t *testing.T) {
 	}
 }
 
-// agentDoorAction is one of the six agent actions, by its route and the words its
-// refusals name it by.
 type agentDoorAction struct {
 	name  string
 	route string
 	as    agentAction
 }
 
-// agentDoorActions is the six agent actions of the controller's door: the four the operator's
-// `legion claims` gives the controller, and the two recoveries.
 var agentDoorActions = []agentDoorAction{
 	{"stop", "/legion/v1/agents/stop", stopOp},
 	{"retry", "/legion/v1/agents/retry", retryOp},
@@ -463,9 +443,6 @@ var agentDoorActions = []agentDoorAction{
 	{"fresh_session", "/legion/v1/claims/fresh-session", freshSessionOp},
 }
 
-// treeArchitect is LEGION-208's root architect, live and in a turn as it is when it calls its
-// tool, with the tree's root recorded. LEGION-209, the child readyImplementer works, is recorded
-// in the same tree (workingIssue), so it is an issue this architect owns.
 func treeArchitect(t *testing.T, h *harness) liveClaim {
 	t.Helper()
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -473,7 +450,6 @@ func treeArchitect(t *testing.T, h *harness) liveClaim {
 	return architect
 }
 
-// askAsArchitect posts one of the six agent actions with a fresh grant of architect's.
 func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue string, role claim.Role) *httptest.ResponseRecorder {
 	t.Helper()
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
@@ -490,6 +466,7 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 // The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
 // as it did at 5205ab53: each row is then served, and the claim changes.
 func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+	t.Parallel()
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
 		token := readyImplementer(t, h)
@@ -498,8 +475,6 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		}
 		return token
 	}
-	// agents is, for each action, the agent the action would change if the architect were
-	// served.
 	agents := map[string]func(t *testing.T, h *harness) claim.Token{
 		"stop":          readyImplementer,
 		"retry":         stopped,

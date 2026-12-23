@@ -18,15 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// branchOpenPull is one open pull request GitHub lists on a branch: its number and its base.
 type branchOpenPull struct {
 	number int
 	base   string
 }
 
-// branchGitHub is GitHub's REST API for acme/widgets as an implementer's completion reads it: the
-// list of the open pull requests on the branch the read asks for, each at headSHA and listed in
-// the order given, which is GitHub's own when it is newest first. It answers no other path.
 func branchGitHub(t *testing.T, branch string, listed ...branchOpenPull) *handoffGitHub {
 	t.Helper()
 	pulls := make([]string, len(listed))
@@ -84,15 +80,14 @@ func branchGitHub(t *testing.T, branch string, listed ...branchOpenPull) *handof
 // own; in each other row it applies the opened of the pull request onto the other base marked for
 // the completion, as the task's.
 func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
+	t.Parallel()
 	type row struct {
 		name     string
 		key      string
 		listed   []branchOpenPull
 		recorded []record.PullRequest
 		links    []record.PullRequestLink
-		// opened is the number of the pull request whose opened the completion applies before it,
-		// 0 for none.
-		opened int
+		opened   int
 	}
 	open := func(key, repo string, number int, base string) record.PullRequest {
 		return record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: repo, Number: number,
@@ -187,6 +182,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 // record holds the task's own open: #3955 stays out of the set, the per-issue read stops at the
 // task's own recorded open and never lists the branch, and no later event of #3955 finds a row.
 func TestTheImplementersCompletionRecordsEachOpenPullRequestOnItsBranch(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-276"
 	branch := claim.IssueBranch(key)
 	ciBase := branch + "-ci-base"

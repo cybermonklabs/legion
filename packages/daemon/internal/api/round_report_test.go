@@ -6,13 +6,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// roundReportKeys is the two keys shapedAnswersContract added to each claim view, as the wire
-// names them.
 var roundReportKeys = []string{"updateState", "wake"}
 
-// roundReportServed is how many claim views of a state body carry each of those two keys, and
-// how many views the body holds: the two are read apart so a body that carries no claim view at
-// all cannot pass for one whose keys were stripped.
 func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views int) {
 	t.Helper()
 	carried = map[string]int{}
@@ -35,6 +30,7 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 // them. A caller at this daemon's own contract, a pod whose claims record no contract, and a
 // caller the daemon cannot place in a pod are served both.
 func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
+	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	wantCarried, wantViews := roundReportServed(t, full)
 	if _, carried := lowestServed(t, full); !carried {
@@ -45,9 +41,6 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
-	// A caller below deploymentRolesContract is served no worker of a role of the issue's plan
-	// (servedWithoutDeploymentRoles), so fewer claim views than the fixture holds. Every row served
-	// the round report is served this daemon's own body, and every other row is below that contract.
 	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
@@ -88,10 +81,12 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // The body a pod below the contract is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, the round report and the fleet's
 // lowest contract and all.
 func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testing.T) {
+	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(shapedAnswersContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")

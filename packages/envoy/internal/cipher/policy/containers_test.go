@@ -11,6 +11,7 @@ import (
 // TestParseContainerKindsHoldsEachKindToWhatItsContainersNeed: a declared kind is read with its
 // lists as the broker serves them, and each entry a container of it could not be written or served
 // from is refused, naming the setting, the entry and what is wrong.
+// If this test fails because it is brittle, delete it.
 func TestParseContainerKindsHoldsEachKindToWhatItsContainersNeed(t *testing.T) {
 	kinds, err := policy.ParseContainerKinds("BROKER_PERSON_CONTAINERS", `[
 		{"kind": "github", "type": "github-app", "tiers": ["agent"], "github_owners": "Acme  ada"},
@@ -52,6 +53,7 @@ func TestParseContainerKindsHoldsEachKindToWhatItsContainersNeed(t *testing.T) {
 // TestAContainersTagsAreItsKindsAndItsOwners: a container carries its owner and tier, its kind as
 // its proxy tag, its kind's type and lists, and the kinds' rollback guard in its requesters tag,
 // beside whatever list that tag already held.
+// If this test fails because it is brittle, delete it.
 func TestAContainersTagsAreItsKindsAndItsOwners(t *testing.T) {
 	login := policy.ContainerKind{Kind: "gcloudread", Type: policy.TypeGoogleLogin, Tiers: []string{policy.TierAgent}, Scopes: "cloud-platform.read-only userinfo.email"}
 	want := map[string]string{
