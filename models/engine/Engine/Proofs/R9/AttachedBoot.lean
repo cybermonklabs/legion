@@ -207,8 +207,12 @@ theorem fairAttachedBoot (r : Runner Original) (i n : Nat) (limits : Limits)
       rw [configured m]
       exact ⟨trivial, fun _ => aligned⟩
     have normal : (r.policy m).allowsNormal s.native := by simp [s, RuleRunner.Rules.allowsNormal, quiet]
+    have pinned : r.policy m = Original := by simp [Runner.policy]
+    have urgency : RuleRunner.NativeUrgency.permits (r.policy m) s (.mode .boot) := by
+      rw [pinned] at normal ⊢
+      exact Or.inr (Or.inl normal)
     exact ⟨m, past, .mode .boot, _, rfl,
-      .mode s (.boot s.mode crashed) (sameIssue m) (mode _ (sameIssue m)) agrees, Or.inr (Or.inl normal)⟩)
+      .mode s (.boot s.mode crashed) (sameIssue m) (mode _ (sameIssue m)) agrees, urgency⟩)
   have boot := r.nativeStepAt m _ taken (by intro a bad; cases bad)
   rw [owned] at boot
   exact ⟨m, later, taken, attachedBootFrame boot (sameIssue m) (configured m)⟩
