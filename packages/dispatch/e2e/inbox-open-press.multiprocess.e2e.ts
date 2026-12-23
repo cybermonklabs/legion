@@ -840,7 +840,7 @@ async function press(
         const last = inputs.at(-1);
         if (last === undefined) return null;
         const index = state.marks.findIndex(
-          (mark, at) => at >= marksFrom && window.__markPressedSince(mark.at, mark.context, last.t)
+          (mark, at) => at >= marksFrom && mark.at >= last.t
         );
         return index === -1 ? null : { index, inputAt: last.t };
       },
