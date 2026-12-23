@@ -18,7 +18,8 @@ theorem waitCoreEvent (label : V6.Event) : e label = .base (.engine (.engine lab
 #print axioms waitCoreEvent
 
 private def update (s : RuleRunner.State) (label : V6.Event) (w : World) : RuleRunner.State :=
-  let f := { s.fleet with fleet := { fleet s with engine := { (fleet s).engine with world := w } } }
+  let updated := { fleet s with engine := { (fleet s).engine with world := w } }
+  let f := s.fleet.afterBase (.engine (.engine label)) updated
   { s with fleet := f, native := s.native.captureFleet s.fleet (e label) f }
 
 private def authored (merge : OpaqueMerge.State) : RuleRunner.State :=
