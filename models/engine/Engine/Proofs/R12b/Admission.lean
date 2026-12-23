@@ -149,4 +149,17 @@ theorem nativeAdmissionKeepsHistory {s t : Admission.State} {p e}
 
 #print axioms nativeAdmissionKeepsHistory
 
+/-- Dispatch can still answer the recorded grant after the issue stops,
+but this answer cannot grant work or write a new epoch. -/
+theorem stoppedGrantRefused {s : Admission.State} {res : Admission.Reservation} {row : Issue}
+    (found : s.world.dispatch.issues res.key.issue = some row) (stopped : row.row.status = .backlog) :
+    ∃ reason, s.answer res = (.refused reason, s.world) := by
+  unfold Admission.State.answer
+  rw [found]
+  by_cases eligibility : s.eligibility res.key.issue = some ⟨row.row.basis, true⟩
+  · simp [eligibility, V3.grantAdmission, stopped]
+  · simp [eligibility]
+
+#print axioms stoppedGrantRefused
+
 end Engine.V7.Proofs.R12b

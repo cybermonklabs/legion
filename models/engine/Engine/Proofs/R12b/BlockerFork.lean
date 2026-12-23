@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R12b.Admission
 
 namespace Engine.V7.Proofs.R12b
 
@@ -335,6 +335,64 @@ theorem stopWaitingPreservesReservation (rules : Rules) (s : RuleRunner.State)
   simp [w, World.stopFamily, Issue.key, put]
 
 #print axioms stopWaitingPreservesReservation
+
+private def refusalEdge (id : Nat) : TimedFleet.Event := .base (.admission (.reply id))
+
+/-- The reservation remains a durable request after stop. Dispatch still
+answers its exact ID, but no execution grant or new issue revision commits. -/
+theorem answerStoppedReservation (rules : Rules) (s : RuleRunner.State)
+    (res : Admission.Reservation) (row : Issue)
+    (found : (world s).dispatch.issues res.key.issue = some row)
+    (stopped : row.row.status = .backlog)
+    (sent : (fleet s).grants res.id = some res) (todoRoute : res.route = .needsGrant)
+    (unanswered : (fleet s).grantReplies res.id = none)
+    (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) :
+    ∃ t reason, RuleRunner.Step rules s .dispatch (.fleet (refusalEdge res.id)) t ∧
+      (fleet t).grantReplies res.id = some (.refused reason) ∧
+      (world t).dispatch.issues = (world s).dispatch.issues ∧
+      (fleet t).occupied = (fleet s).occupied := by
+  obtain ⟨reason, reply⟩ := stoppedGrantRefused (s := (fleet s).admission) (res := res) found stopped
+  let next : Admission.State := { (fleet s).admission with
+    world := world s
+    replies := put (fleet s).grantReplies res.id (some (.refused reason)) }
+  let f : TimedFleet.State := {
+    s.fleet with fleet := { (fleet s) with grantReplies := next.replies } }
+  let t : RuleRunner.State := {
+    s with
+    fleet := f
+    native := s.native.captureFleet s.fleet (refusalEdge res.id) f }
+  have answer : Admission.Step (fleet s).admission .dispatch (.reply res.id) next := by
+    have native := Admission.Step.answer (fleet s).admission res.id res sent todoRoute unanswered
+    simpa only [reply] using native
+  have actual : TimedFleet.Step s.fleet .dispatch (refusalEdge res.id) f :=
+    .base _ _ _ _ (.admission _ _ _ _ answer trivial trivial) trivial trivial
+  have native : rules.permitsNativeFleet s (refusalEdge res.id) f := by
+    cases configured : s.native.limits <;>
+      simp [RuleRunner.Rules.permitsNativeFleet, configured, refusalEdge, RuleRunner.Rules.allowsNormal, unbuffered]
+  have drain : rules.permitsDrainFleet s (refusalEdge res.id) f := by
+    cases configured : s.native.limits with
+    | none => simp [RuleRunner.Rules.permitsDrainFleet, configured]
+    | some limits =>
+      simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+      refine ⟨fun _ x stamped => ⟨x, stamped, rfl, rfl⟩, ?_, ?_⟩
+      · rintro i ⟨kind, rid⟩ effect queued
+        cases kind <;> cases queued
+      · rintro i ⟨kind, rid⟩ committed
+        cases kind <;> try cases committed
+        by_cases same : rid = res.id
+        · subst rid
+          simp [NativeDrain.captureCommit, refusalEdge, f, next, put] at committed
+        · simp [NativeDrain.captureCommit, refusalEdge, Ne.symm same] at committed
+  refine ⟨t, reason, .fleet s (.native actual) ?_ ungapped trivial
+    (Or.inr (by simp [refusalEdge, ParentCapacityControls.removedRule])) native drain, ?_, rfl, rfl⟩
+  · intro _ attached
+    rw [unattached] at attached
+    cases attached
+  · change put (fleet s).grantReplies res.id (some (.refused reason)) res.id = _
+    simp [put]
+
+#print axioms answerStoppedReservation
 
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
