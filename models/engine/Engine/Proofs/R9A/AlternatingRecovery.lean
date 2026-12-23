@@ -3008,6 +3008,67 @@ theorem delayedTailNativeServices (merge : OpaqueMerge.State)
 #print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability
 #print axioms alternatingCausalInputs
+/-- The failed schedule has recurring runnable retries, not just an absent send. -/
+theorem delayedBackoffLacksArchitectAvailability (merge : OpaqueMerge.State) (b : Boundary) :
+    ¬ JointLaunchAvailability (delayedBackoffAlternation merge) b (.architect root) := by
+  let r := delayedBackoffAlternation merge
+  have clock (j : Nat) : (backoffWindows merge j).state.fleet.now = 1+j := by
+    induction j with
+    | zero => rfl
+    | succ j ih =>
+      change (backoffWindows merge j).state.fleet.now + 1 = 1 + (j+1)
+      omega
+  have runnable (j : Nat) (positive : 0 < j) : LaunchRunnable r b (16+5*j) (.architect root) := by
+    let w := backoffWindows merge j
+    have same : r.state (16+5*j) = w.state := by
+      rw [(backoffPrefix merge).joinStateAtTail (backoffTail merge) rfl rfl rfl (5*j)]
+      change phaseState (backoffWindows merge (5*j/5)) (5*j%5) = _
+      rw [show 5*j/5 = j by omega, show 5*j%5 = 0 by omega]
+      rfl
+    have sameFleet : fleet w.state = fleet (backoffReleased merge) := by
+      have frame := backoffTailFleet merge (5*j)
+      change fleet (phaseState (backoffWindows merge (5*j/5)) (5*j%5)) = _ at frame
+      rw [show 5*j/5 = j by omega, show 5*j%5 = 0 by omega] at frame
+      exact frame
+    let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+    have found : (world w.state).dispatch.issues root.issue = some row := by
+      change (fleet w.state).engine.world.dispatch.issues root.issue = _
+      rw [sameFleet]
+      rfl
+    have owed := (delayedBackoffAlternationCore merge).2.2.1
+    have absent : ¬ LiveOrReplacing (world w.state) root := by
+      change ¬ LiveOrReplacing (fleet w.state).engine.world root
+      rw [sameFleet]
+      exact owed.2.1
+    have noWait : ¬ (world w.state).openPersonWait root := by
+      change ¬ (fleet w.state).engine.world.openPersonWait root
+      rw [sameFleet]
+      rintro ⟨_, _, impossible, _⟩
+      cases impossible
+    unfold LaunchRunnable OfferedStart
+    rw [same]
+    refine ⟨⟨⟨?_, absent, ⟨row, found, rfl, rfl, w.active, w.epoch⟩⟩, ?_, ?_, row, found, rfl, ?_⟩, noWait⟩
+    · rw [sameFleet]
+      exact owed.1
+    · rw [sameFleet]
+      trivial
+    · rw [sameFleet]
+      change 2 ≤ (backoffWindows merge j).state.fleet.now
+      rw [clock]
+      omega
+    · intro id attempt seen _ live _ _
+      have never : (world ((backoffTail merge).state (5*j))).daemon.attempts id = some attempt := by
+        change (world (phaseState (backoffWindows merge (5*j/5)) (5*j%5))).daemon.attempts id = _
+        rw [show 5*j/5 = j by omega, show 5*j%5 = 0 by omega]
+        exact seen
+      exact live (congrArg Attempt.phase (delayedTailAttemptsAreEnded merge (5*j) id attempt never))
+  intro availability
+  obtain ⟨n, after, _, connected, live⟩ := availability 16
+    (fun k _ => ⟨16+5*(k+1), by omega, runnable (k+1) (by omega)⟩) 16 (Nat.le_refl _)
+  exact ((delayedBackoffAlternationCore merge).2.2.2.2 n after).1 ⟨connected, live⟩
+
+#print axioms delayedBackoffLacksArchitectAvailability
+
 
 #print axioms alternatingPrefix
 #print axioms alternatingPrefixCarriesRelease
