@@ -233,8 +233,8 @@ func htmlBlockStart(line string, interrupt bool) bool {
 	return kind != 0 && (!interrupt || interruptsAParagraph(kind))
 }
 
-// interruptsAParagraph reports whether a block of HTML of kind opens on a line that would go on a
-// paragraph, in both parsers: every kind but 7, a complete tag alone.
+// CommonMark's kind 7 needs a block boundary: a complete tag alone cannot interrupt a paragraph.
+// Both parsers also treat a lazy continuation as paragraph text, so it opens no HTML block there.
 func interruptsAParagraph(kind ast.HTMLBlockType) bool {
 	return kind != 0 && kind != ast.HTMLBlockType7
 }
