@@ -54,6 +54,10 @@ private theorem prefixFitsSample (n : Nat) (before : n < 11) :
     growingPrefixEvent, RuleRunner.grantLaunchOwner, RuleRunner.grantLaunchEvent, nativeInputAt,
     Input.isNativeIntake, DispatchCommand, timedEvent, RuleRunner.Event.capturedFleet,
     NativeDuties.Event.timedEvent, RuleRunner.EligibilityVerdict.event]
+  all_goals first
+  | (intro item native same; subst item; exact native)
+  | (intro _ impossible; cases impossible)
+  | (intro impossible; exact impossible)
 
 private theorem tailFitsSample (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) (k : Nat) :
     let r := growingLateTail merge sender
