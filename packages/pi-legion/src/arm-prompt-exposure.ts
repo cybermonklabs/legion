@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { BroadcastChannel, isMainThread } from "node:worker_threads";
+import { grownWalk } from "@legion/pi-shared/grown-fold";
+import { readOnce } from "@legion/pi-shared/read-once";
 
 const manifestSuffix = ".arms.json";
 
@@ -209,11 +211,21 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+/** A trial journal entry's data, read once per process (`readOnce`): Oh My Pi keeps an older
+ *  custom entry's data behind an accessor that parses its stored record on each read. */
+const journalData = readOnce((entry) => ({ data: Reflect.get(entry, "data") as unknown }));
+
+/** The trial journal entries a session's branch holds, walked once as it grows: the turn starts
+ *  and the model requests of a trial check the branch on each, and `type` and `customType` are
+ *  read from memory, so only a journal entry's data is read. */
+const trialJournal = grownWalk((entry) => {
+  const row = recordOf(entry);
+  return row?.type === "custom" && row.customType === "experiments" ? journalData(row) : undefined;
+});
+
 /** A previously prepared Legion policy can survive in a provider prefix after process restart. */
 export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
-  return entries.some((entry) => {
-    const row = recordOf(entry);
-    if (row?.type !== "custom" || row.customType !== "experiments") return false;
+  return trialJournal(entries).some((row) => {
     const data = recordOf(row.data);
     const live = recordOf(data?.live);
     return (
@@ -230,12 +242,7 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
 
 /** Intent deduplicates only on the active branch that may retain the prepared policy. */
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
-  return entries.some((entry) => {
-    const row = recordOf(entry);
-    return (
-      row?.type === "custom" && row.customType === "experiments" && Bun.deepEquals(row.data, data)
-    );
-  });
+  return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }
 
 export function readLaunchTrialPrompt(

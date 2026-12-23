@@ -1203,7 +1203,9 @@ describe("live arm launch", () => {
     );
   }
 
-  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+  /** A started pane whose native boot carries the arm manifest of its own claim, so its session
+   *  is the authenticated root of the trial. */
+  async function authenticatedRoot(): Promise<ClaimPane> {
     const pane = await claimPane({
       role: "implementer",
       issue: "REPO-43",
@@ -1222,6 +1224,112 @@ describe("live arm launch", () => {
     process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
     process.env.LEGION_ISSUE = "REPO-99";
     await pane.start();
+    return pane;
+  }
+
+  /** A worker pane launched with one arm, and a Task child of it on the host's roster, both
+   *  started. The child's parent is the worker when `verified`, else one the roster does not
+   *  name. Where `branch` is given, the child's `getBranch()` returns what it returns. */
+  async function taskChildTrial(options: {
+    readonly arm: string;
+    readonly passage: string;
+    readonly verified: boolean;
+    readonly branch?: (child: Pick<ClaimPane, "entries">) => readonly unknown[];
+  }) {
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      globalRegistry.mockRestore();
+    });
+
+    const rootSessionId = "ses_task_trial_worker";
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: rootSessionId,
+    });
+    const child = await createPi({ bindEnvoy: false });
+    legionExtension(child.pi);
+    const base = sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl"));
+    const { branch } = options;
+    const childContext: SessionContext = {
+      ...base,
+      ...(branch === undefined
+        ? {}
+        : { sessionManager: { ...base.sessionManager, getBranch: () => branch(child) } }),
+      agent: { kind: "sub", id: "task-child" },
+      taskDepth: 1,
+    };
+    roster.push(
+      {
+        id: "worker",
+        kind: "main",
+        session: worker.context,
+        sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
+      },
+      {
+        id: "task-child",
+        kind: "sub" as const,
+        parentId: options.verified ? "worker" : "missing-parent",
+        session: childContext,
+        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
+      }
+    );
+
+    const file = promptPath(worker);
+    await writeArmManifest(worker, file, undefined, [
+      { experiment: "trial", arm: options.arm, text: options.passage },
+    ]);
+    process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
+    await worker.start();
+    await hook(child.handlers, "session_start")({}, childContext);
+    return { worker, child, childContext, rootSessionId };
+  }
+
+  /** A resumed session's branch: replies, and two journal entries of other trials whose data the
+   *  pinned Oh My Pi keeps behind an accessor that parses the stored record again on each read,
+   *  each read counted in `reads` under the entry's id. Neither entry is a prepared policy or a
+   *  record any pane here journals, so a reader that checks the branch reads both. */
+  const storedBranch = (reads: Map<string, number>): readonly unknown[] => {
+    const journal = (id: string, data: unknown) => {
+      const record = JSON.stringify(data);
+      return Object.defineProperty({ type: "custom", customType: "experiments", id }, "data", {
+        enumerable: true,
+        get: () => {
+          reads.set(id, (reads.get(id) ?? 0) + 1);
+          return JSON.parse(record);
+        },
+      });
+    };
+    const reply = (id: string) => ({
+      type: "message",
+      id,
+      message: { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    });
+    return [
+      reply("m0"),
+      journal("j1", { v: 1, live: { issueKey: null, ancestry: "unverified" } }),
+      reply("m2"),
+      journal("j3", {
+        v: 1,
+        live: {
+          experiment: "earlier",
+          issueKey: "REPO-7",
+          arm: "current",
+          intendedArm: "rewrite",
+          intendedText: "Earlier trial instructions.",
+          surface: "system_prompt",
+        },
+      }),
+      reply("m4"),
+    ];
+  };
+
+  test("prepares a separate trial block and journals intent for the authenticated native root", async () => {
+    const pane = await authenticatedRoot();
     expect(experimentEntries(pane)).toEqual([]);
 
     const beforeAgentStart = hook(pane.handlers, "before_agent_start");
@@ -1442,52 +1550,11 @@ describe("live arm launch", () => {
   ] as const)(
     "prepares and journals the Task child for %s",
     async (_case, arm, passage, verified) => {
-      const roster = testAgentRoster();
-      const registry = { list: () => roster };
-      const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
-        registry
-      );
-      onTestFinished(() => {
-        globalRegistry.mockRestore();
+      const { worker, child, childContext, rootSessionId } = await taskChildTrial({
+        arm,
+        passage,
+        verified,
       });
-
-      const rootSessionId = "ses_task_trial_worker";
-      const worker = await claimPane({
-        role: "implementer",
-        issue: "REPO-43",
-        sessionId: rootSessionId,
-      });
-      const child = await createPi({ bindEnvoy: false });
-      legionExtension(child.pi);
-      const childContext: SessionContext = {
-        ...sessionContext("ses_task_trial_child", path.join(worker.stateDir, "child.jsonl")),
-        agent: { kind: "sub", id: "task-child" },
-        taskDepth: 1,
-      };
-      const childRef = {
-        id: "task-child",
-        kind: "sub" as const,
-        parentId: verified ? "worker" : "missing-parent",
-        session: childContext,
-        sessionFile: childContext.sessionManager.getSessionFile() ?? null,
-      };
-      roster.push(
-        {
-          id: "worker",
-          kind: "main",
-          session: worker.context,
-          sessionFile: worker.context.sessionManager.getSessionFile() ?? null,
-        },
-        childRef
-      );
-
-      const file = promptPath(worker);
-      await writeArmManifest(worker, file, undefined, [
-        { experiment: "trial", arm, text: passage },
-      ]);
-      process.env.LEGION_SYSTEM_PROMPT_ARMS_FILE = `${file}.arms.json`;
-      await worker.start();
-      await hook(child.handlers, "session_start")({}, childContext);
 
       const ordinaryPrompt = ["Task child instructions."];
       const beforeAgentStart = hook(child.handlers, "before_agent_start");
@@ -1551,6 +1618,82 @@ describe("live arm launch", () => {
       }
     }
   );
+
+  // Oh My Pi parses an older entry's stored record again on each read of its data, and these
+  // checks run on every model request of a Task child in a trial, and every turn start of a root:
+  // each reads a journal entry's data once per process, and walks only what the branch gained.
+  test("a Task child's model requests read each journal entry's data once", async () => {
+    const reads = new Map<string, number>();
+    const stored = storedBranch(reads);
+    const { child, childContext } = await taskChildTrial({
+      arm: "rewrite",
+      passage: "Read the rewritten passage.",
+      verified: true,
+      // As Oh My Pi's: a new array at each call, of the entries the session holds by then.
+      branch: (pane) => [...stored, ...pane.entries],
+    });
+    await hook(child.handlers, "before_agent_start")(
+      { prompt: "Read the repository.", systemPrompt: ["Task child instructions."] },
+      childContext
+    );
+    const providerRequest = hook(child.handlers, "before_provider_request");
+    await providerRequest(request, childContext);
+    await providerRequest(request, childContext);
+
+    expect(experimentEntries(child)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("an authenticated root's turn starts read each journal entry's data once", async () => {
+    const reads = new Map<string, number>();
+    const stored = storedBranch(reads);
+    const pane = await authenticatedRoot();
+    const context = {
+      ...pane.context,
+      sessionManager: {
+        ...pane.context.sessionManager,
+        getBranch: () => [...stored, ...pane.entries],
+      },
+    };
+    const beforeAgentStart = hook(pane.handlers, "before_agent_start");
+    await beforeAgentStart(preparation(), context);
+    await beforeAgentStart(preparation(), context);
+
+    expect(experimentEntries(pane)).toHaveLength(1);
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
+
+  test("a session with no trial reads each journal entry's data once across its turn starts", async () => {
+    const reads = new Map<string, number>();
+    const stored = storedBranch(reads);
+    const fixture = await createPi({ bindEnvoy: false });
+    legionExtension(fixture.pi);
+    const base = sessionContext("ses_no_trial_turns");
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => [...stored] },
+    };
+    const beforeAgentStart = hook(fixture.handlers, "before_agent_start");
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+    expect(await beforeAgentStart(preparation(), context)).toBeUndefined();
+
+    expect(reads).toEqual(
+      new Map([
+        ["j1", 1],
+        ["j3", 1],
+      ])
+    );
+  });
 });
 
 const isRoleSetPath = (path: string): boolean =>
