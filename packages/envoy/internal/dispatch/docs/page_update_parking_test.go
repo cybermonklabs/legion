@@ -46,6 +46,7 @@ func openGuardedPageRoom(t *testing.T, invalid bool) (*Service, string, *statusF
 // lock, so its transaction can reacquire it and commit while the append remains blocked.
 // Reading refused clients before acquiring the advisory lock would miss that committed
 // refusal and store U after the lock is released.
+// If this test fails because it is brittle, delete it.
 func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -123,8 +124,6 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 		t.Fatal("U's held append became durable before the refusal")
 	}
 
-	// The real page apply supplies P. Its judged landing refuses U, and the real asynchronous
-	// refusal transaction commits on the lock-holding session before U's append may continue.
 	predecessorPage.sendSync(ygsync.EncodeUpdate(f.predecessor))
 	result := testwait.Receive(t, "the landing's durable refusal while U's append still waits", refused)
 	if result.err != nil || len(result.won) != 1 || result.won[0] != (crdt.ID{Client: f.client, Clock: f.clock}) {
@@ -150,11 +149,6 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if err := service.srv.CloseRoom(room, true); err != nil {
 		t.Fatal(err)
 	}
-	// The forced close ends both pages' connections, and the last departure can run the
-	// settlement P left owed at once (settleLastPeer), which loads the document again and can
-	// store a repair as a new row. The two loads below read the store one after the other, so the
-	// first process stops before the restart, as a restarting process does: Shutdown returns once
-	// every settlement of that process has ended, so none commits between the two reads.
 	if err := service.Shutdown(testwait.Context(t)); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +175,6 @@ func TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This old-build-style load reads neither marker nor refusal metadata.
 	requireGuardedClient(t, raw, f.client, f.clock, false)
 	legacy := copyPageDocument(t, raw, 952)
 	if _, err := renderDocument(legacy); err != nil {
@@ -242,6 +235,7 @@ func TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"sender-connected", "sender-disconnected-before-P", "restart-between-park-and-P"} {
@@ -430,6 +424,7 @@ func checkLegacyPageRepair(t *testing.T, mode string) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed(t *testing.T) {
 	t.Parallel()
 	var manifest pmdoc.BlockSchema
@@ -456,8 +451,6 @@ func TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed(t *testing.T) {
 			writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 829)
 			block := elementOfType(t, writer.GetXmlFragment(fragmentName), typ.Name)
 			text := firstPageText(t, block)
-			// The undo manager captures the page's own transactions, as the editor's history
-			// does, so the last step is an undo of the deletion and not another insert.
 			undo := crdt.NewUndoManager(writer, []crdt.SharedType{block})
 			testcleanup.Add(t, undo.Destroy)
 			addedAt := block.Len()

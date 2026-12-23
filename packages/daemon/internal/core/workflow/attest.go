@@ -662,9 +662,7 @@ func heldWorker(s State, pr PullRequest, at Phase) (string, bool) {
 	return worker, true
 }
 
-// holdReaches says whether a merge forward's hold goes to role (record.MergeForwardReaches): a role
-// of Legion's that works the head in the workspace every role shares, or one the deployment
-// defines.
+// holdReaches is whether a merge forward holds role while it uses the shared workspace head.
 func holdReaches(role string) bool {
 	switch role {
 	case Planner, Tester, Reviewer, Merger:
@@ -918,7 +916,7 @@ func SharedReturnTarget(s State, input Task, source string) (LateReview, bool) {
 }
 
 // stepHead is the head the pass of t's step names, its row's commit or, at a review, the approved
-// head; where neither names one, the head of the task's own pull request (the copy's stepHead).
+// head; where neither names one, the head of the task's own pull request.
 func stepHead(t Task, step LineStep, row Row) string {
 	head := row.Commit
 	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
@@ -934,7 +932,7 @@ func stepHead(t Task, step LineStep, row Row) string {
 // from the row of the step the acceptance accepts (the step before it, the engine's
 // acceptedRoleOn), else the head of t's own pull request; at an acceptance that is t's first step,
 // the pull request's head alone. The acceptance's own row, the sign-off, names no head (the
-// loader's signOffRows). The copy's acceptedHead.
+// loader's signOffRows).
 func acceptedHead(rows []Row, t Task) string {
 	if t.At > 1 {
 		accepted := t.Line[t.At-2]
@@ -947,7 +945,7 @@ func acceptedHead(rows []Row, t Task) string {
 }
 
 // namedHead is the head a pass of t's step names: acceptedHead at an acceptance, else stepHead of
-// the step's own row (the copy's namedHead).
+// the step's own row.
 func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 	if step.Phase == Accepting {
 		return acceptedHead(rows, t)
@@ -957,8 +955,7 @@ func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 
 // passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
 // acceptance of a task that implements nothing where it names none, the head the task joined, as
-// the engine's sign-off of such a task passes it (engine_transition.go's head block; the copy's
-// passHead).
+// the engine's sign-off of such a task passes it (engine_transition.go's head block).
 func passHead(rows []Row, t Task, step LineStep, row Row) string {
 	head := namedHead(rows, t, step, row)
 	if head == "" && step.Phase == Accepting && !implements(t) {
@@ -971,7 +968,7 @@ func passHead(rows []Row, t Task, step LineStep, row Row) string {
 // last implementation step or its last step (passHead), and holds a task of a line that merges at
 // its last step, waiting for attestation, until mergeAttested lets it on; true where it holds the
 // task. A task that moves leaves its step's wait behind. The on-main fact is of the passed head the
-// loader read it at, so a pass at another head drops it (the copy's passAttested).
+// loader read it at, so a pass at another head drops it.
 func (st *stepping) passAttested(ti int) bool {
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
@@ -1046,9 +1043,9 @@ func (st *stepping) mergeAttested(ti int) bool {
 }
 
 // WaitsAtMergeGate says whether t waits for attestation at its merge's gate: its line merges, its
-// place is its last step with a place of its line after it, and its step's Wait is attestation (the
-// copy's GateRead and wait). The runner loads such a task's own pull request at a Settle, so the move
-// into its merge takes a merge already made (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570).
+// place is its last step with a place of its line after it, and its step waits for attestation.
+// The runner loads the task's own pull request at a Settle so the move into its merge can take
+// a merge already made.
 func WaitsAtMergeGate(t Task) bool {
 	return t.Wait == WaitAttestation && Merges(t) && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) &&
 		t.At < int64(len(t.Line))
@@ -1058,7 +1055,7 @@ func WaitsAtMergeGate(t Task) bool {
 // still owed at the task's place and role (moot, entry superseded), as an entry does before it waits
 // for an agent, then forgets the task's occupant; the wait's release owes a fresh entry. A start left
 // owed would still be sent while no occupant holds its agent, so a second task could start on that
-// agent (INFRA-3570 S2; the copy's Faults/AttestWaitKeepsOwed).
+// agent.
 func (st *stepping) waitAttestation(ti int) {
 	if t := st.s.Tasks[ti]; t.Wait != WaitAttestation {
 		st.mootOwed(func(o Owed) bool {
@@ -1230,9 +1227,8 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // would move a task: a task the pass's own moves made finishable, rejoinable or releasable is settled
 // in the same settle, since on a quiet issue no next fact would settle it. One pass more than the
 // tasks suffices: a pass that moves a task on lowers the count of tasks that run and wait for their
-// attestation, which no pass raises, and the pass after a pass that moves no task changes nothing
-// (the copy's SettleFixpoint.settle_bound). Reaching the bound right after a pass that changed
-// something leaves a fixpoint too.
+// attestation, which no pass raises. The pass after a pass that moves no task changes nothing.
+// Reaching the bound right after a pass that changed something leaves a fixpoint too.
 func (st *stepping) settleAttestations() {
 	for range len(st.s.Tasks) + 1 {
 		effects, done, verifying := len(st.effects), doneTasks(st.s.Tasks), verifyingWaits(st.s.Tasks)
@@ -1256,13 +1252,12 @@ func (st *stepping) settleAttestations() {
 // a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
-// start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
+// start back that never ran. A task that only attests and waits for
 // attestation before its first join (no joined head, and no run of its own at its first attesting
 // place), where a request for changes sent an input back before its step ever ran, has no work that
 // stands on a join: once its join is ready it reads its inputs again, and since its step never
-// started, the start its first join kept stands for the new join (Carried; LEGION 2026-12-19
-// 11:30:16Z; the copy's RejoinsUnjoined). While a task verifies, rejoinAttester holds such a task
-// for the verifying instead, as it holds every rejoin (aTaskVerifies, waitVerifying).
+// started, the start its first join kept stands for the new join (Carried). While a task verifies,
+// rejoinAttester holds such a task for the verifying instead, as it holds every rejoin (aTaskVerifies, waitVerifying).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
