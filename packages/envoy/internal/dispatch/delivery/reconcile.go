@@ -838,8 +838,8 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // no read can name the head now, so the row takes no repository where its head row credits nobody
 // and its own where that row credits an issue, or where it has no head row. Without a stored value
 // the row would stay unread, and the backfill, newest merge first, would spend its calls on it at
-// every pass for good. A row whose inputs are stale stores nothing: they are older than an edit or
-// a newer read, and the issue that newer write gave stands until a read of GitHub answers again.
+// every pass for good. A row with stale inputs or no stored title-only input keeps the issue
+// it holds. A gone answer cannot supply the missing facts, so it backs off the next read.
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
@@ -857,8 +857,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 			return limited
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
-			// A row with stored inputs keeps them, and storing them back ends its read, unless they
-			// are stale; a row whose inputs were never read has none to keep and is marked unfetchable.
+			// A row with no stored inputs has none to keep and is marked unfetchable.
 			if pr.Attribution != nil {
 				inputs := *pr.Attribution
 				if inputs.HeadRepo == nil {

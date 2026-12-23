@@ -68,6 +68,8 @@ func (candidate attributionCandidate) decidingInput(url, headRef string, cited [
 			return "the head branch " + headRef
 		}
 		return "the head branch names " + key
+	case rankSingleTitle:
+		return key + " mentioned in the title"
 	case rankBodyTrailer:
 		if texts == nil {
 			return "a Dispatch: trailer of the body names " + key

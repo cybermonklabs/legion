@@ -1689,6 +1689,32 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 	}
 }
 
+func TestFreshPullRequestHeadDoesNotReadAForksCommitsWhenItsTitleNamesAnIssue(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 25)
+	fake := newFakeGitHub(t)
+	const number = 527
+	fake.handle("GET /repos/acme/gadgets/pulls/527", func(w http.ResponseWriter, _ *http.Request) {
+		payload := gadgetsPullPayload(number, issue+": the work", strings.Repeat("a", 40))
+		payload["head"].(map[string]any)["repo"] = map[string]any{"full_name": "octocat/gadgets"}
+		mustEncode(t, w, payload)
+	})
+	var commitReads atomic.Int32
+	fake.handle("GET /repos/acme/gadgets/pulls/527/commits", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		mustEncode(t, w, []any{})
+	})
+
+	head, ok, err := NewAttributor().FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, time.Now())
+	if err != nil || !ok || !head.FromFork() || head.IssueKey != nil {
+		t.Fatalf("fresh fork: answered = %v, from fork = %v, issue = %q, error = %v", ok, head.FromFork(), creditedTo(head.IssueKey), err)
+	}
+	if got := commitReads.Load(); got != 0 {
+		t.Errorf("fork commit-list requests = %d, want 0", got)
+	}
+}
+
 func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

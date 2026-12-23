@@ -201,10 +201,10 @@ var keyAnswerModes = []struct {
 // OTHER-7, where OTHER-7 names no issue and where it is an issue of another repository's private
 // project, #1 gets one answer: the same issue, rank and merge bot readiness, and the same check,
 // byte for byte. A branch name or prose that names OTHER-7 is passed over to ACME-1, the issue of
-// #1's own repository a lower source names. A `Dispatch:` trailer of the body or of a commit stops
-// the walk at OTHER-7 either way, so #1 has no issue though its title names ACME-1. A claim of
-// OTHER-7 is a complete read that found no claim #1 can take, and the merge bot leaves #1 out for
-// it either way.
+// #1's own repository a lower source names. The title's own issue wins over a body or commit
+// trailer. Without that title, neither an unknown nor a foreign trailer credits an issue.
+// A claim of OTHER-7 is a complete read that found no claim #1 can take, and the merge bot
+// leaves #1 out for it either way.
 func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -215,8 +215,10 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 	}{
 		{"a branch name", false, keyAnswerPull{branch: keyAnswerOther + "-widgets", title: "feat: " + keyAnswerOwn + " widgets"}, keyAnswerOwn},
 		{"prose", false, keyAnswerPull{branch: "widgets", title: "feat: " + keyAnswerOther + " widgets", commits: []string{"Follow " + keyAnswerOwn}}, keyAnswerOwn},
-		{"a body trailer", false, keyAnswerPull{branch: "widgets", title: "feat: " + keyAnswerOwn + " widgets", body: "Dispatch: " + keyAnswerOther}, ""},
-		{"a commit trailer", false, keyAnswerPull{branch: "widgets", title: "feat: " + keyAnswerOwn + " widgets", commits: []string{"Do the work\n\nDispatch: " + keyAnswerOther}}, ""},
+		{"a body trailer below a title", false, keyAnswerPull{branch: "widgets", title: "feat: " + keyAnswerOwn + " widgets", body: "Dispatch: " + keyAnswerOther}, keyAnswerOwn},
+		{"a commit trailer below a title", false, keyAnswerPull{branch: "widgets", title: "feat: " + keyAnswerOwn + " widgets", commits: []string{"Do the work\n\nDispatch: " + keyAnswerOther}}, keyAnswerOwn},
+		{"a body trailer alone", false, keyAnswerPull{branch: "widgets", title: "feat: widgets", body: "Dispatch: " + keyAnswerOther}, ""},
+		{"a commit trailer alone", false, keyAnswerPull{branch: "widgets", title: "feat: widgets", commits: []string{"Do the work\n\nDispatch: " + keyAnswerOther}}, ""},
 		{"a claim", true, keyAnswerPull{branch: "widgets", title: "feat: widgets", claim: keyAnswerOther}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
