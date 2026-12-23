@@ -75,14 +75,20 @@ func TestTheDaemonsRulesFollowTheProjectsReviewOnGitHub(t *testing.T) {
 	task := Delivery{ID: "outbox:1", Task: "Continue. Phase: reviewing."}
 	merging := Delivery{ID: "outbox:2", Task: "Continue. Phase: merging.", Phase: phase.Merging}
 	merger := Claim{Role: claim.RoleMerger, Issue: "LEGION-208"}
-	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) ||
-		MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
-		t.Fatal("the rules are the same under comment and approve, so no prompt below can tell the settings apart")
+	approve := reviewround.Contract(launched, false)
+	if approve == "" || reviewround.Contract(launched, true) != "" {
+		t.Fatal("the reviewer contract must be present only in approve mode")
+	}
+	if MergingTask(merging.Task, "LEGION-208", true) == MergingTask(merging.Task, "LEGION-208", false) {
+		t.Fatal("the merger rules are the same under comment and approve")
 	}
 	for _, comment := range []bool{false, true} {
 		review, _ := task.message(reviewer, comment)
-		if !strings.Contains(review, reviewround.Contract(launched, comment)) || strings.Contains(review, reviewround.Contract(launched, !comment)) {
-			t.Errorf("under comment=%t the reviewer is sent %q, want the round rules of that setting alone", comment, review)
+		if strings.Contains(review, approve) == comment {
+			t.Errorf("under comment=%t the reviewer is sent %q, want approve rules present only in approve mode", comment, review)
+		}
+		if !strings.Contains(review, reviewround.LaunchHeadLabel+": "+launched+".") {
+			t.Errorf("under comment=%t the reviewer is sent %q without its recorded head", comment, review)
 		}
 		if merge, _ := merging.message(merger, comment); merge != MergingTask(merging.Task, "LEGION-208", comment) {
 			t.Errorf("under comment=%t the merger is sent %q, want the rules before a merge of that setting", comment, merge)

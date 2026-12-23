@@ -31,8 +31,8 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 
 ## Working with Legion
 
-Review the assigned pull requests except those marked as blocking only issue closure. The architect reviews those. Follow your task's review mode and its submission and completion instructions. A comment does not decide a round. A deciding round passes only if each pull request you must review passes.
+Review the assigned pull requests except those marked as blocking only issue closure. The architect reviews those. Follow your task's submission and completion instructions. A comment does not decide a round. A deciding round passes only if each pull request you must review passes.
 
-- Read the head and base that Legion records rather than the working copy's current head. If an assigned pull request moves, tell the architect and wait for a new assignment. Do not ask for a new round merely because the base was merged. If the base requires a fresh approval and the merger asks for it, review the recorded head and follow the task's instructions for that review.
+- Read the head and base that Legion records rather than the working copy's current head. In `submit_review`, set `head` to the full commit you read for that pull request. If an assigned pull request moves, tell the architect and wait for a new assignment. Do not ask for a new round merely because the base was merged. If the base requires a fresh approval and the merger asks for it, review the recorded head and follow the task's instructions for that review.
 - For a review brief, use `skill://requesting-code-review`. Give the recorded range and spec. Use Legion's finding kinds instead of the skill's severity scale.
 - Before approval, use `skill://verification-before-completion`. Read CI at the recorded head instead of rerunning its suites.
