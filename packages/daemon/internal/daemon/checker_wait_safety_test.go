@@ -32,8 +32,11 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleImplementer}
 	}}, plans, names...)
+	// The cases use separate pods and issue records. Start their real session-load
+	// waits together and finish every case before checking the shared rig.
+	run, wait := subtestsAtOnce(t)
 	for _, issue := range rig.issues {
-		t.Run(issue.name, func(t *testing.T) {
+		run(issue.name, func(t *testing.T) {
 			standing, by, _ := strings.Cut(issue.name, "-")
 			holder := supervise.SuspendedByOperator
 			if by == "controller" {
@@ -113,6 +116,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			}
 		})
 	}
+	wait()
 	rig.kube.requireServed(t)
 }
 
