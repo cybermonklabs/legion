@@ -57,7 +57,7 @@ func e6ProcessRuntime(t *testing.T, f *e6DaemonFeed) *localRuntime {
 	return local
 }
 
-func launchE6Process(t *testing.T, f *e6DaemonFeed, rt *localRuntime, issue string, role claim.Role, agent claim.Agent, epoch int64, generation uint64, step string) (supervise.Claim, *localPane) {
+func launchE6Process(t *testing.T, f *e6DaemonFeed, rt *localRuntime, issue string, role claim.Role, agent claim.Agent, mode string, epoch int64, generation uint64, step string) (supervise.Claim, *localPane) {
 	t.Helper()
 	token, err := claim.AgentToken("legion", issue, agent)
 	if err != nil {
@@ -68,7 +68,7 @@ func launchE6Process(t *testing.T, f *e6DaemonFeed, rt *localRuntime, issue stri
 	spec := runtime.SpawnSpec{Claim: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
 		Generation: generation, BootToken: uuid.NewString(), Repository: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main",
 		Prompt:  runtime.PromptParts{RolePromptPaths: []string{path}},
-		Session: runtime.SessionStart{RunEpoch: epoch, ModeEpoch: 1, Mode: "a1"}}
+		Session: runtime.SessionStart{RunEpoch: epoch, ModeEpoch: 1, Mode: mode}}
 	loc, err := rt.Spawn(t.Context(), spec)
 	if err != nil {
 		t.Fatal(err)
@@ -89,12 +89,21 @@ func e6DaemonRunEpoch(t *testing.T) {
 	r := startEngineContract(t)
 	d := r.startDispatch()
 	key := createScratchDispatchIssue(t, d.base)
+	db, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(t.Context(), `update issues set mode='a2' where key=$1`, key)
+	db.Close(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	moveE6Issue(t, d.base, key, "todo")
 	f := newE6DaemonFeed(t, r)
 	stop := f.start()
 	first := f.view(key)
 	rt := e6ProcessRuntime(t, f)
-	old, pane := launchE6Process(t, f, rt, key, claim.RoleImplementer, "implementer", first.RunEpoch, 7, "old epoch")
+	old, pane := launchE6Process(t, f, rt, key, claim.RoleImplementer, "implementer", first.Mode, first.RunEpoch, 7, "old epoch")
 	id := uuid.NewString()
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	at := time.Now().UTC()
@@ -212,7 +221,7 @@ func e6DaemonBacklogReturn(t *testing.T) {
 	old := make(map[string]*localPane, len(open))
 	for _, c := range open {
 		agent := claim.Agent(fmt.Sprintf("%s-%s-%d", c.role, c.task, c.step))
-		held, pane := launchE6Process(t, f, rt, key, c.role, agent, first.RunEpoch, 1, fmt.Sprintf("task %s step %d", c.task, c.step))
+		held, pane := launchE6Process(t, f, rt, key, c.role, agent, first.Mode, first.RunEpoch, 1, fmt.Sprintf("task %s step %d", c.task, c.step))
 		old[c.task] = pane
 		id := uuid.NewString()
 		if err := store.Transact(ctx, f.w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -311,7 +320,7 @@ func e6DaemonBacklogReturn(t *testing.T) {
 		}
 		seen[s.task] = true
 		_, pane := launchE6Process(t, f, rt, key, s.role, claim.Agent(fmt.Sprintf("%s-%s-%d", s.role, s.task, step.place)),
-			s.epoch, 2, s.text)
+			returned.Mode, s.epoch, 2, s.text)
 		if pane.pid == old[s.task].pid || old[s.task].running() {
 			t.Fatalf("FAIL: task %s did not get a new process after backlog", s.task)
 		}
