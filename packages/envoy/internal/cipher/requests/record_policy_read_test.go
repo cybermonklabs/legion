@@ -55,7 +55,7 @@ func TestARecordIsReadOnThePolicyItsPersonRuleChecked(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	pod, podKey := everyonesPod(t, m, "pod-policy-read", "")
-	pending, err := m.Create(t.Context(), pod, signRequest(t, m, podKey, "work for "+teamProject+"-1", "SHARED_KEY"), "")
+	pending, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, podKey, "work for "+teamProject+"-1", "SHARED_KEY"), "")
 	if err != nil || pending.RecordID == nil {
 		t.Fatalf("Create(SHARED_KEY) = %+v, %v; want it pending", pending, err)
 	}

@@ -13,6 +13,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -26,7 +27,6 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "@com_authelia_provider_oauth2//:oauth2",
-        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -35,6 +35,7 @@ go_test(
     name = "machine_test",
     size = "small",
     srcs = [
+        "compact_test.go",
         "decision_timing_test.go",
         "device_test.go",
         "issuers_test.go",
@@ -56,6 +57,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",

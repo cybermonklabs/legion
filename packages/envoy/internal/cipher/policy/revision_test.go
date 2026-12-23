@@ -386,7 +386,7 @@ func TestALoadCommitsOnlyOverTheHeadItStartedFrom(t *testing.T) {
 	m := r.machineOf(a)
 	enrollment, key := ciphertest.InsertSession(t, r.st.Pool, "ada@example.com")
 	lists := v.ListCount.Load()
-	request, err := m.Create(t.Context(), enrollment, r.signed(m, key, "KEY"), "")
+	request, err := m.Create(t.Context(), ciphertest.Principal(t, m, enrollment), r.signed(m, key, "KEY"), "")
 	if err != nil || request.State != "pending" || request.GrantID != nil {
 		t.Fatalf("A's next decision = %+v, %v; want ada's ask pending for bob, as B's revision decides it, not H's grant", request, err)
 	}
@@ -895,7 +895,7 @@ func (r *revisionRig) approve(ctx context.Context, m *requests.Machine, recordID
 // such name.
 func (r *configurationRig) created(m *requests.Machine, enrollment string, key *ecdsa.PrivateKey, name string) string {
 	r.t.Helper()
-	request, err := m.Create(r.t.Context(), enrollment, r.signed(m, key, name), "")
+	request, err := m.Create(r.t.Context(), ciphertest.Principal(r.t, m, enrollment), r.signed(m, key, name), "")
 	if errors.Is(err, policy.ErrUnknownSecret) {
 		return "unknown"
 	}
@@ -944,7 +944,7 @@ func (r *configurationRig) podAsks(m *requests.Machine) string {
 func (r *configurationRig) narrowed(m *requests.Machine) string {
 	r.t.Helper()
 	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
-	request, err := m.CreateNarrowed(r.t.Context(), enrollment, r.signed(m, key, "APP_KEY"), "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
+	request, err := m.CreateNarrowed(r.t.Context(), ciphertest.Principal(r.t, m, enrollment), r.signed(m, key, "APP_KEY"), "", requests.GitHubAppNarrowing{Owner: "ada", ReadOnly: true}, "")
 	switch {
 	case err == nil:
 		r.recorded(m, request)
@@ -969,7 +969,7 @@ type heldGrant struct{ id, enrollment string }
 func (r *configurationRig) granted(m *requests.Machine, name string) heldGrant {
 	r.t.Helper()
 	enrollment, key := ciphertest.InsertSession(r.t, r.st.Pool, "ada@example.com")
-	request, err := m.Create(r.t.Context(), enrollment, r.signed(m, key, name), "")
+	request, err := m.Create(r.t.Context(), ciphertest.Principal(r.t, m, enrollment), r.signed(m, key, name), "")
 	if err != nil || request.State != "granted" || request.GrantID == nil {
 		r.t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
 	}
@@ -1268,7 +1268,7 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	asks := make([]*ask, 4)
 	for i := range asks {
 		enrollment, key := ciphertest.InsertSession(t, r.st.Pool, "ada@example.com")
-		req, err := ma.Create(t.Context(), enrollment, r.signed(ma, key, "OTHER"), "")
+		req, err := ma.Create(t.Context(), ciphertest.Principal(t, ma, enrollment), r.signed(ma, key, "OTHER"), "")
 		if err != nil || req.State != "pending" || req.RecordID == nil {
 			t.Fatalf("ask %d for OTHER = %+v, %v; want it pending", i, req, err)
 		}

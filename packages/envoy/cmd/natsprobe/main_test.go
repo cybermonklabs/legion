@@ -105,6 +105,8 @@ func newBroker(t *testing.T, now clock.Clock, fake *clocktest.Fake) *broker {
 			Active: true, Session: r.PostForm.Get(oauthwire.FormSession), Person: "person@example.com",
 			ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
 			Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: b.now.Now().Add(time.Hour).Unix(),
+			// The longest valid_for (oauthwire.MaxValidFor): without it the auth service admits no session.
+			ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 		}
 		b.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
