@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -54,12 +55,7 @@ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, 
 
 // AppendResult appends an executor's results and output chunks.
 func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
-	var seqs []int64
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, nil, executorDoor, event.Actor{}, nil, AppendOpts{}, evs)
-		return err
-	})
+	seqs, err := l.appendStepOrBatch(ctx, sid, nil, executorDoor, evs)
 	if err != nil {
 		return nil, fmt.Errorf("sessionlog: append results to %s: %w", sid, err)
 	}
@@ -68,16 +64,82 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 
 // Write appends evs fenced by epoch. Each event's Epoch becomes epoch.
 func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
-	var seqs []int64
-	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
-		var err error
-		seqs, _, err = appendEvents(ctx, tx, sid, &epoch, leaseDoor, event.Actor{}, nil, AppendOpts{}, evs)
-		return err
-	})
+	seqs, err := l.appendStepOrBatch(ctx, sid, &epoch, leaseDoor, evs)
 	if err != nil {
 		return nil, fmt.Errorf("sessionlog: write to %s at epoch %d: %w", sid, epoch, err)
 	}
 	return seqs, nil
+}
+
+// appendStepOrBatch gives each single reply, plan, start and result one statement between BEGIN
+// and COMMIT. Mixed batches, chunks and other kinds keep their common summary update in Go.
+func (l *PG) appendStepOrBatch(ctx context.Context, sid uuid.UUID, epoch *int64, through door, evs []event.Event) ([]int64, error) {
+	if len(evs) == 1 {
+		if ev, callID, ok := stepEvent(through, evs[0]); ok {
+			seq, err := l.appendStep(ctx, sid, epoch, ev, callID)
+			if err != nil {
+				return nil, err
+			}
+			return []int64{seq}, nil
+		}
+	}
+	var seqs []int64
+	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		seqs, _, err = appendEvents(ctx, tx, sid, epoch, through, event.Actor{}, nil, AppendOpts{}, evs)
+		return err
+	})
+	return seqs, err
+}
+
+// Let the batch path produce validation errors under the lock, preserving the precedence
+// of a missing session or stale lease over an invalid event.
+func stepEvent(through door, ev event.Event) (event.Event, string, bool) {
+	switch ev.Kind {
+	case event.KindModelReply, event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
+	default:
+		return ev, "", false
+	}
+	if err := admit(through, ev); err != nil {
+		return ev, "", false
+	}
+	body, err := event.ValidBody(ev.Body)
+	if err != nil {
+		return ev, "", false
+	}
+	ev.Body = body
+	if ev.Kind == event.KindModelReply {
+		return ev, "", true
+	}
+	callID, err := appendCallID(through, ev)
+	return ev, callID, err == nil
+}
+
+func (l *PG) appendStep(ctx context.Context, sid uuid.UUID, epoch *int64, ev event.Event, callID string) (int64, error) {
+	if epoch != nil {
+		ev.Epoch = *epoch
+	}
+	var seq int64
+	// Check the database clock and epoch on the version returned by the row lock, not
+	// the statement's initial snapshot. The function reads call facts after that lock.
+	err := l.pool.WriteRow(ctx, pg.Write(`with locked as materialized (
+		select head_seq, lease_epoch, lease_expires_at from sessions where id = $1 for no key update
+	)
+	select public.agentsession_append_event($1, head_seq + 1, $3, $4, $5, $6, $7, $8, $9)
+	from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`,
+		sid, epoch, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID, Channel), &seq)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if epoch == nil {
+			return 0, ErrNoSession
+		}
+		return 0, l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			return missingOr(ctx, tx, sid, ErrFenced)
+		})
+	}
+	if err != nil {
+		return 0, fmt.Errorf("event 0 (%s): %w", ev.Kind, appendCallError(err))
+	}
+	return seq, nil
 }
 
 // WriteChunks stores chunks as call's output chunks from, from+1, ..., fenced by epoch as Write is.
@@ -481,77 +543,76 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
 	return seq, false, nil
 }
 
-// applyCall takes a call's plan, start or result. A call is planned once in a turn and started
-// once, starts only once planned, before its result and while its turn has no cancel applied, and
-// has one result: a later result, the executor's or the driver's, commits nothing and answers the
-// first one's seq, as a repeated delivery does.
-func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
+// appendCallID validates the call fields used by the log; the database checks the existing
+// plan, start, result and cancellation under the session lock.
+func appendCallID(through door, ev event.Event) (string, error) {
 	var b struct {
 		Turn   int                `json:"turn"`
 		CallID string             `json:"call_id"`
 		Status event.ResultStatus `json:"status"`
 	}
 	if err := json.Unmarshal(ev.Body, &b); err != nil {
-		return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
+		return "", fmt.Errorf("%w: %w", ErrWriter, err)
 	}
 	if b.CallID == "" {
-		return 0, false, fmt.Errorf("%w: %s names no call", ErrWriter, ev.Kind)
+		return "", fmt.Errorf("%w: %s names no call", ErrWriter, ev.Kind)
 	}
-	call, err := callState(ctx, tx, h.sid, b.CallID)
+	if ev.Kind == event.KindToolPlanned && b.Turn <= 0 {
+		return "", fmt.Errorf("%w: call %s names turn %d", ErrWriter, b.CallID, b.Turn)
+	}
+	if ev.Kind == event.KindToolResult && !resultStatus(through, b.Status) {
+		return "", fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
+	}
+	return b.CallID, nil
+}
+
+func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
+	callID, err := appendCallID(through, ev)
 	if err != nil {
 		return 0, false, err
 	}
+	next := h.seq + 1
+	var seq int64
+	err = tx.QueryRow(ctx, pg.Write(`select public.agentsession_append_event($1, $2, $3, $4, $5, $6, $7, $8, null)`,
+		h.sid, next, string(ev.Kind), string(ev.Author), ev.Epoch, string(ev.Body), ev.Raw, callID)).Scan(&seq)
+	if err != nil {
+		return 0, false, appendCallError(err)
+	}
+	if seq != next {
+		return seq, true, nil
+	}
+	h.seq, h.changed = seq, true
 	switch ev.Kind {
 	case event.KindToolPlanned:
-		if b.Turn <= 0 {
-			return 0, false, fmt.Errorf("%w: call %s names turn %d", ErrWriter, b.CallID, b.Turn)
-		}
-		if call.planned {
-			return 0, false, fmt.Errorf("%w: call %s is already planned", ErrWriter, b.CallID)
-		}
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.openCalls = append(h.openCalls, b.CallID)
-		}
-		return seq, false, err
-	case event.KindToolStarted:
-		switch {
-		case !call.planned:
-			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)
-		case call.started:
-			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrStarted)
-		case call.result > 0:
-			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrResultExists)
-		case (ev.Author == event.AuthorDriver) != (call.placement == event.PlacementDriver):
-			return 0, false, fmt.Errorf("%w: %s starts call %s placed on the %s", ErrWriter, ev.Author, b.CallID, call.placement)
-		}
-		var cancelled bool
-		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
-			where session_id = $1 and kind = 'cancel_applied' and (body ->> 'turn')::integer = $2)`,
-			h.sid, call.turn)).Scan(&cancelled); err != nil {
-			return 0, false, err
-		}
-		if cancelled {
-			return 0, false, fmt.Errorf("call %s of turn %d: %w", b.CallID, call.turn, ErrCancelled)
-		}
-		seq, err := h.insert(ctx, tx, ev)
-		return seq, false, err
-	default:
-		if !resultStatus(through, b.Status) {
-			return 0, false, fmt.Errorf("%w: status %q from %s", ErrWriter, b.Status, ev.Author)
-		}
-		if !call.planned {
-			return 0, false, fmt.Errorf("call %s: %w", b.CallID, ErrNotPlanned)
-		}
-		if call.result > 0 {
-			return call.result, true, nil
-		}
-		seq, err := h.insert(ctx, tx, ev)
-		if err == nil {
-			h.openCalls = slices.DeleteFunc(h.openCalls, func(c string) bool { return c == b.CallID })
-		}
-		return seq, false, err
+		h.openCalls = append(h.openCalls, callID)
+	case event.KindToolResult:
+		h.openCalls = slices.DeleteFunc(h.openCalls, func(c string) bool { return c == callID })
 	}
+	return seq, false, nil
+}
+
+// appendCallError maps the append function's private SQLSTATEs to the log's errors.
+func appendCallError(err error) error {
+	var db *pgconn.PgError
+	if !errors.As(err, &db) {
+		return err
+	}
+	var reason error
+	switch db.Code {
+	case "P1001":
+		reason = ErrWriter
+	case "P1002":
+		reason = ErrNotPlanned
+	case "P1003":
+		reason = ErrStarted
+	case "P1004":
+		reason = ErrResultExists
+	case "P1005":
+		reason = ErrCancelled
+	default:
+		return err
+	}
+	return fmt.Errorf("%s: %w", db.Message, reason)
 }
 
 // resultStatus reports whether a result of status may come through door: not_started is the
@@ -608,11 +669,12 @@ func (h *lockedHead) requireChunkPlan(ctx context.Context, tx pg.Tx, call string
 	if h.chunkPlan == call {
 		return nil
 	}
-	state, err := callState(ctx, tx, h.sid, call)
-	if err != nil {
+	var planned bool
+	if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from events
+		where session_id = $1 and call_id = $2 and kind = 'tool_planned')`, h.sid, call)).Scan(&planned); err != nil {
 		return err
 	}
-	if !state.planned {
+	if !planned {
 		return fmt.Errorf("call %s: %w", call, ErrNotPlanned)
 	}
 	h.chunkPlan = call
@@ -637,45 +699,4 @@ func deliverySeq(ctx context.Context, tx pg.Tx, sid uuid.UUID, id string) (seq i
 		return 0, "", "", nil
 	}
 	return seq, actor, via, err
-}
-
-// callFacts is what a session's log holds of one call: its plan and the turn that planned it, its
-// start, and its result's seq.
-type callFacts struct {
-	planned, started bool
-	turn             int
-	placement        event.Placement
-	result           int64
-}
-
-// callState reads session sid's facts of call. Only the plan's body is read, for its turn: a
-// result's body can be large.
-func callState(ctx context.Context, tx pg.Tx, sid uuid.UUID, call string) (callFacts, error) {
-	var facts callFacts
-	rows, err := tx.Query(ctx, pg.Read(`select kind, seq,
-			case when kind = 'tool_planned' then (body ->> 'turn')::integer else 0 end,
-			case when kind = 'tool_planned' then coalesce(body ->> 'placement', '') else '' end
-		from events where session_id = $1 and call_id = $2`, sid, call))
-	if err != nil {
-		return facts, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind string
-		var seq int64
-		var turn int
-		var placement string
-		if err := rows.Scan(&kind, &seq, &turn, &placement); err != nil {
-			return facts, err
-		}
-		switch event.Kind(kind) {
-		case event.KindToolPlanned:
-			facts.planned, facts.turn, facts.placement = true, turn, event.Placement(placement)
-		case event.KindToolStarted:
-			facts.started = true
-		case event.KindToolResult:
-			facts.result = seq
-		}
-	}
-	return facts, rows.Err()
 }

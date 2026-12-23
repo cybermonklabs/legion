@@ -817,18 +817,22 @@ func (r *replayRun) recordState(call, busy string) string {
 // its events: a write under each epoch that is not the live lease's, an acquire of a live lease,
 // every delivery again, a second result for each finished call from the executor and from the
 // driver, and a tool_started for a call that started, finished, or belongs to a cancelled turn.
+// A lone model reply and a doc revision are fenced by different statements, so probe both.
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
 		return err
 	}
 	note := mustEvent(r.t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: "probe"})
+	reply := mustEvent(r.t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "probe"})
 	for e := int64(0); e <= s.LeaseEpoch+1; e++ {
 		if e == s.LeaseEpoch && s.LeaseLive {
 			continue
 		}
-		if _, err := r.db.log.Write(r.ctx, r.sid, e, note); !errors.Is(err, sessionlog.ErrFenced) {
-			return fmt.Errorf("a write under epoch %d (lease epoch %d, live %t) answered %v, want ErrFenced", e, s.LeaseEpoch, s.LeaseLive, err)
+		for _, w := range []event.Event{note, reply} {
+			if _, err := r.db.log.Write(r.ctx, r.sid, e, w); !errors.Is(err, sessionlog.ErrFenced) {
+				return fmt.Errorf("a %s under epoch %d (lease epoch %d, live %t) answered %v, want ErrFenced", w.Kind, e, s.LeaseEpoch, s.LeaseLive, err)
+			}
 		}
 	}
 	if s.LeaseLive {
