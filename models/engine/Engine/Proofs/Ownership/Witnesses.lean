@@ -38,7 +38,8 @@ private def tick (s : RuleRunner.State) : RuleRunner.State :=
 private theorem tickMove (s : RuleRunner.State) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
     RuleRunner.Step Original s .daemon (.fleet .tick) (tick s) := by
-  refine .fleet _ (.native (.tick _)) mode ungapped trivial (.inl rfl) ?_ ?_
+  refine .fleet _ (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode mode)
+    ungapped trivial (.inl rfl) ?_ ?_
   · cases configured : s.native.limits <;>
       simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered]
   · unfold RuleRunner.Rules.permitsDrainFleet
