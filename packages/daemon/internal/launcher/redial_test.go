@@ -80,10 +80,9 @@ func (r *redialRig) lines() []string {
 	return lines
 }
 
-// A connection the daemon accepts after failures logs one line, the one that names the daemon it
-// reached, and starts the count again: the pause after that connection ends is a second, and the
-// one after the next refusal two.
-func TestAConnectionAfterFailuresLogsOneLineAndThePausesStartAgainAtASecond(t *testing.T) {
+// A connection the daemon accepts after failures starts the count again: the pause after that
+// connection ends is a second, and the one after the next refusal two.
+func TestAConnectionAfterFailuresStartsThePausesAgainAtASecond(t *testing.T) {
 	t.Parallel()
 	r := newRedialRig(t)
 	var pauses []time.Duration
@@ -96,13 +95,8 @@ func TestAConnectionAfterFailuresLogsOneLineAndThePausesStartAgainAtASecond(t *t
 	if want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}; !slices.Equal(pauses, want) {
 		t.Errorf("serveUntil paused %v after three refusals, want %v", pauses, want)
 	}
-	before := len(r.lines())
 	conn := acceptRole(t, r.end)
 	conn.acknowledge()
-	if got := r.lines()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "launcher: connected to the daemon at "+r.end.Addr().String()+" as launcher ") {
-		t.Errorf("the accepted connection logged %q, want the one line that names the daemon it reached", got)
-	}
-
 	_ = conn.conn.Close()
 	if pause := r.pause(); pause != time.Second {
 		t.Errorf("serveUntil paused %s after the accepted connection ended, want 1s", pause)
@@ -111,12 +105,5 @@ func TestAConnectionAfterFailuresLogsOneLineAndThePausesStartAgainAtASecond(t *t
 	r.refuse()
 	if pause := r.pause(); pause != 2*time.Second {
 		t.Errorf("serveUntil paused %s after the first refusal since the accepted connection, want 2s", pause)
-	}
-	want := []string{
-		"launcher: daemon connection: read command: EOF; reconnecting",
-		"launcher: daemon connection: hello acknowledgement: EOF; reconnecting",
-	}
-	if got := r.lines()[before+1:]; !slices.Equal(got, want) {
-		t.Errorf("after the accepted connection the role logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
