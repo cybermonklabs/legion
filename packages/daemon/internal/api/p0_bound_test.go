@@ -21,13 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The P0 bound routes are the controller's set_p0_bound and clear_p0_bound, the routes the `legion`
-// tool calls (C3 of dispatch://INFRA-5636): each change is applied through the daemon's own
-// admission, in force from its own pass on with no restart, and answered with the bound the state
-// then reads. legion.yaml's bound here is 3.
-
-// newP0BoundHarness is a daemon of the harness's project whose handler chain is the real workflow
-// engine and admission, with legion.yaml's P0 bound of configured.
 func newP0BoundHarness(t *testing.T, configured *int) *harness {
 	t.Helper()
 	h := newHarness(t)
@@ -45,7 +38,6 @@ func newP0BoundHarness(t *testing.T, configured *int) *harness {
 	return h
 }
 
-// p0BoundAnswer sends a change and requires a 200, answering the bound it left in force.
 func p0BoundAnswer(t *testing.T, h *harness, target string, body any, header http.Header) P0BoundView {
 	t.Helper()
 	recorder := h.request(http.MethodPost, target, body, header)
@@ -57,7 +49,6 @@ func p0BoundAnswer(t *testing.T, h *harness, target string, body any, header htt
 	return view
 }
 
-// boundIs says whether bound is n, or none for n below 0.
 func boundIs(bound *int, n int) bool {
 	if n < 0 {
 		return bound == nil
@@ -75,8 +66,6 @@ func TestTheControllersP0BoundRoutesSetAndClearTheBoundTheNextPassReads(t *testi
 		set.Live.SetBy != (PauseActorView{Kind: "controller", Session: controllerSession}) || set.Live.Reason != "runaway" {
 		t.Fatalf("the set answered %+v (live %+v), want bound 1, legion.yaml's 3, and the live 1 by the controller's session", set, set.Live)
 	}
-	// The pass of the change's own fact admits under it: the store's newest change is the set, and
-	// the reading every pass makes gives 1.
 	inForce := func() *int {
 		var bound *int
 		if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

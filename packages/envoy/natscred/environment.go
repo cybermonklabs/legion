@@ -179,18 +179,6 @@ func (c Credential) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.String())
 }
 
-// nkey is the nkey user c's seed names: the trimmed contents of the file the environment's
-// NATS_NKEY_SEED_FILE names (seedFile), else the trimmed seed a caller handed or NATS_NKEY_SEED
-// holds. A set variable is authoritative: an empty pointer, a missing, unreadable or blank file,
-// or a blank seed is an error naming the variable, never a fallback to NATS_NKEY_SEED or to no
-// credential (Legion's X_FILE rule, the Legion daemon's config.ReadSecretPointer); so is a seed
-// that is not a user nkey seed. A file that could not be read is named by the variable and the
-// system's reason alone (redact.File), never by its path or the error's own text, which repeats
-// it: the path is where a person who pasted the seed itself put it. A file that was read is named
-// by its path too, and a handed seed by its variable alone. No error carries the seed.
-// Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
-// the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
-// nkey ("nats: nkeys not supported by the server") rather than connecting without it.
 func (c Credential) nkey() (nats.Option, error) {
 	variable := c.seedVariable()
 	if c.seedFile == "" {

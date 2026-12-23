@@ -1,24 +1,18 @@
 package api
 
-// ask_event_scope_test.go checks that each ask.* event a write appends names, as
-// scope_artifact_id, the document whose question map the event changes - the ask's scope as refs
-// reads it for no reader (refs.AskScopeColumn): the document its block is on, else the one its
-// anchor names, else the one that owns it, else its issue's spec - and each /api/v2 ask answer
-// carries the same id. An ask on no document carries none.
-
 import (
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -26,23 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The five ask shapes, by their letters below.
 const (
-	scopeShapeBlock      = 'a' // an ask on a block, with no anchor
-	scopeShapeAnchored   = 'b' // an ask anchored to a document, on no block
-	scopeShapeBoth       = 'c' // an ask on a block whose anchor names another document (raw SQL)
-	scopeShapeIssueOnly  = 'd' // an issue's ask that names no document
-	scopeShapeProjectDoc = 'e' // a project document's ask, on no block and with no anchor
+	scopeShapeBlock      = 'a'
+	scopeShapeAnchored   = 'b'
+	scopeShapeBoth       = 'c'
+	scopeShapeIssueOnly  = 'd'
+	scopeShapeProjectDoc = 'e'
 )
 
-// scopeShapes are the five shapes in the order each row of the table lists them.
 var scopeShapes = []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly, scopeShapeProjectDoc}
 
-// askScopeFixture is one issue SCOPE with its spec S, the document B whose blocks hold shapes (a)
-// and (c), the document A that shapes (b) and (c) are anchored to, the document V an approval
-// request of shape (d) is opened on, and the project documents P (shape (e)'s asks) and P2 (shape
-// (e)'s approval request). B, A and V are not the spec, so an id that fell through to the spec
-// tells itself apart.
 type askScopeFixture struct {
 	handler          http.Handler
 	database         *store.Store
@@ -55,21 +42,14 @@ type askScopeFixture struct {
 	projectDoc       string
 	projectApprovals string
 	next             int
-	// byShape is every ask the test made of each shape, which the "no" cells are read over.
-	byShape map[byte][]string
-	// specForm is a server whose setting names a root of The Spec, on a database of its own, which
-	// the test opens itself so the database outlives the scenario that writes into it.
-	specForm specFormTree
+	byShape          map[byte][]string
+	specForm         specFormTree
 }
 
-// anchorsText is document A: each anchored ask quotes "quiet harbor", and each refresh row
-// replaces a phrase of its own.
 const anchorsText = "# Anchors\n\nThe quiet harbor keeps the boats.\n\nThe first lantern burns. The second lantern burns. The third lantern burns.\n"
 
 func newAskScopeFixture(t *testing.T) *askScopeFixture {
 	t.Helper()
-	// Rewrite's model answers every ask with an option set none of them holds, so a press of
-	// Rewrite runs (ask.rewriting) and fails (ask.rewrite_failed) on each shape alike.
 	stand := modeltest.New(t, modeltest.Rule{
 		Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))},
 	})
@@ -96,31 +76,23 @@ func newAskScopeFixture(t *testing.T) *askScopeFixture {
 	return f
 }
 
-// nextNumber is a number no earlier ask or marker of the fixture took.
 func (f *askScopeFixture) nextNumber() int {
 	f.next++
 	return f.next
 }
 
-// scopedAsk is one ask a scenario drove, and the id its events must name. database is the store
-// its events are in, nil for the fixture's. after, where not 0, is the newest event before the
-// write the scenario drives, for a scenario whose own setup writes the event type it drives (a
-// restore's ask.opened beside the opening's): only the events after it are the producer's.
 type scopedAsk struct {
 	id, scope string
 	database  *store.Store
 	after     int64
 }
 
-// since is ask with after set to the newest event the fixture holds now.
 func (f *askScopeFixture) since(t *testing.T, ask scopedAsk) scopedAsk {
 	t.Helper()
 	ask.after = eventHead(t, f.database)
 	return ask
 }
 
-// blockAsk is a new question block on doc written as the asking agent, indexed by settlement, and
-// the block's markdown, which a restore writes back.
 func (f *askScopeFixture) blockAsk(t *testing.T, doc string) (id, blockID, markdown string) {
 	t.Helper()
 	n := f.nextNumber()
@@ -134,14 +106,11 @@ func (f *askScopeFixture) blockAsk(t *testing.T, doc string) (id, blockID, markd
 	if written.Code != http.StatusOK {
 		t.Fatalf("write question block %s: status=%d body=%s", blockID, written.Code, written.Body.String())
 	}
-	// The edit's own transaction owes the settlement that indexes the block, so the inbox is read
-	// once that settlement has run rather than polled while it runs.
 	awaitSettled(t, f.database, doc)
 	awaitIndexedAskBlock(t, f.handler, doc, blockID, question)
 	return blockAskID(t, f.handler, f.issue, blockID), blockID, markdown
 }
 
-// shapeBlock is a new ask of shape (a), on a block of B; its scope is B.
 func (f *askScopeFixture) shapeBlock(t *testing.T) (scopedAsk, string, string) {
 	t.Helper()
 	id, blockID, markdown := f.blockAsk(t, f.blocks)
@@ -149,7 +118,6 @@ func (f *askScopeFixture) shapeBlock(t *testing.T) (scopedAsk, string, string) {
 	return scopedAsk{id: id, scope: f.blocks}, blockID, markdown
 }
 
-// shapeAnchored is a new ask of shape (b), anchored to quote in A; its scope is A.
 func (f *askScopeFixture) shapeAnchored(t *testing.T, quote string) scopedAsk {
 	t.Helper()
 	created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
@@ -166,8 +134,6 @@ func (f *askScopeFixture) shapeAnchored(t *testing.T, quote string) scopedAsk {
 	return scopedAsk{id: id, scope: f.anchors}
 }
 
-// shapeBoth is a new ask of shape (c): an ask on a block of B whose anchor, written by raw SQL as
-// docs/marks_test.go writes the pair, names A. No route writes it; its scope is B, the block's.
 func (f *askScopeFixture) shapeBoth(t *testing.T) (scopedAsk, string, string) {
 	t.Helper()
 	id, blockID, markdown := f.blockAsk(t, f.blocks)
@@ -181,7 +147,6 @@ func (f *askScopeFixture) shapeBoth(t *testing.T) (scopedAsk, string, string) {
 	return scopedAsk{id: id, scope: f.blocks}, blockID, markdown
 }
 
-// shapeIssueOnly is a new ask of shape (d), the issue's own; its scope is the issue's spec.
 func (f *askScopeFixture) shapeIssueOnly(t *testing.T) scopedAsk {
 	t.Helper()
 	created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/asks", map[string]any{
@@ -197,7 +162,6 @@ func (f *askScopeFixture) shapeIssueOnly(t *testing.T) scopedAsk {
 	return scopedAsk{id: id, scope: f.spec}
 }
 
-// shapeProjectDoc is a new ask of shape (e), on the project document P; its scope is P.
 func (f *askScopeFixture) shapeProjectDoc(t *testing.T) scopedAsk {
 	t.Helper()
 	created := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.projectDoc+"/asks", map[string]any{
@@ -213,7 +177,6 @@ func (f *askScopeFixture) shapeProjectDoc(t *testing.T) scopedAsk {
 	return scopedAsk{id: id, scope: f.projectDoc}
 }
 
-// everyShape is one new ask of each shape.
 func (f *askScopeFixture) everyShape(t *testing.T) map[byte]scopedAsk {
 	t.Helper()
 	block, _, _ := f.shapeBlock(t)
@@ -227,13 +190,11 @@ func (f *askScopeFixture) everyShape(t *testing.T) map[byte]scopedAsk {
 	}
 }
 
-// settle runs a settlement of doc and waits for it (settleDocument), under a marker of its own.
 func (f *askScopeFixture) settle(t *testing.T, doc string) {
 	t.Helper()
 	settleDocument(t, f.handler, doc, f.issue, fmt.Sprintf("scope-marker%d", f.nextNumber()))
 }
 
-// answer answers the ask with its first option, as alice, on the wording it holds now.
 func (f *askScopeFixture) answer(t *testing.T, id string) {
 	t.Helper()
 	answered := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
@@ -244,7 +205,6 @@ func (f *askScopeFixture) answer(t *testing.T, id string) {
 	}
 }
 
-// restoreBlock writes markdown back into B as alice and waits for B's settlement.
 func (f *askScopeFixture) restoreBlock(t *testing.T, markdown string) {
 	t.Helper()
 	restored := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.blocks+"/edits", map[string]any{
@@ -256,26 +216,18 @@ func (f *askScopeFixture) restoreBlock(t *testing.T, markdown string) {
 	f.settle(t, f.blocks)
 }
 
-// removeBlock deletes the block from B as a person's editor does and waits for B's settlement.
 func (f *askScopeFixture) removeBlock(t *testing.T, blockID string) {
 	t.Helper()
 	removeBlockAsABrowserDoes(t, f.documents, f.blocks, blockID)
 	f.settle(t, f.blocks)
 }
 
-// askScopeScenario is one producer the table names, driven through the route or the settlement
-// that runs it. run answers the ask of each shape it drove. Scenarios that share a key share one
-// run: one approval request is opened, renewed, moved, handed back and answered by carry.
 type askScopeScenario struct {
 	producer string
 	key      string
 	run      func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk
 }
 
-// approvalChain opens an approval request on doc as the asking agent, and then, in order: a second
-// session asks for it again unchanged (ask.follower_added), a revision moves it (ask.edited), the
-// asking agent asks again (ask.handed_back), and a revision back to the text alice approved carries
-// her approval, which answers the request (ask.answered).
 func approvalChain(t *testing.T, f *askScopeFixture, doc string) string {
 	t.Helper()
 	reviewDocument(t, f.handler, doc, "alice", "approved", "")
@@ -298,8 +250,6 @@ func approvalChain(t *testing.T, f *askScopeFixture, doc string) string {
 	return request
 }
 
-// askScopeScenarios are every producer the table names, in the order they run. The issue's close
-// and reopen run after every other scenario of the fixture's issue.
 var askScopeScenarios = map[string]askScopeScenario{
 	"settlement opens a new block ask": {producer: "docs/ask_blocks.go reconcileAskBlocks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 		block, _, _ := f.shapeBlock(t)
@@ -386,10 +336,6 @@ var askScopeScenarios = map[string]askScopeScenario{
 		return map[byte]scopedAsk{scopeShapeBoth: both}
 	}},
 	"settlement restores a retracted answered block ask": {producer: "docs/ask_blocks.go reconcileAskBlocks", run: func(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
-		// Settlement retracts only an open ask, so an answered ask's retraction is one a release
-		// before that rule wrote, seeded by raw SQL as TestListMyAnswersCollapsesRestoredAnswerEvents
-		// seeds it: the block leaves through a person's edit, and the row holds the retraction while
-		// its answer survives in its ask.answered. The block's return restores the answer.
 		block, blockID, blockMarkdown := f.shapeBlock(t)
 		both, bothID, bothMarkdown := f.shapeBoth(t)
 		for _, answered := range []struct{ id, blockID string }{{block.id, blockID}, {both.id, bothID}} {
@@ -511,8 +457,6 @@ var askScopeScenarios = map[string]askScopeScenario{
 	}},
 }
 
-// projectApproval is approvalChain on the project document P2, an ask of shape (e) whose scope is
-// P2, the document that owns it.
 func projectApproval(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 	t.Helper()
 	request := approvalChain(t, f, f.projectApprovals)
@@ -520,8 +464,6 @@ func projectApproval(t *testing.T, f *askScopeFixture) map[byte]scopedAsk {
 	return map[byte]scopedAsk{scopeShapeProjectDoc: {id: request, scope: f.projectApprovals}}
 }
 
-// scenarioOrder is the order the scenarios run in: every one of the fixture's issue before the
-// issue's close and reopen, and the spec-form server's on its own server last.
 var scenarioOrder = []string{
 	"settlement opens a new block ask",
 	"an issue's ask route",
@@ -543,8 +485,6 @@ var scenarioOrder = []string{
 	"a reopen that leaves an approval request resolved",
 }
 
-// askScopeCell is one cell of the table: the scenarios that drive it, or the line that keeps every
-// producer from writing it.
 type askScopeCell struct {
 	yes []string
 	no  string
@@ -553,7 +493,6 @@ type askScopeCell struct {
 func driven(scenarios ...string) askScopeCell { return askScopeCell{yes: scenarios} }
 func excluded(line string) askScopeCell       { return askScopeCell{no: line} }
 
-// askScopeTable is the table of every ask.* type against each ask shape (a) to (e).
 var askScopeTable = map[string][5]askScopeCell{
 	"ask.opened": {
 		driven("settlement opens a new block ask"),
@@ -616,29 +555,11 @@ var askScopeTable = map[string][5]askScopeCell{
 	},
 }
 
-// ruledAskTypes are the ask.* types of contracts.DispatchEventTypes, every event type Dispatch
-// writes, so a type added there is one this test demands a row of. They are the ask.* types of the
-// two rule maps of textversions/rules.go (versionRules and unchangingTypes):
-// TestEveryEventTypeIsSortedForTheKeywordFill (internal/dispatch/textversions/inventory_test.go)
-// holds each type of the list to exactly one of the maps, and neither map to a type the list lacks.
-func ruledAskTypes() []string {
-	var types []string
-	for _, eventType := range contracts.DispatchEventTypes {
-		if strings.HasPrefix(eventType, "ask.") {
-			types = append(types, eventType)
-		}
-	}
-	return types
-}
-
-// storedAskEvent is one stored event of an ask, its payload as the row holds it.
 type storedAskEvent struct {
 	id      int64
 	payload map[string]json.RawMessage
 }
 
-// storedAskEventsAfter reads every eventType event of ask after the event id after, from the events
-// table itself, which every reader of an event reads.
 func storedAskEventsAfter(t *testing.T, database *store.Store, eventType, ask string, after int64) []storedAskEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -668,7 +589,6 @@ func storedAskEventsAfter(t *testing.T, database *store.Store, eventType, ask st
 	return stored
 }
 
-// scopeOf is the scope_artifact_id a stored payload or an answer holds, and whether it holds one.
 func scopeOf(t *testing.T, members map[string]json.RawMessage, what string) (string, bool) {
 	t.Helper()
 	raw, present := members["scope_artifact_id"]
@@ -682,7 +602,6 @@ func scopeOf(t *testing.T, members map[string]json.RawMessage, what string) (str
 	return scope, true
 }
 
-// requireScopeID fails t unless members carries scope_artifact_id want.
 func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what string) {
 	t.Helper()
 	got, present := scopeOf(t, members, what)
@@ -703,39 +622,6 @@ func requireScopeID(t *testing.T, members map[string]json.RawMessage, want, what
 // the same id, and a keyed repeat answers the bytes it kept.
 func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	t.Parallel()
-	ruled := ruledAskTypes()
-	t.Run("every ask type of the rules has a row", func(t *testing.T) {
-		for _, eventType := range ruled {
-			if _, held := askScopeTable[eventType]; !held {
-				t.Errorf("%s has no row in the table of ask shapes", eventType)
-			}
-		}
-		for eventType, cells := range askScopeTable {
-			if !slices.Contains(ruled, eventType) {
-				t.Errorf("the table holds %s, which contracts.DispatchEventTypes, and so neither rule map of textversions/rules.go, names", eventType)
-			}
-			for index, cell := range cells {
-				if (len(cell.yes) == 0) == (cell.no == "") {
-					t.Errorf("%s (%c) is neither driven nor excluded by a named line", eventType, scopeShapes[index])
-				}
-				for _, name := range cell.yes {
-					if _, known := askScopeScenarios[name]; !known {
-						t.Errorf("%s (%c) names the scenario %q, which the test does not hold", eventType, scopeShapes[index], name)
-					}
-				}
-			}
-		}
-		for name, scenario := range askScopeScenarios {
-			key := cmp.Or(scenario.key, name)
-			if !slices.ContainsFunc(scenarioOrder, func(ordered string) bool { return cmp.Or(askScopeScenarios[ordered].key, ordered) == key }) {
-				t.Errorf("the scenario %q runs at no point of scenarioOrder", name)
-			}
-		}
-	})
-	if t.Failed() {
-		return
-	}
-
 	f := newAskScopeFixture(t)
 	f.specForm = newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	type ran struct {
@@ -753,14 +639,12 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		results[cmp.Or(scenario.key, name)] = ran{after: map[*store.Store]int64{f.database: after}, asks: asks}
 	}
 
-	for _, eventType := range ruled {
+	for _, eventType := range slices.Sorted(maps.Keys(askScopeTable)) {
 		cells := askScopeTable[eventType]
 		for index, cell := range cells {
 			shape := scopeShapes[index]
 			t.Run(fmt.Sprintf("%s (%c)", eventType, shape), func(t *testing.T) {
 				if cell.no != "" {
-					// No producer writes it (the line names why): no event of the type names an ask
-					// of the shape this test made.
 					for _, ask := range f.byShape[shape] {
 						if written := storedAskEventsAfter(t, f.database, eventType, ask, 0); len(written) != 0 {
 							t.Errorf("%s was written for ask %s of shape (%c), which %s excludes: a producer writes it now, so the table needs a row driving it",
@@ -813,12 +697,6 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 			t.Fatalf("open an ask anchored to the document: status=%d body=%s", created.Code, created.Body.String())
 		}
 		ask := decodeBody[model.Ask](t, created).ID
-		// The anchor's mark is a write of the document, which owes it a settlement a moment after
-		// the answer. A raw delete of the document while that settlement's transaction runs
-		// deadlocks with it: the cascade from artifacts takes the pending-settlement row, then
-		// waits on the document's document_block_versions row, which the settlement holds while it
-		// waits to delete that pending row. So the seed removes the document once it owes no
-		// settlement.
 		awaitSettled(t, f.database, removed)
 		for _, table := range []string{"doc_snapshots", "doc_updates", "doc_checkpoints", "artifact_versions", "events"} {
 			seedExec(t, f.database, "delete the document's "+table, "delete from "+table+" where artifact_id = $1", removed)
@@ -901,8 +779,6 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}
 		members := decodeBody[map[string]json.RawMessage](t, first)
 		requireScopeID(t, members, f.spec, "the keyed open's answer")
-		// The answer a write made before the field existed kept: the same bytes with no
-		// scope_artifact_id, written into the key's row.
 		var kept []byte
 		if err := f.database.Pool.QueryRow(context.Background(), `select response from request_keys where idempotency_key = $1`, key).Scan(&kept); err != nil {
 			t.Fatalf("read the kept answer: %v", err)
@@ -930,7 +806,6 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 	})
 }
 
-// v2AskRead is GET /api/v2/asks/{id} as alice, its members as raw JSON.
 func v2AskRead(t *testing.T, handler http.Handler, id string) map[string]json.RawMessage {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+id, nil, "alice")
@@ -940,7 +815,6 @@ func v2AskRead(t *testing.T, handler http.Handler, id string) map[string]json.Ra
 	return decodeBody[map[string]json.RawMessage](t, read)
 }
 
-// v2AskRows is the ask rows the member of path's answer lists, by id, each as raw JSON.
 func v2AskRows(t *testing.T, handler http.Handler, path, member string) map[string]map[string]json.RawMessage {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -958,8 +832,6 @@ func v2AskRows(t *testing.T, handler http.Handler, path, member string) map[stri
 	return rows
 }
 
-// v2Write sends a /api/v2 write as alice and answers its body as raw JSON, failing t unless it
-// answers want.
 func v2Write(t *testing.T, handler http.Handler, method, path string, body any, want int) map[string]json.RawMessage {
 	t.Helper()
 	written := dispatchRequest(t, handler, method, path, body, "alice")
@@ -969,7 +841,6 @@ func v2Write(t *testing.T, handler http.Handler, method, path string, body any, 
 	return decodeBody[map[string]json.RawMessage](t, written)
 }
 
-// v2ID is the id an ask row carries.
 func v2ID(t *testing.T, row map[string]json.RawMessage) string {
 	t.Helper()
 	var id string

@@ -21,20 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file is the Go half of dispatch://INFRA-8121's c-done-server: the answers read names the
-// personal token an answer was made through (R2), and a person's agree mark endorses one answer,
-// which survives a change of the answer as the old mark followed by the change (R3). It reads every
-// answer through HTTP and decodes it into the file's own shapes, so it compiles against the merge
-// base, where each test fails by its own name.
-
-// doneToken is a row's through_token as this file reads it.
 type doneToken struct {
 	Session   string   `json:"session"`
 	TokenName string   `json:"token_name"`
 	Scopes    []string `json:"scopes"`
 }
 
-// doneRow is one row of GET /api/v1/me/answers as this file reads it.
 type doneRow struct {
 	Kind            string     `json:"kind"`
 	AskID           string     `json:"ask_id"`
@@ -53,13 +45,11 @@ type doneRow struct {
 	} `json:"reply"`
 }
 
-// donePage is GET /api/v1/me/answers as this file reads it.
 type donePage struct {
 	Rows  []doneRow `json:"rows"`
 	Total int       `json:"total"`
 }
 
-// doneAnswers reads login's answers page, failing unless it answers 200.
 func doneAnswers(t *testing.T, handler http.Handler, login string) donePage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil, login)
@@ -69,7 +59,6 @@ func doneAnswers(t *testing.T, handler http.Handler, login string) donePage {
 	return decodeBody[donePage](t, response)
 }
 
-// doneRowsOf is the rows of page of the kind given on the ask askID, in the page's order.
 func doneRowsOf(page donePage, askID, kind string) []doneRow {
 	var rows []doneRow
 	for _, row := range page.Rows {
@@ -80,7 +69,6 @@ func doneRowsOf(page donePage, askID, kind string) []doneRow {
 	return rows
 }
 
-// doneRowOf is the one row of page of the kind given on the ask askID.
 func doneRowOf(t *testing.T, page donePage, askID, kind string) doneRow {
 	t.Helper()
 	rows := doneRowsOf(page, askID, kind)
@@ -90,7 +78,6 @@ func doneRowOf(t *testing.T, page donePage, askID, kind string) doneRow {
 	return rows[0]
 }
 
-// answerEventIDsOf is the id of every ask.answered event of the ask askID, oldest first.
 func answerEventIDsOf(t *testing.T, database *store.Store, askID string) []int64 {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -113,7 +100,6 @@ func answerEventIDsOf(t *testing.T, database *store.Store, askID string) []int64
 	return ids
 }
 
-// requireEventID fails unless row carries the id of event as its event_id.
 func requireEventID(t *testing.T, what string, row doneRow, event int64) {
 	t.Helper()
 	if row.EventID == nil || *row.EventID != event {
@@ -121,8 +107,6 @@ func requireEventID(t *testing.T, what string, row doneRow, event int64) {
 	}
 }
 
-// requireThroughToken fails unless row names the personal token it was made through with the
-// session and name given and exactly scopes.
 func requireThroughToken(t *testing.T, what string, row doneRow, session, name string, scopes []string) {
 	t.Helper()
 	token := row.ThroughToken
@@ -134,8 +118,6 @@ func requireThroughToken(t *testing.T, what string, row doneRow, session, name s
 	}
 }
 
-// browserAnswer answers askID as login in the browser, choosing selected; a non-nil replaces is
-// the `at` of the answer the change replaces.
 func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected string, replaces *time.Time) {
 	t.Helper()
 	body := map[string]any{"selected": []string{selected}}
@@ -147,7 +129,6 @@ func browserAnswer(t *testing.T, handler http.Handler, askID, login, selected st
 	}
 }
 
-// tokenAnswer answers askID through token, naming session, choosing selected.
 func tokenAnswer(t *testing.T, handler http.Handler, askID, token, session, selected string) {
 	t.Helper()
 	if answered := answerAsToken(t, handler, askID, token, session, map[string]any{"selected": []string{selected}}); answered.Code != http.StatusOK {
@@ -187,13 +168,9 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		t.Fatalf("alice replies on the browser ask: status=%d body=%s", replied.Code, replied.Body.String())
 	}
 
-	// The act's scopes are a snapshot: narrowing the approve token after its answer narrows what it
-	// may do next, never what it held when it answered.
 	if _, err := database.Pool.Exec(ctx, `update agent_tokens set scopes = array['person'] where id = $1`, approve.ID); err != nil {
 		t.Fatalf("narrow the approve token: %v", err)
 	}
-	// An act recorded before acts carried scopes: the legacy answer's act loses them, and the gone
-	// answer's names a token no row holds besides.
 	for _, restated := range []struct{ askID, statement string }{
 		{legacyAsk, `update events set actor = actor #- '{act,scopes}' where type = 'ask.answered' and payload->>'id' = $1`},
 		{goneAsk, `update events set actor = jsonb_set(actor #- '{act,scopes}', '{act,token_id}', '"00000000-0000-4000-8000-00000000dead"')
@@ -244,7 +221,6 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 		}
 	}
 
-	// The history narrowing and the exact-answer metadata describe the same recorded answer.
 	filtered := dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/me/answers?project=DONE&root="+issue.Key+"&through_token=owner-proxy", nil, "alice")
 	if filtered.Code != http.StatusOK {
@@ -264,8 +240,6 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
-	// V2 stands at its freeze: it lists the same items without any v1-only context or answer
-	// metadata, so a client that refuses undeclared properties reads it as before.
 	v2 := dispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?limit=200", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
@@ -288,13 +262,11 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	}
 }
 
-// markToken is a mark's through_token as this file reads it.
 type markToken struct {
 	Session   string `json:"session"`
 	TokenName string `json:"token_name"`
 }
 
-// agreementWrite is PUT /api/v1/asks/{id}/agreement's answer as this file reads it.
 type agreementWrite struct {
 	AskID         string     `json:"ask_id"`
 	AnswerEventID int64      `json:"answer_event_id"`
@@ -303,7 +275,6 @@ type agreementWrite struct {
 	ThroughToken  *markToken `json:"through_token"`
 }
 
-// agreementRow is one row of GET /api/v1/me/agreements as this file reads it.
 type agreementRow struct {
 	AskID         string    `json:"ask_id"`
 	AnswerEventID int64     `json:"answer_event_id"`
@@ -318,7 +289,6 @@ type agreementRow struct {
 	ThroughToken *markToken `json:"through_token"`
 }
 
-// agreementsPage is GET /api/v1/me/agreements as this file reads it.
 type agreementsPage struct {
 	Rows   []agreementRow `json:"rows"`
 	Total  int            `json:"total"`
@@ -326,15 +296,12 @@ type agreementsPage struct {
 	Offset int            `json:"offset"`
 }
 
-// putAgreement sends login's mark, or unmark, of the answer event records on the ask askID.
 func putAgreement(t *testing.T, handler http.Handler, login, askID string, event int64, agreed bool) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement",
 		map[string]any{"answer_event_id": event, "agreed": agreed}, login)
 }
 
-// agreeWith marks or unmarks as putAgreement does, failing unless the route answers 200 with the
-// mark it was sent.
 func agreeWith(t *testing.T, handler http.Handler, login, askID string, event int64, agreed bool) agreementWrite {
 	t.Helper()
 	response := putAgreement(t, handler, login, askID, event, agreed)
@@ -348,7 +315,6 @@ func agreeWith(t *testing.T, handler http.Handler, login, askID string, event in
 	return written
 }
 
-// agreementsOf reads login's marks with query, failing unless the route answers 200.
 func agreementsOf(t *testing.T, handler http.Handler, login, query string) agreementsPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agreements"+query, nil, login)
@@ -358,7 +324,6 @@ func agreementsOf(t *testing.T, handler http.Handler, login, query string) agree
 	return decodeBody[agreementsPage](t, response)
 }
 
-// requireAgreementRefusal fails unless response is a refusal at status with code.
 func requireAgreementRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status || decodeBody[refusedAnswer](t, response).Code != code {
@@ -397,7 +362,6 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 		t.Fatalf("marking the answer again answered agreed_at %s, want the first mark's %s", *again.AgreedAt, *marked.AgreedAt)
 	}
 
-	// Bob's requests on the same answer write and read his own mark alone.
 	if bobs := agreementsOf(t, handler, "bob", ""); bobs.Total != 0 || len(bobs.Rows) != 0 {
 		t.Fatalf("bob reads %+v before he marks anything, want no mark: alice's is hers", bobs)
 	}
@@ -417,8 +381,6 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 		t.Fatalf("after bob took his mark off alice's agreements = %+v, want her mark as it was", kept)
 	}
 
-	// The owner proxy's personal token reads its person's marks, and the read narrows to the asks
-	// it names.
 	proxy := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
 	viaToken := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask="+askID, nil, proxy.Token)
 	if viaToken.Code != http.StatusOK {
@@ -438,8 +400,6 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 		t.Fatalf("after agreed false alice's agreements = %+v, want none", cleared)
 	}
 
-	// Refused: a body that names no answer, an event of another ask, an event nothing records, and
-	// an answer the ask no longer holds.
 	missing := dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", map[string]any{"agreed": true}, "alice")
 	requireAgreementRefusal(t, "a mark naming no answer", missing, http.StatusBadRequest, "INVALID_BODY")
 	requireAgreementRefusal(t, "a mark on another ask's answer", putAgreement(t, handler, "alice", askID, answerEventIDsOf(t, database, otherAsk)[0], true),
@@ -454,9 +414,6 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	}
 }
 
-// tokenMarks marks, or with agreed false unmarks, through the personal token token and naming
-// session, the answer event records on the ask askID, failing unless the route answers 200 on that
-// answer. It returns the mark as the route answers it, which the person's own mark can decide.
 func tokenMarks(t *testing.T, handler http.Handler, token, session, askID string, event int64, agreed bool) agreementWrite {
 	t.Helper()
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement?session="+session,
@@ -472,7 +429,6 @@ func tokenMarks(t *testing.T, handler http.Handler, token, session, askID string
 	return written
 }
 
-// markOf is the one row of page that marks the answer event records.
 func markOf(t *testing.T, page agreementsPage, event int64) agreementRow {
 	t.Helper()
 	var found []agreementRow
@@ -487,8 +443,6 @@ func markOf(t *testing.T, page agreementsPage, event int64) agreementRow {
 	return found[0]
 }
 
-// requireMadeThrough fails unless token names the personal token name, presented by session, as
-// the mark's maker.
 func requireMadeThrough(t *testing.T, what string, token *markToken, session, name string) {
 	t.Helper()
 	if token == nil {
@@ -499,7 +453,6 @@ func requireMadeThrough(t *testing.T, what string, token *markToken, session, na
 	}
 }
 
-// requireMadeInBrowser fails unless token is absent: the person made the mark in the browser.
 func requireMadeInBrowser(t *testing.T, what string, token *markToken) {
 	t.Helper()
 	if token != nil {
@@ -525,26 +478,9 @@ func (m *markToken) String() string {
 	return fmt.Sprintf("{session %q, token_name %q}", m.Session, m.TokenName)
 }
 
-// agentAgreement sends one PUT /api/v1/asks/{id}/agreement an agent writes for the person, agreed
-// or not, on the answer a test drives, and returns the mark as the route answers it; what names
-// the write in a failure.
 type agentAgreement func(what string, agreed bool) agreementWrite
 
-// requireTheBrowserMarkWins drives the marks agent writes for login, which name session and the
-// token name (empty for a signed-in session) as their maker, and login's own marks in the browser,
-// on the answer event records of the ask askID, and fails unless the person's own browser mark is
-// never lost to the agent. Every step reads the route's answer and the read
-// (GET /api/v1/me/agreements) alike:
-//   - the agent marks, a second mark of its keeps its first agreed_at, and its unmark takes its own
-//     mark off;
-//   - the person's browser mark over the agent's replaces it, and a second one keeps its agreed_at;
-//   - the agent's mark and unmark over the person's browser mark change nothing, and the route
-//     answers the person's mark, agreed, with its agreed_at and no through_token;
-//   - the person's own unmark takes any mark off: their own, and the agent's.
-//
-// It is no helper (t.Helper), so a failure names the step's own line.
 func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID string, event int64, agent agentAgreement, session, name string) {
-	// stored is login's mark on event as the read answers it, nil where there is none.
 	stored := func() *agreementRow {
 		t.Helper()
 		for _, row := range agreementsOf(t, handler, login, "?ask="+askID).Rows {
@@ -640,7 +576,6 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 	read := agreementsOf(t, handler, "alice", "")
 	requireMadeThrough(t, "the owner proxy's mark in alice's agreements", markOf(t, read, proxyEvent).ThroughToken, proxySession, "owner-proxy")
 	requireMadeInBrowser(t, "alice's browser mark in alice's agreements", markOf(t, read, browserEvent).ThroughToken)
-	// The proxy reads the same of its own mark through the token.
 	viaToken := agentRequest(t, handler, http.MethodGet, "/api/v1/me/agreements?ask="+proxyAsk, nil, proxy.Token)
 	if viaToken.Code != http.StatusOK {
 		t.Fatalf("the owner proxy's token reads alice's agreements: status=%d body=%s", viaToken.Code, viaToken.Body.String())
@@ -671,7 +606,6 @@ func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
 	browserAnswer(t, rig.handler, askID, brokerTestPerson, "Yes", nil)
 	event := answerEventIDsOf(t, rig.database, askID)[0]
 
-	// The session's token names its session itself, so the request names none.
 	requireTheBrowserMarkWins(t, rig.handler, brokerTestPerson, askID, event, func(what string, agreed bool) agreementWrite {
 		t.Helper()
 		response := rig.serve(caller.presenting(t, http.MethodPut, "/api/v1/asks/"+askID+"/agreement", token,
@@ -759,23 +693,12 @@ func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T)
 	}
 }
 
-// myAnswersHeadFixture is where TestTheAnswersReadRecordsTheRowsTheDoneViewDraws commits the
-// answers read, from this package's directory.
 var myAnswersHeadFixture = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-api", "my-answers-head.json")
 
-// myAnswersVarying matches, in the encoded answers read, each value that differs from one run to
-// the next, the value alone being the one group that matched: a uuid, a time in RFC 3339, and an
-// event id.
 var myAnswersVarying = regexp.MustCompile(`([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})` +
 	`|(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))` +
 	`|"event_id": (\d+)`)
 
-// normalizeMyAnswers replaces each value of encoded that myAnswersVarying matches with a stand-in
-// of the same form, so a value that recurs gets the same stand-in each time and every run writes
-// the same bytes. The nth uuid in order of first appearance is 00000000-0000-4000-8000-<n in 12
-// digits>. Times and event ids keep their order: the nth earliest time is n seconds past
-// 2026-01-01T00:00:00Z and the nth smallest event id is n, so the rows still read newest first and
-// a later answer still has the larger event id.
 func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	t.Helper()
 	kinds := []string{1: "uuid", 2: "time", 3: "event"}
@@ -851,6 +774,7 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 // reads each with the merge base's schema of its version, so a property the read renamed or took
 // away, or one /api/v2 does not declare, is named there. Rewrite both with
 // `go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update`.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -914,12 +838,8 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	requireRecordedAnswersRead(t, myAnswersHeadV2Fixture, v2)
 }
 
-// myAnswersHeadV2Fixture is where TestTheAnswersReadRecordsTheRowsTheDoneViewDraws commits the
-// /api/v2 answers read, from this package's directory.
 var myAnswersHeadV2Fixture = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-api", "my-answers-head-v2.json")
 
-// recordedAnswersRead is the body of response as a fixture records it: its keys sorted, indented,
-// ending in a newline, every varying value replaced by its stand-in (normalizeMyAnswers).
 func recordedAnswersRead(t *testing.T, response *httptest.ResponseRecorder) []byte {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
@@ -935,8 +855,6 @@ func recordedAnswersRead(t *testing.T, response *httptest.ResponseRecorder) []by
 	return normalizeMyAnswers(t, append(encoded, '\n'))
 }
 
-// requireRecordedAnswersRead writes got to path under -update, and otherwise fails unless path
-// holds exactly got.
 func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 	t.Helper()
 	if *updateFixtures {

@@ -54,8 +54,7 @@ func TestRetryableBoundsTheWaitTheEndpointNames(t *testing.T) {
 		status int
 		header http.Header
 		want   time.Duration
-		// again is whether a run with two minutes left waits the wait and makes the call again.
-		again bool
+		again  bool
 	}{
 		{"a 429 asking 9999999999 seconds", http.StatusTooManyRequests, http.Header{"Retry-After": {"9999999999"}}, time.Hour, false},
 		{"a 429 whose X-RateLimit-Reset is math.MaxInt64 with no requests left", http.StatusTooManyRequests, exhausted(strconv.FormatInt(math.MaxInt64, 10)), time.Hour, false},
@@ -103,8 +102,6 @@ func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	f.req.Clock = fake
-	// told is one call of OnWait: the moment it was given, and how many attempts the stand-in had
-	// heard by then.
 	type told struct {
 		until time.Time
 		heard int
@@ -160,9 +157,6 @@ func TestA429IsLoggedOnceForTheAttemptItAnswered(t *testing.T) {
 	}
 }
 
-// callsAt are the model calls this package makes, a run on each protocol the run fixture speaks
-// and a decision, each put to endpoint in place of its stand-in, which hears nothing: each returns
-// the fault the call ended on and its detail.
 func callsAt(endpoint string) map[string]func(*testing.T) (Fault, string) {
 	run := func(kind Kind) func(*testing.T) (Fault, string) {
 		return func(t *testing.T) (Fault, string) {
@@ -214,7 +208,6 @@ func TestAModelCallPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {
 			}
 		})
 	}
-	// A stand-in with no reply answers every call 400 (noMoreReplies).
 	refusing := newStandIn(t)
 	for name, call := range callsAt("http://" + token + "@" + strings.TrimPrefix(refusing.server.URL, "http://") + "/v1") {
 		t.Run(name+", refused 400", func(t *testing.T) {
@@ -368,10 +361,6 @@ func TestARetryPastTheCallersDeadlineIsNotWaitedFor(t *testing.T) {
 	})
 }
 
-// orderedFinal is a Final schema each of whose objects of more than one key is written out of
-// sorted order: the root's keywords, its properties (kind, text, seen, needs), the kind
-// property's keywords, and seen, a nested object whose keywords are written as the root's and
-// whose own properties are when, by and at. orderedAnswer is a reply of that form.
 const (
 	orderedFinal = `{"type":"object","properties":{` +
 		`"kind":{"type":"string","enum":["answered","not_answered"]},` +
@@ -389,9 +378,8 @@ const (
 func TestTheFinalSchemaReachesTheProviderInTheOrderItIsWritten(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
-		kind  Kind
-		reply reply
-		// schema is the path of the schema in the protocol's request body.
+		kind   Kind
+		reply  reply
 		schema []string
 	}{
 		{kind: AnthropicMessages, schema: []string{"output_config", "format", "schema"},
@@ -451,8 +439,7 @@ func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 		kind    Kind
 		noTools bool
 		replies []reply
-		// schema is, for each call the run makes, whether it carries the schema.
-		schema []bool
+		schema  []bool
 	}{
 		{name: "anthropic-messages with tools", kind: AnthropicMessages, replies: anthropicReplies(), schema: []bool{false, false, true}},
 		{name: "azure-anthropic with tools", kind: AzureAnthropic, replies: anthropicReplies(), schema: []bool{false, false, true}},
@@ -501,7 +488,6 @@ func TestTheMessagesAPISendsTheSchemaOnlyOnACallThatOffersNoTool(t *testing.T) {
 	}
 }
 
-// valueAt is the value at path in body, a JSON object, and whether body holds one there.
 func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 	value := json.RawMessage(body)
 	for _, key := range path {
@@ -527,9 +513,7 @@ func valueAt(body []byte, path []string) (json.RawMessage, bool) {
 func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	t.Parallel()
 	const (
-		final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
-		// format is the output format as the SDK writes it, the schema's keys sorted, and
-		// ordered the same with the schema in Final's order.
+		final   = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
 		format  = `{"type":"json_schema","schema":{"properties":{"kind":{"type":"string"},"text":{"type":"string"}},"type":"object"}}`
 		ordered = `{"type":"json_schema","schema":{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}}`
 		tools   = `"tools":[{"name":"read","input_schema":{"type":"object"}}]`
@@ -604,10 +588,6 @@ func TestAMessagesBodyThatOffersAToolIsSentWithoutItsSchema(t *testing.T) {
 	}
 }
 
-// holdsFinalsOrder fails t where an object of sent, the schema a request body carries, does not
-// begin with the keys of the same object of final, in final's order. It goes on into the values
-// of each object whose keys are in that order and into each array's elements, so it fails once
-// for the outermost object out of order on a path, and names that object by its path from at.
 func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	t.Helper()
 	switch bytes.TrimSpace(final)[0] {
@@ -640,8 +620,6 @@ func holdsFinalsOrder(t *testing.T, sent, final json.RawMessage, at string) {
 	}
 }
 
-// objectMembers is the keys of the JSON object value in the order its bytes hold them, and each
-// key's value.
 func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMessage) {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(value))
@@ -664,8 +642,6 @@ func objectMembers(t *testing.T, value json.RawMessage) ([]string, []json.RawMes
 	return keys, values
 }
 
-// recordingBase is a base transport that keeps what each attempt of a call carried - its body,
-// what its GetBody gives, and its Content-Length - and answers the statuses it was given in turn.
 type recordingBase struct {
 	statuses []int
 	bodies   [][]byte
@@ -688,7 +664,6 @@ func (b *recordingBase) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	b.bodies, b.again, b.lengths = append(b.bodies, body), append(b.again, again), append(b.lengths, req.ContentLength)
 	status := b.statuses[len(b.bodies)-1]
-	// A negative Retry-After reads as no wait, so the retry is made at once.
 	return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": {"-1"}}, Body: http.NoBody}, nil
 }
 
@@ -701,9 +676,7 @@ func TestTheRetryAndTheRereadCarryTheSchemaInFinalsOrder(t *testing.T) {
 	t.Parallel()
 	const (
 		final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"},"needs":{"type":"string"}}}`
-		// The SDK's body: the schema's keys sorted, `description` added, and a message that
-		// holds a sorted `schema` of its own, which is the conversation's and stays as it is.
-		sent = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
+		sent  = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
 			`{"description":"d","properties":{"kind":{"type":"string"},"needs":{"type":"string"},"text":{"type":"string"}},"type":"object"}` +
 			`,"type":"json_schema"}},"stream":true}`
 		want = `{"model": "m", "messages":[{"schema":{"b":1,"a":2}}],"output_config":{"format":{"schema":` +
@@ -752,14 +725,11 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 	t.Parallel()
 	const final = `{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"}}}`
 	for _, c := range []struct {
-		name string
-		kind Kind
-		body string
-		// final is the run's Final, where that is not the table's.
-		final string
-		// sent is what each attempt carries, where that is not body itself.
-		sent string
-		// reason is the warning's, and empty where the schema is put back and nothing is logged.
+		name   string
+		kind   Kind
+		body   string
+		final  string
+		sent   string
 		reason string
 	}{
 		{name: "no schema at the path", kind: OpenAIChat,
@@ -770,8 +740,6 @@ func TestASchemaNotPutBackIsSentAsItCameWithOneWarning(t *testing.T) {
 		{name: "a schema that is an array where Final is an object", kind: OpenAIResponses,
 			body:   `{"model":"m","text":{"format":{"type":"json_schema","schema":[{"type":"string"},{"type":"object"}]}}}`,
 			reason: "the schema at text.format.schema is a JSON array where Final is a JSON object"},
-		// Final holds the key twice, not the body's schema: the walk to the schema reads the whole
-		// body and refuses one whose schema holds a key twice as no JSON object.
 		{name: "a Final that holds a key twice", kind: AnthropicMessages,
 			final:  `{"type":"object","type":"object","properties":{"kind":{"type":"string"}}}`,
 			body:   `{"model":"m","output_config":{"format":{"schema":{"properties":{"kind":{"type":"string"}},"type":"object"}}}}`,
@@ -841,10 +809,9 @@ func TestA401IsSentOnceMoreWithTheTokenReadAgain(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		statuses []int
-		// rewrite is whether the endpoint rewrites the token file as it answers the first send.
-		rewrite bool
-		want    int
-		sent    []string
+		rewrite  bool
+		want     int
+		sent     []string
 	}{
 		{name: "401-then-200", statuses: []int{http.StatusUnauthorized, http.StatusOK},
 			want: http.StatusOK, sent: []string{"first-token", "first-token"}},

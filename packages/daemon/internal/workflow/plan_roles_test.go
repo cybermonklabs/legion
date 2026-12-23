@@ -87,8 +87,6 @@ func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	mustTake(t, "the plan that defines prober", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
-	// The implementer's completion carries its real claim token, so a stop of the task, whose
-	// step_stop row names that claim, would be written and read below rather than refused.
 	pass := intake.HandoffComplete{Generation: gen, Issue: key, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
 		Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
 	if result := complete(t, pool, engine, "impl-1", pass); result.Refusal != nil {

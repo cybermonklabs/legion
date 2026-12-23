@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// nulText is a string whose second character is a NUL (U+0000), which PostgreSQL's text and jsonb
-// cannot hold: the daemon's store keeps U+FFFD in its place.
 const nulText = "a\x00b"
 
-// nulError is the decoder's error for a string at place whose NUL is its at-th character, counted
-// from 1 in code points.
 func nulError(place string, at int) string {
 	return fmt.Sprintf("%s holds a NUL character (U+0000) at character %d, which the daemon API refuses rather than store it as U+FFFD", place, at)
 }
@@ -117,8 +113,6 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 	seedIssueAt(t, h, "LEGION-208", phase.Retro)
 	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
 
-	// Each row at a commit of its own, the commit being in the completion's key: a row the decoder
-	// let through is a completion of its own, and never answered as the row before it.
 	for _, tc := range []struct {
 		name, commit, members, place string
 		at                           int
@@ -153,15 +147,12 @@ func TestACompletionHidesNoNulBehindARepeatedMember(t *testing.T) {
 // a claim of its own, launched for it.
 func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 	t.Parallel()
-	h, _ := newStaleHarness(t) // newHarness serving the state route too
+	h, _ := newStaleHarness(t)
 	type nulRow struct {
-		body any
-		// refusal is the decoder's error the body is refused with; "" for a route that reads no body.
+		body    any
 		refusal string
 	}
 	reads := func(member string) nulRow { return nulRow{map[string]any{member: nulText}, nulError(member, 2)} }
-	// unread is a body whose one member, note, no route reads: a strict decoder refuses the member
-	// before it reads the string, and a route that reads no body answers nothing about it.
 	unread := map[string]any{"note": nulText}
 	noString := nulRow{unread, `json: unknown field "note"`}
 	noBody := nulRow{unread, ""}
@@ -238,8 +229,6 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 
-		// The confirmation of the release of an issue pod that no path can read, and the reads of an
-		// issue's records, which take their issue in the query.
 		"POST /legion/v1/issues/pod-release-confirmation":          reads("podUid"),
 		"GET /legion/v1/issues/pod-release-records":                noBody,
 		"POST /legion/v1/operator/issues/pod-release-confirmation": reads("reason"),

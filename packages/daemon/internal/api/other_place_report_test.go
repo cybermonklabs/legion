@@ -42,9 +42,7 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 		name    string
 		verdict string
 		current bool
-		// waits holds a's start at step 2 for its agent (record.StepWaitAgent): its next run there is
-		// open, but a has no current run while it waits, whatever z runs.
-		waits bool
+		waits   bool
 	}{
 		{name: "the fail of a's ended step-2 run while a stands at step 1", verdict: "fail"},
 		{name: "its pass", verdict: "pass"},
@@ -173,9 +171,6 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 			outbox := func() int { return count(`select count(*) from outbox`) }
 			grant := reporter.grant(t)
 			before, processedBefore, outboxBefore := taskA(), processed(), outbox()
-			// The owed route reads rule 9a as the core does: the claim of a's own current run owes its
-			// step, and the claim of another place's run, or of a task waiting for its agent, owes
-			// nothing, whatever z runs.
 			refused := !tc.current || tc.waits
 			if owed := reporter.owed(t); owed.Owes == refused {
 				t.Fatalf("before the completion the next's claim owes %t (%q), want %t", owed.Owes, owed.Work, !refused)
@@ -208,14 +203,10 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 				if n := processed(); n != processedBefore {
 					t.Fatalf("the refusal marked %d completions processed, want none: its key is unspent", n-processedBefore)
 				}
-				// A refused completion that the owed route still asks for would be reminded and
-				// refused again at every turn's end.
 				if owed := reporter.owed(t); owed.Owes {
 					t.Fatalf("after the refusal the next's claim owes %q, want nothing", owed.Work)
 				}
 			case tc.verdict == "fail":
-				// a's line has no step of the type implementation before step 2, so its fail returns a
-				// to step 2 with its pass raised.
 				if n := processed(); answer.Code != http.StatusOK || after != "running step/2 pass=1" || n != processedBefore+1 {
 					t.Fatalf("next's fail of the step a stands at = %d %s, a %s then %s, processed %d then %d; want 200, a running at step 2 with pass 1 and the completion processed",
 						answer.Code, answer.Body, before, after, processedBefore, n)

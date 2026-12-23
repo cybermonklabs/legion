@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// errGoingQuestionNotFrozen is the seeding search of a question the frozen search does not hold:
-// the run fails rather than seeding the card from the local search.
 var errGoingQuestionNotFrozen = errors.New("the frozen search holds no answer for this question")
 
 // GoingFrozenSearch is a test process's frozen answers of production's own search, one question
@@ -31,18 +29,13 @@ type GoingFrozenSearch struct {
 	questions map[goingFrozenKey]*goingFrozenQuestion
 }
 
-// goingFrozenKey names one question: the project it was asked of and its words.
 type goingFrozenKey struct{ project, words string }
 
-// goingFrozenQuestion is one question's reads of production's search, in the order they were
-// read, and how many seeding searches of it this process has answered.
 type goingFrozenQuestion struct {
 	reads []displaymodel.SearchResponse
 	asked int
 }
 
-// goingFrozenLine is one line of the frozen search's file: a question and production's answers to
-// its words, each the whole JSON GET /api/v1/search/results answered.
 type goingFrozenLine struct {
 	Project string `json:"project"`
 	Words   string `json:"words"`
@@ -104,10 +97,6 @@ func LoadGoingFrozenSearch(path string) (*GoingFrozenSearch, error) {
 	return frozen, nil
 }
 
-// next answers the frozen answer the next seeding search of words, asked of project, takes, which
-// of the question's reads it is (from 1), and how long production's search took for it: the n-th
-// seeding search of a question in this process's life takes its read ((n - 1) mod reads) + 1. It
-// answers false for a question the file does not hold.
 func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResponse, int, time.Duration, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -121,12 +110,6 @@ func (f *GoingFrozenSearch) next(project, words string) (displaymodel.SearchResp
 	return read, number, time.Duration(read.TookMS) * time.Millisecond, true
 }
 
-// goingFrozenSeed is local, the run's own search (goingSearch), with the run's seeding search taken
-// from the frozen answers (Deps.GoingFrozenSearch): the first search of the run with the question's
-// own words takes the question's next frozen answer once production's search time for it has
-// passed, and logs which of the question's reads it served, for the run requestID; a question the
-// frozen answers do not hold fails the run rather than being searched here. Every later search of
-// the run, the same words included, is local's, so one run takes one frozen read.
 func (s *server) goingFrozenSeed(requestID, project, words string, local func(context.Context, string) ([]going.Hit, error)) func(context.Context, string) ([]going.Hit, error) {
 	var seeded atomic.Bool
 	return func(ctx context.Context, q string) ([]going.Hit, error) {

@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestCloses is each row of the outbox that closes pull requests (record.TaskPullRequestsClose),
-// in the order it was queued.
 func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullRequestsClose {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = $1 order by id`, string(record.OutboxKindTaskPullRequestsClose))
@@ -37,9 +35,6 @@ func pullRequestCloses(t *testing.T, pool *pgxpool.Pool) []record.TaskPullReques
 	return closes
 }
 
-// mergesAfterTwo is the root standing in merging on a plan of three tasks: a needs b and c, so a
-// is the task that merges, and stands at its merge, its pull request #42 on the issue's branch; b
-// and c are done, b's pull request #45 open on b's own branch and c's #46 open on c's.
 func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -59,14 +54,11 @@ func mergesAfterTwo(t *testing.T) (*pgxpool.Pool, func(string, intake.Fact) inta
 	return pool, applyFacts(t, pool, noCheckEngine())
 }
 
-// closeOf is GitHub's close of pull request number of sjawhar/legion, minutes after linkedAt.
 func closeOf(number, minutes int) intake.PullRequestClosed {
 	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: number, HeadSHA: "head-" + map[int]string{45: "b", 46: "c"}[number],
 		UpdatedAt: linkedAt.Add(time.Duration(minutes) * time.Minute)}
 }
 
-// toldNoClose fails the test where key's architect holds a notice of a close without a merge, or
-// the outbox holds a read of the branches of key's tasks, which decides such a close.
 func toldNoClose(t *testing.T, pool *pgxpool.Pool, key, after string) {
 	t.Helper()
 	for _, kind := range []record.NoticeKind{"pr-closed-others-open", "pr-closed-unmerged"} {

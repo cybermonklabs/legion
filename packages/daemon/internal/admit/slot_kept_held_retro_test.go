@@ -73,7 +73,6 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			pwApplied(t, pool, admission, "dispatch", "last-child-done", intake.DispatchIssue{
 				Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: child, Parent: parent, Rank: child,
 			})
-			// No tick here: a lane can read the start as soon as the child's close commits.
 			standsIn(t, pool, child, phase.Done, "the last child left the workflow")
 			assertRetroStarted(t, pool, parent, "when its child left")
 			id, _ := keptWorkerStart(t, pool, parent, claim.RoleImplementer)

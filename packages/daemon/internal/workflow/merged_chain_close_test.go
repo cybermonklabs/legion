@@ -55,7 +55,6 @@ func TestAChainOfMergedIssuesClosesWhenTheLastIssueBeneathItLeaves(t *testing.T)
 			t.Fatalf("%s stands at %s after its merge, want verifying", key, at)
 		}
 	}
-	// The reads each merge queued run out, as their executor finishing them does.
 	if _, err := pool.Exec(t.Context(), "delete from outbox where kind = 'close_read'"); err != nil {
 		t.Fatalf("finish the reads of the merges: %v", err)
 	}

@@ -11,12 +11,6 @@ import (
 	"testing"
 )
 
-// registeredPatterns is every pattern NewServer registers on its mux, as it registers them, read
-// from the server's routes() table, the one table NewServer registers.
-//
-// It is not what makes the header ride on every answer, and a case below says so by reading the
-// server's own Handler: the mux is wrapped in statingContract, which sets the header before any
-// route of the mux runs, so a route that misses it cannot exist.
 func registeredPatterns(t *testing.T) []string {
 	t.Helper()
 	served := (&server{}).routes()
@@ -30,18 +24,11 @@ func registeredPatterns(t *testing.T) []string {
 	return patterns
 }
 
-// routeAnswer is one pair a write of this package made: the pattern of the route that wrote a
-// body, and the id of the answer it wrote it under.
 type routeAnswer struct {
 	pattern string
 	id      AnswerID
 }
 
-// answersWritten is every such pair the tests of this package have made. Every write goes
-// through writeAnswerFrom, which tells answerWritten (shaping.go), and the hook is set here for
-// the whole run: a route's own tests drive it to its success body, which no case of this file
-// could reach on its own, and the pairs they make are read once the run ends
-// (routeAnswerProblems, called by TestMain).
 var answersWritten = struct {
 	mu    sync.Mutex
 	pairs map[routeAnswer]bool
@@ -55,18 +42,6 @@ func init() {
 	}
 }
 
-// routeAnswerProblems is every pair this run made that the table does not name: a door writing
-// an id whose Routes do not name that door. It is what the registration case above cannot say,
-// and it is the census that catches the operator compaction door's AnswerCompact.
-//
-// Three kinds of pair are no finding. A write with no pattern is a handler a test called
-// directly rather than through the mux, which names no route to hold. AnswerRefusal has no
-// route of its own: every door refuses, and the table says so with an empty Routes. And
-// answerUnparsed is no row of the table at all, being the bodies no plugin parses.
-//
-// AnswerObservedState is no row of the table either, since no plugin parses it, and it has one
-// door, the state route it is a view of (observedStateDoor): a write of it from any other door is
-// a finding.
 func routeAnswerProblems() []string {
 	answersWritten.mu.Lock()
 	defer answersWritten.mu.Unlock()
@@ -102,13 +77,8 @@ func routeAnswerProblems() []string {
 	return problems
 }
 
-// observedStateDoor is the one route that writes the observed view (AnswerObservedState): the
-// state route, asked with `?view=observed`.
 const observedStateDoor = "GET /legion/v1/state"
 
-// askedPattern is the method and the target one pattern is asked with: a wildcard stands for a
-// value a route of that shape is asked with, and the catch-all pattern for a path no route of
-// this daemon has.
 func askedPattern(pattern string) (method, target string) {
 	method, target, found := strings.Cut(pattern, " ")
 	if !found {
