@@ -612,10 +612,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	// that does not say whether it was forced: the base's file lists read before now are read again.
 	if prior != "" && queue.base != prior {
 		whole, baseMoved = true, true
-		stage = "base move"
-		if _, err := markWindowBaseForcePush(ctx, r.pool, windowEnvelope{repo: full, p: map[string]string{}}, queue.branch); err != nil {
-			return whole, err
-		}
 	}
 	// The run of complete reads an unknown mergeable answer owes counts for the base it was owed at
 	// (mergeable_unknown_base): a read at the same base goes on counting it, and a base move begins
