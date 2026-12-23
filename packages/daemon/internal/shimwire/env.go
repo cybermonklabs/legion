@@ -2,6 +2,8 @@ package shimwire
 
 import "strings"
 
+const ReviewRoundVariable = "LEGION_REVIEW_ROUND_ID"
+
 // WarmCodegraphEnv is set to 1 in the environment of an agent whose shim builds the CodeGraph
 // index of the agent's workspace (internal/shim's Config.WarmCodegraph, `legion worker-shim
 // --warm-codegraph`, which an issue pod's runtime passes to each role but the controller): the

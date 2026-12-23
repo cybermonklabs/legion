@@ -135,6 +135,7 @@ type SessionStart struct {
 	Mode                                         string
 	ModeEpoch                                    int64
 	RuntimeHandle                                string
+	ReviewRoundID                                string
 	Architect                                    bool
 	AgentKey                                     string
 }

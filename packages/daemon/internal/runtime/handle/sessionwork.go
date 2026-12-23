@@ -26,6 +26,7 @@ func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) S
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
+	spec.Session.ReviewRoundID = ""
 	if spec.Session.RuntimeHandle == "" {
 		return Work{}, nil
 	}
@@ -42,6 +43,9 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 			return Work{}, fmt.Errorf("read runtime checkout: %w", err)
 		}
 		spec.Repository = repo
+	}
+	if spec.Session.Mode == "a2" && spec.Role == claim.RoleReviewer && work.Role == string(claim.RoleReviewer) && work.ReviewRound != nil {
+		spec.Session.ReviewRoundID = work.ReviewRound.RoundID
 	}
 	return work, nil
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -67,7 +68,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 // tree, the issue, the issue key it stamps and the workspace.
 var runtimeOwned = map[string]bool{
 	runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
-	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
+	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true, shimwire.ReviewRoundVariable: true,
 	workspace.CheckoutTargetEnv: true,
 	"LEGION_TREE":               true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,
