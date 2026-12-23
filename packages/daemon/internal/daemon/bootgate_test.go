@@ -981,12 +981,10 @@ func TestTheLoadProbeStopsWithTheDaemon(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer cancel()
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-			if raw, err := os.ReadFile(filepath.Join(f.dir, "count")); err == nil && strings.TrimSpace(string(raw)) == "1" {
-				return
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+			raw, err := os.ReadFile(filepath.Join(f.dir, "count"))
+			return err == nil && strings.TrimSpace(string(raw)) == "1"
+		})
 	}()
 
 	started := time.Now()
