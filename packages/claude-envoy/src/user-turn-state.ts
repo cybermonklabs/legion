@@ -400,10 +400,7 @@ export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
 export type RowLink = "identity" | "words"
 
 /** What `decide` reads of an attempt from the turn state (`RecordTurnState.attemptFacts`). */
-export type AttemptFacts = Pick<
-  DecideInput,
-  "record" | "conflict" | "ownRowRead" | "withdrawal" | "boundPending"
->
+export type AttemptFacts = Pick<DecideInput, "record" | "conflict" | "ownRowRead" | "withdrawal">
 
 /** A person's Send whose line a receipt-capable bridge answered `transcript_unread`, as the turn
  *  state saves it: its attempt `key`, its line's row id `uuid`, whether its own row is known, from
@@ -2517,10 +2514,6 @@ function recordTurnState(
       ...(withdrawal === undefined
         ? {}
         : { withdrawal: { posted: stopAnswerDueOf(key) === undefined } }),
-      boundPending:
-        owedUnknownMark(record) &&
-        record?.since !== undefined &&
-        now() < record.since + UNKNOWN_SEND_BOUND_MS,
     }
   }
   // A process can end after a write's save of `written`, or of the confirmed record after it, and

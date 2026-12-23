@@ -60,7 +60,7 @@ const input = (
   live: NOT_LIVE,
   command: NO_COMMAND,
   card: "none" satisfies CardInput,
-  boundPending: false,
+  replyWaits: () => false,
   ...more,
 })
 
@@ -602,6 +602,7 @@ test.each(SAVES)("a failed save of %s", async (_name, setup, act, after, next) =
     live: NOT_LIVE,
     command: NO_COMMAND,
     card: "none",
+    replyWaits: () => false,
   })
   expect([decision.frame, decision.pass]).toEqual([next.frame, next.pass])
 })
@@ -634,6 +635,7 @@ test("a failed save of a Stop's withdrawal of a reserved attempt: the record sta
     live: NOT_LIVE,
     command: NO_COMMAND,
     card: "none",
+    replyWaits: () => false,
   })
   expect([decision.frame, decision.pass]).toEqual(["refuse", "nothing"])
   await rm(file, { recursive: true })

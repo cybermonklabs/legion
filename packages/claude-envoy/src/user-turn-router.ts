@@ -1090,6 +1090,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  that Send's, and the mod's answer "prompt" or the bridge's answer taken, which name none, let
    *  the Send take a row by its words from then on. */
   const writingSends = new Set<AwaitedRow>()
+  /** The Stops' marks the restore waits for a row of their words again (`restoredWordWaits`) while
+   *  Dispatch has not said whether each one's cannot-tell reply already stands
+   *  (`checkRestoredMarks`): a process can end after that reply posted and before it saved it
+   *  posted. Until then no row of their words goes to them or to another Send. */
+  const uncheckedMarks = new Set<AwaitedRow>()
   /** The rows that came while a Send of their words wrote, oldest first (`AWAITED_ROWS_MAX`,
    *  `endWrite`). */
   const held: HeldRow[] = []
@@ -1523,11 +1528,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       .catch((error: unknown) => warn(`could not confirm a native write: ${messageFor(error)}`))
   }
 
-  /** The Sends of the words `words` that write (`writingSends`, `wordsKey`) and that no Stop
-   *  withdrew: a line the bridge withdrew at a Stop is one it never wrote, so no row of it comes,
-   *  and its write holds no row of those words. */
+  /** The Sends of the words `words` whose row may be any row of those words while what came of them
+   *  is undecided, and that no Stop withdrew: each that writes (`writingSends`, `wordsKey`), and
+   *  each restored mark Dispatch has not answered for yet (`uncheckedMarks`). A line the bridge
+   *  withdrew at a Stop is one it never wrote, so no row of it comes, and its write holds no row of
+   *  those words. */
   const writersOf = (words: string): AwaitedRow[] =>
-    [...writingSends].filter(
+    [...writingSends, ...uncheckedMarks].filter(
       (send) => send.words === words && state.withdrawal(send.key) === undefined,
     )
 
@@ -1617,7 +1624,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    *  own frame to decide, which a link would answer cannot-tell (`decide`). Past
    *  `AWAITED_ROWS_MAX` held rows, the oldest is no Send's, and its hold and its links end. */
   const takeByWords = (row: string, said: () => string): void => {
-    if (writingSends.size === 0 && !awaited.some(awaitedByWords)) return
+    if (writingSends.size === 0 && uncheckedMarks.size === 0 && !awaited.some(awaitedByWords)) {
+      return
+    }
     const words = said()
     const members = inFlight(words)
     if (members.length <= 1 && writersOf(words).length === 0) {
@@ -1705,8 +1714,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   /** When the wait of Sends of the same words in flight (`inFlight`) for their rows ends: each Send
    *  waits `ROW_SYNC_WAIT_MS` from its own write's answer, as long as the sync of a Send's own row
    *  waits, so a group of them ends at its latest member's answer plus that wait (370), and a lone
-   *  Send at its own (376); undefined while one still writes. A Stop's unknown mark waits until its
-   *  cannot-tell reply is due, `UNKNOWN_SEND_BOUND_MS` from its person's wait start
+   *  Send at its own (376); undefined while one still writes, or while a restored mark waits for
+   *  Dispatch's word (`uncheckedMarks`). A released bridge sends no bound answer of its own, so a
+   *  member of a group whose line it has not answered holds the group's end no longer than its own
+   *  bound, `UNKNOWN_SEND_BOUND_MS` from its person's wait start. A Stop's unknown mark waits
+   *  until its cannot-tell reply is due, as long from its person's wait start
    *  (`AttemptRecord.since`), the same in the process that marked it and after a restart, so a
    *  group with one ends no earlier. A late Send's row may come until its own bound, as long from
    *  its person's wait start (`AwaitedRow.since`), so a group with one ends no earlier either. A
@@ -1716,6 +1728,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const waitEnds = (members: readonly AwaitedRow[]): number | undefined => {
     let end = 0
     for (const member of members) {
+      if (uncheckedMarks.has(member)) return undefined
       if (isLate(member)) {
         end = Math.max(end, member.since + UNKNOWN_SEND_BOUND_MS)
         continue
@@ -1725,19 +1738,29 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         end = Math.max(end, record.since + UNKNOWN_SEND_BOUND_MS)
         continue
       }
-      if (member.answeredAt === undefined) return undefined
+      if (member.answeredAt === undefined) {
+        if (!paneWordsTake || members.length < 2) return undefined
+        end = Math.max(end, member.since + UNKNOWN_SEND_BOUND_MS)
+        continue
+      }
       end = Math.max(end, member.answeredAt + ROW_SYNC_WAIT_MS)
     }
     return end
   }
 
   /** Ends the wait of each Send awaited by its words whose rows have not come by the end of its
-   *  wait (`waitEnds`): whether Claude Code has it cannot be told. A group's members get cause
-   *  `same-words`, since no row can say whose it is; a lone Send `prompt` in a terminal session and
-   *  `unguarded` in a pane whose released bridge writes no row under the attempt's own id. Either
-   *  way no own row can come, so the answer is final and a row that comes after it gives no
-   *  receipt. Each row held for those words is no Send's. A late Send gets no answer here: its own
-   *  frame decides it. Each answer is saved before the pass posts it; a member whose save fails
+   *  group's wait (`waitEnds`) and by its own bound, its person's wait start plus
+   *  `UNKNOWN_SEND_BOUND_MS`: whether Claude Code has it cannot be told. Until its bound Claude Code
+   *  may still start it (445), so it stays in its group, rows of its words still going to it, and it
+   *  then leaves, whether or not its reply then posts, the oldest bound first; the rows held for
+   *  those words are decided again for the Sends that still wait (`settleHeld`), and once none of
+   *  them is left, each row still held is no Send's. A group's members get cause `same-words`, since
+   *  no row can say whose it is; a lone Send `prompt` in a terminal session and `unguarded` in a
+   *  pane whose released bridge writes no row under the attempt's own id. Either way no own row can
+   *  come, so the answer is final and a row that comes after it gives no receipt. A late Send gets
+   *  no answer here: its own frame decides it. A member whose line a released bridge has not
+   *  answered leaves its write too, and its frame, which still holds the attempt, answers it
+   *  (`frameAnswers`). Each answer is saved before the pass posts it; a member whose save fails
    *  stays ended (`ended`), so no row goes to it, and this pass saves it again whatever is left of
    *  its group. */
   const endUntold = async (): Promise<void> => {
@@ -1751,14 +1774,23 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const members = inFlight(words)
       const deadline = waitEnds(members)
       if (members.length === 0 || deadline === undefined || now < deadline) continue
+      const leaving = members.filter(
+        (member) => !isLate(member) && now >= member.since + UNKNOWN_SEND_BOUND_MS,
+      )
+      if (leaving.length === 0) continue
+      const cause = members.length > 1 ? "same-words" : paneWordsTake ? "unguarded" : "prompt"
+      for (const member of leaving) {
+        ended.set(member, cause)
+        if (paneWordsTake) writingSends.delete(member)
+      }
+      if (inFlight(words).some((member) => !isLate(member))) {
+        settleHeld(words)
+        continue
+      }
       for (const entry of held.filter((each) => each.words === words)) {
         held.splice(held.indexOf(entry), 1)
         savingLinks(entry.row, state.endRowLinks(entry.row))
         entry.decided.resolve()
-      }
-      const cause = members.length > 1 ? "same-words" : paneWordsTake ? "unguarded" : "prompt"
-      for (const member of members) {
-        if (!isLate(member)) ended.set(member, cause)
       }
     }
     for (const [member, cause] of [...ended]) {
@@ -1776,7 +1808,91 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         warn(
           `could not save attempt ${member.key} as one whose write cannot be told: ${messageFor(error)}`,
         )
+        continue
       }
+      await frameAnswers
+        .get(member.key)?.()
+        .catch((error: unknown) => {
+          warn(`could not recover Claude message ${member.messageId}: ${messageFor(error)}`)
+        })
+    }
+  }
+
+  /** Asks Dispatch, for each restored mark (`uncheckedMarks`), whether its cannot-tell reply
+   *  already stands. A thread that shows the attempt settled, or answered with a reason
+   *  (`reply_reason`), which Dispatch counts answered too, holds an answer that landed before the
+   *  process saved it: the mark is saved posted (`answerPosted`) and awaits no row. Otherwise it
+   *  awaits a row of its words again. A mark whose record moved on since the restore is decided by
+   *  that record and is dropped. A read or a save that fails is a warning, and the next pass asks
+   *  again; until then the mark's words and its reply wait. The rows held for its words are decided
+   *  again either way (`settleHeld`). */
+  const checkRestoredMarks = async (actorId: string): Promise<void> => {
+    if (state.kind !== "record") return
+    for (const mark of [...uncheckedMarks]) {
+      const attempt = parseAttemptKey(mark.key)?.attempt
+      if (attempt === undefined) continue
+      await actOnAttempt(mark.key, async () => {
+        if (!owedUnknownMark(state.record(mark.key))) {
+          uncheckedMarks.delete(mark)
+          return
+        }
+        try {
+          const dispatch = await options.dispatch(ACCEPT_TIMEOUT_MS)
+          if (dispatch === undefined)
+            throw new Error("Dispatch is not configured to read the thread")
+          const delivery = await threadAttempt(dispatch, mark.messageId, attempt, actorId)
+          if (options.sessionId() !== actorId) return
+          if (
+            deliverySettled(delivery) ||
+            (delivery.reply_reason !== undefined && delivery.reply_reason !== null)
+          ) {
+            await state.answerPosted(mark.key, { state: "cannot-tell", cause: "unknown" })
+            uncheckedMarks.delete(mark)
+            return
+          }
+          uncheckedMarks.delete(mark)
+          awaited.push(mark)
+          while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+        } catch (error) {
+          warn(
+            `could not ask Dispatch whether the cannot-tell reply of attempt ${mark.key} already stands: ${messageFor(error)}`,
+          )
+        }
+      })
+      settleHeld(mark.words)
+    }
+  }
+
+  /** How a recovery pass answers the attempt of a Send whose frame still holds its handoff while
+   *  this process's write of it runs, by key: as that frame's pass would (`answerByRecord`), since
+   *  a walk of reservations reaches no attempt a frame holds. */
+  const frameAnswers = new Map<string, () => Promise<unknown>>()
+
+  /** Leaves unknown, at the Send's bound, each Send a Stop covered while this process's write of it
+   *  still runs to a host that sends no bound answer of its own, the mod or a released bridge, and
+   *  answers it: the open write does not hold its cannot-tell reply back (436). The Send leaves its
+   *  words group first, so no row of its words goes to it after its reply. Beside a bridge that
+   *  writes a line under the attempt's own id, that bridge's own answer ends the write. */
+  const answerCoversAtBound = async (): Promise<void> => {
+    if (state.kind !== "record" || (inPane && !paneWordsTake)) return
+    for (const send of [...writingSends]) {
+      if (!state.coveredByStop(send.key) || state.now() < send.since + UNKNOWN_SEND_BOUND_MS) {
+        continue
+      }
+      forgetRow(send)
+      writingSends.delete(send)
+      settleHeld(send.words)
+      try {
+        await state.coverUnanswered(send.key)
+      } catch (error) {
+        warn(`could not save attempt ${send.key} unknown after a Stop: ${messageFor(error)}`)
+        continue
+      }
+      await frameAnswers
+        .get(send.key)?.()
+        .catch((error: unknown) => {
+          warn(`could not recover Claude message ${send.messageId}: ${messageFor(error)}`)
+        })
     }
   }
 
@@ -1899,6 +2015,41 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const cardOf = (key: string): CardInput =>
     keptAsCard(key) ? "kept" : state.cardReply(key) === undefined ? "none" : "answer-owed"
 
+  /** When a cannot-tell reply of the cause `cause` for the attempt `key` names may post: at once,
+   *  undefined, where no host may still hold the Send, and otherwise at the Send's bound, so that no
+   *  such reply comes while its line may still start or its row may still land (445). At once
+   *  where its own row's sync ended (`missing`, `unsynced`) or a guarded bridge held its line back
+   *  (`conflict`). Otherwise never while the Send still awaits a row of its words in a group
+   *  whose wait has not ended (`endUntold`), so no row of its words goes to it after its reply, nor
+   *  while a bridge that takes receipts holds its line unanswered, since that bridge answers it at
+   *  its own bound; a line the bridge answered, which this process only watches (`lateWrite`),
+   *  holds nothing back. Else at the person's wait start its record or receipt saved plus
+   *  `UNKNOWN_SEND_BOUND_MS`, and at once where none is saved, as for a record an earlier release
+   *  saved. A recovery pass checks it with no timer of its own, so the reply comes up to one
+   *  heartbeat after its bound. */
+  const replyDue = (key: string, cause: CannotTellCause): number | undefined => {
+    if (cause === "missing" || cause === "unsynced" || cause === "conflict") return undefined
+    if (awaited.some((row) => row.key === key && takesByWords(row))) return Infinity
+    if ([...uncheckedMarks].some((mark) => mark.key === key)) return Infinity
+    if (
+      state.kind === "receipt" &&
+      state
+        .inboxHolds()
+        .some((hold) => lateWrite(hold) === undefined && settledAttempt(hold) === key)
+    ) {
+      return Infinity
+    }
+    const since = state.kind === "record" ? state.record(key)?.since : state.unknownSince(key)
+    return since === undefined ? undefined : since + UNKNOWN_SEND_BOUND_MS
+  }
+
+  /** Whether a cannot-tell reply of the cause `cause` for the attempt `key` names must still wait
+   *  (`replyDue`). */
+  const replyWaits = (key: string, cause: CannotTellCause): boolean => {
+    const due = replyDue(key, cause)
+    return due !== undefined && state.now() < due
+  }
+
   /** The answer every caller in a session that keeps records reads for the attempt `key` names
    *  (`decide`), with what this process holds of it (`live`, `liveOf` where not given). Read inside
    *  an action on the attempt (`actOnAttempt`). */
@@ -1917,6 +2068,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       cardRow:
         card !== "none" && messageId !== undefined && records.unkeyedRowOf(messageId) !== undefined,
       ...(paneWordsTake ? { unguardedPane: true } : {}),
+      replyWaits: (cause) => replyWaits(key, cause),
     })
   }
 
@@ -2604,7 +2756,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     ): Promise<
       { readonly expected: AwaitedRow; readonly writing: Promise<T> } | PersonWriteOutcome
     > => {
-      const started = await actOnAttempt(key, () => {
+      const started = await actOnAttempt(key, async () => {
         const withdrawal = state.withdrawal(key)
         if (withdrawal !== undefined) return withdrawnOutcome(withdrawal)
         const saved = settleSavedByReceipts()
@@ -2612,6 +2764,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         if (frameOf(key) !== "hand-over") {
           throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
         }
+        // A restarted process bounds the Send's cannot-tell reply by this start
+        // (`ReceiptTurnState.handedSince`), so it is on disk before the line can reach the bridge.
+        await state.handOver(key, waitSince)
+        const withdrawnMeanwhile = state.withdrawal(key)
+        if (withdrawnMeanwhile !== undefined) return withdrawnOutcome(withdrawnMeanwhile)
         startHandoff()
         // Set the match before handing the message over: its transcript event may arrive before
         // the delivery answers. A Stop can still withdraw it before this callback runs. In a
@@ -2636,7 +2793,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       return "taken"
     }
     const begin = <T>(start: (expected: AwaitedRow) => Promise<T>) =>
-      receiptBridge ? beginByReceipts(start) : beginByRecords(state, start)
+      receiptBridge
+        ? beginByReceipts(start)
+        : beginByRecords(state, (expected) => {
+            const writing = start(expected)
+            if (confirm === undefined) return writing
+            const answering = () =>
+              actOnAttempt(key, () => answerByRecord(delivery, "pass", { confirmWrite: confirm }))
+            frameAnswers.set(key, answering)
+            const end = (): void => {
+              if (frameAnswers.get(key) === answering) frameAnswers.delete(key)
+            }
+            void writing.then(end, end)
+            return writing
+          })
     const write = async (): Promise<PersonWriteOutcome> => {
       const { inbox } = options
       if (inbox === undefined) {
@@ -3453,9 +3623,15 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (state.kind === "receipt") {
       if (caller === "pass" && state.writeUnknown(key)) {
-        // A Stop's unknown mark of a handed Send is answered at its bound, never before.
-        const since = state.unknownSince(key)
-        if (since !== undefined && state.now() < since + UNKNOWN_SEND_BOUND_MS) return undefined
+        // The bridge's own transcript_unread answer, a failed fsync and a guarded bridge's hold of
+        // the line leave nothing a host may still start; only a Stop's mark waits for its bound.
+        const cause: CannotTellCause =
+          cannotTell.has(key) || state.rowUnsynced(key)
+            ? "unsynced"
+            : state.leftUnknownByStop(key)
+              ? "unknown"
+              : "conflict"
+        if (replyWaits(key, cause)) return undefined
         const taken = takenReports.get(key)
         if (taken === undefined) {
           await errorReplyRecorded(
@@ -3830,7 +4006,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       } else if (writing !== undefined) {
         covered.push({ key, since: writing.since })
       } else if (state.bridgeMayHold(key)) {
-        unknown.push({ key })
+        const since = state.handedSince(key)
+        unknown.push({ key, ...(since === undefined ? {} : { since }) })
       }
     }
     const saving = state.stopCovered(unknown, covered)
@@ -4419,13 +4596,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   // A terminal Send a Stop left unknown before a restart awaits a row of its words again, by the
-  // digest its mark kept, with the wait the process that marked it gave it (`waitEnds`). Its row
-  // is synced once one is taken, and the next frame or pass posts its receipt.
+  // digest its mark kept, with the wait the process that marked it gave it (`waitEnds`), once
+  // Dispatch says its cannot-tell reply does not stand yet (`checkRestoredMarks`). Its row is
+  // synced once one is taken, and the next frame or pass posts its receipt.
   if (state.kind === "record") {
     for (const { key, words, since } of state.restoredWordWaits()) {
       const messageId = parseAttemptKey(key)?.messageId
       if (messageId === undefined) continue
-      awaited.push({
+      uncheckedMarks.add({
         body: "",
         words,
         messageId,
@@ -4436,7 +4614,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         answeredAt: since,
       })
     }
-    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+    for (const mark of [...uncheckedMarks].slice(0, -AWAITED_ROWS_MAX)) uncheckedMarks.delete(mark)
     // A Send handed over before the restart, whose handed record kept the digest of its words,
     // may still be written by its host: it counts among the Sends of those words in flight, late,
     // until its frame or a Stop decides it. A Stop that leaves it unknown sets it awaiting a row of
@@ -4493,10 +4671,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           takeLateRows()
           handRestoredTakes()
           if (options.sessionId() !== actorId) return
+          await checkRestoredMarks(actorId)
           // A Stop's withdrawal the server recorded leaves its Send's group of Sends of the same
           // words: their held rows are decided again here, then each wait past its end ends.
           for (const words of new Set(held.map((entry) => entry.words))) settleHeld(words)
           await endUntold()
+          await answerCoversAtBound()
           const began = state.now()
           const owed = new Set(
             state
@@ -4814,6 +4994,12 @@ function nativeUnknownReason(state: UserTurnState, key: string): Error {
   if (state.kind === "receipt" && state.legacyUnknown(key)) {
     return new Error(
       "the Legion bridge's row or answer of this message carries only the message's id, which cannot be tied to this attempt",
+    )
+  }
+  // A record whose write is neither unknown nor unread waits only for its cannot-tell bound.
+  if (!state.nativeUnknown(key)) {
+    return new Error(
+      "whether Claude Code has this Send cannot be told, and its cannot-tell reply waits for the Send's bound",
     )
   }
   return new Error(
