@@ -81,8 +81,7 @@ func heldOnlyBy(t *testing.T, written, line, login string) {
 
 // A client that leaves while the proxy works is no fault of the server's: whether it closes the
 // request during the sign-in read or during the restricted-member read after it, the request's
-// line reads 499 with accesslog.ClosedByClient's one debug line, no WARN or ERROR line is written,
-// and the client is answered as before.
+// line reads 499 with accesslog.ClosedByClient's one debug line, no WARN or ERROR line is written.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
 func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {

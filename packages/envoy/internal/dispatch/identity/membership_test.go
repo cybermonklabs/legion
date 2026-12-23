@@ -345,8 +345,7 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 
 // A lapsed membership the issuer cannot confirm, here because it answered 502, is refused
 // ErrSignInUnavailable with one WARN line that names the failure in redact.Class's fixed words,
-// never the error's own text, and that carries no address of the person: the request's
-// access-log line already names its caller.
+// never the error's own text, and that carries no address of the person.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestALapsedMembershipTheIssuerCannotConfirmLogsItsCauseAndNoEmail(t *testing.T) {
