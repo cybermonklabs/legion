@@ -693,13 +693,40 @@ func TestTheFanoutTableGivesEachPartitionsStateReadShareOfItsTakeover(t *testing
 // fanoutMarginOf is the made record's margin, its ladder's record.
 func fanoutMarginOf(m jobj) jobj { return m["margin"].(jobj) }
 
+// fanoutMarginRowOf is the margin the table reads of the record m, which it must read.
+func fanoutMarginRowOf(t *testing.T, m jobj) *FanoutTableMargin {
+	t.Helper()
+	row := fanoutRowOf(t, m)
+	if row.Margin == nil {
+		t.Fatalf("the row of %v reads no margin rows: %s", m["run_id"], workloadRaw(row))
+	}
+	return row.Margin
+}
+
+// fanoutRecordedRungs is each rung of the record m's margin as its ladder wrote it.
+func fanoutRecordedRungs(t *testing.T, m jobj) []MarginRung {
+	t.Helper()
+	var rungs []MarginRung
+	if err := json.Unmarshal(workloadRaw(fanoutMarginOf(m)["rungs"]), &rungs); err != nil {
+		t.Fatal(err)
+	}
+	return rungs
+}
+
 // Each arm's made margin run is its deciding margin file at 2 partitions and seed 20903, whose one
 // phase climbs the harness's own ladder over made reads of the publication log and the mailboxes:
 // rung 0's window offers partition 0 15 copies a second and partition 1 25, each storing 98% of
 // them, so o is 20 copies a second and, at rung 0's mean stored copy of 1,812.5 bytes, 36,250
 // bytes a second; rungs 1 to 3 keep up, rung 2's window storing rung 1's backlog beside its own
 // copies, and rung 4 stores under 90% of what it offered, ending the ladder behind; after its
-// drain its correctness holds no lost, owed or twice-delivered delivery.
+// drain its correctness holds no lost, owed or twice-delivered delivery. The table writes each
+// rung's raw values with partition 0's sustained copies and bytes a second, what it stored in the
+// window and never more than it was offered there; once for the run, o beside rung 0's offered
+// and stored copies a second over every partition, each divided by the count, read by the 90%
+// rule; the ladder's stop; and the step and the run's seed at the head of its margin rows. It
+// refuses a margin record with no rung 0, and names why a ladder measures no margin where it can
+// see so without a mark: a rung 0 behind, or correctness after the final drain above zero or not
+// read. It applies no mark and reads no margin value.
 func TestTheFanoutTableReadsEachMarginRung(t *testing.T) {
 	t.Parallel()
 	t.Run("each arm's made margin run is its ladder's record", func(t *testing.T) {
@@ -728,6 +755,111 @@ func TestTheFanoutTableReadsEachMarginRung(t *testing.T) {
 				margin.Correctness == nil || *margin.Correctness != (MarginCorrectness{}) {
 				t.Errorf("%s's made margin is %s, want o of 20 copies and 36,250 bytes a second, partition 0's offered and stored copies a second %v, a stop behind, a finished drain and no failed delivery",
 					arm, workloadRaw(fanoutMarginOf(m)), want)
+			}
+		}
+	})
+	margin := NativeLayoutScan + fanoutMadeMarginSuffix
+	t.Run("each rung's raw values and partition 0's sustained rates", func(t *testing.T) {
+		t.Parallel()
+		if row := fanoutRowOf(t, fanoutMade(t, NativeLayoutScan)); row.Margin != nil {
+			t.Errorf("the load run's row reads margin rows %s, want none: it climbed no ladder", workloadRaw(row.Margin))
+		}
+		// Each rung that stores no more than its window offered sustains what it stored.
+		sustained := map[int][2]float64{0: {14.7, 22050}, 1: {24, 36000}, 3: {37.5, 56250}, 4: {39, 58500}}
+		for _, arm := range []string{NativeLayoutScan, NativeLayoutRouter} {
+			m := fanoutMade(t, arm+fanoutMadeMarginSuffix)
+			got, recorded := fanoutMarginRowOf(t, m), fanoutRecordedRungs(t, m)
+			if len(got.Rungs) != len(recorded) {
+				t.Fatalf("%s's margin rows hold %d rungs, want the ladder's %d", arm, len(got.Rungs), len(recorded))
+			}
+			for i, r := range got.Rungs {
+				if !bytes.Equal(workloadRaw(r.MarginRung), workloadRaw(recorded[i])) {
+					t.Errorf("%s's rung %d reads %s, want the ladder's raw values %s", arm, i, workloadRaw(r.MarginRung), workloadRaw(recorded[i]))
+				}
+				if want, ok := sustained[i]; ok && (r.SustainedCopiesPerS != want[0] || r.SustainedBytesPerS != want[1]) {
+					t.Errorf("%s's rung %d sustains %g copies and %g bytes a second, want what partition 0 stored, %g and %g", arm, i, r.SustainedCopiesPerS, r.SustainedBytesPerS, want[0], want[1])
+				}
+			}
+			for _, key := range []string{`"pass":`, `"passed":`, `"passes":`, `"verdict":`, `"verdicts":`, `"mark":`, `"marks":`, `"selected":`, `"margin_copies_per_s":`} {
+				if bytes.Contains(workloadRaw(got), []byte(key)) {
+					t.Errorf("%s's margin rows %s hold %s: the table applies no mark and reads no margin value", arm, workloadRaw(got), key)
+				}
+			}
+		}
+	})
+	t.Run("a window that stores an earlier rung's backlog sustains only what it offered", func(t *testing.T) {
+		t.Parallel()
+		// Rung 2's window stores 31.5 copies a second, rung 1's backlog among them, of the 31.25 it
+		// offered, and 59,850 stored bytes a second, above its 56,640.625 offered bytes.
+		r := fanoutMarginRowOf(t, fanoutMade(t, margin)).Rungs[2]
+		if r.StoredCopiesPerS != 31.5 || r.StoredBytesPerS != 59850 || r.SustainedCopiesPerS != 31.25 || r.SustainedBytesPerS != 56640.625 {
+			t.Errorf("rung 2 stored %g copies and %g bytes a second and sustains %g and %g, want 31.5 and 59,850 stored and its offered 31.25 and 56,640.625 sustained",
+				r.StoredCopiesPerS, r.StoredBytesPerS, r.SustainedCopiesPerS, r.SustainedBytesPerS)
+		}
+	})
+	t.Run("o beside rung 0's offered and stored copies over the count", func(t *testing.T) {
+		t.Parallel()
+		got := fanoutMarginRowOf(t, fanoutMade(t, margin))
+		if got.Partitions != 2 || got.OCopiesPerS == nil || *got.OCopiesPerS != 20 || got.OBytesPerS == nil || *got.OBytesPerS != 36250 ||
+			got.Rung0OfferedCopiesPerS != 20 || got.Rung0StoredCopiesPerS != 19.6 {
+			t.Errorf("the margin reads o %v copies and %v bytes a second beside rung 0's %g offered and %g stored over the count of %d, want o of 20 and 36,250, rung 0's 40 offered and 39.2 stored over the count of 2: 20 and 19.6",
+				workloadRaw(got.OCopiesPerS), workloadRaw(got.OBytesPerS), got.Rung0OfferedCopiesPerS, got.Rung0StoredCopiesPerS, got.Partitions)
+		}
+	})
+	t.Run("the stop, and the step and the seed at the head of the margin rows", func(t *testing.T) {
+		t.Parallel()
+		got := fanoutMarginRowOf(t, fanoutMade(t, margin))
+		if head := `{"step":1.25,"seed":20903,`; !bytes.HasPrefix(workloadRaw(got), []byte(head)) || got.Stop == nil || *got.Stop != marginStopBehind {
+			t.Errorf("the margin rows are %s, want them headed %s and stopped behind", workloadRaw(got), head)
+		}
+	})
+	t.Run("a margin record with no rung 0 is refused", func(t *testing.T) {
+		t.Parallel()
+		for _, keep := range []int{1, 5} {
+			m := fanoutMade(t, margin)
+			fanoutMarginOf(m)["rungs"] = fanoutMarginOf(m)["rungs"].([]any)[keep:]
+			fanoutRefused(t, "its margin record holds no rung 0", m)
+		}
+	})
+	t.Run("rung 0 by the 90% rule over the count", func(t *testing.T) {
+		t.Parallel()
+		// Rung 0 stored 98% of the copies its window offered every partition: in flight at the
+		// window's edge, it keeps up. Where every partition stored 34 copies a second of the 40,
+		// 85%, it is behind, though partition 0 alone stored 98% of its own.
+		for _, row := range []struct {
+			stored float64
+			behind bool
+		}{{39.2, false}, {34, true}} {
+			m := fanoutMade(t, margin)
+			fanoutMarginOf(m)["rungs"].([]any)[0].(jobj)["all_stored_copies_per_s"] = row.stored
+			got := fanoutMarginRowOf(t, m)
+			if got.Rung0StoredCopiesPerS != row.stored/2 || got.Rung0Behind != row.behind ||
+				len(got.NoMargin) != map[bool]int{false: 0, true: 1}[row.behind] || row.behind && !strings.Contains(got.NoMargin[0], "rung 0 is behind") {
+				t.Errorf("with rung 0 storing %g copies a second of 40 over every partition the margin reads rung 0 %g over the count, behind %t, no margin %q; want %g, behind %t",
+					row.stored, got.Rung0StoredCopiesPerS, got.Rung0Behind, got.NoMargin, row.stored/2, row.behind)
+			}
+		}
+	})
+	t.Run("a ladder whose counts after the final drain hold one lost delivery reads no margin, every rung's marks holding", func(t *testing.T) {
+		t.Parallel()
+		made := fanoutMarginRowOf(t, fanoutMade(t, margin))
+		if len(made.NoMargin) != 0 {
+			t.Errorf("the made ladder, its correctness clean, reads no margin: %q", made.NoMargin)
+		}
+		for _, row := range []struct {
+			correctness any
+			want        string
+		}{
+			{jobj{"lost": 1, "owed": 0, "delivered_twice": 0, "failed": true}, "holds 1 lost, 0 owed and 0 twice-delivered deliveries"},
+			{nil, "was not read"},
+		} {
+			m := fanoutMade(t, margin)
+			fanoutMarginOf(m)["correctness"] = row.correctness
+			got := fanoutMarginRowOf(t, m)
+			if len(got.NoMargin) != 1 || !strings.Contains(got.NoMargin[0], row.want) || got.Rung0Behind ||
+				!bytes.Equal(workloadRaw(got.Rungs), workloadRaw(made.Rungs)) {
+				t.Errorf("with the ladder's correctness %s the margin reads no margin %q beside rungs %s, want one reason naming %q beside the made rungs",
+					workloadRaw(row.correctness), got.NoMargin, workloadRaw(got.Rungs), row.want)
 			}
 		}
 	})

@@ -75,7 +75,8 @@ type FanoutPooledReading struct {
 // phase's values from its own record; the full-store phase's, nil where the run held none; each
 // kind's largest tally outside the full-store phase that any step's read found, and each store's
 // largest bytes outside it, which the retained-bytes mark reads; the longest partition takeover of
-// the run's kills, nil where it made none; and each kill with the state reads of its takeovers.
+// the run's kills, nil where it made none; each kill with the state reads of its takeovers; and
+// its margin rows, nil where the run climbed no margin ladder.
 type FanoutTableRow struct {
 	RunID         string                `json:"run_id"`
 	Arm           string                `json:"arm"`
@@ -87,6 +88,40 @@ type FanoutTableRow struct {
 	RetainedBytes map[string]uint64     `json:"retained_bytes"`
 	TakeoverMaxMS *float64              `json:"takeover_max_ms"`
 	Kills         []FanoutTableKill     `json:"kills"`
+	Margin        *FanoutTableMargin    `json:"margin"`
+}
+
+// FanoutTableMargin is a margin run's ladder as the table reads it (MarginRecord), headed by the
+// ladder's step and the run's seed, so that every reading carries both labels: the count of
+// partitions; o, in copies and bytes a second, beside rung 0's offered and stored copies a second
+// over every partition, each divided by the count, and whether rung 0 is behind by them, storing
+// under 90% of what it offered, by the rule each rung's partition 0 is read by; each rung; the
+// ladder's stop and its correctness after the final drain; and why the ladder measures no margin,
+// where the table sees so without a mark: rung 0 behind, or that correctness above zero or not
+// read. The fresh reader applies the marks and names the margin's rung; the table names none.
+type FanoutTableMargin struct {
+	Step                   float64                 `json:"step"`
+	Seed                   int64                   `json:"seed"`
+	Partitions             uint32                  `json:"partitions"`
+	OCopiesPerS            *float64                `json:"o_copies_per_s"`
+	OBytesPerS             *float64                `json:"o_bytes_per_s"`
+	Rung0OfferedCopiesPerS float64                 `json:"rung_0_offered_copies_per_s_over_count"`
+	Rung0StoredCopiesPerS  float64                 `json:"rung_0_stored_copies_per_s_over_count"`
+	Rung0Behind            bool                    `json:"rung_0_behind"`
+	Rungs                  []FanoutTableMarginRung `json:"rungs"`
+	Stop                   *string                 `json:"stop"`
+	Correctness            *MarginCorrectness      `json:"correctness"`
+	NoMargin               []string                `json:"no_margin"`
+}
+
+// FanoutTableMarginRung is one rung of a margin ladder: its raw values as the ladder recorded them,
+// and partition 0's sustained copies and bytes a second, what it stored in the rung's window but
+// never more than the window offered it, so that a backlog an earlier rung left, which a window
+// stores beside its own copies, adds nothing to the rate partition 0 sustains.
+type FanoutTableMarginRung struct {
+	MarginRung
+	SustainedCopiesPerS float64 `json:"sustained_copies_per_s"`
+	SustainedBytesPerS  float64 `json:"sustained_bytes_per_s"`
 }
 
 // FanoutTableKill is one kill of a run: its phase, the replica it killed and the role it was taken
@@ -267,6 +302,7 @@ type fanoutTableRecord struct {
 	fill       *FullStoreRecord
 	kills      []fanoutKillRecord
 	control    map[string]any
+	margin     *MarginRecord
 }
 
 // readFanoutTableRecord reads rec's parts the table reads, refusing a record of no native arm.
@@ -309,6 +345,12 @@ func readFanoutTableRecord(rec *EndRecord) (*fanoutTableRecord, error) {
 			return nil, fmt.Errorf("its fill_mailboxes event does not read: %w", err)
 		}
 	}
+	if presentJSON(rec.Margin) {
+		r.margin = &MarginRecord{}
+		if err := json.Unmarshal(rec.Margin, r.margin); err != nil {
+			return nil, fmt.Errorf("its margin does not read: %w", err)
+		}
+	}
 	r.kills = events.Kills
 	r.control = cluster.NativeSetup.Streams[topology.ControlStream]
 	return r, nil
@@ -317,9 +359,10 @@ func readFanoutTableRecord(rec *EndRecord) (*fanoutTableRecord, error) {
 // refusal is why the table refuses r, nil where it reads it: a record without the deciding mark;
 // one whose decision trace was not observed off in a measured phase; one whose ENVOY_CONTROL, as
 // the native setup read it back, allows deletes, purges or per-message TTLs, under which the claim
-// check proves nothing; one whose drain finished with sources still above the checkpoints; and
-// one with a stored message of no kind, in or outside the full-store phase, or a step whose read
-// of the stored kinds is missing or failed, which then shows none.
+// check proves nothing; one whose drain finished with sources still above the checkpoints; one
+// with a stored message of no kind, in or outside the full-store phase, or a step whose read of the
+// stored kinds is missing or failed, which then shows none; and one whose margin record holds no
+// rung 0, from which o and the reading of every rung come.
 func (r *fanoutTableRecord) refusal() error {
 	var errs []error
 	if !r.deciding {
@@ -344,6 +387,9 @@ func (r *fanoutTableRecord) refusal() error {
 	}
 	if r.fill != nil && r.fill.DrainFinished && r.fill.SourcesAbove > 0 {
 		errs = append(errs, fmt.Errorf("drain_finished is true while %d sources stay above the committed checkpoints", r.fill.SourcesAbove))
+	}
+	if m := r.margin; m != nil && (len(m.Rungs) == 0 || m.Rungs[0].Rung != 0) {
+		errs = append(errs, errors.New("its margin record holds no rung 0"))
 	}
 	for _, p := range r.phases {
 		if p.StoredKinds == nil {
@@ -481,7 +527,7 @@ func readFanoutTrace(open func() (io.ReadCloser, error), each func(TracedRequest
 // row is r's row of the table.
 func (r *fanoutTableRecord) row() FanoutTableRow {
 	row := FanoutTableRow{RunID: r.runID, Arm: r.arm, Partitions: r.partitions, Seed: r.seed, Phases: []FanoutTablePhase{},
-		Retained: []FanoutTableKind{}, RetainedBytes: map[string]uint64{}, Kills: r.killRows()}
+		Retained: []FanoutTableKind{}, RetainedBytes: map[string]uint64{}, Kills: r.killRows(), Margin: r.marginRows()}
 	for _, k := range r.kills {
 		if ms := k.TakeoverMaxMS; ms != nil && (row.TakeoverMaxMS == nil || *ms > *row.TakeoverMaxMS) {
 			row.TakeoverMaxMS = new(*ms)
@@ -517,6 +563,35 @@ func (r *fanoutTableRecord) row() FanoutTableRow {
 		}
 	}
 	return row
+}
+
+// marginRows is the table's reading of r's margin record (FanoutTableMargin), nil where r holds
+// none; refusal has seen that the record holds rung 0.
+func (r *fanoutTableRecord) marginRows() *FanoutTableMargin {
+	m := r.margin
+	if m == nil {
+		return nil
+	}
+	count := float64(m.Partitions)
+	out := &FanoutTableMargin{Step: m.Step, Seed: r.seed, Partitions: m.Partitions, OCopiesPerS: m.OCopiesPerS, OBytesPerS: m.OBytesPerS,
+		Rung0OfferedCopiesPerS: m.Rungs[0].AllOfferedCopiesPerS / count, Rung0StoredCopiesPerS: m.Rungs[0].AllStoredCopiesPerS / count,
+		Rungs: []FanoutTableMarginRung{}, Stop: m.Stop, Correctness: m.Correctness, NoMargin: []string{}}
+	for _, rung := range m.Rungs {
+		out.Rungs = append(out.Rungs, FanoutTableMarginRung{MarginRung: rung, SustainedCopiesPerS: min(rung.StoredCopiesPerS, rung.OfferedCopiesPerS),
+			SustainedBytesPerS: min(rung.StoredBytesPerS, rung.OfferedBytesPerS)})
+	}
+	if out.Rung0Behind = out.Rung0StoredCopiesPerS < marginBehindShare*out.Rung0OfferedCopiesPerS; out.Rung0Behind {
+		out.NoMargin = append(out.NoMargin, fmt.Sprintf("rung 0 is behind: over the count it stored %g copies a second, under %g%% of the %g it offered",
+			out.Rung0StoredCopiesPerS, marginBehindShare*100, out.Rung0OfferedCopiesPerS))
+	}
+	switch c := m.Correctness; {
+	case c == nil:
+		out.NoMargin = append(out.NoMargin, "its correctness after the final drain was not read")
+	case c.Lost > 0 || c.Owed > 0 || c.DeliveredTwice > 0:
+		out.NoMargin = append(out.NoMargin, fmt.Sprintf("its correctness after the final drain holds %d lost, %d owed and %d twice-delivered deliveries",
+			c.Lost, c.Owed, c.DeliveredTwice))
+	}
+	return out
 }
 
 // fanoutStateStream is topology.FanoutStateBucket's stream, whose keys a takeover's state read
