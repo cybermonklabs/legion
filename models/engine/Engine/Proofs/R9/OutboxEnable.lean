@@ -253,19 +253,23 @@ theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : Dispat
   have move : TimedFleet.Step s.fleet .dispatch (workEvent id) t :=
     .base s.fleet .dispatch (.work (.answer id)) target
       (.work (fleet s) .dispatch (.answer id) _ execute trivial) trivial trivial
-  have reports : (NativeDrain.world t).dispatch.recordedReports = (world s).dispatch.recordedReports := by
-    rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
-    by_cases done : duty.effect.completed (world s) <;> simp [target, answered, a, Fleet.State.applyWork,
-      NativeDrain.world, WorkState.refuse, done]
-  have decisions : (NativeDrain.world t).dispatch.decided = (world s).dispatch.decided := by
-    rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
-    by_cases done : duty.effect.completed (world s) <;> simp [target, answered, a, Fleet.State.applyWork,
-      NativeDrain.world, WorkState.refuse, done]
+  have tf : t.fleet = target := TimedFleet.afterBaseFleet ..
+  have unchanged : target.engine.world.dispatch.recordedReports = (world s).dispatch.recordedReports ∧
+      target.engine.world.dispatch.decided = (world s).dispatch.decided ∧
+      target.engine.world.dispatch.issues = (world s).dispatch.issues := by
+    by_cases done : duty.effect.completed (world s)
+    · simp only [target, answered, ite_eq_left done]
+      exact ⟨rfl, rfl, rfl⟩
+    · simp only [target, answered, ite_eq_right done]
+      exact ⟨rfl, rfl, rfl⟩
+  have reports : (NativeDrain.world t).dispatch.recordedReports = (world s).dispatch.recordedReports :=
+    (congrArg (fun f : Fleet.State => f.engine.world.dispatch.recordedReports) tf).trans unchanged.1
+  have decisions : (NativeDrain.world t).dispatch.decided = (world s).dispatch.decided :=
+    (congrArg (fun f : Fleet.State => f.engine.world.dispatch.decided) tf).trans unchanged.2.1
+  have issues : t.fleet.engine.world.dispatch.issues = (world s).dispatch.issues :=
+    (congrArg (fun f : Fleet.State => f.engine.world.dispatch.issues) tf).trans unchanged.2.2
   have rows : KeepsModes (world s) t.fleet.engine.world :=
-    fun i old found => ⟨old, by
-      rw [show t.fleet = target from TimedFleet.afterBaseFleet ..]
-      by_cases done : duty.effect.completed (world s) <;> simpa [target, answered, a, Fleet.State.applyWork,
-        WorkState.refuse, done] using found, rfl, rfl⟩
+    fun i old found => ⟨old, (congrFun issues i).trans found, rfl, rfl⟩
   obtain ⟨e, after, label, taken, urgency, fleetEq⟩ :=
     liftReply s t (.work id) move quiet mode rows (unchangedWorkTablesDoNotCommit reports decisions)
   have found : (fleet after).workReplies id = some result := by
@@ -276,11 +280,16 @@ theorem settledWorkReplyEnabled (s : RuleRunner.State) (id : Nat) (duty : Dispat
   refine ⟨e, after, result, label, taken, urgency, found, ?_⟩
   by_cases done : duty.effect.completed (world s)
   · have same : world after = world s := by
-      change NativeDrain.world after.fleet = _
-      rw [fleetEq, show t.fleet = target from TimedFleet.afterBaseFleet ..]
-      simp [NativeDrain.world, target, answered, Fleet.State.applyWork, a, done]
-    simpa [same, result, done, WorkReplyValid]
-  · simpa [result, done, WorkReplyValid] using settled.resolve_left done
+      have worldAt : world after = target.engine.world :=
+        congrArg (fun t : TimedFleet.State => t.fleet.engine.world) fleetEq |>.trans
+          (congrArg (fun f : Fleet.State => f.engine.world) tf)
+      rw [worldAt]
+      simp only [target, answered, ite_eq_left done]
+      rfl
+    rw [same, show result = .committed from ite_eq_left done]
+    exact done
+  · rw [show result = .preconditionFailed from ite_eq_right done]
+    exact settled.resolve_left done
 
 #print axioms refusedGrantReplyEnabled
 #print axioms settledWorkReplyEnabled

@@ -71,7 +71,7 @@ private theorem dutyExtendsWakeRows {s t : NativeDuties.State} {a b za zb p e}
     expose_names
     obtain ⟨asks, intent, debt⟩ := finalizationExtendsWakeRows recorded
     have unchanged (id : Nat) : (NativeDuties.world t).dispatch.obligations id =
-        (NativeDuties.world f).dispatch.obligations id := by
+        (NativeDuties.world a).dispatch.obligations id := by
       cases recorded
       unfold NativeFinalization.recordFleet
       split <;> rfl
