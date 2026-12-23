@@ -795,7 +795,7 @@ func (r *rig) idleMemory(p *proc) int64 {
 			t.Fatal(err)
 		}
 		for line := range bytes.Lines(data) {
-			if bytes.Contains(line, []byte(`msg="legion harness: idle"`)) {
+			if bytes.Contains(line, []byte(`msg="legion-harness: idle"`)) {
 				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" idle_since_us="))
 				at, err := strconv.ParseInt(string(stamp), 10, 64)
 				if err == nil && at >= last.UnixMicro() {

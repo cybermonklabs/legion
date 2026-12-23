@@ -73,7 +73,6 @@ go_control_run_test(
     env = {
         "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
-        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
         "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },
@@ -90,12 +89,11 @@ go_control_run_test(
     name = "control_shadowed_override",
     size = "small",
     data_override = "//bazel/controltest/fixture:testdata/value.txt",
-    data_override_env = "LEGION_HARNESS_E2E_LEGION",
+    data_override_env = "LEGION_HARNESS_E2E_HARNESS",
     deadline = 60,
     env = {
         "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
-        "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
         "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },

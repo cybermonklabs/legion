@@ -28,7 +28,7 @@ import (
 // clientToken is the token of the gateway listener TestHarnessClient serves.
 const clientToken = "harness-client-token"
 
-// `legion harness client` against a gateway served on a loopback listener over a database of the
+// `legion-harness client` against a gateway served on a loopback listener over a database of the
 // test's own. Each --connect run goes through a proxy that keeps what the client sent, so a case
 // reads both sides of the connection.
 func TestHarnessClient(t *testing.T) {
@@ -59,19 +59,19 @@ func TestHarnessClient(t *testing.T) {
 	gatewayAddr := ln.Addr().String()
 	token := writeFile(t, "token", clientToken+"\n")
 	connect := func(p *clientProxy, args ...string) []string {
-		return append([]string{"harness", "client", "--connect", p.addr, "--token-file", token}, args...)
+		return append([]string{"client", "--connect", p.addr, "--token-file", token}, args...)
 	}
 	const newSession = `session/new {"cwd":"/w","mcpServers":[]}`
 
 	t.Run("each request in turn, its references read from earlier results", func(t *testing.T) {
 		p := newClientProxy(t, gatewayAddr)
-		code, stdout, stderr := legionRun(t, connect(p,
+		code, stdout, stderr := harnessRun(t, connect(p,
 			newSession,
 			`session/load {"sessionId":"$1.sessionId","cwd":"/w","mcpServers":[]}`,
 			`_dev.theorem.legion/submit {"sessionId":"$1.sessionId","prompt":[{"type":"text","text":"hello"}],"wake":false,"deliveryId":"after-$2._meta.dev.theorem.legion/load.headSeq"}`,
 			`_dev.theorem.legion/history {"sessionId":"$1.sessionId","from":$3.seq,"to":$3.seq}`)...)
 		if code != 0 || stderr != "" {
-			t.Fatalf("legion harness client = %d, stderr %q; want 0 and nothing on stderr", code, stderr)
+			t.Fatalf("legion-harness client = %d, stderr %q; want 0 and nothing on stderr", code, stderr)
 		}
 		got, sent := clientMessages(t, stdout), p.messages(t)
 
@@ -131,9 +131,9 @@ func TestHarnessClient(t *testing.T) {
 
 	t.Run("--legion opts in to the extensions at initialize", func(t *testing.T) {
 		p := newClientProxy(t, gatewayAddr)
-		code, _, stderr := legionRun(t, connect(p, "--legion", newSession)...)
+		code, _, stderr := harnessRun(t, connect(p, "--legion", newSession)...)
 		if code != 0 {
-			t.Fatalf("legion harness client --legion = %d, stderr %q; want 0", code, stderr)
+			t.Fatalf("legion-harness client --legion = %d, stderr %q; want 0", code, stderr)
 		}
 		var init struct {
 			Capabilities struct {
@@ -148,9 +148,9 @@ func TestHarnessClient(t *testing.T) {
 
 	t.Run("an unknown method ends the run at its error", func(t *testing.T) {
 		p := newClientProxy(t, gatewayAddr)
-		code, stdout, stderr := legionRun(t, connect(p, newSession, `session/frobnicate {}`, `session/new {"cwd":"/x","mcpServers":[]}`)...)
-		if code != 1 || !strings.Contains(stderr, "request 2 (session/frobnicate)") {
-			t.Fatalf("legion harness client = %d, stderr %q; want 1 naming request 2", code, stderr)
+		code, stdout, stderr := harnessRun(t, connect(p, newSession, `session/frobnicate {}`, `session/new {"cwd":"/x","mcpServers":[]}`)...)
+		if code != 1 || !strings.HasPrefix(stderr, "legion-harness client: ") || !strings.Contains(stderr, "request 2 (session/frobnicate)") {
+			t.Fatalf("legion-harness client = %d, stderr %q; want 1 naming request 2", code, stderr)
 		}
 		got, sent := clientMessages(t, stdout), p.messages(t)
 		last, unknown := got[len(got)-1], sentRequest(t, sent, "session/frobnicate")
@@ -165,9 +165,9 @@ func TestHarnessClient(t *testing.T) {
 	t.Run("a wrong token ends the run at authenticate", func(t *testing.T) {
 		p := newClientProxy(t, gatewayAddr)
 		wrong := writeFile(t, "wrong-token", "not-the-token\n")
-		code, stdout, stderr := legionRun(t, "harness", "client", "--connect", p.addr, "--token-file", wrong, newSession)
+		code, stdout, stderr := harnessRun(t, "client", "--connect", p.addr, "--token-file", wrong, newSession)
 		if code != 1 || !strings.Contains(stderr, "authenticate") {
-			t.Fatalf("legion harness client with a wrong token = %d, stderr %q; want 1 naming authentication", code, stderr)
+			t.Fatalf("legion-harness client with a wrong token = %d, stderr %q; want 1 naming authentication", code, stderr)
 		}
 		got := clientMessages(t, stdout)
 		var data legionacp.ErrorData
@@ -187,20 +187,20 @@ func TestHarnessClient(t *testing.T) {
 			says string
 		}{
 			{"no request", connect(p), "no REQUEST"},
-			{"no agent", []string{"harness", "client", newSession}, "name the agent"},
+			{"no agent", []string{"client", newSession}, "name the agent"},
 			{"two agents", connect(p, "--agent", "true", newSession), "name one"},
-			{"--connect without a token file", []string{"harness", "client", "--connect", p.addr, newSession}, "--connect needs --token-file"},
-			{"a token file for --agent", []string{"harness", "client", "--agent", "true", "--token-file", token, newSession}, "--token-file is for --connect"},
-			{"--connect naming no port", []string{"harness", "client", "--connect", "127.0.0.1", "--token-file", token, newSession}, "HOST:PORT"},
+			{"--connect without a token file", []string{"client", "--connect", p.addr, newSession}, "--connect needs --token-file"},
+			{"a token file for --agent", []string{"client", "--agent", "true", "--token-file", token, newSession}, "--token-file is for --connect"},
+			{"--connect naming no port", []string{"client", "--connect", "127.0.0.1", "--token-file", token, newSession}, "HOST:PORT"},
 			{"a request without JSON", connect(p, "session/new"), "METHOD JSON"},
 			{"JSON that does not parse", connect(p, `session/new {"cwd":`), "does not parse"},
 			{"a reference to the request itself", connect(p, `session/load {"sessionId":"$1.sessionId"}`), "$1.sessionId"},
 			{"a reference to a later request", connect(p, newSession, `session/load {"sessionId":"$3.sessionId"}`, newSession), "$3.sessionId"},
 			{"a reference to request 0", connect(p, newSession, `session/load {"sessionId":"$0.sessionId"}`), "$0.sessionId"},
 		} {
-			code, stdout, stderr := legionRun(t, tc.args...)
+			code, stdout, stderr := harnessRun(t, tc.args...)
 			if code != 2 || stdout != "" || !strings.Contains(stderr, tc.says) {
-				t.Errorf("%s: legion %s = %d, stdout %q, stderr %q; want 2 and stderr holding %q", tc.what, strings.Join(tc.args, " "), code, stdout, stderr, tc.says)
+				t.Errorf("%s: legion-harness %s = %d, stdout %q, stderr %q; want 2 and stderr holding %q", tc.what, strings.Join(tc.args, " "), code, stdout, stderr, tc.says)
 			}
 		}
 		if n := p.connections(); n != 0 {
@@ -212,11 +212,11 @@ func TestHarnessClient(t *testing.T) {
 		harness := harnessExecutable(t)
 		dsnFile := writeFile(t, "dsn", dsn+"\n")
 		models := writeFile(t, "models.yaml", "providers: {}\nroles: {}\n")
-		agent := testMainEnv + "=1 " + shellprefix.Literal(harness) + " harness gateway --stdio --stdio-actor person:client@example.com --postgres-dsn-file " +
+		agent := testMainEnv + "=1 " + shellprefix.Literal(harness) + " gateway --stdio --stdio-actor person:client@example.com --postgres-dsn-file " +
 			shellprefix.Literal(dsnFile) + " --models-file " + shellprefix.Literal(models) + " --agents-dir " + shellprefix.Literal(t.TempDir())
-		code, stdout, stderr := legionRun(t, "harness", "client", "--agent", agent, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)
-		if code != 0 || strings.Contains(stderr, "legion harness client:") {
-			t.Fatalf("legion harness client --agent = %d, stderr %q; want 0 and no complaint of the client's", code, stderr)
+		code, stdout, stderr := harnessRun(t, "client", "--agent", agent, newSession, `_dev.theorem.legion/state {"sessionId":"$1.sessionId"}`)
+		if code != 0 || strings.Contains(stderr, "legion-harness client:") {
+			t.Fatalf("legion-harness client --agent = %d, stderr %q; want 0 and no complaint of the client's", code, stderr)
 		}
 		var answers []clientMessage
 		for _, m := range clientMessages(t, stdout) {
@@ -252,10 +252,10 @@ read -r l; id=$(printf %s "$l" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
 exec sleep 600`
 	start := time.Now()
-	code, stdout, stderr := legionRun(t, "harness", "client", "--agent", agent, "x/y {}")
+	code, stdout, stderr := harnessRun(t, "client", "--agent", agent, "x/y {}")
 	took := time.Since(start)
 	if code != 0 || !strings.Contains(stderr, "so the client stopped it") {
-		t.Fatalf("legion harness client --agent <a shell that sleeps> = %d, stderr %q; want 0 and the stop said", code, stderr)
+		t.Fatalf("legion-harness client --agent <a shell that sleeps> = %d, stderr %q; want 0 and the stop said", code, stderr)
 	}
 	if took < peerEndBound || took > peerEndBound+5*time.Second {
 		t.Fatalf("the run took %s, want one bound of %s from the close of the agent's stdin, and a few seconds of its own", took, peerEndBound)

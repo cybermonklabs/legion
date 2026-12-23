@@ -5,7 +5,6 @@ load("//bazel/tools:defs.bzl", "image_attributes")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
-_LEGION = "//packages/daemon/cmd/legion"
 _LEGION_HARNESS = "//packages/daemon/cmd/legion-harness"
 _LEGION_TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
 _TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP}
@@ -13,7 +12,6 @@ _HARNESS_CLI_ATTRS = {"services": ["postgres"], "tags": ["cpu:2", "x86_64"], "en
 _E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath %s)" % _LEGION_HARNESS,
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
-    "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath %s)" % _LEGION,
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }

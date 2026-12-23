@@ -24,7 +24,7 @@
 // loginctl enable-linger or logind's RemoveIPC=no, as appropriate. If the directory disappears,
 // the executor exits so its supervisor can restart it and the driver can settle its calls.
 //
-// The sessions of a second concurrent legion harness run in one workdir name a different
+// The sessions of a second concurrent `legion-harness run` in one workdir name a different
 // executor ID. Their tools cannot run after it stops until another run holds that same ID.
 package executor
 

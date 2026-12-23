@@ -11,7 +11,7 @@ It carries:
 
 - `legion` (`packages/daemon`), compiled from the same commit at `go.work`'s Go version, static, at `/opt/legion/bin/legion`, which is the `legion` on `PATH` and the image's `ENTRYPOINT`.
   The `agent-secrets` client is beside it, as are `legion-harness` (`packages/daemon/cmd/legion-harness`) and `legion-toolwrap` (`packages/daemon/cmd/legion-toolwrap`).
-  `legion harness` starts `legion-harness` from that directory. The harness executor starts `legion-toolwrap` there for each tool call.
+  Run `legion-harness` directly. The harness executor starts `legion-toolwrap` from the same directory for each tool call.
   `legion` links the commit it was built from: `docker run --rm ghcr.io/cybermonklabs/legion-worker@sha256:… version` prints `legion (devel) commit <sha>`.
   `legion` embeds Legion's role prompts under `packages/daemon/internal/prompts`.
   `packages/daemon/internal/prompts` composes each role's prompt from the parts in `roles`.

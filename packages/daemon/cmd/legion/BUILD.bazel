@@ -163,7 +163,7 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored(LEGION_BUILDS_CENSUS + ["TestHarnessExecsItsSibling"]),
+        anchored(LEGION_BUILDS_CENSUS),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -176,7 +176,6 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
-        "//packages/daemon/cmd/legion-harness",  # keep
         "//packages/daemon/cmd/legion-toolwrap",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
@@ -299,22 +298,6 @@ go_test(
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
     ],
-)
-
-# keep
-go_test_part(
-    name = "legion_harness_exec_test",
-    size = "small",
-    timeout = "short",
-    of = "legion_test",
-    args = [
-        "-test.run",
-        anchored(["TestHarnessExecsItsSibling"]),
-    ],
-    deadline = 55,
-    services = [],
-    shared = True,
-    tags = [],
 )
 
 # Each part inspects one release platform without linking the Legion test binary.

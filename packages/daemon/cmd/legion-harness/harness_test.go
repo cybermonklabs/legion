@@ -46,7 +46,7 @@ func TestHarnessServesOnStdioOrALoopbackListenerWithCallers(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(command+"/"+tc.name, func(t *testing.T) {
-				code, stdout, stderr := legionRun(t, append([]string{"harness", command, "--postgres-dsn-file", missing}, tc.flags...)...)
+				code, stdout, stderr := harnessRun(t, append([]string{command, "--postgres-dsn-file", missing}, tc.flags...)...)
 				if code != 1 || stdout != "" || !strings.Contains(stderr, tc.stderr) {
 					t.Errorf("exit %d, stdout %q, stderr %q; want exit 1, empty stdout and stderr containing %q", code, stdout, stderr, tc.stderr)
 				}

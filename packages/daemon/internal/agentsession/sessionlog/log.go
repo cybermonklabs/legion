@@ -187,7 +187,7 @@ var (
 	// ErrIdle is an AppendInput with IfBusy while no turn is open and no wake input waits for one.
 	ErrIdle = errors.New("sessionlog: the session is idle")
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
-	// binary embeds: run Migrate (legion harness migrate) first.
+	// binary embeds: run `legion-harness migrate` first.
 	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
 	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
 	// answered with its first entry.

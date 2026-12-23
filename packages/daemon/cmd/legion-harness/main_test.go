@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -35,7 +37,7 @@ func harnessExecutable(t *testing.T) string {
 	return path
 }
 
-func legionRun(t *testing.T, args ...string) (int, string, string) {
+func harnessRun(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 	var out, err bytes.Buffer
 	code := run(context.Background(), args, strings.NewReader(""), &out, &err)
@@ -73,7 +75,38 @@ func TestHarnessTreeGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := treeOf(root.Commands()[0]); got != string(want) {
+	if got := treeOf(root); got != string(want) {
 		t.Fatalf("harness command tree changed:\n--- got\n%s--- want\n%s", got, want)
+	}
+}
+
+func TestHarnessHelpCompletion(t *testing.T) {
+	t.Parallel()
+	command := func(args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(testwait.Context(t), harnessExecutable(t), args...)
+		cmd.Env = append(os.Environ(), testMainEnv+"=1")
+		return cmd
+	}
+	want := []string{"client", "driver", "executor", "gateway", "migrate", "run"}
+	for _, completion := range []string{"__complete", "__completeNoDesc"} {
+		out, err := command(completion, "help", "").Output()
+		if err != nil {
+			t.Fatalf("legion-harness %s help: %v, stdout %q", completion, err, out)
+		}
+		var names []string
+		for line := range strings.Lines(string(out)) {
+			name, _, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+			if !strings.HasPrefix(name, ":") {
+				names = append(names, name)
+			}
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("legion-harness %s help lists %q, want %q", completion, names, want)
+		}
+	}
+	cmd := command("help", "--bogus")
+	out, err := cmd.CombinedOutput()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 2 || !strings.Contains(string(out), "legion-harness help: unknown flag: --bogus") {
+		t.Errorf("legion-harness help --bogus: %v, output %q; want exit 2 with an unknown flag error", err, out)
 	}
 }

@@ -8,6 +8,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessConfigReadsTheRecordAndOutputDirs",
     "TestHarnessExecutorCallTimeoutConfig",
     "TestHarnessServesOnStdioOrALoopbackListenerWithCallers",
+    "TestHarnessHelpCompletion",
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessTreeGolden",
     "TestReservedActorRefused",
