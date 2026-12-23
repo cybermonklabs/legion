@@ -197,7 +197,13 @@ theorem settledClockStep {rules : Rules} (s : RuleRunner.State) (n : Nat)
       simp only [RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, configured,
         Bool.false_eq_true, ite_false, ite_true, NativeDuties.State.captureFleet,
         RuleRunner.NativeState.captureReleasePendingTick, RuleRunner.NativeState.captureReleaseDebtTick,
-        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease] <;> rfl
+        NativeChoice.observesFleet, Bool.and_false, metering, drainFrame, noQueuedRelease]
+    all_goals
+      change { s.native with pendingRelease := none } = s.native
+      generalize s.native = ledger at noQueuedRelease ⊢
+      cases ledger
+      cases noQueuedRelease
+      rfl
   let next : RuleRunner.State := {
     before with
     fleet := after.fleet
