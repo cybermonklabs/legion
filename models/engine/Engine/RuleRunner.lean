@@ -33,6 +33,7 @@ structure NativeState where
   duties : NativeDuties.State := {}
   finalization : NativeFinalization.State := {}
   releaseEnds : Table Nat Unit := fun _ => none
+  releasePending : Table SessionId (Nat × StartClock) := fun _ => none
 
 def NativeState.recordReleaseEnd (s : NativeState) (release : Fleet.Release) (episode : Nat) : NativeState :=
   if release = .active episode then { s with releaseEnds := put s.releaseEnds episode (some ()) }
@@ -51,11 +52,31 @@ theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ing
 def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) : NativeState :=
   { s with spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent }
 
+private def NativeState.captureReleasePending (s : NativeState) (before : TimedFleet.State)
+    (event : TimedFleet.Event) : Table SessionId (Nat × StartClock) :=
+  match s.limits, event with
+  | some _, .finishRelease episode => fun id =>
+    match before.starts id, before.sent id, before.results id, before.fleet.engine.world.daemon.attempts id with
+    | some ticket, none, none, some ⟨key, role, .pending⟩ =>
+      if key = ticket.key ∧ role = ticket.role then some (episode, ticket) else none
+    | _, _, _, _ => none
+  | _, _ => s.releasePending
+
+theorem NativeState.captureReleasePendingQuiet (s : NativeState) (before : TimedFleet.State)
+    {event : TimedFleet.Event} (quiet : NativeDrain.NoAuthoring event) :
+    s.captureReleasePending before event = s.releasePending := by
+  cases quiet <;> cases cfg : s.limits <;> simp [NativeState.captureReleasePending, cfg]
+
+@[simp] theorem NativeState.captureReleasePendingTick (s : NativeState) (before : TimedFleet.State) :
+    s.captureReleasePending before .tick = s.releasePending :=
+  s.captureReleasePendingQuiet before .tick
+
 def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
     (after : TimedFleet.State) : NativeState :=
   { s.afterFleet before after with
     drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain
-    duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties }
+    duties := if s.limits.isSome then s.duties.captureFleet before after event else s.duties
+    releasePending := s.captureReleasePending before event }
 
 def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
     (after : TimedFleet.State) : NativeState :=
@@ -499,6 +520,7 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | expireQueue (s : State) (id : SessionId) (ticket : StartClock)
       (priority : rules.allowsNormal s.native) (openRelease : s.fleet.fleet.startsOpen)
       (pending : s.fleet.pending id ticket) (unsent : s.fleet.sent id = none)
+      (outsideOrderedGap : s.native.releasePending id = none)
       (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
       Step rules s .daemon (.queueExpired id) (expireQueueState s id ticket)
   | workerClock (s : State) {p event workers next} (limits : NativeTiming.Limits)
