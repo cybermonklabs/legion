@@ -10,15 +10,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// sessionTrailer marks a commit the person's own session made, as omp's attribution configuration
-// has each agent session's commits carry `Omp-Session: <session id>`.
 const sessionTrailer = "\n\nOmp-Session: moves-test"
 
-// immutableUnlessTrailed adds to the test's jj configuration the immutable_heads() alias that omp's
-// attribution configuration gives every agent session (~/.cache/omp/jj/omp-attribution-<id>.toml,
-// on JJ_CONFIG): a non-empty commit near the visible heads is immutable unless its description
-// carries the session's trailer. The commits legion-carry makes carry no such trailer, so under
-// this configuration jj refuses to abandon or edit them.
 func immutableUnlessTrailed(t *testing.T) {
 	t.Helper()
 	f, err := os.OpenFile(os.Getenv("JJ_CONFIG"), os.O_APPEND|os.O_WRONLY, 0)
@@ -33,8 +26,6 @@ func immutableUnlessTrailed(t *testing.T) {
 	}
 }
 
-// noCarryCommitsLeft fails the test where jj still shows a commit the carry made for itself (a
-// helper commit, described "legion-carry: ...") or a bookmark of the carry's.
 func noCarryCommitsLeft(t *testing.T, ws string) {
 	t.Helper()
 	if got := testrepo.JJ(t, ws, "log", "--no-graph", "-r", `description(glob:"legion-carry:*")`, "-T", `commit_id.short() ++ " " ++ description.first_line() ++ "\n"`); got != "" {

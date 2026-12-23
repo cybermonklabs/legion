@@ -38,23 +38,11 @@ function documentUpdatedAt(document: Artifact): string {
   return document.versions?.at(-1)?.created_at ?? document.created_at;
 }
 
-/** One document of the project's list. Its groups, in this order: Name (the document's link, its
- *  copy-reference button and its approval chip), Kind (the kind and the latest version's size),
- *  Issue (the issue it belongs to, when it has one) and Updated. From `sm` they are the four
- *  columns of a grid whose first column shrinks, the name truncating with its whole text as its
- *  title; on a phone Name takes a line of its own and the other three share the line under it,
- *  each moving to the next line whole when that line is too narrow. A project's document is not
- *  removed (`removalIsOffered`), so the row offers no Delete. */
 function DocumentRow({ document }: { document: Artifact }): ReactNode {
-  // The latest version's stored size (its markdown's bytes), so a document near the size cap
-  // shows in the list without being opened.
   const size = versionsNewestFirst(document.versions)[0]?.size;
   return (
     <li
       aria-label={document.name}
-      // From `sm` a four-column grid; on a phone the name takes its own line and the kind, the
-      // issue and the time share the line under it; a two-column grid would stack the kind
-      // over a blank cell and put the time a line below both.
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
       <div className="min-w-0 basis-full">
@@ -106,7 +94,6 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
 }
 
 export function DocumentList({ project }: { project: string }): ReactNode {
-  // Documents upload the moment a file is picked or dropped; there is no staging step here.
   const upload = useArtifactUpload({ project }, { immediate: true });
   const documents = useQuery({
     queryKey: ["project", project, "artifacts"],

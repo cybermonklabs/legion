@@ -134,13 +134,14 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 	})
 
 	controlVersions := freeVersionsBelow(t, migrations[0].Version, len(heldTables))
+	const controlLockTimeout = time.Second
 	for i, table := range heldTables {
 		t.Run("control: alter table "+table+" add column", func(t *testing.T) {
 			name := fmt.Sprintf("%d_control_%s_add_column.up.sql", controlVersions[i], table)
 			statement := "alter table " + table + " add column lock_control integer"
 			control := controlMigration(t, name, statement)
 			store.locking = threeAttempts
-			fake := underLocking(store, 0)
+			fake := underLocking(store, controlLockTimeout)
 
 			locks := migrationLocks(t, store, control)
 			for _, lock := range locks {
@@ -201,9 +202,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 					t.Errorf("the runner's error lacks %q: %v", want, err)
 				}
 			}
-			if gaveUp := threeAttemptCount * pgmigrate.LockTimeout; waited < gaveUp {
+			if gaveUp := threeAttemptCount * controlLockTimeout; waited < gaveUp {
 				t.Errorf("the runner gave up %s after its first wait for the lock began, on the database's clock, short of %d attempts of the %s lock timeout",
-					waited.Round(time.Millisecond), threeAttemptCount, pgmigrate.LockTimeout)
+					waited.Round(time.Millisecond), threeAttemptCount, controlLockTimeout)
 			}
 			if slices.Contains(recordedVersions(t, store), control.Version) {
 				t.Errorf("the runner recorded %s, which gave up", name)
@@ -279,7 +280,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		return slices.Contains(versionFormMigrations, migration.Name)
 	})
 	store := openMigratedTestStore(t, below)
-	applyAbove(t, store, base, below, latestVersion, nil)
+	applyAbove(t, store, base, below, latestVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		with project as (
 			insert into projects (key, name, default_assignee) values ('LOCK', 'Locks', 'alice@example.com')
