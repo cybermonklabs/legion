@@ -22,30 +22,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A build before this one writes no node, so a document it removes leaves the node this build
-// wrote for it standing behind no row (graphcensus's orphaned class). A document this build then
-// makes of the same issue and name takes that address. Its create holds the issue's owner lock and has
-// found no row at the address, so the node there is the removed document's: the create states it
-// gone and then live, both under its own artifact.created event and dated at the new row's
-// created_at, and the new document's node carries no statement of the removed one's as its own.
-// The project census reads the new row as complete. The node can be live, or at a state a later
-// release marked it with while the document stood (laterNodeState),
-// which is no less the removed document's.
-//
-// The earlier build's removal takes the document's owner lock first, as every writer of the store
-// does: a settlement of the document, which the document's own room runs in the background, takes
-// the issue's owner lock, then the document's revision fence, then the document's row as a
-// version's insert checks its foreign key, and a removal that deleted the document without the
-// owner lock held its row and then waited at the delete's cascade into that fence, which the
-// settlement held: a deadlock, now and then, in the rows above. The last row forces that order
-// (removeBesideASettlement): a transaction holds the issue's owner lock and the fence while the
-// removal runs, and takes the document's row only once the removal waits. The removal must wait at
-// the issue's owner lock and finish after the settlement commits.
-//
-// Its controls are the create's gone step taken out: the node then states nothing for the new
-// document, and keeps the removed one's event and its one live statement; the gone step taken
-// for a live node alone, which moves the marked node live with no gone statement between; and
-// the removal's owner lock taken out, which deadlocks the last row.
 func TestADocumentMadeWhereAnOrphanedNodeStandsStatesItGoneThenLive(t *testing.T) {
 	t.Parallel()
 	for _, orphan := range []struct {
@@ -120,15 +96,6 @@ func markNodeState(t *testing.T, database *store.Store, kind, id, state string) 
 	}
 }
 
-// A later release can mark the node of a document a removal can take while its row stands, at the
-// sentinel (markNodeState). The node is still that row's: the row's own live statement, caused by
-// its artifact.created, is the newest statement a create or a removal made about the address, and
-// the mark is neither. So the project census reads the row as complete, and the backfill writes
-// nothing for it and leaves its node marked, with the state history it had.
-//
-// Its control is the census's own-statement read taken back to the newest state statement of any
-// cause: the mark is then the newest, at the sentinel, and the row has its own create event, so
-// the census names the row gone, and the backfill states the node gone and then live.
 func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -165,22 +132,6 @@ func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 	}
 }
 
-// A create's transaction can start while the removal of the document at its address is still
-// under way, as a release before this one serves that removal while a release rolls: the removal
-// holds the issue's owner lock, the create queues behind it, and the removal states the node gone
-// and deletes the row before it commits. The create dates its row
-// and its node's live statement with one time it reads from the database's clock after it holds
-// the issue's owner lock (graphstore.StatementTime), so that time is later than the removal's gone
-// statement: the node's newest state statement, read by the order the store appends it in and by
-// the order of its time alike, is the new document's live one, dated at its row's created_at.
-//
-// Its control is the create dated at its transaction's start (now()): its live statement is then
-// dated before the removal's gone one, and a read of the node's state as of now answers gone.
-//
-// Its document service runs on a fake clock nobody moves, a clocktest.New one, since no moment the
-// service reads off its clock reaches the database in this test: the settlements the issue's and
-// the first document's creates armed never run, so none of them queues on the issue's owner lock
-// the test holds, and the lock wait the test waits for is the create's alone.
 func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})

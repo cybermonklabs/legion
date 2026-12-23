@@ -187,17 +187,6 @@ type removedEvent struct {
 	Artifact model.Artifact `json:"artifact"`
 }
 
-// A person removes a document of an issue that is still untouched: one made by typing a title and
-// never written in. It goes whole - no row of the catalogue names it afterwards, a delete mark
-// among them - through either delete route, and the issue keeps its own record of it, because an
-// issue document's events are the issue's and carry no artifact id. A document that holds
-// anything, or that anything names, is refused 409 ARTIFACT_NOT_UNTOUCHED in words that say which
-// test it failed and is still there after the refusal, with no mark; a project's document is not
-// removed at all; a credential without the person scope and a closed issue are refused; the
-// removal closes the document's editor room once its transaction has committed; and a settlement
-// of the document that queued behind the removal for the issue's owner lock reads on only after
-// the commit, finds the document gone and ends saying nothing of it. These are the answers of the
-// release before the delete mark, which both builds give while a release rolls between them.
 func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -573,8 +562,6 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	})
 }
 
-// The removal's delete of the artifact row takes a retirement row with it, as it takes the other
-// cascading rows.
 func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -592,10 +579,6 @@ func TestAnUntouchedRetiredDocumentIsRemovedWhole(t *testing.T) {
 	assertNoRowNamesTheDocument(t, database, document.ID)
 }
 
-// An issue's decisions.md that plays no role, made by typing its title and never written in, is
-// removed as any untouched document is, as the release before the delete mark removed it: the
-// decisions step owes such a document its conversion, and the removal leaves it nothing to
-// convert.
 func TestUntouchedRoleLessDecisionsDocumentIsRemoved(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -619,8 +602,6 @@ func TestUntouchedRoleLessDecisionsDocumentIsRemoved(t *testing.T) {
 	assertNoRowNamesTheDocument(t, database, document.ID)
 }
 
-// The name a removed document held takes a new upload, which makes a document of its own: the
-// removal leaves no row under that name for the upload to be refused by.
 func TestRemovedNameTakesANewUpload(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -634,9 +615,6 @@ func TestRemovedNameTakesANewUpload(t *testing.T) {
 	}
 }
 
-// A document a database holds marked deleted - which no route of this build writes, and which a
-// database a build that wrote the mark served can hold - is answered 204 by either delete route,
-// and nothing changes: the mark and its count stand, and the row stays.
 func TestDeleteOfAMarkedDocumentChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -679,12 +657,6 @@ func TestDeleteOfAMarkedDocumentChangesNothing(t *testing.T) {
 	}
 }
 
-// A document a database holds marked deleted, on an issue closed since, is answered 204 by either
-// delete route before the closed issue's refusal (removeArtifact), and nothing changes: the row,
-// the mark and its count, and the document's events stay as they were. The control is the same
-// document with its mark cleared, as a restore of a build of the marked delete left it: both
-// routes refuse it 409 ISSUE_CLOSED and leave it as it was, so the 204s are the mark's, read
-// before the issue's state.
 func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -728,12 +700,6 @@ func TestDeleteOfAMarkedDocumentOfAClosedIssueChangesNothing(t *testing.T) {
 	}
 }
 
-// Removing the document the search fill's cursor names leaves the fill's progress row as it was,
-// and the boot's fill still runs after it. document_search_backfill holds one row (migration
-// 20261101182501), whose artifact_id is the keyset cursor: the highest document id the pass has
-// covered, and no row of that document's. A removal that deleted it where the cursor equals the
-// removed id would leave the table empty, and store.FillDocumentSearch, which the boot runs before
-// the server serves, would then fail its read of the row, so no process could start again.
 func TestRemovingTheDocumentTheSearchFillCursorNamesKeepsTheFillsProgressRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
