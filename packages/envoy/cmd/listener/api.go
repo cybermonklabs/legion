@@ -4898,16 +4898,17 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
 				slog.Uint64("read_revision", dropped.ReadRevision))
 		}
-		// A statement an earlier renewal of the request judged answers that renewal's refusals,
-		// which it logged, so each refusal is logged once per request.
-		if !stated.Judged() {
-			for _, refused := range renewal.Superseded {
-				logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
-					slog.String("role", refused.Role), slog.String("session_id", body.SessionID),
-					slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
-					slog.Uint64("stated_holder_epoch", stated.Epoch(refused.Role)),
-					slog.Uint64("holder_epoch", refused.HolderEpoch))
+		// A refusal a renewal earlier in the request made is answered again here, and that
+		// renewal logged it, so each refusal is logged once per request.
+		for _, refused := range renewal.Superseded {
+			if stated.Refused(refused.Role) {
+				continue
 			}
+			logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
+				slog.String("role", refused.Role), slog.String("session_id", body.SessionID),
+				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
+				slog.Uint64("stated_holder_epoch", stated.Epoch(refused.Role)),
+				slog.Uint64("holder_epoch", refused.HolderEpoch))
 		}
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
@@ -5216,9 +5217,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			d.consumers.registrations.mark(body.SessionID)
 			// The full path renews the session's claims again, at the registration time its own
-			// entry write stamps, under this path's judgement of the stated epochs: the request
-			// judged each against the claim as it found it, and a claim this path's renewal
-			// adopted at a raised epoch is no claim the request is refused over.
+			// entry write stamps, under this path's judgement of the stated epochs: a role this
+			// path refused stays refused, and a role it renewed passes, since its adoption may
+			// have raised the claim's epoch past the one stated. A role it neither renewed nor
+			// refused holds no judgement to keep, and the full path judges it against the claim
+			// it reads.
 			stated = stated.JudgedBy(renewal)
 		}
 		// A registration whose admission cleared another principal was counted on the full path

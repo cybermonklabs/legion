@@ -49,7 +49,8 @@ type RoleRenewal struct {
 	// role (RenewRoleClaims' stated), and the claim read before the write, or from the leader
 	// after a write that lost its compare-and-swap, carries a later one, so the renewal wrote
 	// nothing for it. Under a statement a renewal earlier in the same request judged
-	// (HolderStatement.JudgedBy) it is that renewal's refusals, answered again. A registration
+	// (HolderStatement.JudgedBy) it holds that renewal's refusals, answered again, beside this
+	// renewal's own refusals of roles that renewal neither renewed nor refused. A registration
 	// that states no epoch refuses none. The caller logs each refusal at the level of the
 	// registration path it chose, as it logs Dropped.
 	Superseded []SupersededRenewal
@@ -191,10 +192,10 @@ func (renewalSuperseded) Is(target error) bool { return target == errRoleEffectS
 // RoleRenewal.Superseded with the epoch of that claim, and is neither a failure nor recorded as
 // one. A role it states no epoch for, or maps to 0, and a claim whose holder its holder test does
 // not show, are renewed as the paragraphs above say and are never refused as superseded
-// (HolderStatement.of, renewRoleClaim). A statement a renewal earlier in the same request judged
-// (HolderStatement.JudgedBy) judges nothing again: each role that renewal refused is answered as
-// it refused it, with no read or write of its claim, and every other role is renewed as a role
-// stated with no refusal.
+// (HolderStatement.of, renewRoleClaim). Under a statement a renewal earlier in the same request
+// judged (HolderStatement.JudgedBy), each role that renewal refused is answered as it refused it,
+// with no read or write of its claim, each role it renewed is renewed as a role stated with no
+// refusal, and every other role is judged as above against the claim this renewal reads.
 func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, stated HolderStatement) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)

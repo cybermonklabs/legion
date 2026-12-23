@@ -1555,13 +1555,14 @@ func TestARoleEffectStatingANullOrZeroEpochGetsTodaysChecks(t *testing.T) {
 // (granted to a stand-in, then written again naming the session), so the heartbeat keeps the
 // unchanged path, whose renewal adopts the claim stating E0 and raises its epoch. The fence's
 // leader read of the session's known-session record then fails. The answer refuses nothing, the
-// claim names the process at an epoch above E0, and at most one line says a renewal was refused.
+// claim names the process at an epoch above E0, and no line says a renewal was refused, at Debug
+// or above: neither path refuses the role.
 func TestAnUnchangedHeartbeatWhoseFenceFailsJudgesEachStatedEpochOnce(t *testing.T) {
 	t.Parallel()
 	const role, standIn = "epoch-judged-once", "ses_epoch_judged_once_stand_in"
 	url := testnats.URL(t)
 	reads := &knownLeaderReads{}
-	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}})
+	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
 	reads.open(t, url)
 	registry := c.a.harness.registry
 	s := newCauseSession(t, "epoch_judged_once", "notifications.team.judged")
@@ -1597,7 +1598,7 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsJudgesEachStatedEpochOnce(t *testing
 		return errors.New("the fence's leader read failed")
 	}, nil)
 	fullBefore, unchangedBefore := c.a.registrations(t)
-	linesBefore := c.a.logCount(supersededRenewalLine, s.id)
+	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
 	what := "the heartbeat stating " + role + "'s epoch before its adoption, whose fence fails"
 
 	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: before.HolderEpoch()}), what, wantFullPath)
@@ -1614,7 +1615,200 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsJudgesEachStatedEpochOnce(t *testing
 	if after := epochLeaderClaim(t, registry, role); after.HolderSessionID != s.id || after.ClientInstanceID != holdingProcess || after.HolderEpoch() <= before.HolderEpoch() {
 		t.Errorf("after %s the leader holds %+v for %s, want %s's claim naming %s at the epoch its adoption raised above %d", what, after, role, s.id, holdingProcess, before.HolderEpoch())
 	}
-	if lines := c.a.logCount(supersededRenewalLine, s.id) - linesBefore; lines > 1 {
-		t.Errorf("%s wrote %d lines %q, want at most one: one request judges each stated epoch once", what, lines, supersededRenewalLine)
+	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 0 {
+		t.Errorf("%s wrote the lines %q, want none: one request judges each stated epoch once, and its own adoption refuses nothing", what, lines)
+	}
+}
+
+// failingClaimLeaderReads is the role bucket with each read of role's claim from the bucket
+// stream's leader (NewestFromLeader, bus.LeaderReads) failed with errFailedClaimLeaderRead while
+// failing holds, and answered by leader, the handle it stands in for, otherwise. Every other call
+// is the bucket's own.
+type failingClaimLeaderReads struct {
+	natsgo.KeyValue
+	leader  bus.KeyValue
+	role    string
+	failing *atomic.Bool
+}
+
+var errFailedClaimLeaderRead = errors.New("injected failure of a leader read of the claim")
+
+func (kv failingClaimLeaderReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.role && kv.failing.Load() {
+		return nil, errFailedClaimLeaderRead
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// An unchanged heartbeat whose renewal of a role failed judged no epoch for that role, so where
+// its admission fence then fails, the full path that follows in the same request judges the epoch
+// against the claim it reads, as a registration on that path alone would. The session's process
+// holds the role's claim at E, and the heartbeat states E-1. Each leader read of the claim between
+// the heartbeat's admission and its fence fails, so the unchanged path's renewal fails, and the
+// fence's leader read of the session's known-session record fails too. The answer refuses the
+// role superseded, the full path writes nothing for it, so the claim the leader holds keeps its
+// revision, and one line says the renewal was refused, at Info: the full path's own, since the
+// unchanged path refused nothing.
+func TestAnUnchangedHeartbeatWhoseRenewalAndFenceFailLeavesTheEpochToTheFullPath(t *testing.T) {
+	t.Parallel()
+	const role = "epoch-judged-on-the-full-path"
+	url := testnats.URL(t)
+	reads := &knownLeaderReads{}
+	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
+	reads.open(t, url)
+	registry := c.a.harness.registry
+	s := newCauseSession(t, "epoch_full_path_judges", "notifications.team.full-path-judges")
+	s.body = s.body.with("client_instance_id", holdingProcess)
+	c.register(t, s, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.a.postOK(t, "/v1/roles/set", string(claim))
+	c.fullThenUnchanged(t, s, "the session's claim of "+role)
+	before := epochLeaderClaim(t, registry, role)
+	if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() <= 1 {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", before, role, s.id, holdingProcess)
+	}
+	stated := before.HolderEpoch() - 1
+	var failing, fenced atomic.Bool
+	swapRegistryRoleHandle(t, registry, func(old bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(failingClaimLeaderReads{KeyValue: old.Legacy(), leader: old, role: role, failing: &failing}, old.WatchHandle(), old.Streams())
+	})
+	// The heartbeat's first leader read of its known-session record is its admission's, and its
+	// second the fence's, after its renewal, so each read of the claim between them is the
+	// unchanged path's.
+	reads.arm(s.id, func(_ context.Context, n int) error {
+		switch n {
+		case 1:
+			failing.Store(true)
+		case 2:
+			failing.Store(false)
+			fenced.Store(true)
+			return errors.New("the fence's leader read failed")
+		}
+		return nil
+	}, nil)
+	fullBefore, unchangedBefore := c.a.registrations(t)
+	failedBefore := c.a.logCount(errFailedClaimLeaderRead.Error(), s.id)
+	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
+	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose renewal of it and whose fence fail", stated, role)
+
+	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: stated}), what, wantFullPath)
+
+	reads.disarm()
+	failing.Store(false)
+	fullAfter, unchangedAfter := c.a.registrations(t)
+	failed := c.a.logCount(errFailedClaimLeaderRead.Error(), s.id) - failedBefore
+	if !fenced.Load() || unchangedAfter-unchangedBefore != 1 || fullAfter-fullBefore != 1 || failed != 1 {
+		t.Fatalf("UNKNOWN: %s failed its fence %t, moved envoy_listener_registrations_total unchanged by %d and full by %d, and wrote %d lines naming the failed read of the claim, not an unchanged path whose renewal of %s failed once and whose fence failed, and the full path after it, so the row tests nothing",
+			what, fenced.Load(), unchangedAfter-unchangedBefore, fullAfter-fullBefore, failed, role)
+	}
+	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v: the unchanged path judged no epoch for %s, so the full path judges it against the claim at epoch %d", what, refusals, superseded, role, before.HolderEpoch())
+	}
+	if after := epochLeaderClaim(t, registry, role); after.Revision != before.Revision {
+		t.Errorf("after %s the leader holds %+v for %s at revision %d, want the claim it held before at revision %d: the full path renewed a claim whose epoch is later than the one stated", what, after, role, after.Revision, before.Revision)
+	}
+	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 1 || lines[0].Level != "INFO" {
+		t.Errorf("%s wrote the lines %q, want one at INFO: the full path's own refusal, which no earlier renewal of the request logged", what, lines)
+	}
+}
+
+// supersededRenewalLogLine is one line the registration route wrote of a renewal refused as
+// superseded (supersededRenewalLine), as a row reads it: raw is the line itself.
+type supersededRenewalLogLine struct {
+	raw         string
+	Level       string  `json:"level"`
+	Stated      *uint64 `json:"stated_holder_epoch"`
+	HolderEpoch *uint64 `json:"holder_epoch"`
+}
+
+func (l supersededRenewalLogLine) String() string { return l.raw }
+
+// supersededRenewalLines is each line rig's log holds of a renewal refused as superseded that
+// names sessionID, in the order the listener wrote them.
+func supersededRenewalLines(t *testing.T, rig *causeRig, sessionID string) []supersededRenewalLogLine {
+	t.Helper()
+	var lines []supersededRenewalLogLine
+	for entry := range strings.Lines(rig.harness.logs.String()) {
+		if !strings.Contains(entry, supersededRenewalLine) || !strings.Contains(entry, sessionID) {
+			continue
+		}
+		line := supersededRenewalLogLine{raw: strings.TrimSpace(entry)}
+		if err := json.Unmarshal([]byte(entry), &line); err != nil {
+			t.Fatalf("decode the listener's line %s: %v", entry, err)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// An unchanged heartbeat refused as superseded whose admission fence then fails stays refused on
+// the full path that follows in the same request, which answers the refusal the unchanged path
+// made: the request judged the epoch once, against the claim as it found it. The session's
+// process holds the role's claim at E, and the heartbeat, whose only change is its holder_epochs,
+// states E-1 for it; the fence's leader read of the session's known-session record fails. The
+// answer refuses the role superseded, the leader holds the claim it held before, and the listener
+// writes one line of the refusal, the unchanged path's at Debug, carrying the stated epoch and the
+// epoch of the claim that refused it.
+func TestAnUnchangedHeartbeatRefusedAsSupersededWhoseFenceFailsStaysRefused(t *testing.T) {
+	t.Parallel()
+	const role = "epoch-refused-once"
+	url := testnats.URL(t)
+	reads := &knownLeaderReads{}
+	c := newCauseCaseOn(t, url, causeRigConfig{knownOptions: []session.KnownSessionsOption{session.WithKnownSessionBucketWrap(reads.wrap)}, debugLogs: true})
+	reads.open(t, url)
+	registry := c.a.harness.registry
+	s := newCauseSession(t, "epoch_refused_once", "notifications.team.refused-once")
+	s.body = s.body.with("client_instance_id", holdingProcess)
+	c.register(t, s, "the first registration", wantFullPath)
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	claim, err := json.Marshal(map[string]string{"session_id": s.id, "role": role, "client_instance_id": holdingProcess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.a.postOK(t, "/v1/roles/set", string(claim))
+	c.fullThenUnchanged(t, s, "the session's claim of "+role)
+	before := epochLeaderClaim(t, registry, role)
+	if before.HolderSessionID != s.id || before.ClientInstanceID != holdingProcess || before.HolderEpoch() <= 1 {
+		t.Fatalf("UNKNOWN: the leader holds %+v for %s, not a claim of %s's process %s at an epoch above 1, so the row tests nothing", before, role, s.id, holdingProcess)
+	}
+	stated := before.HolderEpoch() - 1
+	// The heartbeat's first leader read of its known-session record is its admission's, and its
+	// second the fence's, after its entry write and its renewal.
+	var fenced atomic.Bool
+	reads.arm(s.id, func(_ context.Context, n int) error {
+		if n != 2 {
+			return nil
+		}
+		fenced.Store(true)
+		return errors.New("the fence's leader read failed")
+	}, nil)
+	fullBefore, unchangedBefore := c.a.registrations(t)
+	linesBefore := len(supersededRenewalLines(t, c.a, s.id))
+	what := fmt.Sprintf("the heartbeat stating epoch %d for %s, whose fence fails", stated, role)
+
+	answer := c.registerBody(t, s, s.body.with("holder_epochs", map[string]uint64{role: stated}), what, wantFullPath)
+
+	reads.disarm()
+	fullAfter, unchangedAfter := c.a.registrations(t)
+	if !fenced.Load() || unchangedAfter-unchangedBefore != 1 || fullAfter-fullBefore != 1 {
+		t.Fatalf("UNKNOWN: %s failed its fence %t and moved envoy_listener_registrations_total unchanged by %d and full by %d, not an unchanged path whose fence failed and the full path after it, so the row tests nothing",
+			what, fenced.Load(), unchangedAfter-unchangedBefore, fullAfter-fullBefore)
+	}
+	superseded := []listenerwire.RoleEffectRefusal{{Role: role, Reason: supersededReason}}
+	if refusals := heartbeatRefusals(t, what, answer); !slices.Equal(refusals, superseded) {
+		t.Errorf("%s answered role_refusals %+v, want %+v: the unchanged path refused %s, and the full path answers that refusal again", what, refusals, superseded, role)
+	}
+	if after := epochLeaderClaim(t, registry, role); !reflect.DeepEqual(after, before) {
+		t.Errorf("after %s the leader holds %+v for %s, want %+v: a refused renewal writes nothing on either path", what, after, role, before)
+	}
+	if lines := supersededRenewalLines(t, c.a, s.id)[linesBefore:]; len(lines) != 1 || lines[0].Level != "DEBUG" ||
+		lines[0].Stated == nil || *lines[0].Stated != stated || lines[0].HolderEpoch == nil || *lines[0].HolderEpoch != before.HolderEpoch() {
+		t.Errorf("%s wrote the lines %q, want one at DEBUG, the unchanged path's, carrying stated_holder_epoch %d and holder_epoch %d: the full path answers that path's refusal again and does not log it twice",
+			what, lines, stated, before.HolderEpoch())
 	}
 }

@@ -3,20 +3,25 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -164,6 +169,21 @@ type causeRigConfig struct {
 	relayClock *clocktest.Fake
 	// grantNow replaces the clock of the delivery's no-grant backoff where set.
 	grantNow func() time.Time
+	// debugLogs keeps the lines of the rig's routes and session delivery from Debug up in the
+	// harness's log (debugLoggerTo), where the harness keeps them from Info: a registration on the
+	// unchanged path writes its own lines at Debug (registrationLogLevel).
+	debugLogs bool
+}
+
+// debugLoggerTo is the logger logging.NewWithWriter builds for machineID over w, keeping lines from
+// Debug up rather than from Info. The logging package builds no logger below Info, so this sets the
+// slog logger through the wrapper's unexported field, before any goroutine holds the wrapper.
+func debugLoggerTo(machineID string, w io.Writer) *logging.Logger {
+	logger := logging.NewWithWriter(machineID, w)
+	field := reflect.ValueOf(logger).Elem().FieldByName("logger")
+	debug := slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Set(reflect.ValueOf(debug))
+	return logger
 }
 
 // causeRig is one listener of a row: a relay rig whose routes read its own known-session store and
@@ -189,6 +209,9 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		interests = testnats.Connect(t, cfg.interestURL)
 	}
 	harness := newListenerDeliveryHarnessOver(t, client, interests, nil, cfg.storeOptions, cfg.sessionOptions...)
+	if cfg.debugLogs {
+		harness.config.logger = debugLoggerTo("test", harness.logs)
+	}
 	deliveryURL := url
 	if cfg.deliveryURL != "" {
 		deliveryURL = cfg.deliveryURL
