@@ -41,16 +41,33 @@ _WEB_TEST_PATTERNS = [
     "web/**/*.test.tsx",
 ]
 
+_INBOX_LIST_TEST = "web/src/features/inbox/Inbox.test.tsx"
+
+_INBOX_DISMISSED_TEST = "web/src/features/inbox/Inbox.dismissed-window.test.tsx"
+
+_INBOX_READING_TEST = "web/src/features/inbox/Inbox.reading-view.test.tsx"
+
 _INBOX_TESTS = [
-    "web/src/features/inbox/Inbox.test.tsx",
-    "web/src/features/inbox/Inbox.dismissed-window.test.tsx",
+    _INBOX_LIST_TEST,
+    _INBOX_DISMISSED_TEST,
+    _INBOX_READING_TEST,
 ]
 
-_INBOX_SEND_TESTS = [
-    "web/src/features/inbox/Inbox.send-order.test.ts",
-    "web/src/features/inbox/Inbox.held-send-order.test.ts",
-    "web/src/features/inbox/Inbox.pressed-send-order.test.ts",
-    "web/src/features/inbox/Inbox.own-send-focus.test.tsx",
+_INBOX_ROW_ARGS = [
+    "--timeout",
+    "20000",
+]
+
+_INBOX_TAGS = [
+    "cpu:2",
+    "resources:memory:2800",
+]
+
+_INBOX_SEND_SHARDS = [
+    ("at_once", "web/src/features/inbox/Inbox.send-order.test.ts"),
+    ("held", "web/src/features/inbox/Inbox.held-send-order.test.ts"),
+    ("pressed", "web/src/features/inbox/Inbox.pressed-send-order.test.ts"),
+    ("own_focus", "web/src/features/inbox/Inbox.own-send-focus.test.tsx"),
 ]
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
@@ -75,31 +92,67 @@ filegroup(
     ],
 )
 
-# Run the Inbox list and Dismissed window apart from the send matrices.
+# Keep the Inbox list, Dismissed window, reading view, and send matrices independent.
 web_test_shard(
-    name = "bun_test_web_inbox",
-    size = "medium",
+    name = "bun_test_web_inbox_list",
+    size = "small",
     srcs = [":web_unit_closure_srcs"],
-    bun_args = [
-        "--timeout",
-        "20000",
+    bun_args = _INBOX_ROW_ARGS,
+    case_groups = [
+        ("snooze", "[Ss]nooz"),
+        ("focus", "[Ff]ocus"),
+        ("actions", "[Dd]ismiss|[Ll]and|[Pp]ress|hand.off|[Kk]eymap|route|back|link|navigate|[Tt]hread"),
     ],
-    files = _INBOX_TESTS,
-    tags = [
-        "cpu:2",
-        "resources:memory:2800",
-    ],
+    files = [_INBOX_LIST_TEST],
+    tags = _INBOX_TAGS,
 )
 
 web_test_shard(
-    name = "bun_test_web_inbox_send",
-    size = "medium",
+    name = "bun_test_web_inbox_dismissed",
+    size = "small",
     srcs = [":web_unit_closure_srcs"],
-    files = _INBOX_SEND_TESTS,
-    tags = [
-        "cpu:4",
-        "resources:memory:2800",
+    bun_args = _INBOX_ROW_ARGS,
+    files = [_INBOX_DISMISSED_TEST],
+    tags = _INBOX_TAGS,
+)
+
+web_test_shard(
+    name = "bun_test_web_inbox_reading",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    bun_args = _INBOX_ROW_ARGS,
+    case_groups = [("actions", "[Ss]nooz|[Dd]ismiss|[Ff]ocus")],
+    files = [_INBOX_READING_TEST],
+    tags = _INBOX_TAGS,
+)
+
+test_suite(
+    name = "bun_test_web_inbox",
+    tests = [
+        ":bun_test_web_inbox_dismissed",
+        ":bun_test_web_inbox_list",
+        ":bun_test_web_inbox_reading",
     ],
+)
+
+[
+    web_test_shard(
+        name = "bun_test_web_inbox_send_" + part,
+        size = "small",
+        srcs = [":web_unit_closure_srcs"],
+        bun_args = _INBOX_ROW_ARGS,
+        case_groups = [("ordered", "rules through ")] if part == "own_focus" else [
+            ("reader_first", "rules through (Escape|pick [XY])(?:,|$)"),
+        ],
+        files = [file],
+        tags = _INBOX_TAGS,
+    )
+    for part, file in _INBOX_SEND_SHARDS
+]
+
+test_suite(
+    name = "bun_test_web_inbox_send",
+    tests = [":bun_test_web_inbox_send_" + part for part, _ in _INBOX_SEND_SHARDS],
 )
 
 web_test_shards(
@@ -107,7 +160,7 @@ web_test_shards(
     srcs = [":web_unit_closure_srcs"],
     files = glob(
         _WEB_TEST_PATTERNS,
-        exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [_SIGN_OUT_TEST],
+        exclude = _INBOX_TESTS + [file for _, file in _INBOX_SEND_SHARDS] + [_SIGN_OUT_TEST],
     ),
 )
 

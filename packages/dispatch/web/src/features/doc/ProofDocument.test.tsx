@@ -571,9 +571,13 @@ test("ProofDocument reports connection status and pending edits through the tool
 
 test("the margin's wait for this browser's edits is answered by a report taken after it, and by its bound", async () => {
   const { margin, pending, sync, view } = renderProofDocument();
+  const placement = Promise.withResolvers<void>();
+  const priorReport = window.__dispatchPlacementReport;
+  window.__dispatchPlacementReport = () => placement.resolve();
 
   try {
     await sync();
+    await act(() => placement.promise);
     await waitFor(() => expect(margin.current?.documentBridge).toBeDefined());
     const bridge = margin.current?.documentBridge;
     if (bridge === undefined) throw new Error("expected a registered document");
@@ -623,9 +627,10 @@ test("the margin's wait for this browser's edits is answered by a report taken a
         stored: true,
       })
     );
-    await bridge.whenSent(0);
+    await act(() => bridge.whenSent(0));
   } finally {
     view.unmount();
+    window.__dispatchPlacementReport = priorReport;
   }
 });
 

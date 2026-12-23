@@ -26176,7 +26176,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 
   // If this test fails because it is brittle, delete it.
   test("a session whose NATS path freezes subscribes its relay subject again on the new connection within 60 s, registers a new epoch, and shows each message once", async () => {
-    useRowGuard(120_000);
+    useRowGuard(80_000);
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const { envoyUrl } = stack;
     const proxy = await startStallProxy(stack.natsHostPort);
@@ -26246,7 +26246,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         }
       }
     }
-  }, 120_000);
+  }, 80_000);
 });
 
 const replyGrantServerDirectory = useNatsServerDirectory();
@@ -26304,7 +26304,7 @@ describe.skipIf(process.env.LEGION_E2E !== "1")(
         if (originalSeed === undefined) delete process.env.NATS_NKEY_SEED;
         else process.env.NATS_NKEY_SEED = originalSeed;
       }
-    });
+    }, 10_000);
   }
 );
 

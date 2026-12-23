@@ -242,7 +242,7 @@ export async function holdListReads(
   queryClient: QueryClient
 ): Promise<(() => Promise<void>) | null> {
   if (timing === "at once") return null;
-  return timing === "later" ? travelOverList() : pressOverList(queryClient);
+  return timing === "later" ? (await travelOverList()).leave : pressOverList(queryClient);
 }
 
 function ownSendCase(

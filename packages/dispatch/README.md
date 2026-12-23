@@ -335,9 +335,9 @@ From the repository root, `bazel test //packages/dispatch:bun_test` runs the web
 Bazel groups most tests by directory and gives each group only its imported files and the
 paths it reads from `web/test-reads.bzl`. For example, run
 `//packages/dispatch:bun_test_web_main_features_refs` for `web/src/features/refs`.
-The Inbox and its send-order tests have separate targets (`bun_test_web_inbox` and
-`bun_test_web_inbox_send`). Run the sign-out case separately with
-`//packages/dispatch:bun_test_web_sign_out`.
+`//packages/dispatch:bun_test_web_inbox` runs the Inbox list, Dismissed window, and reading view
+in separate shards. `//packages/dispatch:bun_test_web_inbox_send` runs the send-order tests.
+Run the sign-out case separately with `//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app
