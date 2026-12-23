@@ -142,7 +142,7 @@ func TestListWorkflowRunJobsAsksForATokenPerPage(t *testing.T) {
 			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(5)})
 		}
 	})
-	jobs, err := ListWorkflowRunJobs(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
+	jobs, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
 	if err != nil {
 		t.Fatalf("ListWorkflowRunJobs across a token's expiry: %v", err)
 	}
@@ -431,7 +431,7 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	jobs, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 42)
+	jobs, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 42)
 	if err != nil {
 		t.Fatalf("ListWorkflowRunJobs: %v", err)
 	}
@@ -502,7 +502,7 @@ func TestListWorkflowRunJobsPaginatesAcrossPages(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	jobs, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 7)
+	jobs, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 7)
 	if err != nil {
 		t.Fatalf("ListWorkflowRunJobs: %v", err)
 	}
@@ -525,6 +525,49 @@ func repeatJobItems(n int) []map[string]any {
 	return items
 }
 
+// TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal: the listing of a run's
+// latest attempt is whole where its two pages hold every job GitHub counts, and not whole where
+// the second page repeats the first page's jobs, though the jobs listed then outnumber the total,
+// where the second page comes back empty, or where GitHub counts one job more on the second page
+// than on the first, though the jobs listed reach the first page's count.
+func TestTheLatestAttemptsJobsListingIsWholeOnlyWhereItsJobsReachOneTotal(t *testing.T) {
+	t.Parallel()
+	named := func(from, n int) []map[string]any {
+		items := make([]map[string]any, n)
+		for i := range n {
+			items[i] = map[string]any{"name": fmt.Sprintf("job-%d", from+i), "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:01:00Z"}
+		}
+		return items
+	}
+	held := runJobsPageSize + 1
+	for _, row := range []struct {
+		name        string
+		secondTotal int
+		second      []map[string]any
+		listed      int
+		whole       bool
+	}{
+		{"two pages that hold every job", held, named(runJobsPageSize, 1), held, true},
+		{"a second page that repeats the first", held, named(0, runJobsPageSize), 2 * runJobsPageSize, false},
+		{"a second page that comes back empty", held, nil, runJobsPageSize, false},
+		{"a total that grows between the pages", held + 1, named(runJobsPageSize, 1), held, false},
+	} {
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/actions/runs/7/jobs", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("page") == "2" {
+				mustEncode(t, w, map[string]any{"total_count": row.secondTotal, "jobs": append([]map[string]any{}, row.second...)})
+				return
+			}
+			githubtest.LinkNextPage(w, r, 2)
+			mustEncode(t, w, map[string]any{"total_count": held, "jobs": named(0, runJobsPageSize)})
+		})
+		jobs, whole, err := ListWorkflowRunJobs(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
+		if err != nil || len(jobs) != row.listed || whole != row.whole {
+			t.Errorf("%s: listed %d jobs, whole %t, %v; want %d jobs, whole %t and no error", row.name, len(jobs), whole, err, row.listed, row.whole)
+		}
+	}
+}
+
 func TestListWorkflowRunJobsUpstream404IsWrapped(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -533,7 +576,7 @@ func TestListWorkflowRunJobsUpstream404IsWrapped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	_, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 404)
+	_, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 404)
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("ListWorkflowRunJobs: err = %v, want an error naming the 404 status", err)
 	}
@@ -547,7 +590,7 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	})
 	client := fake.newTestClient()
 
-	_, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 500)
+	_, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), client, "acme", "widgets", 500)
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("ListWorkflowRunJobs: err = %v, want an error naming the 500 status", err)
 	}
@@ -621,7 +664,7 @@ func TestRunReadsTellNotFoundAndRefusedApart(t *testing.T) {
 			return err
 		},
 		"the latest attempt's jobs": func(c *githubapp.Client) error {
-			_, err := ListWorkflowRunJobs(t.Context(), clock.Real(), c, "acme", "widgets", 7)
+			_, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), c, "acme", "widgets", 7)
 			return err
 		},
 		"one attempt's jobs": func(c *githubapp.Client) error {
@@ -835,7 +878,7 @@ func runListingReads(t *testing.T) []runListingRead {
 			}},
 		{"the latest attempt's jobs", "/jobs", "jobs", repeatJobItems(runJobsPageSize), "",
 			func(c *githubapp.Client) (int, error) {
-				jobs, err := ListWorkflowRunJobs(t.Context(), clock.Real(), c, "acme", "widgets", 7)
+				jobs, _, err := ListWorkflowRunJobs(t.Context(), clock.Real(), c, "acme", "widgets", 7)
 				return len(jobs), err
 			}},
 	}

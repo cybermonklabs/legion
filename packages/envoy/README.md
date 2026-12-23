@@ -135,10 +135,13 @@ The Bazel targets in each package's `BUILD.bazel` show how CI runs each, in the 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
 
-`modelreplay` tests need the pinned Quint and its Rust evaluator from `.github/ci-tools.yaml`; the package is outside `internal/` so that another module's model replays, the daemon's among them, can import it.
-From the repository root, run `bash .github/actions/install-model-tools/install.sh <tools dir>`, on a host its header comment describes.
-Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
-The tests fail if Quint or its evaluator is missing.
+Model replays run with the pinned Quint CLI and Rust evaluator. The daemon's replays also import
+`modelreplay`. Bazel replay targets put the CLI on `PATH`, set `QUINT_HOME`, and declare the pin
+rows as `QUINT_ROW` and `QUINT_EVALUATOR_ROW`.
+
+For a direct run, use `bash .github/actions/install-model-tools/install.sh <tools dir>` from the
+repository root on a host the script supports. Add the printed CLI's directory to `PATH` and
+export `QUINT_HOME`. The replays fail if a required tool or pin is missing.
 
 `internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
 
@@ -367,6 +370,8 @@ A token sees no private project unless it names it, whatever its project scope.
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
+  The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.

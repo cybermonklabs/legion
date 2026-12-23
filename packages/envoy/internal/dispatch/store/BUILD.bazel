@@ -112,6 +112,7 @@ go_test(
         "agent_token_expiry_migration_test.go",
         "agent_token_scopes_issue_create_migration_test.go",
         "agent_token_scopes_p0_migration_test.go",
+        "agent_token_scopes_settings_migration_test.go",
         "apply_order_test.go",
         "approval_hand_back_migrations_test.go",
         "architecture_sources_per_repo_migration_test.go",
@@ -135,6 +136,7 @@ go_test(
         "d0_rollback_test.go",
         "definitions_migration_test.go",
         "delivery_pull_requests_head_repo_migration_test.go",
+        "delivery_pull_requests_title_only_keys_migration_test.go",
         "delivery_rank_migration_test.go",
         "deployer_key_test.go",
         "doc_compaction_owed_migration_test.go",
@@ -181,6 +183,7 @@ go_test(
         "issues_search_fastupdate_migrations_test.go",
         "issues_search_spec_migrations_test.go",
         "item_blocks_migrations_test.go",
+        "jobs_final_proof_migration_test.go",
         "large_arguments_test.go",
         "lease_callers_test.go",
         "lock_discipline_test.go",
@@ -289,6 +292,7 @@ go_test(
         "refs_forms_migrations_test.go",
         "refs_grammar_migrations_test.go",
         "refs_store_forms_migrations_test.go",
+        "relay_pool_test.go",
         "repo_projects_migration_test.go",
         "request_key_wire_migration_test.go",
         "request_time_test.go",
@@ -345,6 +349,7 @@ go_test(
         anchored(MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
         # version_text_inventory_test.go reads the module's non-test Go source and module path.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
@@ -393,6 +398,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
@@ -450,6 +456,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    data = ["@dispatch_migrations_base//:base"],
     env_inherit = [
         "DISPATCH_CARRIES_VERSION_SIZE_URL",
         "DISPATCH_SESSION_TITLES_SCALE_LOAD",

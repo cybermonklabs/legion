@@ -12,18 +12,53 @@ tool_harness_test(
     src = "e2e/stage1-skeleton.sh",
     data = [
         "//packages/daemon/cmd/legion",
+        "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//scripts/e2e/lib:reads_stage1_skeleton",
     ],
-    env = {"LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)"},
+    env = {
+        "LEGION_STAGE1_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "LEGION_STAGE1_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+    },
     services = ["postgres"],
     tags = ["x86_64"],
     tools = [
         "jq",
         "postgresql",
         "tmux",
+    ],
+)
+
+# keep
+_AIRLOCK_COMMANDS = [
+    "//packages/envoy/cmd/cipher",
+    "//packages/envoy/cmd/cipher-devrelay",
+    "//packages/envoy/cmd/cipher-helper",
+    "//packages/envoy/cmd/cipherd",
+    "//packages/envoy/cmd/dev-oidc-issuer",
+    "//packages/envoy/cmd/dev-proxy-stands",
+]
+
+# keep
+tool_harness_test(
+    name = "pod_airlock_test",
+    size = "large",
+    src = "e2e/pod-airlock.sh",
+    data = _AIRLOCK_COMMANDS + [
+        "//packages/envoy/scripts:airlock_stack",
+        "//scripts/e2e/lib:transcript.sh",
+    ],
+    deadline = 840,
+    env = {"AIRLOCK_COMMANDS": " ".join(["$(rlocationpath %s)" % command for command in _AIRLOCK_COMMANDS])},
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = [
+        "gh",
+        "git",
+        "jq",
+        "postgresql",
     ],
 )
 
@@ -481,6 +516,7 @@ control_inventory_test(
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
         "//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name",
+        "//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_scope_fixed_session",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_p0",
@@ -490,6 +526,8 @@ control_inventory_test(
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_other_project",
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_owner",
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_v1_only",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_scope_no_refusal",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_scope_skip_v1",
         "//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue",
         "//packages/envoy/internal/dispatch/store:control_issue_create_clients_old_constraint",
         "//packages/envoy/internal/dispatch/store:control_issue_create_receiver_backfill",

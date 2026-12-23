@@ -90,17 +90,13 @@ export function attributionInputs(
  *
  * The transcript is recorded as the bootstrapped session before the registration; the jj
  * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
- * A 4xx registration refusal, and any failure after a registration, exit the process, except
- * once the session's stop has begun ({@link ClaimSession.stop}): the stop ends the process
- * itself, and an exit in its middle would cut its role release and its DELETE short. The host's
- * stop can begin before this session hears of its own: in RPC mode a SIGTERM runs pi-envoy's stop
- * and emits no `session_shutdown`. A refusal or a failure that comes then, such as a ready the
- * daemon refuses once its registration deadline retired this process, exits once the host's stop
- * has ended, and at most at its bound (`exitAfterHostStop`), with the same status.
+ * A registration failure waits for the host's exit pass rather than cutting off Envoy
+ * deregistration. In RPC mode a SIGTERM may have started that pass without a `session_shutdown`.
  */
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly startShutdown?: () => Promise<void> | undefined;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -176,10 +172,17 @@ export function createClaimSession(
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
-      // A boot the session's stop overtook exits nothing: the stop ends the process itself. A boot
-      // that fails while the host's stop runs exits once that stop has ended.
-      stop: () => {
-        if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+      // A shutdown the session already observed owns the exit.
+      stop: (stage) => {
+        if (stopped.signal.aborted) return;
+        if (stage === "registered") return exitAfterHostStop(deps, 1);
+        return exitAfterHostStop(
+          {
+            exitProcess: deps.exitProcess,
+            hostStop: () => deps.hostStop() ?? deps.startShutdown?.(),
+          },
+          1
+        );
       },
     });
   };

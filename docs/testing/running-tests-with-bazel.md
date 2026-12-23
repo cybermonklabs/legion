@@ -4,7 +4,7 @@ Every modelled Go test, Bun suite, and shell or Python harness has a Bazel targe
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
-bazel test --config=race //packages/envoy/internal/bus:bus_test    # under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
+bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
 bazel test //.github/scripts:check_workflow_files_test             # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
@@ -36,9 +36,9 @@ Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `al
 A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
-So the bytes of those files are no input of a Go test of the package that does not name them in `data`: an edit to a document, or to a part of the BUILD file no rule of the test reads (a comment, another target), changes no such test's key, and a pull request selects none of them for it; an edit to the test's own attributes (its args, deps or data) still changes its key, and an `external` test still runs on every route that requests it.
-A Go test that reads its BUILD file or a top-level document names it in `data`.
+A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
+Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
+An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
 One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
 For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/srcs.bzl`) for its repository sources.
 Include its overlay sources and `//:go_work` in the test's `data` too.
@@ -204,6 +204,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
 
+- `//packages/daemon/internal/workspace:workspace_test` runs `TestVirtualWorkspaceOf` with the checksum-pinned Debian Bubblewrap package from `bazel/deb/packages.lock.json`.
+  The test executes its `LEGION_TEST_BWRAP` runfile under `TEST_SRCDIR`, not a program from `PATH`.
+  The package is unpacked without an installation script or sysctl changes.
+  The target keeps the default Bazel sandbox.
+  A refusal to create the test's namespaces fails the test.
+
 - `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, an archive of the existing frozen, script-free `@bun_deps` install, with sorted members and fixed mtimes and owners, its member list and SHA-256.
   After Bun installs into the private `@bun_deps` tree, its creator completes missing bin links of dependencies in a dependency cycle, peers or not, from the resolved package links and their `bin` metadata.
   It preserves existing links and refuses ambiguous providers instead of resolving dependency versions again.
@@ -261,6 +267,16 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
 - `source_tree_git` is `source_tree` with the tree made a git repository of one commit, with a fixed author, committer and date, for a test that stamps a build with the checkout's `HEAD` or reads its git status.
 
+- `source_tree_tracked` declares `//:tracked_tree`: every file of the tree (`//:tree`) made a git repository whose index holds the paths the checkout's git index tracks, with their modes, by one action (`bazel/tracked_tree.bzl`) that every test holding it shares.
+  The wrapper names that tree, read-only, `LEGION_TEST_CHECKOUT`, so `bazel/sh/checkout.sh` runs the test there in place, with no copy of its own.
+  The Gazelle diff, plugin-name and kept-for-one-release checks, quality-class census, and CI images check's tree mode use this tool.
+  `@tracked_files` (`bazel/tracked_files.bzl`) holds each tracked path, its mode and a link's target, but no object ID.
+  Bazel refreshes it when the index or an indexed path changes, including when a tracked file disappears or returns.
+  The listing leaves out a path with nothing at it in the working tree, such as an uncommitted removal in a colocated jj workspace, whose index jj writes from `@-`.
+  `bazel/tools/tracked-tree.sh build` puts a tracked file a `.gitignore` ignores in the index as the checkout's index holds it, leaves each declared file git does not track untracked, records a link in the index with nothing at its path (git grep and the checks read no link in the checkout either), and fails when the declared files lack a tracked file, naming it; it writes no object and no file time, so `git ls-files`, `git grep` and an attribute pathspec read in the tree what they read in the checkout, HEAD is unborn, and two builds of the same files are byte-identical.
+  `tracked-tree.sh check` fails a test before it runs where the tree as the test sees it holds a link or lacks a tracked file.
+  The checks still rerun on nearly every change, since each reads every tracked file: the cache serves them on a repeated tree, and the gain is the sandbox.
+
 - `tmux` declares Ubuntu 24.04's tmux, the build the runner images install, with the libevent and libutempter it links: locked packages of `bazel/deb/packages.lock.json`, unpacked as `postgresql`'s are, with the same `host-runtime.json` of the host libraries it loads.
   The wrapper puts its `bin/tmux`, which names those libraries, first on `PATH` and in `LEGION_TEST_TMUX`, the variable pi-envoy's tmux place test reads its tmux from; tmux publishes no binary of its own.
 
@@ -284,12 +300,12 @@ An explicit `external` tag supplied on that target still wins; a part's opt-out 
 
 ## Benchmarks a gate reads
 
-A gate is a check in a Dispatch issue's Verification document that reads a benchmark's output, as INFRA-7430's checks do.
-For example, `pmdoc_bench_test` is a `go_test_part` whose `args` are `BENCH_ONCE` (`bazel/go/defs.bzl`).
-The part runs every benchmark of the package once and no test, in the plain build, so a benchmark that fails or does not finish fails that part, and Bazel reuses the part's result until one of the part's inputs changes.
-A benchmark that needs an outside input skips without it, so the part does not show that it runs; the part's BUILD comment names each such benchmark.
-`.github/scripts/go_name_lists.py` reads a `-test.run` of `^$` as naming no test, and fails such a part that gives no `-test.bench`.
-It also fails a target whose `-test.bench`, read up to a sub-benchmark's `/`, names a name that no benchmark of its package matches (`.` matches each), since go test then runs no benchmark and passes.
+A verification check can compare measurements from named Go benchmarks, as INFRA-7430 does.
+Run the document package's benchmarks on demand:
+
+```sh
+go test -run '^$' -bench . -benchtime=1x ./packages/envoy/internal/dispatch/pmdoc
+```
 
 ## Compiled types for a test that type-checks Go source
 

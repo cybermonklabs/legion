@@ -116,7 +116,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	}
 	for i := range heads {
 		row := &heads[i]
-		if row.Number == number && strings.EqualFold(row.Repo, repo) {
+		if row.Number == number && strings.EqualFold(row.RowRepo(), repo) {
 			return *row, nil
 		}
 	}

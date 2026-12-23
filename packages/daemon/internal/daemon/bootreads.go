@@ -104,7 +104,7 @@ type rolePrompt struct {
 // check's to do: create the state directory, write the instructions and plan guidance copies and
 // the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
 // probe.
-func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (bootReads, error) {
+func readBoot(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (bootReads, error) {
 	var r bootReads
 	var err error
 	lookup := environLookup(environ)
@@ -240,7 +240,7 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
-		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, log)
+		r.tmux, err = readTmux(cfg, environ, getenv, hostOMP, host, paneLegion, log)
 	case "kubernetes":
 		r.sandbox, err = readSandbox(cfg, r.project, credential, r.paneNatsUser, lookup, log)
 		// The git origin's CA bundle is the launch secret's bytes, read once (launchSecrets), so a
@@ -391,7 +391,7 @@ type tmuxReads struct {
 // too, and it passes what a pane could have left there, logging on log each symlink, file or
 // directory of another user's it meets, which for the check is a logger that drops every line
 // (CheckStart).
-func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, log *slog.Logger) (tmuxReads, error) {
+func readTmux(cfg config.Config, environ []string, getenv func(string) string, hostOMP bool, host paneUserHost, paneLegion string, log *slog.Logger) (tmuxReads, error) {
 	r := tmuxReads{environ: environ}
 	var err error
 	lookup := environLookup(environ)
@@ -446,7 +446,7 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 		}
 	}
 	if paneUser != "" {
-		read, err := host.deployment(cfg, environ, lookup, account, sudo)
+		read, err := host.deployment(cfg, environ, lookup, account, sudo, paneLegion)
 		if err != nil {
 			return tmuxReads{}, err
 		}
@@ -546,16 +546,17 @@ type CheckedNATS struct {
 // parse is named by its setting alone, with none of pgx's text, since that text quotes the DSN (a
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
-func CheckStart(cfg config.Config, environ []string) (CheckedNATS, []string, error) {
-	return checkStartWith(cfg, environ, os.Getenv, thisHost())
+// Where a separate tmux pane user is configured, paneLegion is the legion its sudo rule permits.
+func CheckStart(cfg config.Config, environ []string, paneLegion string) (CheckedNATS, []string, error) {
+	return checkStartWith(cfg, environ, os.Getenv, thisHost(), paneLegion)
 }
 
 // checkStartWith is CheckStart over getenv, the environment Oh My Pi is resolved from (readBoot),
 // and host, the steps readTmux asks this host about the pane user through (paneUserHost), which a
 // boot's test stands in for (overrides.paneUser). CheckStart passes os.Getenv and thisHost, which
 // read the process's own and this host's.
-func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, environ, getenv, true, host, slog.New(slog.DiscardHandler))
+func checkStartWith(cfg config.Config, environ []string, getenv func(string) string, host paneUserHost, paneLegion string) (CheckedNATS, []string, error) {
+	r, err := readBoot(cfg, environ, getenv, true, host, paneLegion, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

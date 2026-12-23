@@ -4170,6 +4170,9 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	check = checkOf(t, readResults(t, handler, issue.Key), "c1")
 	assertCI(t, check, ciCheckRun, model.CIStateFail, "failure", ciVerdictLineOf("c1", ciCheckRun, "fail", headCommit))
 	assertDerived(t, check, 34, ciCheckRun, "failure", "fail", headCommit)
+	if want := ciRunURL(34); check.CI.URL != want {
+		t.Fatalf("the CI job page at pull request #7's head is %q, want %q", check.CI.URL, want)
+	}
 }
 
 // A ci_check name written with spaces around it is either refused at the write or answered by
@@ -4907,7 +4910,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.unminted = []string{"acme/tools"}
 				linked.mintStatus, linked.mintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
-			says: []string{"Dispatch's GitHub App could not mint an installation token for acme/tools",
+			says: []string{"Dispatch could not obtain a GitHub installation token for acme/tools",
 				"status 403", "Nothing was recorded: record the result again"},
 		},
 	} {

@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"golang.org/x/tools/go/packages"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -23,9 +25,10 @@ import (
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
 // and every statement on a pool or a connection goes through store.Transact or
 // store.TransactWith, whatever its SQL. The guard type-checks every package of the module that
-// the legion binary links and lists each call outside that boundary. It parses no SQL: a read
-// outside a write's transaction runs in a read-only TransactWith, where PostgreSQL itself refuses
-// every write to a table or a sequence (store's TestAReadOnlyTransactionRefusesEveryWrite).
+// the legion or the legiond binary links and lists each call outside that boundary. It parses no
+// SQL: a read outside a write's transaction runs in a read-only TransactWith, where PostgreSQL
+// itself refuses every write to a table or a sequence (store's
+// TestAReadOnlyTransactionRefusesEveryWrite).
 
 const (
 	modulePath = "github.com/sjawhar/legion/daemon"
@@ -121,16 +124,15 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-// run in dir, kept to the module's own import paths. go is killed when ctx ends, and Wait then
-// gives a child that still holds go's output a second before it closes the pipe.
+// linkedPackages lists the module's own packages that legion or legiond links.
+// Wait gives a child that still holds go's output a second after ctx ends.
 func linkedPackages(ctx context.Context, dir string) ([]string, error) {
-	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion", "./cmd/legiond")
 	list.Dir = dir
 	list.WaitDelay = time.Second
-	out, err := list.Output()
+	out, err := testgo.Output(list)
 	if err != nil {
-		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
+		return nil, fmt.Errorf("go list -deps ./cmd/legion ./cmd/legiond: %w", err)
 	}
 	var own []string
 	for _, path := range strings.Fields(string(out)) {
@@ -147,7 +149,7 @@ func linkedPackages(ctx context.Context, dir string) ([]string, error) {
 // or the load falls short of it. It returns that error before it walks any call. The list ends
 // within testwait's span (testwait.Context), and the load within loadSpan, after which the test
 // fails.
-func boundaryLines(t *testing.T, dir string) ([]string, error) {
+func boundaryLines(t *testing.T, dir string, overlay map[string][]byte) ([]string, error) {
 	expected, err := linkedPackages(testwait.Context(t), dir)
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
@@ -155,7 +157,7 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	if len(expected) == 0 {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
-	// loadSpan bounds the load: it type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs
+	// loadSpan bounds the load: it type-checks both binaries, past 300 s on 2 busy CPUs
 	// (the textcheck_go_list_test target in BUILD.bazel, which takes a long timeout for it), longer
 	// than testwait.DefaultSpan. Its context stops the load's go list; the type-check reads no
 	// context, so the wait for Load is bounded by the same span itself.
@@ -164,6 +166,7 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 		Context: testwait.Context(t, loadSpan),
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
 		Dir:     dir,
+		Overlay: overlay,
 	}
 	var loaded []*packages.Package
 	testwait.Returns(t, "go/packages to load and type-check the daemon's linked packages", func() {
@@ -700,12 +703,35 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
+// The guard must report the overlay violation and no production violations. If discovery skips
+// legiond, it does not report the overlay.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	lines, err := boundaryLines(t, moduleDir(t))
+	t.Parallel()
+	dir := moduleDir(t)
+	const file = "cmd/legiond/planted_dot_transaction.go"
+	path := filepath.Join(dir, filepath.FromSlash(file))
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("require the planted path %q to be absent before overlaying it: %v", file, err)
+	}
+	const source = `package main
+
+import (
+	"context"
+
+	. "github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+func plantedDotOwner(ctx context.Context, raw *pgxpool.Pool) error {
+	return BeginFunc(ctx, raw, func(Tx) error { return nil })
+}
+`
+	lines, err := boundaryLines(t, dir, map[string][]byte{path: []byte(source)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) > 0 {
-		t.Fatalf("the guard listed calls outside the transaction boundary:\n  %s", strings.Join(lines, "\n  "))
+	want := []string{file + ":11 R1 in main.plantedDotOwner"}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("the guard listed %q, want %q", lines, want)
 	}
 }

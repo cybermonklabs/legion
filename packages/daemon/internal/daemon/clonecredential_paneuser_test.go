@@ -230,7 +230,7 @@ func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) 
 			left, kept := entry.leave(t, workspace.CloneRoot(cfg.StateDir))
 			keptBefore := configOf(t, kept)
 
-			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
+			if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, ""); err != nil {
 				t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 			}
 			var booted syncBuffer

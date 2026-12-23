@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	configpkg "github.com/sjawhar/legion/daemon/internal/config"
 )
 
@@ -66,7 +67,7 @@ func TestCheckConfigPrintsTheListedModels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := stageShippedExample(t, func(example string) string { return example + "\n" + tc.key })
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 			want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, tc.line, 1)
 			if code != 0 || out.String() != want {
 				t.Fatalf("legion config check with %q = %d, stdout %q, stderr %q; want 0 and %q", tc.key, code, out.String(), errb.String(), want)
@@ -270,7 +271,7 @@ func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	// The line after the project's steps line names the two entries, each with the events it
 	// resolved to; the explanation after them is the CLI's to word.
@@ -356,7 +357,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor(t *testing.T
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "legion config check: worker_silence_minutes (5m0s) is below the 6m0s floor under it: a healthy phase worker that has not completed its phase is quiet for the 5m its phase reminder waits before it comes again (DEFAULT_STALL_LIMITS.reminderMs), so a shorter bound would send a second task for work the worker already holds, to a worker whose own reminder is about to start a turn\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -380,7 +381,7 @@ func TestShippedLegionYAMLExampleRefusesAWorkerBackgroundAtTheSilenceBound(t *te
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "legion config check: worker_background_hours (30m0s) is at or below worker_silence_minutes (30m0s): the bound on background work a worker reports must be above the bound on its silence, since a shorter one would name a job that has barely begun and would race the repair that sends the same worker its phase's task again\n"
 	if code != 1 || out.Len() != 0 || errb.String() != want {
@@ -473,7 +474,7 @@ func TestMemoryGuardTheShippedExampleRefusesAnActShareAboveItsRange(t *testing.T
 			})
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 			t.Logf("legion config check exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
 
 			want := fmt.Sprintf("legion config check: runtime.kubernetes.memory_guard.%s.act_percent must be between 50 and %d\n", kind.name, kind.max)
@@ -537,7 +538,7 @@ func TestShippedLegionYAMLExamplesSessionDatabasePassesCheckConfigOnlyWithTheAcc
 			})
 
 			var out, errb bytes.Buffer
-			code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+			code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 			if code != tc.code || out.String() != tc.stdout || errb.String() != tc.stderr {
 				t.Fatalf("exit code = %d, stdout %q, stderr %q; want %d, %q and %q", code, out.String(), errb.String(), tc.code, tc.stdout, tc.stderr)
@@ -595,7 +596,7 @@ func uncommentFoldedLines(t *testing.T, example, after, prefix string) string {
 // (TestShippedLegionYAMLExampleRefusesAWorkerSilenceUnderTheFloor) stage the same files.
 func stageShippedExample(t *testing.T, edit func(string) string) string {
 	t.Helper()
-	legionState(t)
+	legiontest.LegionState(t)
 	t.Setenv("LEGION_POSTGRES_DSN", "postgres://legion:legion@127.0.0.1:1/legion")
 	_, source, _, ok := runtime.Caller(0)
 	if !ok {
@@ -646,7 +647,7 @@ func checkShippedExample(t *testing.T, edit func(string) string) string {
 	config := stageShippedExample(t, edit)
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	t.Logf("legion config check exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errb.String())
 
 	if code != 0 || out.String() != shippedExampleCheckOK {
@@ -668,7 +669,7 @@ func TestCheckConfigNamesATokenShapedModelByItsEntry(t *testing.T) {
 	})
 
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := strings.Replace(shippedExampleCheckOK, modelsNoneLine, "models: m-one, models entry 2\n", 1)
 	if code != 0 || out.String() != want {

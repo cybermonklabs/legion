@@ -21,7 +21,9 @@ exports_files([
     "webkit-runtime.lock.json",
 ])
 
-# A pinned Bazel query supplies the fixture's positive and negative file-membership graphs.
+# A pinned Bazel query supplies the fixture's positive and negative file-membership graphs. The
+# sandbox has no network, so that Bazel reads its own default module graph from the pinned registry
+# (@downloader_config_registry, as //.github/actions/setup-bazel:downloader_config_test does).
 # The remaining cases exercise the inventory reader's checks of wrappers and lock inputs:
 # a wrapper and its ci-inner test pass; an inner without manual, one tagged manual alone that a
 # wrapper holds, one no test holds in its data, one only another inner holds, and one that sets an
@@ -36,15 +38,37 @@ exports_files([
 # The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
 # bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
 # holds the inputs through a filegroup and a rule's output passes.
+# The shell case verifies that the inventory reports an unlisted medium test.
 tool_harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
+        "size_ratchet.py",
         "test-inventory.sh",
         "//.github/scripts:test-lib.sh",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
     ],
+    env = {
+        "INVENTORY_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
+    },
     tools = ["bazel"],
+)
+
+harness_test(
+    name = "size_ratchet_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "size_ratchet_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "size_ratchet.py",
+        "size_ratchet_test.py",
+    ],
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
@@ -57,6 +81,33 @@ harness_test(
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# The reader of tracked_files.bzl's repository, which the source_tree_tracked tool's harness
+# (//bazel/tools:tracked_tree_test) runs to write a scratch checkout's listing.
+exports_files(
+    ["tracked-files.sh"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+# The Gazelle diff's run, which //:gazelle_test runs in its tracked tree.
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+# Job test-arm64: tracked-files.sh, the reader of tracked_files.bzl's repository, over scratch
+# repositories: each path the index tracks once, in its order, with its mode and a link's target
+# and no object id, a file a .gitignore ignores among them and no untracked file; a linked
+# worktree's own index; and a submodule, a directory that is no checkout and an empty index
+# refused.
+harness_test(
+    name = "tracked_files_test",
+    src = "tracked-files.test.sh",
+    data = [
+        "tracked-files.sh",
         "//.github/scripts:test-lib.sh",
     ],
 )

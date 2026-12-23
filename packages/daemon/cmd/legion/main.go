@@ -7,15 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,25 +23,22 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/listenfd"
-	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/clikit"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/daemon"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/pause"
+	"github.com/sjawhar/legion/daemon/internal/control"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/versioninfo"
 )
 
 const (
-	defaultConfigPath = "./legion.yaml"
 	// stopTimeout bounds the wait for a stopping daemon, which returns at most 26 s after its stop
 	// begins once it is ready: its stop budget, the close of the workflow's NATS connection, the
 	// boot's stamp, the store's close and, last, the release of the project's hold (the daemon
@@ -55,35 +49,6 @@ const (
 	// aliveInterval is how often a wait re-asks whether a process is gone.
 	aliveInterval = 20 * time.Millisecond
 )
-
-// requestTimeout bounds a CLI read of a daemon's HTTP API: one budget for every read these
-// commands make, rather than one per route, because a budget sized for a small body and a second
-// sized for a large one drift apart and nobody re-sizes either as the fleet grows.
-//
-// Sixty seconds, from a measurement rather than from a failure. Read on 2026-11-12 from an issue
-// pod of the INFRA deployment (the test handoff of dispatch://INFRA-2554): six reads of `GET
-// /legion/v1/state` of that daemon, 2368 issues and 610 of them waiting, answered in 7.05 s,
-// 7.06 s and 7.30 s to the first byte and 7.07 s, 7.08 s and 7.32 s for the whole 4.0 MB body.
-// That is a dated reading of one deployment and no property of the daemon: the body grows with
-// the issues a project holds, and the issue that reading came from adds a sentence to every
-// waiting issue and an answer to every issue that is not working. A reader who needs another
-// number re-sizes from that measurement rather than from a guess, and takes a reading of the
-// deployment in hand.
-//
-// What it buys and what it costs, both halves, since the second is the price of the first. A
-// daemon that is merely slow is read instead of given up on, which is the common case, and a
-// command that cannot run at all is the worse failure. A daemon that accepts a connection and then
-// hangs now keeps an operator waiting a minute, where five seconds used to end it; a daemon that
-// is down refuses the connection and still fails at once, so the minute is the hung case alone.
-// The refusal names the route, how long the read took and this budget (get), so that minute reads
-// as a budget passed rather than as a mystery. It is a variable so that this package's tests can
-// give it their own deadline (programbound): a stand-in daemon a loaded machine made slower than
-// the minute would be given up on, and the row would read the refusal.
-var requestTimeout = 60 * time.Second
-
-func init() {
-	programbound.Register(&requestTimeout)
-}
 
 // revision is the commit the binary was built from, linked in by the worker image's build
 // (packages/daemon/docker/worker.Dockerfile) and the legion release (.github/workflows/release.yaml)
@@ -98,20 +63,8 @@ var release string
 // versions this release published, linked in by the release workflow with
 // `-ldflags "-X main.piLegionVersion=<version> -X main.piEnvoyVersion=<version>"` beside
 // revision and release; both empty in every other build. They are this binary's own plugin
-// pair for a stale-plugin relaunch under Kubernetes (LEGION-164) when `legion.yaml` names none
-// (`runtime.kubernetes.plugins`) — `legion version`'s second line, and start's and
-// `legion config check`'s resolution of the pair to install (applyLinkedPlugins, daemon.ResolvedPlugins).
+// pair shown by `legion version`. The daemon's own linked pair is set in internal/app.
 var piLegionVersion, piEnvoyVersion string
-
-// dispatchRelease is the build the daemon names itself by to Dispatch (`legion-daemon/<release>`,
-// daemon.Run): `release`, which `legion version` prints as its version, else `revision`, which it
-// prints after `commit`, else none, which the daemon's Dispatch client sends as `(devel)`.
-func dispatchRelease() string {
-	if release != "" {
-		return release
-	}
-	return revision
-}
 
 // helpRequested says whether a pass-through command's first argument asks for its usage: such a
 // command reads its own arguments (passThrough), --help among them.
@@ -121,539 +74,33 @@ func helpRequested(arg string) bool {
 
 // newVersionCommand is `legion version`: the version and the commit the binary was built from,
 // and the linked plugin pair where both are linked. With --contracts it prints the daemon API
-// contract of this build instead (printContracts).
+// contract of this build instead (versioninfo.Contracts).
 func newVersionCommand(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "print the version and the commit the binary was built from",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	contracts := cmd.Flags().Bool("contracts", false, "print this build's daemon API contract, whether its entries are numbered in the order a stamp gives or by id, and each entry's id, number and slug")
-	cmd.RunE = runs(func(context.Context, []string) int {
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int {
 		if *contracts {
-			printContracts(stdout)
-			return 0
-		}
-		version := "(devel)"
-		if release != "" {
-			version = release
-		} else if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-			version = info.Main.Version
-		}
-		if revision != "" {
-			fmt.Fprintf(stdout, "legion %s commit %s\n", version, revision)
+			versioninfo.Contracts(stdout)
 		} else {
-			fmt.Fprintf(stdout, "legion %s\n", version)
-		}
-		if piLegionVersion != "" && piEnvoyVersion != "" {
-			fmt.Fprintf(stdout, "plugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s\n", piLegionVersion, piEnvoyVersion)
+			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
 		}
 		return 0
 	})
 	return cmd
 }
 
-// printContracts is `legion version --contracts`: `contract <n>`, this build's own contract;
-// `order stamped` for a build whose entries are numbered in the merge order its stamp gives
-// (api.ContractOrderStamped), `order id` for one that ranks them by id; and then one line
-// `<id> <number> <slug>` for each entry, in the build's order. An operator reads an entry's
-// number in the build they run here, since no file holds it.
-func printContracts(stdout io.Writer) {
-	fmt.Fprintf(stdout, "contract %d\n", api.DaemonAPIVersion())
-	order := "id"
-	if api.ContractOrderStamped() {
-		order = "stamped"
-	}
-	fmt.Fprintf(stdout, "order %s\n", order)
-	for _, entry := range api.NumberedEntries() {
-		fmt.Fprintf(stdout, "%d %d %s\n", entry.ID, entry.Number, entry.Slug)
-	}
-}
-
-// configOnly refuses a word: the configuration is named only by --config, since a file given as
-// an argument would otherwise be ignored while ./legion.yaml is read, and `legion config check`
-// would vouch for the wrong file.
-func configOnly(_ *cobra.Command, args []string) error {
-	if len(args) > 0 {
-		return usageError{fmt.Errorf("unexpected argument %q; name the configuration with --config <file>", args[0])}
-	}
-	return nil
-}
-
-func newStartCommand(stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "start",
-		Short: "run the Legion daemon from legion.yaml in the foreground",
-		Args:  configOnly,
-	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return start(ctx, *configPath, stderr) })
-	return cmd
-}
-
-// newConfigCheckCommand is `legion config check`, checkConfig on the file --config names.
-func newConfigCheckCommand(stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "check",
-		Short: "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting",
-		Args:  configOnly,
-	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return checkConfig(*configPath, stdout, stderr) })
-	return cmd
-}
-
-// applyLinkedPlugins fills cfg.Runtime.Kubernetes.Plugins from this binary's linked pair
-// (piLegionVersion, piEnvoyVersion) when the file names none: the file's
-// runtime.kubernetes.plugins wins when it is set, the binary's linked pair otherwise, and neither
-// leaves the daemon knowing no plugin pair at all (LEGION-164). PluginsFromBinary records which,
-// for the boot log and `legion config check` to name. A no-op under tmux, or once the
-// file already named a pair.
-func applyLinkedPlugins(cfg *config.Config) {
-	k := cfg.Runtime.Kubernetes
-	if k == nil || k.Plugins != nil || piLegionVersion == "" || piEnvoyVersion == "" {
-		return
-	}
-	k.Plugins = &config.PluginsConfig{PiLegion: piLegionVersion, PiEnvoy: piEnvoyVersion}
-	k.PluginsFromBinary = true
-}
-
-// pluginsSourceWords is ResolvedPlugins' source (daemon.PluginsFromFile or daemon.PluginsFromBinary)
-// as the `legion config check` line's parenthetical names it.
-func pluginsSourceWords(source string) string {
-	if source == daemon.PluginsFromBinary {
-		return "the binary"
-	}
-	return source
-}
-
-// pluginsLine is `legion config check`'s plugins line: the pair this daemon would install for a
-// stale-plugin relaunch and where it came from (pluginsSourceWords), or the gap when it knows
-// none. A source in URL form is printed as the state shows it (api.PluginSourceOf), without its
-// userinfo, query or fragment, where a private or pre-signed tarball URL carries its credential.
-// When worker_backends runs any role on Claude Code, the line gains one sentence naming
-// those roles: their plugin is the worker image's claude-envoy, which no relaunch installs (the
-// daemon package's stalePluginInstall refuses such a claim), so a plugin-contract change for one
-// of them is answered by a new image.
-func pluginsLine(cfg config.Config) string {
-	line := "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract"
-	if pair, source := daemon.ResolvedPlugins(cfg); pair != nil {
-		line = fmt.Sprintf("plugins: @sjawhar/pi-legion %s @sjawhar/pi-envoy %s (from %s)",
-			api.PluginSourceOf(pair.PiLegion), api.PluginSourceOf(pair.PiEnvoy), pluginsSourceWords(source))
-	}
-	// The roles Claude Code runs here: each issue role worker_backends puts on it, in claim.Roles'
-	// order (the default steps' order); the loader refuses any other.
-	var claude []string
-	for _, role := range legionclaim.Roles {
-		if cfg.BackendFor(role) == runtime.BackendClaude {
-			claude = append(claude, string(role))
-		}
-	}
-	if len(claude) == 0 {
-		return line
-	}
-	return line + fmt.Sprintf(". Claude Code runs %s, whose plugin is the worker image's: a plugin-contract change for such a role is answered by a new image, not by an install.",
-		strings.Join(claude, ", "))
-}
-
-// checkConfig is `legion config check`: every refusal the configuration's read at
-// boot makes, through the loader that runs neither GitHub App's private_key_command nor any
-// secretsd read, then every refusal boot makes from the configuration, the environment and the
-// files they name before it writes anything (daemon.CheckStart, the reads boot's own prepare
-// starts with, the daemon's own NATS credential among them, then the store's refusals of a
-// postgres_dsn, which daemon.CheckStart lists), and nothing else: no store connection, no team, no
-// file written, and no process but `mise where <tool>` when a tmux configuration's omp_invocation
-// names a mise tool. Under dispatch_token_broker it reads the transition token's file where the
-// file names one, and no identity variable: the trade at the secrets broker is boot's alone
-// (dispatch://INFRA-4425 R1). Each refusal is written to stderr through printRefusal, as `legion
-// start` writes its own, so a URL a refusal quotes loses its query and its userinfo in both
-// commands. The OK line names the design-gate steps the file resolved to, in the order it named
-// them (`design-gate-steps=`, `none` for a deployment that gates none), each NATS nkey seed's
-// public key when there is one, never the seed, and the account the daemon's service token names
-// (`nats-daemon-service-account=`) when nats_daemon_service_token_file, or
-// NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
-// Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
-// still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level, and a project's `default_steps` that leave the work of its task with no step that
-// attests it — in the words boot logs it with: what the key or the steps would have been refused
-// for, and what to change. A deprecation is the first thing an operator reads that way, and the
-// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
-// warning boot logs of what the file configures that the daemon takes and warns of
-// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
-// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
-// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
-// Then per project, in key order: one line naming its `production_check` and what the word
-// decides (productionCheckLine), so an operator reads back which projects open a production
-// check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
-// the steps an issue runs when its owner gives no plan, and, for a project whose
-// `watched_workflows` names entries, one naming each entry with the events it resolved to
-// (watchedWorkflowsLine); a project that names none prints no such line. After them, one line
-// naming the models a role an owner's plan defines may name (modelsLine of
-// config.Config.ListedModels): the file's `models`, the list the owner is told and register_plan
-// judges a plan by. Then, where the file sets `plan_guidance`, one line naming the path boot reads
-// the owners' guidance from and who carries it (planGuidanceLine); a file that sets none prints no
-// such line. After them, one line per configured repository rename
-// (`repository_renames`), so an operator reads back what the daemon will treat as one repository
-// before a transfer moves the events onto the new name; a file that configures none prints no
-// such line. Then one line per deployment capability the file alone leaves open, in the words
-// boot logs it with
-// (capabilities.Deployment.OpenFromConfiguration): a report, so the exit stays 0.
-// Then, when the file sets what turns the project's pause off (pause.Unavailable: runtime: tmux,
-// an idle release of 0 minutes, or a wake pacing of 0), one line `pause unavailable: <setting>`,
-// and the exit stays 0: such a daemon answers every pause PAUSE_UNAVAILABLE naming that setting,
-// and this is where an operator reads it before a pause is needed (decision 21 of
-// dispatch://INFRA-3759). It is a line rather than a capability row, which every controller tick
-// of every tmux daemon would report open.
-// Then, under either runtime, the intake handler limit's line, but only when
-// worker_rpc_timeout_seconds derived a limit above intake's ten-minute floor
-// (daemon.IntakeHandlerLimitLine): a check of a file that leaves the floor in place says nothing
-// an operator cannot read in the daemon's own default, while the boot log names the limit either
-// way.
-// Under kubernetes, when a pod's reservation requests less cpu or memory than its limit, one plain
-// `resources:` line names those pods as Burstable (capabilities.Deployment.BurstableLine);
-// a file that sets no lower request prints none, its pods all Guaranteed. Then, when the image
-// probe's attempt budget is derived above slow_command_timeout_seconds (daemon.ProbeBudget), one
-// plain line names the derived bound and why; then, when the file names
-// runtime.kubernetes.pod.controller_service_account, one names the ServiceAccount the controller's
-// pod runs as beside the one every other pod runs as, and, while the repository cache's bucket is
-// set, the one a repository cache's pod runs as (controllerAccountLine); a file that names no
-// controller account prints no such line, its controller running as
-// runtime.kubernetes.pod.service_account; then one names the repository cache each repository a
-// live record names gets, as the file settles it;
-// then a last plain line names the plugin pair this daemon would install for a stale-plugin
-// relaunch — the file's or the binary's — or, with neither, the gap, and, when worker_backends
-// runs any role on Claude Code, one sentence more saying that such a role's plugin is the image's
-// (pluginsLine); it is its own line rather than a capability row, since it would otherwise be
-// open on every unreleased build. All of them run only under kubernetes, since the probe and the
-// caches run only there.
-func checkConfig(configPath string, stdout, stderr io.Writer) int {
-	cfg, err := config.LoadForValidation(configPath, nil)
-	if err == nil {
-		applyLinkedPlugins(&cfg)
-	}
-	var checked daemon.CheckedNATS
-	var warnings []string
-	if err == nil {
-		checked, warnings, err = daemon.CheckStart(cfg, os.Environ())
-	}
-	if err != nil {
-		printRefusal(stderr, "legion config check", err)
-		return 1
-	}
-	ok := "Config OK: project=" + cfg.Project + " design-gate-steps=" + designGateSteps(cfg.Gates.Steps())
-	if checked.PaneUser != "" {
-		ok += " nats-nkey-user=" + checked.PaneUser
-	}
-	if checked.DaemonUser != "" {
-		ok += " nats-daemon-nkey-user=" + checked.DaemonUser
-	}
-	if checked.DaemonServiceAccount != "" {
-		ok += " nats-daemon-service-account=" + checked.DaemonServiceAccount
-	}
-	fmt.Fprintln(stdout, ok)
-	for _, warning := range slices.Concat(cfg.Warnings, warnings) {
-		fmt.Fprintln(stdout, warning)
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg.Projects)) {
-		fmt.Fprintln(stdout, productionCheckLine(key, cfg.Projects[key]))
-		fmt.Fprintln(stdout, defaultStepsLine(key, cfg.Projects[key]))
-		if line := watchedWorkflowsLine(key, cfg.Projects[key]); line != "" {
-			fmt.Fprintln(stdout, line)
-		}
-	}
-	fmt.Fprintln(stdout, modelsLine(cfg))
-	if line, ok := planGuidanceLine(cfg); ok {
-		fmt.Fprintln(stdout, line)
-	}
-	for _, rename := range cfg.RepositoryRenames.Pairs() {
-		fmt.Fprintf(stdout, "repository rename: %s and %s are one repository wherever the daemon compares a name; keep the pair configured for as long as any record names %s\n",
-			rename.From, rename.To, rename.From)
-	}
-	deployment := daemon.Deployment(cfg)
-	for _, gap := range deployment.OpenFromConfiguration() {
-		fmt.Fprintln(stdout, gap.OpenLine())
-	}
-	if setting, unavailable := pause.Unavailable(cfg); unavailable {
-		fmt.Fprintln(stdout, "pause unavailable: "+string(setting))
-	}
-	if line, derived := daemon.IntakeHandlerLimitLine(cfg); derived {
-		fmt.Fprintln(stdout, line)
-	}
-	if cfg.Runtime.Name == "kubernetes" {
-		if line := deployment.BurstableLine(); line != "" {
-			fmt.Fprintln(stdout, "resources: "+line)
-		}
-		if line, derived := daemon.ProbeBudgetLine(cfg); derived {
-			fmt.Fprintln(stdout, line)
-		}
-		if pod := cfg.Runtime.Kubernetes.Pod; pod.ControllerServiceAccount != "" {
-			fmt.Fprintln(stdout, controllerAccountLine(pod, cfg.Runtime.Kubernetes.RepositoryCache))
-		}
-		cache := cfg.Runtime.Kubernetes.RepositoryCache
-		fmt.Fprintf(stdout, "repository cache: a %s volume for each repository a live record names, fetched from GitHub every %d minutes, kept %d hours after no live record names it; its container reserves cpu %s, memory %s, ephemeral storage %s under %s\n",
-			cache.Volume, cache.RefreshMinutes, cache.RetainHours, reservedUnder(cache.Resources.CPURequest, cache.Resources.CPU),
-			reservedUnder(cache.Resources.MemoryRequest, cache.Resources.Memory), cache.Resources.EphemeralStorageRequest, cache.Resources.EphemeralStorage)
-		fmt.Fprintln(stdout, pluginsLine(cfg))
-	}
-	return 0
-}
-
-// planGuidanceLine is the line `legion config check` prints for the owners' plan guidance:
-// the path boot reads it from, resolved against the file's directory, and that it reaches each
-// owner's system prompt and binds no plan. ok is false, and there is no line, while the file sets
-// no `plan_guidance`.
-func planGuidanceLine(cfg config.Config) (string, bool) {
-	if cfg.PlanGuidancePath == "" {
-		return "", false
-	}
-	return "plan_guidance: " + cfg.PlanGuidancePath + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it", true
-}
-
-// designGateSteps is the deployment's design-gate steps as the OK line names them: the step
-// names in the order the file resolved them to, comma-separated, and `none` where the
-// deployment gates no step.
-func designGateSteps(steps []record.DesignStep) string {
-	if len(steps) == 0 {
-		return "none"
-	}
-	return strings.Join(record.StepNames(steps), ",")
-}
-
-// productionCheckLine is `legion config check`'s line for one project's `production_check`: the word
-// the file writes (`tester` or `off`, config.Project.ProductionCheckWord) and what it decides.
-// The role the key names works the check, and `off` opens none; either way the key decides only
-// the checks opened after the load, never one already open, which keeps the role it opened with.
-func productionCheckLine(key string, project config.Project) string {
-	effect := "no production check"
-	if role := project.ProductionCheck; role != "" {
-		effect = fmt.Sprintf("a production check the %s works", role)
-	}
-	return fmt.Sprintf("projects.%s.production_check: %s — a merge that closes one of its issues opens %s",
-		key, project.ProductionCheckWord(), effect)
-}
-
-// modelsLine is `legion config check`'s line for the models a role an owner's plan defines may
-// name (config.Config.ListedModels), in their order, or `none` where there is no such model. Each
-// is shown as the state's settings show it (config.Config.ModelsShown), so a token pasted where a
-// model goes is named by its entry here too (`models entry <n>`).
-func modelsLine(cfg config.Config) string {
-	models := cfg.ModelsShown()
-	if len(models) == 0 {
-		return "models: none"
-	}
-	return "models: " + strings.Join(models, ", ")
-}
-
-// controllerAccountLine is `legion config check`'s line for runtime.kubernetes.pod.controller_service_account,
-// printed only when the file names one (which only `controller: daemon` may): the ServiceAccount the
-// controller's pod runs as, and the one every other pod runs as, the namespace's default when
-// service_account is unset, but a repository cache's pod while the cache's bucket is set, which runs as
-// the cache's own account (runtime.kubernetes.repository_cache.service_account) and is named last.
-// The accounts are named together because each is an identity of its own: a secrets broker that
-// grants the legion-daemon service's secrets by account grants them to the controller only when it
-// names the controller's account for that service too.
-func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheConfig) string {
-	others := pod.ServiceAccount + " (runtime.kubernetes.pod.service_account)"
-	if pod.ServiceAccount == "" {
-		others = "the namespace's default (runtime.kubernetes.pod.service_account is unset)"
-	}
-	line := "controller service account: the controller's pod runs as " + pod.ControllerServiceAccount +
-		" (runtime.kubernetes.pod.controller_service_account); "
-	if cache.Bucket == "" {
-		return line + "every other pod runs as " + others
-	}
-	return line + "every other pod but a repository cache's runs as " + others +
-		"; a repository cache's pod runs as " + cache.ServiceAccount + " (runtime.kubernetes.repository_cache.service_account)"
-}
-
-// defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
-// the project runs by default (config.Project.RunsByDefault, today's serial line up to the owner's
-// acceptance for a project that names none), as the file would write the list (plan.Written), and
-// what they decide. Public default_steps entries that join steps are refused by the loader.
-func defaultStepsLine(key string, project config.Project) string {
-	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
-		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
-}
-
-// watchedWorkflowsLine is `legion config check`'s line for one project's `watched_workflows`:
-// each entry with the events it resolved to (`schedule` for an entry that named none), quoted so
-// its commas stay inside it, and who hears the runs: the daemon alerts on each failed one through
-// its alert route, which reaches a person only where the daemon's LEGION_ALERT_TOPIC names a
-// topic, which the check does not read. A project that names none gets no line, so every
-// configuration without the key prints what it printed before.
-func watchedWorkflowsLine(key string, project config.Project) string {
-	if len(project.WatchedWorkflows) == 0 {
-		return ""
-	}
-	entries := make([]string, len(project.WatchedWorkflows))
-	for i, workflow := range project.WatchedWorkflows {
-		entries[i] = fmt.Sprintf("%q", workflow.String())
-	}
-	return fmt.Sprintf("projects.%s.watched_workflows: [%s] — each workflow's runs on its repository's default branch, of the events after its @, and no run a pull request names: "+
-		"the daemon alerts on each failed one where its %s names a topic, and where it names none logs each such alert as having no recipient",
-		key, strings.Join(entries, ", "), alertline.TopicVariable)
-}
-
-// reservedUnder is a cpu or memory reservation as `legion config check` names it: the one quantity when
-// the request is the limit, as at the defaults, and `<request> under <limit>` when the file set a
-// lower request.
-func reservedUnder(request, limit string) string {
-	if request == limit {
-		return limit
-	}
-	return request + " under " + limit
-}
-
-// start runs a legion in this process until its context is done. The registry entry is this
-// process's one claim on the team on this host — there is no second record on the host to
-// disagree with it — so `legion stop`, `legion status` and `legion legions` read one answer and
-// not the daemon's own opinion of itself. The daemon's claim on the project in its database is
-// the store's hold, which daemon.Run takes once its store opens.
-//
-// Every error start writes to stderr passes the URL rule the log's handler applies to every
-// record (printRefusal).
-func start(ctx context.Context, configPath string, stderr io.Writer) int {
-	log := slog.New(slog.NewJSONHandler(stderr, redact.HandlerOptions(nil)))
-	slog.SetDefault(log)
-
-	// The inherited socket is adopted first, before the configuration's key commands run, so none
-	// of them inherits its descriptor: from here on only the close-on-exec copy serving it is open.
-	inherited, socket, err := adoptListenFD()
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	if inherited != nil {
-		// daemon.Run closes it once it stops serving; this close is for a refusal before then, and
-		// is a harmless second close after.
-		defer inherited.Close()
-	}
-	cfg, err := config.Load(configPath, nil)
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	// Each warning the loader has (config.Config.Warnings) is logged once, here and nowhere
-	// further down: daemon.Run logs none of them, so a boot that goes on to serve writes each
-	// line once and not twice. They come before any other work this boot does with the
-	// configuration — before the team is claimed, which another legion's entry refuses — so a
-	// start that never reaches a boot has logged them too, and the lines are the first a reader of
-	// the log meets
-	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// The boot goes on: a key another deployment still sets is ignored, never refused.
-	for _, warning := range cfg.Warnings {
-		log.Warn(warning)
-	}
-	// legion.yaml always resolves both bind and port, and both must name the inherited socket: the
-	// registry entry, the default daemon_url and `legion state --port` all dial them.
-	if inherited != nil {
-		bind := listenfd.Setting{Name: "bind", Value: cfg.Bind, Set: true}
-		port := listenfd.Setting{Name: "port", Value: strconv.Itoa(cfg.Port), Set: true}
-		if err := socket.CheckAgainst(bind, port); err != nil {
-			printRefusal(stderr, "legion start: "+configPath, err)
-			return 1
-		}
-	}
-	applyLinkedPlugins(&cfg)
-	cfg.Revision = revision
-	absoluteConfig, err := filepath.Abs(configPath)
-	if err != nil {
-		printRefusal(stderr, "legion start: resolve "+configPath, err)
-		return 1
-	}
-	// The state directory is where the worker stream socket, the panes' secret files, and their
-	// home live; the registry refuses a second live legion on it, which only holds if every
-	// start names it the same way. The load makes it absolute (config's resolve), so every start
-	// names it so.
-	legions, err := registryPath()
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-
-	// Taking the team is one step, not a read and then a write: two starts released together
-	// would both pass a separate check, and the loser's release would delete the winner's entry,
-	// leaving that daemon serving with nothing to stop or read it by.
-	held, claimed, err := registry.Claim(legions, registry.Entry{
-		Team:       cfg.Project,
-		ConfigPath: absoluteConfig,
-		PID:        os.Getpid(),
-		Port:       cfg.Port,
-		Bind:       cfg.Bind,
-		StateDir:   cfg.StateDir,
-		StartedAt:  time.Now().UTC(),
-	})
-	if err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	if !claimed {
-		fmt.Fprintf(stderr, "legion start: %s is already running (pid %d)\n", cfg.Project, held.PID)
-		return 1
-	}
-	// Only this process's own entry: a daemon that replaced it owns the team now.
-	defer func() {
-		if err := registry.RemoveIf(legions, cfg.Project, os.Getpid()); err != nil {
-			printRefusal(stderr, "legion start", err)
-		}
-	}()
-
-	if err := daemon.Run(ctx, cfg, log, inherited, dispatchRelease()); err != nil {
-		printRefusal(stderr, "legion start", err)
-		return 1
-	}
-	return 0
-}
-
-// printRefusal writes prefix, ": ", err's text through the URL rule (redact.URLCredentials) and a
-// newline to stderr. Every command's stderr passes the rule already (newRoot) but the three that
-// hand it to a child, `legion claude-bridge` among them, which writes its refusals through here:
-// an error can wrap a *url.Error, which keeps the URL's query and its user name (Go's client masks
-// only a password). A postgres_dsn pgx cannot parse is named by its key with none of pgx's text
-// (pgdsn.ConnectError).
-func printRefusal(stderr io.Writer, prefix string, err error) {
-	fmt.Fprintf(stderr, "%s: %s\n", prefix, redact.URLCredentials(err.Error()))
-}
-
-// listenFDVariable names the listening TCP socket `legion start` serves its API on in place of
-// binding legion.yaml's bind and port: a test harness opens it on port 0 and holds it until the
-// daemon serves, so no other program takes the port in between. `legion config check`
-// binds nothing and never reads it.
-const listenFDVariable = "LEGION_LISTEN_FD"
-
-// adoptListenFD is the listener serving the socket LEGION_LISTEN_FD names, with what Inspect found
-// of it, or nil when the variable is unset. Adopt closes the inherited descriptor whether it serves
-// or not; a descriptor Inspect refuses is left as it was, for the refused start's exit to close.
-// The variable is unset once the socket is adopted: its descriptor number no longer names it, and
-// every process the daemon starts, its panes among them, inherits the daemon's environment.
-func adoptListenFD() (net.Listener, listenfd.Socket, error) {
-	value, set := os.LookupEnv(listenFDVariable)
-	if !set {
-		return nil, listenfd.Socket{}, nil
-	}
-	socket, err := listenfd.Inspect(listenFDVariable, value)
-	if err != nil {
-		return nil, listenfd.Socket{}, err
-	}
-	listener, err := listenfd.Adopt(socket)
-	if err != nil {
-		return nil, listenfd.Socket{}, err
-	}
-	if err := os.Unsetenv(listenFDVariable); err != nil {
-		_ = listener.Close()
-		return nil, listenfd.Socket{}, fmt.Errorf("unset %s once its socket is adopted: %w", listenFDVariable, err)
-	}
-	return listener, socket, nil
-}
-
 func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop",
 		Short: "stop the daemon registered for legion.yaml's project",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
-	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml")
-	cmd.RunE = runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
+	configPath := cmd.Flags().String("config", clicmd.DefaultConfigPath, "path to legion.yaml")
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return stopLegion(*configPath, stdout, stderr) })
 	return cmd
 }
 
@@ -662,7 +109,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
-		printRefusal(stderr, "legion stop", err)
+		redact.PrintRefusal(stderr, "legion stop", err)
 		return 1
 	}
 	entry, found, err := findLegion(cfg.Project)
@@ -677,23 +124,22 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 
 	// A daemon that died without cleaning up leaves an entry naming a pid nothing holds: the
 	// stop is that record's repair, not an error.
-	if !registry.Alive(entry.PID) {
-		legions, err := registryPath()
+	gone := !registry.Alive(entry)
+	if gone {
+		if err := removeRegistration(entry); err != nil {
+			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			return 1
+		}
+	} else {
+		gone, err = stopRegistered(context.Background(), entry)
 		if err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "legion stop: %s: %v\n", cfg.Project, err)
 			return 1
 		}
-		if err := registry.RemoveIf(legions, cfg.Project, entry.PID); err != nil {
-			fmt.Fprintf(stderr, "legion stop: %v\n", err)
-			return 1
-		}
-		fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n",
-			cfg.Project, entry.PID)
-		return 0
 	}
-	if err := stopProcess(entry.PID); err != nil {
-		fmt.Fprintf(stderr, "legion stop: %v\n", err)
-		return 1
+	if gone {
+		_, _ = fmt.Fprintf(stdout, "legion %s: not running (removed the entry of pid %d, which is gone)\n", cfg.Project, entry.PID)
+		return 0
 	}
 	fmt.Fprintf(stdout, "legion %s: stopped (pid %d)\n", cfg.Project, entry.PID)
 	return 0
@@ -707,11 +153,11 @@ func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
 		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
-		Args:  configOnly,
+		Args:  clicmd.ConfigOnly,
 	}
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names, which the state read presents; the operator_token_file of the legion.yaml the command reads when it is left out", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
-	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
 }
 
@@ -725,22 +171,22 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	// Every state read presents a credential (the daemon's stateReader): the file
 	// --operator-token-file names, else the operator_token_file of the legion.yaml the command read
-	// the daemon's address from (operator.configuredTokenFile), by the rule the daemon reads that key
+	// the daemon's address from (operatorCall.configuredTokenFile), by the rule the daemon reads that key
 	// with (config.ReadSecretPointer), so a pod's group-readable mounted Secret serves too. A command
 	// that read no legion.yaml, or one that names none, presents no bearer, and the daemon refuses
 	// the read saying what to present.
-	if op.bearer == "" && op.configuredTokenFile != "" {
-		bearer, err := config.ReadSecretPointer("operator_token_file", op.configuredTokenFile)
+	if op.Bearer == "" && c.configuredTokenFile != "" {
+		bearer, err := config.ReadSecretPointer("operator_token_file", c.configuredTokenFile)
 		if err != nil {
-			printRefusal(c.stderr, c.name(), err)
+			redact.PrintRefusal(c.stderr, c.name(), err)
 			return 1
 		}
-		op.bearer = bearer
+		op.Bearer = bearer
 	}
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.
-	address := op.base
-	body, err := get(ctx, address+"/legion/v1/state", op.bearer)
+	address := op.Base
+	body, err := get(ctx, address+"/legion/v1/state", op.Bearer)
 	if err != nil {
 		fmt.Fprintf(stderr, "legion state: %v\n", err)
 		return 1
@@ -1717,16 +1163,16 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 // bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
 // suspension it is, which `legion claims list --json` tells apart. The state is the operator's
 // one unguarded read, so nothing here fails the command.
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.bearer == "" {
+func strandedSuspenders(ctx context.Context, op clicmd.Operator, stranded []api.StrandedClaim) api.Suspenders {
+	if len(stranded) == 0 || op.Bearer == "" {
 		return nil
 	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
+	timed, cancel := context.WithTimeout(ctx, programbound.Of(&clicmd.RequestTimeout))
 	defer cancel()
 	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
 	// it; a daemon before pages answers every claim to the first request.
 	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
+		status, answer, err := op.Do(timed, http.MethodGet, path, nil)
 		return answer, err == nil && status/100 == 2
 	}, json.Unmarshal)
 	if !ok || err != nil {
@@ -1904,7 +1350,7 @@ func stateAddress(configPath string, port int) (string, *config.Config, error) {
 		return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil, nil
 	}
 	if configPath == "" {
-		configPath = defaultConfigPath
+		configPath = clicmd.DefaultConfigPath
 	}
 	cfg, err := config.LoadForLookup(configPath, nil)
 	if err != nil {
@@ -1920,15 +1366,15 @@ func newLegionsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "legions",
 		Short: "list the daemons registered on this machine",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 	}
 	asJSON := cmd.Flags().Bool("json", false, "print the registry as JSON")
-	cmd.RunE = runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(context.Context, []string) int { return runLegions(*asJSON, stdout, stderr) })
 	return cmd
 }
 
 func runLegions(asJSON bool, stdout, stderr io.Writer) int {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		fmt.Fprintf(stderr, "legion legions: %v\n", err)
 		return 1
@@ -1962,7 +1408,7 @@ func runLegions(asJSON bool, stdout, stderr io.Writer) int {
 func exactWords(n int, what string) cobra.PositionalArgs {
 	return func(_ *cobra.Command, args []string) error {
 		if len(args) != n {
-			return usageError{fmt.Errorf("name %s (got %d words)", what, len(args))}
+			return clicmd.UsageError{Err: fmt.Errorf("name %s (got %d words)", what, len(args))}
 		}
 		return nil
 	}
@@ -1973,7 +1419,7 @@ func newStatusCommand(stdout, stderr io.Writer) *cobra.Command {
 		Use:   "status <team>",
 		Short: "say whether a team's daemon is running",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runStatus(ctx, args[0], stdout, stderr)
 		}),
 	}
@@ -1987,7 +1433,7 @@ func runStatus(ctx context.Context, team string, stdout, stderr io.Writer) int {
 	}
 	// The registry says which process; the process says whether it is still there; /healthz says
 	// whether it is still serving. A legion is all three.
-	if !found || !registry.Alive(entry.PID) {
+	if !found || !registry.Alive(entry) {
 		fmt.Fprintf(stdout, "legion %s: not running\n", team)
 		return 0
 	}
@@ -2018,7 +1464,7 @@ func newRestartCommand(stderr io.Writer) *cobra.Command {
 		Use:   "restart <team>",
 		Short: "stop a registered daemon and start it again from the configuration it recorded",
 		Args:  exactWords(1, "one team"),
-		RunE: runs(func(ctx context.Context, args []string) int {
+		RunE: clicmd.Runs(func(ctx context.Context, args []string) int {
 			return runRestart(ctx, args[0], stderr)
 		}),
 	}
@@ -2034,43 +1480,76 @@ func runRestart(ctx context.Context, team string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "legion restart: no legion is registered for %s\n", team)
 		return 1
 	}
-	if registry.Alive(entry.PID) {
-		if err := stopProcess(entry.PID); err != nil {
+	executable, err := clikit.Sibling("legiond")
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	if registry.Alive(entry) {
+		if _, err := stopRegistered(ctx, entry); err != nil {
 			fmt.Fprintf(stderr, "legion restart: %v\n", err)
 			return 1
 		}
 	}
 	// The restarted legion is this process, started from the configuration the stopped one
 	// recorded: a restart changes the process, never the deployment.
-	return start(ctx, entry.ConfigPath, stderr)
+	signal.Reset(os.Interrupt, syscall.SIGTERM)
+	if status, ok := signalled(ctx); ok {
+		return status
+	}
+	if err := ctx.Err(); err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	if err := clikit.Exec(executable, "start", "--config", entry.ConfigPath); err != nil {
+		_, _ = fmt.Fprintf(stderr, "legion restart: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
-// stopProcess asks a daemon to stop and waits until it is gone, so what follows a stop — a
-// status, a start of the same team — sees the box as the stop left it.
-func stopProcess(pid int) error {
-	if f := fault.ProcKillError(syscall.Kill(pid, syscall.SIGTERM)); f != nil && f.Class != fault.Gone {
-		return fmt.Errorf("signal pid %d: %w", pid, f.Err)
+func stopRegistered(ctx context.Context, entry registry.Entry) (bool, error) {
+	// kept for one release: registry-legacy-process-identity
+	if entry.ProcessStart == "" {
+		return false, fmt.Errorf("pid %d belongs to a daemon of the previous release; stop it through its supervisor; legion stop signals no process", entry.PID)
+	}
+	want := control.Identity{Project: entry.Team, PID: entry.PID, ProcessStart: entry.ProcessStart, StateDir: entry.StateDir, Revision: entry.Revision}
+	if err := control.Stop(ctx, entry.Control, want); err != nil {
+		if !errors.Is(err, control.ErrNotAnswering) {
+			return false, err
+		}
+		if registry.Alive(entry) {
+			return false, fmt.Errorf("pid %d is running and its control endpoint %s does not answer (%v); legion stop signals no process", entry.PID, entry.Control, err)
+		}
+		if err := removeRegistration(entry); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	deadline := time.Now().Add(stopTimeout)
-	for registry.Alive(pid) {
+	for registry.Alive(entry) {
 		if time.Now().After(deadline) {
-			return fmt.Errorf("pid %d is still running %s after SIGTERM", pid, stopTimeout)
+			return false, fmt.Errorf("pid %d is still running %s after control stop", entry.PID, stopTimeout)
 		}
-		time.Sleep(aliveInterval)
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(aliveInterval):
+		}
 	}
-	return nil
+	return false, nil
 }
 
-func registryPath() (string, error) {
-	home, err := os.UserHomeDir()
+func removeRegistration(entry registry.Entry) error {
+	path, err := registry.UserPath()
 	if err != nil {
-		return "", fmt.Errorf("find the home directory the legions registry lives under: %w", err)
+		return err
 	}
-	return registry.Path(nil, home), nil
+	return registry.RemoveIf(path, entry)
 }
 
 func findLegion(team string) (registry.Entry, bool, error) {
-	legions, err := registryPath()
+	legions, err := registry.UserPath()
 	if err != nil {
 		return registry.Entry{}, false, err
 	}
@@ -2078,7 +1557,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 }
 
 // get reads one route of a daemon's API, under the one budget every CLI read of it takes
-// (requestTimeout), presenting bearer as its Authorization where it is not empty. A read the
+// (clicmd.RequestTimeout), presenting bearer as its Authorization where it is not empty. A read the
 // budget ends says so in the words a reader needs — the route, how long it took and the budget it
 // passed — rather than in the transport's own `context deadline exceeded`, which names none of the
 // three and leaves the reader to guess whether the daemon is slow, the body is large or the command
@@ -2087,7 +1566,7 @@ func findLegion(team string) (registry.Entry, bool, error) {
 // route can be LEGION_DAEMON_URL's, userinfo and all, and Go's *url.Error quotes it with only the
 // password masked.
 func get(ctx context.Context, route, bearer string) ([]byte, error) {
-	budget := programbound.Of(&requestTimeout)
+	budget := programbound.Of(&clicmd.RequestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	began := time.Now()
@@ -2097,7 +1576,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
 				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
+		return fmt.Errorf("read %w", redact.RequestError(clicmd.DaemonServer, route, err))
 	}
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
@@ -2106,7 +1585,7 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	response, err := daemonClient().Do(request)
+	response, err := clicmd.DaemonClient().Do(request)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -2121,24 +1600,12 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 	return body, nil
 }
 
-// processEnvironment is this process's environment by name, the last entry for a name winning as
-// it does for a child the process starts.
-func processEnvironment() map[string]string {
-	return environmentOf(os.Environ())
-}
-
-// environmentOf is environ by name, the last entry for a name winning as exec reads it.
-func environmentOf(environ []string) map[string]string {
-	env := make(map[string]string, len(environ))
-	for _, pair := range environ {
-		if name, value, ok := strings.Cut(pair, "="); ok {
-			env[name] = value
-		}
-	}
-	return env
-}
-
 func main() {
+	if route := forwardAtStartup(os.Args[1:]); route != "" {
+		err := clikit.ExecSibling("legiond", os.Args[1:]...)
+		_, _ = fmt.Fprintf(redact.Writer(os.Stderr), "legion %s: %v\n", route, err)
+		os.Exit(1)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))

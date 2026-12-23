@@ -100,7 +100,7 @@ Such a pane is decided by the same lane as any other pane: a relaunch onto the c
 A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 Its other calls get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
-the operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod's idle release, or until the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -229,3 +229,16 @@ Each of the other orders was traced on INFRA-1225, which replaced the string `no
   A session on such a pair keeps every live delivery, because its card renderer reads the field leniently and drops a value it does not know, and loses from its 72-hour replay window **every message the new value marks** — on INFRA-1225 the Dispatch deliveries that carry it, an answered ask, an approved artifact and a plain comment mention, and every agent message sent as wanting no reply, including one an un-rolled sender sent itself, since a rolled listener writes each of those to the bus in the new spelling too.
 
 That last loss is the one this order accepts, so the window between the listener and the plugin pair is the window to keep short.
+
+A release that changes how the listener names a message it stores is rolled in its own order.
+The release whose listener names a Legion daemon outbox message by its key and a hash of its content (`bus.MsgIDKey`) rolls **every Legion daemon first, then the listener**:
+
+- **The listener before the daemon can wake a role twice.**
+  A daemon of the release before composes a catch-up, an owner-step, a merge-queue removal, a merge-forward message or a conflict notice again at each attempt.
+  Where the state its text is built from changed between the tries, its retry after a lost answer, a `503` or a crash between the publish and the row's end carries other bytes, and the new listener gives it another hash, another message id on the role forward and the kept copy, and another entry in its record of what the holder took: the holder can be sent the message twice.
+  The listener of the release before names that retry by its key alone, so the stream drops it.
+
+- **The daemon before the listener costs nothing.**
+  The new daemon sends an outbox row's same bytes at every attempt (`outbox.first_publish`), and the listener of the release before names them by the key, as it named the earlier daemon's retries.
+
+Before a listener pin moves to that listener, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> <commit>` with the commit that carries that daemon, and move the pin only when it prints `GATE OPEN`: it reads each project's pinned daemon image in the deployment's stack and opens only when every one holds that commit.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -114,7 +115,7 @@ func TestDirectCurlReadsKeepTheirProcessOwnerAndSession(t *testing.T) {
 				for name, value := range env {
 					environ = append(environ, name+"="+value)
 				}
-				child := environmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
+				child := clicmd.EnvironmentOf(ghChildEnviron(environ, map[string]string{"GH_CONFIG_DIR": env["GH_CONFIG_DIR"]}))
 				child[ghRoutedDirVar], child["GH_CONFIG_DIR"] = env["GH_CONFIG_DIR"], t.TempDir()
 				child[testCurlEnv] = env[testCurlEnv]
 				child["LEGION_TEST_SHIM_CREDENTIAL"] = "1"

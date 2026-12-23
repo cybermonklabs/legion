@@ -50,6 +50,7 @@ dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.s
 The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), as `.github/actions/install-jj` does on CI, so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
 The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.
 It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
+The runner reuses an executable on `PATH` only if both its version and SHA-256 match the pin; otherwise it checks and installs the staged copy before the tests.
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
@@ -71,7 +72,7 @@ The Job reads the inventory of tests, fuzz seeds and examples that `go test -lis
 It does not run benchmarks.
 It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
 It records those names in `run.json` even if one does not produce a result.
-The directory is relative to the repository root.
+The directory is relative to the repository root; optional `.` and empty path components do not change which module a step selects.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -93,9 +94,12 @@ If the Job cannot measure the cache misses, it warns and omits both fields.
 The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
+Daemon steps use the Job's bundled image helper, whether or not the tested tree has a Go helper.
+The bundled helper gives each request a separate loopback server, configuration and storage directory.
+It appends to a supplied log path, uses a private log when that path is empty, and refuses a release other than the staged one without invoking Docker.
+For other steps, the runner can build the tested tree's Go helper if it supports running a staged binary as a process (`packages/envoy/internal/testnats/cmd/natsimage/process.go`).
+The runner sets `LEGION_TEST_NATS_IMAGE_HELPER` to that helper and `TESTNATS_SERVER_<release>` to the absolute path of the staged binary.
 The NATS server is the client's build of the nats-server the tested tree's `packages/envoy/go.mod` names (below), which it keeps under `out/builds/<project>/nats-server/<key>/`, one per build: the key hashes all that shapes the build, which is the text of the client's `daemon_go_nats_copy` and the runner's `daemon_go_nats_build`, the Go release the build selects in that tree (`go env GOVERSION` there with `GOWORK=off`, so the `toolchain` line of `go.mod` and the client's own Go both count), and that `go.mod` and `go.sum`.
-The pod has no Docker, so where the tested tree holds `packages/envoy/internal/testnats/cmd/natsimage`, the runner builds that NATS image helper and sets `LEGION_TEST_NATS_IMAGE_HELPER` to it and `TESTNATS_SERVER_<release>` to the absolute path of that nats-server, `<release>` being the version it announces.
-The helper runs that nats-server as a process and waits for the server to publish its listener URLs.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row; the build uses `CGO_ENABLED=0`, so the binary runs on the worker image whatever its C library.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
@@ -128,13 +132,18 @@ A server that does not build stops the client with exit 2 before it uploads the 
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE` and `LEGION_TEST_NATS_IMAGE_HELPER`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_TEST_NATS_IMAGE_HELPER` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
+The client polls Kubernetes for the Job's state and downloads `verdict.tsv` only when the state is `Complete`.
+Each client `gcloud` call has a 120-second limit, or 20 minutes for uploads of the run pack, tools, snapshot and Go module cache and for the artifact archive download.
+The client sends `TERM` at the limit and sends `KILL` 10 seconds later if the call has not stopped.
+`LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT` can lower the 120-second limit to a whole number of seconds from 1 to 120.
+The client does not forward this setting to the Job.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
@@ -159,8 +168,8 @@ The output directory holds the Job manifest, `config.json` (the configuration th
 The same run data, except the manifest, is copied to the bucket.
 The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
 `run.json` records nonzero subtest skip counts by step and test.
-For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log.
-It reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
+For an Envoy step, the Job runs the shared `database-skips.sh` checker on its JSON log if the tested tree contains `packages/envoy/scripts/database-skips.sh`.
+The checker reads the `EXPECTED_SKIPS` allowance from the tested tree, even when that tree predates the checker's machine result.
 The Job applies the table to every Envoy package, even where its Bazel targets do not run a skip checker.
 For a whole package, the selections from the two database servers together are the inventory of that build.
 A whole-package step checks for stale allowance rows in both plain and race builds.
@@ -178,6 +187,10 @@ The Job records one disposition per skip in `run.json` under `database_skip_chec
 The Envoy subtest skip counts come from those same skip records.
 A failing or missing named test, a nonzero Go exit, or a checker error makes the verdict fail.
 Otherwise a skip verdict names the tests and subtests that caused it: `VERDICT skip tests=<comma-separated names>`.
+
+When the tested tree has no `packages/envoy/scripts/database-skips.sh`, the client names the missing file once and says the Envoy database skip rule is not applied.
+The Job still reports skipped tests and counts skipped subtests, but a skipped subtest does not change its passing parent's verdict.
+
 The runner reads the top-level test events from `go test -json`.
 For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that emitted no result is missing.

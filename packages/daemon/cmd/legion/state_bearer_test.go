@@ -222,8 +222,8 @@ func TestAStateReadFailsClosed(t *testing.T) {
 				t.Fatalf("legion state = %d, stderr %q, %d requests reached the daemon and %d ./legion.yaml's; want 1, and a read of the named daemon alone", code, errb.String(), len(got), len(decoy.requests()))
 			}
 			for _, request := range got {
-				if request.authorization != "" {
-					t.Fatalf("legion state presented Authorization %q to a daemon ./legion.yaml did not name; want none", request.authorization)
+				if request.Authorization != "" {
+					t.Fatalf("legion state presented Authorization %q to a daemon ./legion.yaml did not name; want none", request.Authorization)
 				}
 			}
 			if strings.Contains(errb.String(), configBearer) {

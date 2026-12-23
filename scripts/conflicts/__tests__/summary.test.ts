@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import {
-  applyFixStates,
-  compare,
-  readRawRun,
-  resolveWindow,
-  summarise,
-} from "../summary.ts";
+import { applyFixStates, compare, readRawRun, resolveWindow, summarise } from "../summary.ts";
 import {
   type FixState,
   type MergeRecord,

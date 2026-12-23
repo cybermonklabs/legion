@@ -40,7 +40,7 @@ func standInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.
 		},
 		sudo:    func(func(string) (string, bool), string, string) (string, error) { return "/usr/bin/sudo", nil },
 		inGroup: func(paneuser.Account) error { return nil },
-		deployment: func(_ config.Config, _ []string, _ func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
+		deployment: func(_ config.Config, _ []string, _ func(string) (string, bool), account paneuser.Account, sudo, _ string) (paneUserRead, error) {
 			pane, err := paneuser.NewDeployment(account, host, sudo)
 			return paneUserRead{pane: pane}, err
 		},
@@ -58,7 +58,7 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 	paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 
-	_, _, checked := checkStartWith(paneCfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+	_, _, checked := checkStartWith(paneCfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, "")
 	if checked == nil || !strings.Contains(checked.Error(), "HOME") {
 		t.Fatalf("legion config check under a pane user answered %v, want a refusal of the pane variable HOME, which the runtime gives every pane from that user's account", checked)
 	}
@@ -68,7 +68,7 @@ func TestAPaneUserBootHoldsThePaneVariablesToThatUsersAccount(t *testing.T) {
 		t.Errorf("the boot's refusal is %v, want the check's own %q", booted, checked)
 	}
 
-	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost()); err != nil {
+	if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), thisHost(), ""); err != nil {
 		t.Errorf("legion config check with no pane user refused the pane variable HOME: %v", err)
 	}
 }

@@ -84,7 +84,7 @@ func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (
 //
 // A relative entry of path is passed over, as exec.LookPath passes one over (exec.ErrDot), and a
 // gh found on PATH that is a script is refused (RefuseScriptGH). It is the daemon's boot rule
-// (resolveTool) and `legion controller start`'s one rule (cmd/legion's controllerRealGH), which
+// (resolveTool) and `legion controller start`'s one rule (admincmd's controllerRealGH), which
 // resolves the real gh the controller's `legion gh` runs.
 func ToolPastLauncher(path, stateDir, tool string) (string, error) {
 	launcher := workerbin.LauncherDir(stateDir)

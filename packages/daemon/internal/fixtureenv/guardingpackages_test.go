@@ -32,6 +32,7 @@ import (
 var guardingPackages = []string{
 	"cmd/legion",
 	"internal/api",
+	"internal/app/admincmd",
 	"internal/daemon",
 	"internal/fixtureenv",
 	"internal/ghbranch",

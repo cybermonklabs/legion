@@ -114,8 +114,9 @@ var (
 	// ErrSeedTreeOverContent refuses a tree SeedStoredVersionForTest would write into a document
 	// whose live tree is not empty.
 	ErrSeedTreeOverContent = errors.New("the document's live tree is not empty: a tree is seeded only into a document that holds nothing")
-	// ErrSeedMarkdownUncounted refuses a counted seed with no tree when the task reader cannot
-	// read its markdown (pmdoc.CountTasksMarkdown), for example when it is nested too deeply.
+	// ErrSeedMarkdownUncounted refuses a counted seed with no tree whose markdown renders no tree
+	// (pmdoc.ParseRendering), so it has no tree to count: a form the Proof schema refuses, or
+	// markdown nested past the reader's bounds.
 	ErrSeedMarkdownUncounted = errors.New("the seeded markdown's task items cannot be counted")
 	// ErrSeedTaskProgress refuses a SeedTaskProgress SeedStoredVersionForTest does not know.
 	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
@@ -154,12 +155,13 @@ const clearSeededTaskProgress = `
 // Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
 // what a writer accepts.
 //
-// Under SeedCounted the count comes from the supplied tree, or from the markdown's task items
-// alone when no tree was supplied. This lets a fixture without a tree hold markdown outside
-// the Proof schema. Markdown the task reader cannot read at all (pmdoc.ErrSchema) is refused
-// before anything is written, with ErrSeedMarkdownUncounted. Under SeedUncounted the issue's
-// count is cleared (clearSeededTaskProgress) and its stamp is left as it stood, so the version
-// stands uncounted until reconciliation. Other modes return ErrSeedTaskProgress.
+// Under SeedCounted the count is of the tree the version is seeded from, as every writer of a
+// version counts the tree it wrote: the supplied tree, else the rendering of markdown, the tree
+// every read of the version renders (pmdoc.ParseRendering). Markdown with no tree that renders
+// none (pmdoc.ErrSchema) is refused before anything is written, with ErrSeedMarkdownUncounted.
+// Under SeedUncounted the issue's count is cleared (clearSeededTaskProgress) and its stamp is
+// left as it stood, so the version stands uncounted until reconciliation. Other modes return
+// ErrSeedTaskProgress.
 //
 // The version carries no render stamp (RenderStamp), so a read of the document's text renders
 // its tree, and it records the head of the stored history it is written at: a settlement owed
@@ -200,10 +202,11 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 		if node := seed.Node(); node != nil {
 			counted = pmdoc.CountTasks(node)
 		} else {
-			var err error
-			if counted, err = pmdoc.CountTasksMarkdown(markdown); err != nil {
+			rendered, err := pmdoc.ParseRendering(markdown)
+			if err != nil {
 				return model.Version{}, uncountedSeed(err)
 			}
+			counted = pmdoc.CountTasks(rendered)
 		}
 	}
 	tx, err := s.store.Pool.Begin(ctx)

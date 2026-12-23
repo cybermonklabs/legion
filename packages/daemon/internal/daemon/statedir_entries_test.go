@@ -62,7 +62,7 @@ func TestABootAndTheCheckPassWhatAPaneLeftWhereTheBootMakesItsStateDir(t *testin
 				}
 				tc.leave(t, left)
 
-				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
+				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, ""); err != nil {
 					t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 				}
 				var logged syncBuffer

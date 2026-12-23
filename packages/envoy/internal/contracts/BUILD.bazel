@@ -7,12 +7,14 @@ go_library(
         "ci_ok.go",
         "ci_repair.go",
         "dedupe.go",
+        "dispatch_child_event.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
         "generated.go",
         "github_authority_event.go",
         "github_body.go",
         "github_ci.go",
+        "github_rate.go",
         "listenerwire.go",
         "message_envelope.go",
         "normalize.go",
@@ -48,6 +50,7 @@ go_test(
         "github_authority_event_test.go",
         "github_body_test.go",
         "github_ci_test.go",
+        "github_rate_test.go",
         "github_snippet_event_compatibility_test.go",
         "golden_test.go",
         "message_envelope_test.go",
@@ -81,6 +84,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -93,6 +97,13 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/claim:__pkg__",
     ],
+)
+
+# The workflow expression test reads the CI verdict names.
+# keep
+exports_files(
+    ["ci_ok.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
 
 # The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check

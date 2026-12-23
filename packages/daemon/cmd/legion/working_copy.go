@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
@@ -32,13 +33,13 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	command := &cobra.Command{
 		Use:   "working-copy --branch <branch> [--base <branch> --merged-head <commit>]",
 		Short: "Make or bring up a task's working copy, or start the issue's at its branch after a merge, and print its directory (a role runs it, named in its task)",
-		Args:  noArguments,
+		Args:  clicmd.NoArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if branch == "" {
-				return usageError{fmt.Errorf("--branch names the branch of the working copy to make or start")}
+				return clicmd.UsageError{Err: fmt.Errorf("--branch names the branch of the working copy to make or start")}
 			}
 			if (base == "") != (mergedHead == "") {
-				return usageError{fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
+				return clicmd.UsageError{Err: fmt.Errorf("--base and --merged-head name the merge a next change starts from, and go together")}
 			}
 			dir := ws.getenv(workingCopyEnv)
 			if dir == "" {

@@ -11,19 +11,19 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
-// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion binary is built from,
-// for each target the release builds (.github/go-release-targets.json's legion list, with
-// CGO_ENABLED=0 as release-build-legion.sh builds): every envoy package it links, as `go list
-// -deps ./cmd/legion` names them, and the module files that decide what those packages compile
-// with, which are the workspace's go.work (`go env GOWORK`) and the go.mod of each first-party
-// module it links. The release finds no commit in the listed paths when one it misses alone
-// changes (release-push.sh version), so no legion carries that change, and an envoy package it
-// names that no target links releases a legion for nothing. A package one target alone links, by
-// a file with a build constraint, counts as linked. The list is written by hand, so this row names
-// each package found on one side only, and each module file the build reads that no listed path
-// covers.
+// The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion and legiond binaries
+// are built from, for each target the release builds
+// (.github/go-release-targets.json's legion list, with CGO_ENABLED=0 as
+// release-build-legion.sh builds): every envoy package either links, and the workspace's go.work
+// (`go env GOWORK`) and go.mod files that decide what those packages compile with. The release finds no
+// commit in the listed paths when one it misses alone changes (release-push.sh version), so no
+// legion carries that change, and an envoy package it names that no target links releases a
+// legion for nothing. A package one target alone links, by a file with a build constraint, counts
+// as linked. The list is written by hand, so this row names each package found on one side only,
+// and each module file the build reads that no listed path covers.
 func TestTheReleaseListNamesWhatLegionIsBuiltFrom(t *testing.T) {
 	t.Parallel()
 	root := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
@@ -58,8 +58,8 @@ func pathReads(path, file string) bool {
 	return path == file || strings.HasSuffix(path, "/") && strings.HasPrefix(file, path)
 }
 
-// legionReleaseTargets is the GOOS/GOARCH pairs the release builds legion for, read from path,
-// .github/go-release-targets.json's legion list, as release-build-legion.sh reads it.
+// legionReleaseTargets reads the GOOS/GOARCH pairs of the archives that ship both binaries.
+// release-build-legion.sh reads the same legion list from .github/go-release-targets.json.
 func legionReleaseTargets(t *testing.T, path string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -121,8 +121,8 @@ func legionReleaseEnvoyPackages(t *testing.T, paths []string) []string {
 	return packages
 }
 
-// legionBuildInputs is what `go list -deps` finds this package (the legion binary) built from for
-// any of targets, each with the targets that read it: every package of the envoy module it links,
+// legionBuildInputs is what `go list -deps` finds legion and legiond built from for
+// any of targets, each with the targets that read it: every package of the envoy module either links,
 // as packages/envoy/<path>, and the module files, from the repository's root at root: the go.mod
 // of each first-party module it links (a module of the workspace, or one a replace takes from a
 // directory) and the workspace's go.work. Each go command runs with CGO_ENABLED=0, the target's
@@ -151,12 +151,12 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	const format = `{{.ImportPath}}{{with .Module}}{{if .Main}} {{.GoMod}}{{else}}{{with .Replace}}{{if not .Version}} {{.GoMod}}{{end}}{{end}}{{end}}{{end}}`
 	for _, target := range targets {
 		goos, goarch, _ := strings.Cut(target, "/")
-		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".")
+		list := exec.Command(gocmd, "list", "-deps", "-f", format, ".", "../legiond")
 		list.Dir = dir
 		list.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOWORK=")
-		out, err := list.Output()
+		out, err := testgo.Output(list)
 		if err != nil {
-			t.Fatalf("go list -deps ./cmd/legion for %s: %v", target, err)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s: %v", target, err)
 		}
 		found, gomods := 0, map[string]bool{}
 		for line := range strings.Lines(string(out)) {
@@ -170,10 +170,10 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 			}
 		}
 		if found == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no envoy package, so this row would compare nothing", target)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s names no envoy package, so this row would compare nothing", target)
 		}
 		if len(gomods) == 0 {
-			t.Fatalf("go list -deps ./cmd/legion for %s names no first-party module, so this row would compare no go.mod", target)
+			t.Fatalf("go list -deps ./cmd/legion ./cmd/legiond for %s names no first-party module, so this row would compare no go.mod", target)
 		}
 		for gomod := range gomods {
 			moduleFiles[gomod] = append(moduleFiles[gomod], target)
@@ -182,7 +182,7 @@ func legionBuildInputs(t *testing.T, root string, targets []string) (packages, m
 	env := exec.Command(gocmd, "env", "GOWORK")
 	env.Dir = dir
 	env.Env = append(os.Environ(), "GOWORK=")
-	out, err := env.Output()
+	out, err := testgo.Output(env)
 	if err != nil {
 		t.Fatalf("go env GOWORK: %v", err)
 	}

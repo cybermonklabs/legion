@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // underBroker is a services entry of startBrokerTree for a service whose OMP_SERVICE_REQUESTER
@@ -61,7 +63,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, "omp"), binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var script strings.Builder
@@ -155,16 +157,11 @@ func zombie(t *testing.T) (int, uint64) {
 		t.Fatal(err)
 	}
 	_ = stdin.Close()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if fields, err := statFields(pid); err == nil && fields[0] == "Z" {
-			return pid, ticks
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("pid %d did not become a zombie", pid)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, fmt.Sprintf("pid %d a zombie", pid), func() (struct{}, bool) {
+		fields, err := statFields(pid)
+		return struct{}{}, err == nil && fields[0] == "Z"
+	})
+	return pid, ticks
 }
 
 // TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester: omp's service broker runs the services
@@ -467,7 +464,7 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	}
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	if err := os.WriteFile(omp, binary, 0o755); err != nil {
+	if err := testexec.WriteFile(omp, binary, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The script both read: it keeps its shell alive, waiting on a sleep, so each stays the process
@@ -491,16 +488,10 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
 		// The argv the kernel reports is what a check of it reads; wait for the exec to show it.
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && strings.Contains(string(cmdline), serviceBrokerArg) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("pid %d never showed its argv", pid)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (struct{}, bool) {
+			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			return struct{}{}, err == nil && strings.Contains(string(cmdline), serviceBrokerArg)
+		})
 		if broker, err := procServiceBroker(pid); broker || err != nil {
 			t.Fatalf("procServiceBroker(%d), %s = %v, %v; want no broker and no error", pid, says, broker, err)
 		}

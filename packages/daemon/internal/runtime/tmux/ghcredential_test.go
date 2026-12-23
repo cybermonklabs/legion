@@ -1171,3 +1171,16 @@ func TestAWalkBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 		}
 	}
 }
+
+func TestSpawnUsesTheDaemonSuppliedLegion(t *testing.T) {
+	t.Parallel()
+	f := newFakeServerRuntimeWith(t, nil, nil, func(o *Options) {
+		o.Executable = func() (string, error) { return "/opt/legion/bin/legion", nil }
+	})
+	if _, err := f.Spawn(context.Background(), f.spec(t, claim.RoleTester)); err != nil {
+		t.Fatal(err)
+	}
+	if command := f.paneCommand(t); !strings.Contains(command, "/opt/legion/bin/legion worker-shim") {
+		t.Fatalf("pane command = %q, want legion worker-shim", command)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 )
 
 // The operator's hand on an issue pod that no path can read (internal/api/pod_release.go): the
@@ -81,7 +82,7 @@ func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 // and body for the issue the command names.
 func podReleaseRun(c *operatorCall, request func(issue string) (method, path string, body any), required ...string) func(*cobra.Command, []string) error {
 	asJSON := c.flags.Bool("json", false, "print the daemon's answer as it served it")
-	return runs(func(ctx context.Context, args []string) int {
+	return clicmd.Runs(func(ctx context.Context, args []string) int {
 		if code, ok := c.check(required...); !ok {
 			return code
 		}
@@ -95,7 +96,7 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 		}
 		method, path, body := request(args[0])
 		if method == http.MethodPost && path == podReleaseConfirmationRoute {
-			op.onSuccess = func(headers http.Header) {
+			op.OnSuccess = func(headers http.Header) {
 				if warning := headers.Get(api.PodReleaseWarningHeader); warning != "" {
 					fmt.Fprintf(c.stderr, "%s: warning: %s\n", c.name(), terminalText(warning))
 				}

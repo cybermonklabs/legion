@@ -27,8 +27,6 @@ async function staleLock(name: string, ageMs: number): Promise<string> {
   return lock;
 }
 
-/** How git's own lockfile API names a lock it could not take, and how jj's git backend does: the
- * two the note is read out of, as the daemon's gitlocknote_test.go words them. */
 function gitLockFailure(lock: string): string {
   return `error: cannot lock ref 'refs/heads/main': Unable to create '${lock}': File exists.`;
 }
@@ -57,6 +55,12 @@ test("names each git lock the output reports that is still there, with how long 
   expect(await staleGitLockNote(output, NOW)).toBe(
     `${daemonNote(index, AGE_WORDS)}\n${daemonNote(ref, "2h0m5s")}`
   );
+});
+
+test("names the path from a double-quoted jj report", async () => {
+  const lock = await staleLock('index "quoted"\\path\nnext.lock', NOTE_AGE_MS);
+  const output = `The lockfile at "${lock}" might need manual deletion.`;
+  expect(await staleGitLockNote(output, NOW)).toBe(daemonNote(lock, AGE_WORDS));
 });
 
 test("says nothing of output that names no lock, or names one already gone", async () => {

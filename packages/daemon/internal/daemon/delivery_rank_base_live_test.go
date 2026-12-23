@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -66,6 +67,23 @@ func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []strin
 		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// rankGo runs go with args in dir, with env added to the test's own, at rankFixtureSpan as
+// rankRunLong runs a build, through testgo.Output, which streams go's standard error to the test's
+// as go writes it. A child go leaves holding the output has a second after go exits or the span
+// ends; then its pipe is closed and t fails.
+func rankGo(t *testing.T, dir string, env []string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t, rankFixtureSpan), "go", args...)
+	cmd.WaitDelay = time.Second
+	cmd.Dir = dir
+	if len(env) != 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	if _, err := testgo.Output(cmd); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func rankWriteFile(t *testing.T, name, body string) string {
@@ -124,8 +142,12 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
 	p.base.legion = filepath.Join(work, "legion")
 	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRunLong(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.base.legion, "./cmd/legion")
-	rankRunLong(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
+	rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", p.base.legion, "./cmd/legion")
+	// `legion start` execs the legiond beside it, in a base whose tree has one.
+	if _, err := os.Stat(filepath.Join(p.baseRoot, "packages/daemon/cmd/legiond")); err == nil {
+		rankGo(t, filepath.Join(p.baseRoot, "packages/daemon"), nil, "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond")
+	}
+	rankGo(t, filepath.Join(p.baseRoot, "packages/envoy"), nil, "build", "-tags", "testhooks", "-o", p.baseDispatch, "./cmd/dispatch")
 	p.base.standin, p.base.seedRepo, p.base.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.base.contract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
 	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
@@ -137,7 +159,7 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
 	t.Helper()
 	standin = filepath.Join(work, "omp-standin")
-	rankRunLong(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	rankGo(t, filepath.Join(root, "packages/daemon"), nil, "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
 	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)

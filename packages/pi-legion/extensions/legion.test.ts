@@ -496,7 +496,7 @@ afterEach(async () => {
   natsConnectGates.clear();
   scheduledTimeouts.splice(0);
   widgetCalls.splice(0);
-  setLegionBootstrapExitForTests((code) => process.exit(code) as never);
+  setLegionBootstrapExitForTests();
   // The budgets a capability test shortened; production never sets them, and no later test may
   // inherit a 20 ms check.
   setLegionCapabilityBudgetsForTests(undefined);
@@ -2280,7 +2280,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  test("registers the legion tool, and only it, once a sub-architect's claim boots", async () => {
+  test("a sub-architect's session start activates the legion tool and adds no other tool", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
 
@@ -2349,12 +2349,50 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  test("registers no legion tool until a session's claim boots", async () => {
+  test("registers no legion tool at extension factory time", async () => {
     const fixture = await createPi();
 
     legionExtension(fixture.pi);
 
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
+  });
+
+  test("an active legion tool cannot act while the worker's registration is pending", async () => {
+    const registering = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<Response>();
+    const pane = await claimPane({
+      role: "implementer",
+      register: () => {
+        registering.resolve();
+        return answer.promise;
+      },
+    });
+    const boot = pane.start();
+    try {
+      await settled("the worker's registration request", registering.promise);
+      expect(pane.activeTools).toContain("legion");
+      const tool = pane.tools.find((candidate) => candidate.name === "legion");
+      await expect(
+        tool?.execute(
+          "call-unregistered",
+          { op: "read_record" },
+          undefined,
+          undefined,
+          pane.context
+        )
+      ).resolves.toMatchObject({
+        isError: true,
+        content: [
+          { type: "text", text: "legion is available only to this session's registered claim" },
+        ],
+      });
+      expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+        "/legion/v1/claims/register",
+      ]);
+    } finally {
+      answer.resolve(Response.json(pane.registration));
+      await boot;
+    }
   });
 
   describe("a phase worker left idle with its phase open", () => {
@@ -4897,24 +4935,25 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   }
 
   for (const status of [500, 503]) {
-    test(`a ${status} at claims/register propagates and the process stays for the registration deadline`, async () => {
+    test(`a ${status} at claims/register stops the worker without replaying`, async () => {
       const pane = await claimPane({
         role: "implementer",
         sessionId: `ses_daemon_${status}`,
         register: () => Response.json({ error: "register failed" }, { status }),
       });
 
-      await expect(pane.start()).rejects.toThrow(
-        `POST /legion/v1/claims/register failed with ${status}: register failed`
-      );
-      expect(pane.exits).toEqual([]);
+      await expect(pane.start()).rejects.toThrow("process would exit");
+      expect(pane.exits).toEqual([1]);
+      expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+        "/legion/v1/claims/register",
+      ]);
       expect(pane.errors).toEqual([
         `[legion] claims/register registration failed (${status}): register failed`,
       ]);
     });
   }
 
-  test("a registration that never reached the daemon propagates and the process stays", async () => {
+  test("a registration with an unknown transport outcome stops the worker without replaying", async () => {
     const pane = await claimPane({
       role: "implementer",
       sessionId: "ses_unreachable",
@@ -4923,8 +4962,12 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
     });
 
-    await expect(pane.start()).rejects.toThrow("fetch failed");
-    expect(pane.exits).toEqual([]);
+    await expect(pane.start()).rejects.toThrow("process would exit");
+    expect(pane.exits).toEqual([1]);
+    expect(pane.errors).toEqual(["[legion] claims/register registration failed: fetch failed"]);
+    expect(daemonRequests(pane.requests).map((request) => request.path)).toEqual([
+      "/legion/v1/claims/register",
+    ]);
   });
 
   test("claims/ready is retried on a 5xx and on a transport failure, three attempts a second apart", async () => {
@@ -5880,7 +5923,7 @@ interface LaunchedControllerOptions {
 
 /** The session `legion controller start` launches against the daemon: the `LEGION_CONTROLLER`
  * marker, and the controller capability as a 0600 file behind `LEGION_CONTROLLER_SECRET_FILE`
- * (`packages/daemon/cmd/legion/controller.go`). The stub answers the claim registration with
+ * (`packages/daemon/internal/app/admincmd/controller.go`). The stub answers the claim registration with
  * the controller's registration (or `register`'s answer, when it gives one), mints grants (or
  * answers `grant`'s refusal), takes an issue-status write, and 404s every other daemon path as
  * the daemon's catch-all does; its Envoy side keeps a role holder and an interest registry, as

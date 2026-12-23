@@ -62,10 +62,10 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 // does not depend on text.
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
-// intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
+// IntakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
 // event (githubrate.WithCaller), which the rate reading counts the process's own calls by: the
 // GitHub intake's handler (Intake.deliver) and the job intake's reads (JobIntake.Run).
-const intakeCaller = "webhook_intake"
+const IntakeCaller = "webhook_intake"
 
 // Intake handles the GitHub App's PR, workflow-run and branch-push envelopes. intakeKey decides
 // before decoding which subjects it wants: notifications.github.<owner>.<repo>.pr.<n>,
@@ -753,7 +753,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		}
 		d.acknowledge(msg)
 	}()
-	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, intakeCaller), in.tuning.messageTimeout)
+	ctx, cancel := in.clock.WithTimeout(githubrate.WithCaller(handling, IntakeCaller), in.tuning.messageTimeout)
 	defer cancel()
 
 	envelope := message.envelope
@@ -1207,8 +1207,9 @@ func liveIntakeWindow() TimeWindow {
 // an arbitrary envelope naming any repo/run_id/conclusion/timing, and this is the one place a
 // forged value could otherwise rewrite a real run's stored facts. A run row is written whatever
 // its current state (so an in-progress run appears before it concludes, per CONTRACT.md); jobs
-// are fetched and written only once GitHub reports the run concluded. It reports whether it stored
-// the run, with or without its jobs.
+// are fetched and written only once GitHub reports the run concluded, as a listing made after the
+// fetched attempt ended, whole or not (listedAfterEnd). It reports whether it stored the run, with
+// or without its jobs.
 func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1235,14 +1236,14 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		// The run row is already written; the reconcile's own run listing fetches this run's
 		// jobs too and will complete them.
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull

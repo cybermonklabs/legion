@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -111,6 +114,10 @@ import (
 //     request and to a read request.
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
+//   - merge_state: cmd/dispatch/merge_state.go, from the merge-state reader's pass as main builds
+//     it (mergeStateLoop), over one record that owes a read: its repository token's mint and its
+//     merge-state query, on the context the loop's pass tags. Its catalog reads (ReadInstallations
+//     and ReadInstallationRepositoriesByID) run on the same context, for a topic record.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
 //     pass reads it. Its first call, the installation lookup of the read token's mint (readToken,
@@ -119,17 +126,17 @@ import (
 //   - merge_bot: the merge bot as main builds it (newMergeBot). Each method of its GitHub surfaces
 //     tags a context of its own merge_bot (mergebotgithub's botRepo), so a row drives each such
 //     method, and its first call stands for the others it makes on that context: the reads of
-//     mergebotgithub's reads.go, completed_attempts.go, removal_event.go, staging_reads.go and
-//     flaky_record.go (Bot.GitHub, StagingGitHub and Flaky) with the delivery reads they make
-//     (merge_bot_reads.go among them), the landing's reads of a branch's head, of a commit and of
+//     mergebotgithub's reads.go, completed_attempts.go, removal_event.go and staging_reads.go
+//     (Bot.GitHub and StagingGitHub), with the delivery reads they make (merge_bot_reads.go among
+//     them), the landing's reads of a branch's head, a commit and
 //     the open pull requests (StagingGitHub's BranchHead, Commit and OpenPullRequests,
 //     mergebot.LandReads), the staging read of a cancelled job's annotations (listAttemptJobs)
 //     after its jobs' listing, and land_writes.go's writes (Bot.Writes, mergebot.LandWrites) on the
 //     context their write tags: its check post, its squash merge, its stack merge and its read of a
 //     stack merge request. Those writes go out on the writer's App client (mergeBotWriter) with a
 //     grant of the secrets broker, which the rig stands in for with a placeholder grant
-//     (censusGrants) and the App's own client, so they reach the fake. Confirmed hands its context
-//     to Read, which tags it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) and the landing's grant
+//     (censusGrants) and the App's own client, so they reach the fake. Bot.Tokens
+//     (cmd/dispatch/merge_bot_broker.go) and the landing's grant
 //     taken ahead of a merge (Bot.Writes.PrepareMerge) ask the broker alone and call no GitHub.
 //     api/gate_results.go places checks using stored heads; it asks GitHub nothing
 //     to place them. The issue-results, staging-readiness and direct gate rows
@@ -211,7 +218,16 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		paths[r.URL.Path]++
 		pathsMu.Unlock()
 	}})
-	kinds := &gitHubCallKinds{row: map[string]int{}}
+	kinds := &gitHubCallKinds{row: map[string]int{}, seen: map[string]bool{}}
+	// Every kind a row records is one Dispatch's github_rate messages list (dispatchGitHubCallers),
+	// so no caller's calls ride under a kind the messages do not name.
+	t.Cleanup(func() {
+		for kind := range kinds.seen {
+			if !slices.Contains(dispatchGitHubCallers, kind) {
+				t.Errorf("a call counted under caller kind %q, which dispatchGitHubCallers does not list", kind)
+			}
+		}
+	})
 	counter := githubrate.NewCounter()
 	counter.SetRecorder(kinds.record)
 	// settle waits until the Counter has recorded every call the fake was sent, so no call of one
@@ -472,6 +488,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
+		{"merge_state", "the merge-state reader's pass over a record that owes a read (mergeStateLoop)", "merge_state", func(t *testing.T) {
+			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {
+				t.Fatalf("open the merge-state bucket: %v", err)
+			}
+			owed := mergestate.Record{PullRequest: mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}, Owed: true, OwedSeq: 1}
+			value, err := json.Marshal(owed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := &mergestate.Bound{Client: natsClient, Log: slog.New(slog.DiscardHandler)}
+			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
+				t.Fatalf("store the record that owes a read: %v", err)
+			}
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			if err != nil || loop == nil {
+				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
+			}
+			loop.Pass(t.Context())
+		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
@@ -676,12 +711,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_executed_targets", "the merge bot's read of a run's executed targets (Bot.StagingGitHub.ExecutedTargets)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.ExecutedTargets(t.Context(), "acme/bot-executed-targets", 26)
-		}},
-		{"merge_bot_attempt_started", "the merge bot's read of a run attempt's start (Bot.StagingGitHub.AttemptStarted)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.AttemptStarted(t.Context(), "acme/bot-attempt-started", 27, 1)
-		}},
 		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
 		}},
@@ -695,19 +724,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})
 		}},
 		{"merge_bot_squash_merge", "the landing's squash merge of a pull request at its tested head (Bot.Writes.SquashMerge)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.Writes.SquashMerge(t.Context(), "acme/bot-squash-merge", 34, fmt.Sprintf("%040d", 34), false)
+			_, _ = bot.Writes.SquashMerge(t.Context(), "acme/bot-squash-merge", 34, fmt.Sprintf("%040d", 34), "", false)
 		}},
 		{"merge_bot_merge_stack", "the landing's merge of a GitHub stack through its top layer (Bot.Writes.MergeStack)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.MergeStack(t.Context(), "acme/bot-merge-stack", 38, fmt.Sprintf("%040d", 38), false)
 		}},
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
-		}},
-		{"merge_bot_flaky_record", "the merge bot's read of the main record a retry is confirmed by (Bot.Flaky.Confirmed)", mergebot.GitHubCaller, func(t *testing.T) {
-			flakyBoot := boot
-			flakyBoot.MergeBotRetryRecord = "on"
-			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{}).Flaky.
-				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -736,7 +759,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			id := uuid.MustParse(stagingID)
 			stagings := mergebotstore.New(database.Pool)
 			if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: stagingRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
-				Members: []mergebot.Member{{Number: 4, Head: botHead}}}); err != nil || !ok {
+				Members: []mergebot.Member{{Number: 4, Head: botHead}}}, nil); err != nil || !ok {
 				t.Fatalf("seed the staging: %t, %v", ok, err)
 			}
 			if ok, err := stagings.RecordStagingBuild(t.Context(), stagingRepo, id, stagingSHA, strings.Repeat("b", 40), []string{stagingSHA}); err != nil || !ok {
@@ -781,6 +804,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 type gitHubCallKinds struct {
 	mu       sync.Mutex
 	row      map[string]int
+	seen     map[string]bool
 	recorded int
 }
 
@@ -788,6 +812,7 @@ func (k *gitHubCallKinds) record(call githubrate.Call) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.row[call.Caller]++
+	k.seen[call.Caller] = true
 	k.recorded++
 }
 

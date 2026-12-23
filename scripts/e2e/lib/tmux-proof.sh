@@ -660,11 +660,18 @@ proof_rig() {
   # file Go compiles.
   (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legion" ./cmd/legion) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's legion did not build; see $evidence/logs/build.log"
+  local -a legion_bins=("$work/legion")
+  # `legion start` execs the legiond beside it. Older releases run the daemon in legion itself.
+  if [ -d "$release/packages/daemon/cmd/legiond" ]; then
+    (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legiond" ./cmd/legiond) >>"$evidence/logs/build.log" 2>&1 ||
+      fail "the release's legiond did not build; see $evidence/logs/build.log"
+    legion_bins+=("$work/legiond")
+  fi
   (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
     env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
     env -u GOWORK go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
-  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "$work/legion" "$work/envoy-listener" "$work/envoy-dispatch") ||
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built from $release"
   while IFS= read -r line; do note "$line"; done <<<"$built"
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"

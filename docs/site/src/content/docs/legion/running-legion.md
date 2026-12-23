@@ -199,7 +199,7 @@ The daemon learns the commit from that read only where it names the commit the n
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer gives the launch the copy the daemon last read, or, with no copy, reads the head and the file at a commit a push named and fails the launch at a commit the head named, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
 The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit, when it reads its role file at a commit it holds no skills of.
-Nothing else runs on a timer but the rate reading below.
+Nothing else reads GitHub on a timer but the rate reading below; the GitHub API use messages below run each minute and call GitHub nothing.
 A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
 for the checks the base requires and whether it requires a current branch, since that decides
@@ -433,7 +433,7 @@ none, the ones the reading holds from before (`before_reset`), GitHub's used cou
 and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
+`pull_request_reads`, `merge_state_reads`, `outbox`, `review_permission`,
 `default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
 the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
 among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
@@ -524,6 +524,65 @@ pass lists every App before it reads any installation, then reads the installati
 in a counter's last minute first, the soonest reset first, then the rest.
 When the reading starts, the daemon names the Apps it can list and the interval.
 The daemon also says when it skips an App on `token_command` because no App operations endpoint is configured for it and neither role holds its key.
+
+**GitHub API use.**
+At each whole minute the daemon also publishes one `github_rate` message for each scope of its
+set, a quiet minute included, on Envoy's notification stream (`ENVOY_NOTIFICATIONS`), which stores
+it for ClickHouse to read; no session reads it. The set is:
+
+- each installation of each App the rate reading lists, one the daemon holds a key for or one on
+  `token_command` that sets `app_operations_url`, as the reading's last list of that App's
+  installations held it;
+- each installation a `token_command` of one of the daemon's Apps released a token for in the last
+  7 days. Each release writes every installation it names, with its App, its account and the
+  time, to the table `github_rate_installations` in the daemon's database, so a restart keeps the
+  set. Every daemon on a database writes there, and each reads the rows of its own Apps alone;
+- each App, whose message carries the calls the App's JSON Web Token signed: its installations
+  list, its `GET /app`, an installation's permissions read and its installed-on read, each under
+  the caller kind that asked for it, and each mint's token request, under `token_mint`;
+- the daemon's own scope, `none`, which carries its calls under no installation and no App.
+
+An installation that leaves the set, one whose last release is more than 7 days old or that the
+App's list no longer holds, gets one last message with `leaving: true`. Each message carries the
+installation's live rate windows as the daemon's own answers from GitHub named them, the daemon's
+calls since that scope's last message by caller kind (each kind of the rate reading's list above,
+`other` among them, and `token_mint`, each with no calls where it made none), rate resource and
+status class (`2xx`, `304`, `3xx`, `4xx`, `5xx`, or `error` for no answer), and each secondary
+limit the daemon met since then as a hold of
+cause `secondary_limit`. It makes no call to GitHub. Its subjects are
+`notifications.envoy.github_rate.<account>._` for an installation,
+`notifications.envoy.github_rate._app.<app id>` for an App and
+`notifications.envoy.github_rate._none.legion-daemon` for the daemon's own scope. Its `program` and
+envelope `source` are `legion-daemon`; `deployment` is the Kubernetes Deployment the daemon's pod
+belongs to, or the host's name outside Kubernetes; `project` is the daemon's project key;
+`process` is the host's name and the pid; and `process_started_at` is when the daemon's workflow
+started at its boot. `seq` counts from 1 for each scope of each such start, so a missing `seq` is a
+minute that was not stored.
+
+The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
+never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
+NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
+receives the stream's acknowledgements on `_INBOX.>`. Each pass first reads ClickHouse's durable
+`clickhouse-notifications` (the grant's consumer info on `ENVOY_NOTIFICATIONS`). Until a filter
+covers `notifications.envoy.github_rate.>`, it buffers each minute's message in memory, then
+publishes the buffered messages with their original read times and sequence numbers when the
+durable reads the lane. The buffer holds at most 1,024 messages and 16 MiB of accounted data; when
+full, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps. On a
+normal stop the daemon keeps publishing until its API has drained and its workflow's loops have
+ended, so the GitHub calls they make are in its last messages. It then waits up to five seconds
+for the durable, and no later than the end of its stop budget, 10 seconds after the stop began,
+and publishes the buffered messages and a final `leaving` message for each live scope. If the
+durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
+not send and exits without publishing.
+The daemon logs one WARN when it starts waiting (`github rate messages buffered until their reader
+reads them`) and one INFO when it publishes. A hub whose `ENVOY_NOTIFICATIONS` does not carry
+`notifications.envoy.github_rate.>` stores nothing, and one whose daemon grant lacks that
+subject refuses each publish. A message the stream does not take is not sent again; the daemon logs one WARN when its
+messages start failing (`github rate messages not published; each is a gap in its seq`) and one
+INFO when they are taken again (`github rate messages published again`). Calls counted under a
+scope outside the set are in no message: each pass lets them go, and the daemon names each such
+scope once at WARN (`github rate calls of a scope outside the process's set are not published`).
 
 **Scrape the daemon's live GitHub quota.**
 Set `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` to a TCP `host:port` in the environment of
@@ -1927,6 +1986,10 @@ A role whose plan block or repository file names a `model` uses that model inste
 
 ## Check and start the daemon
 
+Install `legion` and `legiond` from the same release beside each other.
+`legion start` and `legion config check` replace the CLI process with `legiond`; they do not
+leave a wrapper process running. If `legiond` is missing, the command names its expected path.
+
 Validate the file first. `legion config check` checks the configuration, environment and files
 without starting anything, running a key command or writing a file. It does not check the
 boot-only alert or quota settings (`LEGION_ALERT_TOPIC` and `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`).
@@ -1951,23 +2014,27 @@ dispatch and that names a model must resolve to it, with a key that works. A mod
 settings or an issue's plan names is not resolved at boot. Nothing restarts the daemon on its own,
 so run it under a process supervisor you trust. `legion stop --config legion.yaml` stops it, and
 `legion legions` lists the daemons registered on the machine.
+The daemon holds a lock on its state directory until it exits. Stop and restart check its identity
+through a local control socket; if it does not answer, the commands signal no process. To stop a
+daemon from the previous release, use its supervisor once.
 
-The `legion` binary the daemon runs and the worker image must come from the same commit. The
-image carries that binary, which embeds Legion's role prompts, at `/opt/legion/bin/legion` and
+The `legion` and `legiond` binaries the daemon runs and the worker image must come from the same
+commit. The image carries both, at `/opt/legion/bin/legion` and `/opt/legion/bin/legiond`, and
 Legion's two Oh My Pi plugins at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, so you can
-take all three from the image you pinned:
+take all four from the image you pinned:
 
 ```sh
 image=ghcr.io/cybermonklabs/legion-worker@sha256:<digest>
 id=$(docker create --platform linux/amd64 "$image")
 docker cp "$id:/opt/legion/bin/legion" ./legion
+docker cp "$id:/opt/legion/bin/legiond" ./legiond
 docker cp "$id:/opt/legion/pi-envoy" ./pi-envoy
 docker cp "$id:/opt/legion/pi-legion" ./pi-legion
 docker rm "$id"
 ```
 
-The binary is static and built for linux/amd64. Elsewhere, build `legion` from the same commit
-with Go.
+The binaries are static and built for linux/amd64. Elsewhere, build `legion` and `legiond` from the
+same commit with Go.
 
 ## Start the controller
 
@@ -2048,9 +2115,10 @@ The controller runs in your terminal as an interactive Oh My Pi session. It read
 its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/controller.yaml.example` is
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
-1. Install Oh My Pi, then Legion's two plugins from the same image as the daemon
-   (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`, copied out as above). Set
-   `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
+   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
+   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
+   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -2075,7 +2143,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Upgrade
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` binary and both plugins from it.
+   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
+   `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
+   beside `legion`.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
    `legion config check --config legion.yaml`.
 
@@ -2126,10 +2196,11 @@ Closing the terminal leaves the project without one, and the daemon logs
    repository's `docs/kubernetes/cutting-over-to-the-pod-owned-disk.md` ("Cutting over to the pod-owned disk") has the procedure, the
    audit that finds any claim left behind, and what rolling the image back needs.
 
-3. **Restart the daemon** with the new binary: stop it through your supervisor (or
-   `legion stop --config legion.yaml`) and start it again. `legion restart <PROJECT>` does both in
-   the shell it runs in, from the configuration the stopped daemon recorded. The new daemon probes
-   the new image before it serves.
+3. **Restart the daemon** with the new binary. If the running daemon predates the control socket,
+   stop it through its supervisor once, then start it again. Otherwise, stop it through the
+   supervisor or `legion stop --config legion.yaml` and start it again. `legion restart <PROJECT>`
+   does both in the shell it runs in, from the configuration the stopped daemon recorded. The new
+   daemon probes the new image before it serves.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts
    at no counts: the migration fills none in from the past. An issue's counts add up to no more

@@ -31,7 +31,7 @@ type paneUserHost struct {
 	account    func(name string) (paneuser.Account, error)
 	sudo       func(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error)
 	inGroup    func(account paneuser.Account) error
-	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error)
+	deployment func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error)
 }
 
 // thisHost is the four steps of paneUserHost as the host this daemon runs on answers them.
@@ -51,14 +51,9 @@ type paneUserRead struct {
 
 // readPaneUser is the pane user whole as readTmux builds it for runtime.tmux.pane_user, over the
 // account and the sudo readTmux read: the switch, built over the environment that user's helpers
-// run under (paneUserHelperEnvironment) and this daemon's own binary, which the operator's sudo
-// rule names, and the probe run through it (probedPaneUser), which holds sudo to that same
-// environment.
-func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
-	legion, err := os.Executable()
-	if err != nil {
-		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: resolve this daemon's own binary, which that user's sudo rule names: %w", account.Name, err)
-	}
+// run under (paneUserHelperEnvironment) and the legion the operator's sudo rule names. The probe
+// runs through that switch (probedPaneUser) and holds sudo to the same environment.
+func readPaneUser(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, legion string) (paneUserRead, error) {
 	paneUserEnv, err := paneUserHelperEnvironment(cfg, environ, account)
 	if err != nil {
 		return paneUserRead{}, fmt.Errorf("runtime.tmux.pane_user is %s: %w", account.Name, err)
@@ -195,7 +190,7 @@ const defaultPaneProbeBound = 30 * time.Second
 
 // paneUserSudoRule is what every refusal of the probe's first run tells the operator to write.
 // It is the rule docs/deployment.md gives, named rather than quoted here: the file is where the
-// whole of it, with the daemon's own user and binary filled in, belongs.
+// whole of it, with the daemon's Unix user and the pane launcher's legion filled in, belongs.
 const paneUserSudoRule = "give the daemon's own user the sudo rule docs/deployment.md gives in \"The `runtime.tmux` block\" — NOPASSWD and SETENV on `legion worker-shim` as that user, and nothing else"
 
 // paneUserProbe is the boot's one read through the pane user's own switch, which both boot and

@@ -211,10 +211,11 @@ test("renewing an approval to add Verification refreshes Inbox threads of that i
     dismissed: false,
     inbox: false,
   });
-  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject(UNCHANGED);
-  expect(
-    refreshed(event("ask.edited", { id: askRow.id, kind: "question" }, { issue_key: ISSUE_KEY }))
-  ).toMatchObject({ ...UNCHANGED, asks: true });
+  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject({
+    asks: true,
+    dismissed: false,
+    inbox: false,
+  });
 });
 
 test("ask.opened of an approval request refreshes both reads of rows of its issue whoever holds a reply, and the Dismissed read of no other issue", () => {

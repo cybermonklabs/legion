@@ -234,6 +234,11 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+exports_files(
+    ["transcript.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script
 # sources process-tree.sh, run-server.sh holds its port through held-port.py, and lib-baseline.sh
 # runs held-port.py on the python3 host-tools.sh names).

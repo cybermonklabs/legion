@@ -27,7 +27,9 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"mime"
 	"net/http"
@@ -43,6 +45,8 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // tourRequest is the request a step sends.
@@ -329,4 +333,32 @@ func (contract *tourContract) schemaAt(t *testing.T, path ...string) *jsonschema
 	}
 	contract.compiled[location] = schema
 	return schema
+}
+
+// awaitRelayAndOutboxIdle waits until the relay beside the tour's server has settled every
+// delivery intent of database and the outbox beside it has published every event it can publish
+// now. Each settle writes its attempt, its intent, the receipt the attempt owes and that receipt's
+// graph rows on the relay's own goroutine, and the outbox's record of each event it publishes
+// writes the event's owed keys and the graph rows of what it reached, in one statement
+// (dispatch://INFRA-7343). A fingerprint taken while either is still to come would read it as the
+// write of the step between two fingerprints. The tour's listener delivers every send, so each
+// intent settles; an event the outbox backed off past now, or one still pending its write, is no
+// event it can publish now. Where no relay runs beside the server, the wait starts one
+// (relayBesideOnce).
+func awaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
+	t.Helper()
+	relayBesideOnce(t, database)
+	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
+		var intents, events int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select count(*) from delivery_intents where state = 'pending'),
+			       (select count(*) from events
+			        where published_at is null
+			          and (payload ->> 'pending') is distinct from 'true'
+			          and (next_attempt_at is null or next_attempt_at <= now()))
+		`).Scan(&intents, &events); err != nil {
+			t.Fatalf("count the pending delivery intents and the unpublished events: %v", err)
+		}
+		return fmt.Sprintf("%d intents, %d events", intents, events), intents == 0 && events == 0
+	})
 }

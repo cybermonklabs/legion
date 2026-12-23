@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func init() { addTourSteps("threads", threadsTourSteps) }
@@ -332,7 +333,7 @@ func (tour *routeTour) suggestion(t *testing.T, issue tourIssue, anchored bool) 
 }
 
 // mentionedComment makes a comment on issue by alice mentioning tourRecipient, answering its id
-// once its mention's first attempt has settled: the mention sender sends it after the create
+// once its mention's first attempt has settled: the relay sends it after the create
 // answers, and a step's write that lands between the two fingerprints of unknown-keys would read
 // as the refused request's.
 func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
@@ -350,8 +351,7 @@ func (tour *routeTour) mentionedComment(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// targetedMessage posts alice's message on issue to tourRecipient, answering its id; the post
-// answers once the first attempt has settled.
+// targetedMessage posts alice's message on issue to tourRecipient and answers its id.
 func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
@@ -360,9 +360,8 @@ func (tour *routeTour) targetedMessage(t *testing.T, issue tourIssue) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("post targeted message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	return id
 }
 
 // answeredMessage is targetedMessage with tourRecipient's reply to its first attempt, answering the
@@ -378,9 +377,8 @@ func (tour *routeTour) answeredMessage(t *testing.T, issue tourIssue) string {
 	return id
 }
 
-// directMessage sends alice's Aside to tourRecipient, answering its id; the send answers once its
-// first attempt has settled. It is a person's direct message, the one kind of message its
-// session takes as its own turn.
+// directMessage sends alice's Aside to tourRecipient and answers its id. It is a person's
+// direct message, the one kind of message its session takes as its own turn.
 func (tour *routeTour) directMessage(t *testing.T) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages", map[string]any{
@@ -389,9 +387,8 @@ func (tour *routeTour) directMessage(t *testing.T) string {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("send direct message: %d %s", created.Code, created.Body.String())
 	}
-	return decodeBody[struct {
-		ID string `json:"id"`
-	}](t, created).ID
+	id := decodeBody[model.Message](t, created).ID
+	return id
 }
 
 // broadcast sends alice's broadcast to tourRecipient, answering its id once the delivery that runs

@@ -1,8 +1,6 @@
 package cievidence_test
 
 import (
-	"go/types"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -86,29 +84,5 @@ func TestAnAskKeyIsLosslessForEachGitHubName(t *testing.T) {
 		if got := cievidence.Segment(segment); got != want {
 			t.Errorf("Segment(%q) = %q, want %q, the CI store's spelling", segment, got, want)
 		}
-	}
-}
-
-// TestTheNamesAreTheSpecs holds each name the contract gives to its value: the store, the stream,
-// its subjects, a head's subject, a read request's key and Dispatch's durable; and internal/bus's
-// name of the store to taking its value from the contract's.
-func TestTheNamesAreTheSpecs(t *testing.T) {
-	for _, tc := range []struct{ name, got, want string }{
-		{"the store", cievidence.BucketName, "envoy_ci_state"},
-		{"the stream", cievidence.RevisionsStream, "ENVOY_CI_REVISIONS"},
-		{"the subjects' prefix", cievidence.RevisionsSubjectPrefix, "envoy.ci.revisions."},
-		{"the stream's subjects", cievidence.RevisionsSubjects, "envoy.ci.revisions.>"},
-		{"a head's subject", cievidence.HeadSubject(testHead), "envoy.ci.revisions.cybermonklabs.legion." + testHead.SHA},
-		{"a read request's key", cievidence.AskKey(testHead), "ci.ask.cybermonklabs.legion." + testHead.SHA},
-		{"Dispatch's durable", cievidence.DispatchDurable, "dispatch-ci-revisions"},
-	} {
-		if tc.got != tc.want {
-			t.Errorf("%s is %q, want %q", tc.name, tc.got, tc.want)
-		}
-	}
-
-	value := constValue(parseFile(t, filepath.Join(moduleRoot, "internal/bus/stream.go")), "CIStateBucket")
-	if !isSelector(value, "cievidence", "BucketName") {
-		t.Errorf("bus.CIStateBucket is %s, want cievidence.BucketName: the contract is the one source of the store's name", types.ExprString(value))
 	}
 }

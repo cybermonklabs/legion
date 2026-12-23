@@ -29,7 +29,7 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # one of the paths after --. The two Oh My Pi plugins seed their first version from
 # @sjawhar/pi-legion-envoy, whose version line they continue: their own names hold only npm's
 # 0.0.0 placeholder until their first publish. LEGION_VERSION_ARGS is written by hand: its envoy
-# packages are what `go list -deps ./cmd/legion` reaches for each target of
+# packages are what `go list -deps ./cmd/legion ./cmd/legiond` reaches for each archive target of
 # .github/go-release-targets.json, which packages/daemon/cmd/legion/release_list_test.go and
 # //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths are what
 # the worker image builds legion-carry from, which no check holds it to.
@@ -96,6 +96,7 @@ env:
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
+    --patch-path skills/legion-goal-check/
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
@@ -103,6 +104,7 @@ env:
     skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
+    skills/legion-goal-check/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-
@@ -123,7 +125,7 @@ env:
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
     packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
-    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/githubrateevents/ packages/envoy/httpoutage/
     packages/envoy/githubrate/quotametrics/
     packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
@@ -183,6 +185,11 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   infra:
     needs: tree_tested
@@ -197,6 +204,9 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
 
   legion_build:

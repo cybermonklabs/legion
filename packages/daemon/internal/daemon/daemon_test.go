@@ -139,6 +139,13 @@ func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
 	}
+	if o.paneLegion == "" && cfg.Runtime.Name == "tmux" {
+		var err error
+		o.paneLegion, err = os.Executable()
+		if err != nil {
+			panic(fmt.Errorf("resolve the test executable for the pane launcher: %w", err))
+		}
+	}
 	// A nil environment is the test process's own, whose AGENT_SECRETS_URL, on a dev box, names
 	// the production broker.
 	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
@@ -3040,14 +3047,25 @@ func workflowNATS(t *testing.T) string {
 func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{TakeOver: config.TakeOverKubernetes}}}
-	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != tmux.TakeOverKubernetes {
+	if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != tmux.TakeOverKubernetes {
 		t.Errorf("TakeOver = %q, want %q", got, tmux.TakeOverKubernetes)
 	}
 	for _, block := range []*config.Tmux{nil, {}} {
 		cfg.Runtime.Tmux = block
-		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger()).TakeOver; got != "" {
+		if got := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion").TakeOver; got != "" {
 			t.Errorf("TakeOver with block %+v = %q, want none", block, got)
 		}
+	}
+}
+
+func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
+	t.Parallel()
+	opts := tmuxOptions(config.Config{}, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
+	if opts.Executable == nil {
+		t.Fatal("tmux has no pane legion executable and would use the daemon executable")
+	}
+	if got, err := opts.Executable(); err != nil || got != "/test/legion" {
+		t.Fatalf("pane executable = %q, %v; want /test/legion", got, err)
 	}
 }
 

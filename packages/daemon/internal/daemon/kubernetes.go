@@ -101,7 +101,7 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 }
 
 // PluginsFromFile and PluginsFromBinary name ResolvedPlugins' source: the file's
-// `runtime.kubernetes.plugins`, or the release binary's linked pair (cmd/legion's
+// `runtime.kubernetes.plugins`, or the release binary's linked pair (internal/app's
 // piLegionVersion/piEnvoyVersion, applyLinkedPlugins).
 const (
 	PluginsFromFile   = "legion.yaml"
@@ -110,8 +110,8 @@ const (
 
 // ResolvedPlugins is the plugin pair this Kubernetes daemon installs for a stale-plugin relaunch
 // (LEGION-164), and where it came from: the file's `runtime.kubernetes.plugins` when the file sets
-// one (PluginsFromFile), else the binary's linked pair when main filled cfg.Runtime.Kubernetes.Plugins
-// from it (cmd/legion's piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
+// one (PluginsFromFile), else the binary's linked pair when internal/app filled cfg.Runtime.Kubernetes.Plugins
+// from it (piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
 // source), else nil pair and "" source — the daemon knows no plugin versions, and every stale claim is
 // recorded and reported, never relaunched or refused (supervise.Deps.PluginRelaunchable false). Nil
 // under tmux, whose pane always resumes on the plugin installed on the daemon's host. `legion
@@ -429,6 +429,10 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	if err != nil {
 		return sandbox.Options{}, err
 	}
+	sandboxed, err := sandboxConfig(k.Sandbox)
+	if err != nil {
+		return sandbox.Options{}, err
+	}
 	// The trimmer's settings reach an accepted issue-pod launcher on the answer to its hello
 	// (sandbox Runtime.LauncherResolver). Nil is what the launcher reads as "no settings", on
 	// which its trimmer reads and deletes nothing, so a deployment that turned
@@ -444,7 +448,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	opts := sandbox.Options{
 		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
-		Sandbox:    sandboxConfig(k.Sandbox),
+		Sandbox:    sandboxed,
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
 		DaemonURL:  cfg.DaemonURL, EnvoyURL: cfg.EnvoyURL, DispatchURL: cfg.DispatchURL,
 		Dispatch: credential,
@@ -535,8 +539,9 @@ func launcherMemoryGuard(g config.MemoryGuardPodConfig) *shimwire.LauncherMemory
 
 // sandboxConfig is runtime.kubernetes.sandbox as the runtime takes it: the settled block, member
 // for member, the microVM storage class already defaulted to runtime.kubernetes.storage_class and
-// the runtime class and guest memory to the loader's defaults.
-func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
+// the runtime class and guest memory to the loader's defaults, and the virtual block's disk size as
+// a quantity.
+func sandboxConfig(c config.SandboxConfig) (sandbox.SandboxConfig, error) {
 	settled := sandbox.SandboxConfig{Type: sandbox.SandboxType(c.Type), CanaryIssues: c.CanaryIssues}
 	if m := c.MicroVM; m != nil {
 		settled.MicroVM = &sandbox.MicroVM{
@@ -547,7 +552,15 @@ func sandboxConfig(c config.SandboxConfig) sandbox.SandboxConfig {
 			settled.MicroVM.Metadata = &sandbox.MetadataEndpoint{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
-	return settled
+	if v := c.Virtual; v != nil {
+		size, err := resource.ParseQuantity(v.DiskSize)
+		if err != nil {
+			return sandbox.SandboxConfig{}, fmt.Errorf("runtime.kubernetes.sandbox.virtual.disk_size: %w", err)
+		}
+		settled.Virtual = &sandbox.Virtual{Issues: v.Issues, Repositories: v.Repositories, DiskSize: size,
+			LazyListing: v.Listing == config.VirtualListingLazy, GitCache: v.GitCache}
+	}
+	return settled, nil
 }
 
 // repositoryCache is runtime.kubernetes.repository_cache as the runtime takes it: the volume as a

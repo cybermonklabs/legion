@@ -886,8 +886,9 @@ each issue's pod (every role of it alike) and the image probe's.
 
 - **Model roles.**
   Legion's shipped agents dispatch by role alias:
-  the architect's `design-outsider` and `spec-reviewer` as `@oracle`;
-  both review agents, the planner's `plan-reviewer`, the architect's `goal-red-team` and `fresh-reader` as `@review`; and `deep-worker`, which writes the implementer's code, as `@deep`.
+  `@oracle` serves the architect's `design-outsider` and `spec-reviewer`.
+  `@review` serves both review agents, `plan-reviewer`, `goal-red-team`, `goal-council` and `fresh-reader`.
+  `@deep` serves `deep-worker`, which writes the implementer's code.
   The boot gate refuses, by agent, any whose role the operator's settings (`modelRoles`, or `task.agentModelOverrides`) leave unconfigured, or whose model's key does not work, because Oh My Pi's task tool would quietly run it on the parent session's model.
   The bundled agents Legion's prompts also dispatch use Oh My Pi's built-in roles: `scout` is `@smol` and `reviewer` is `@slow`.
   `smol` and `slow`, left unset in every layer, inherit the default role's model, which the gate accepts.

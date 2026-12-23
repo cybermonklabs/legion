@@ -110,7 +110,7 @@ func TestFailedTargetsNamesEveryFileTheFailedTargetReads(t *testing.T) {
 		changed string
 		verdict mergebot.CauseVerdict
 	}{{"b/real.txt", mergebot.CauseLeaves}, {"tool.pin", mergebot.CauseLeaves}, {"b/other.txt", mergebot.CauseLands}} {
-		cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 7, Files: []string{tc.changed}}})
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{tc.changed}}})
 		if verdict, _ := cause.Verdict(); verdict != tc.verdict {
 			t.Errorf("a change to %s: %s, want %s (%+v)", tc.changed, verdict, tc.verdict, cause)
 		}
@@ -287,7 +287,7 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 				t.Fatal(err)
 			}
 			members := []mergebot.MemberChange{{Number: 1, Files: []string{tc.read}}, {Number: 2, Files: []string{tc.unread}}}
-			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseSplits {
+			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, members).Verdict(); verdict != mergebot.CauseSplits {
 				t.Fatalf("verdict %s leaving %v; both members may be the cause, so the group splits", verdict, leave)
 			}
 		})
@@ -337,7 +337,7 @@ func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 				t.Fatal(err)
 			}
 			members := []mergebot.MemberChange{{Number: 1, Files: []string{"a/a_test.sh"}}, {Number: 2, Files: []string{"b/BUILD.bazel"}}}
-			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
+			if verdict, leave := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, members).Verdict(); verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{1}) {
 				t.Fatalf("verdict %s leaving %v; only #1 broke a failed target", verdict, leave)
 			}
 		})
@@ -475,7 +475,7 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	if file.Complete || len(file.Targets) == 0 || len(file.Targets) >= 11 || !strings.Contains(file.Reason, "failed targets are left out") {
 		t.Fatalf("complete %t, %d targets, reason %q; want an incomplete file that keeps what fits", file.Complete, len(file.Targets), file.Reason)
 	}
-	if cause := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {
+	if cause := mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 1, Files: []string{"a/BUILD.bazel"}}}); cause.Unknown != "" {
 		t.Fatalf("the reader does not read the file: %s", cause.Unknown)
 	}
 }
@@ -521,7 +521,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}})
+		return mergebot.FindCause([]mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}, []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"c/c.go"}}})
 	}
 	own := built(t, "spawn.NON_ZERO_EXIT")
 	if target := own.Targets[0]; target.Class != "spawn.NON_ZERO_EXIT" || target.Log != line || target.Infrastructure {
@@ -672,7 +672,8 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			group, alone := mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members), mergebot.FindCause([]mergebot.FailedJob{{TargetsFile: b}}, members[1:])
+			jobs := []mergebot.FailedJob{{Evidence: mergebot.DecodeFailedTargets(b)}}
+			group, alone := mergebot.FindCause(jobs, members), mergebot.FindCause(jobs, members[1:])
 			verdict, leave := group.Verdict()
 			if tc.mark == "" {
 				if group.Unknown != "" || verdict != mergebot.CauseLeaves || !slices.Equal(leave, []int{7, 8}) {

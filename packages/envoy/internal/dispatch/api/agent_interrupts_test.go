@@ -117,7 +117,16 @@ func sendWithdrawalMessage(t *testing.T, handler http.Handler, issue, session st
 		t.Fatalf("seed targeted message: %d %s", response.Code, response.Body)
 	}
 	message := decodeBody[model.Message](t, response)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].SessionID != session {
+	// The relay sends the message behind the create's answer (dispatch://INFRA-7343), and a stop
+	// withdraws what its session took, so a seed whose answer is still pending waits for that send
+	// (settledMessageDelivery); a server with the relay from its start answers it sent.
+	if len(message.Deliveries) != 1 {
+		t.Fatalf("seed targeted message: want one attempt, got %+v", message.Deliveries)
+	}
+	if message.Deliveries[0].State == model.DeliveryStatePending {
+		message.Deliveries[0] = settledMessageDelivery(t, databaseServing(t, handler), message.ID, 1)
+	}
+	if message.Deliveries[0].SessionID != session {
 		t.Fatalf("seed targeted message: want one attempt to %s, got %+v", session, message.Deliveries)
 	}
 	return message
@@ -604,7 +613,7 @@ func testStopPreservesAnAcceptedRetry(t *testing.T, hostSkew time.Duration) {
 			control := stopControlSubscription(t, uri, seeds[interruptTestSession])
 			fake := clocktest.New(time.Now())
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+				agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t), relay: true,
 			})
 			message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 			// Keep attempt 1 unaccepted: a message can be accepted only once, and

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -233,7 +234,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			environ := slices.Concat(base, tc.extra)
-			call := ghCallForTest(t, environmentOf(environ))
+			call := ghCallForTest(t, clicmd.EnvironmentOf(environ))
 			var handed map[string]string
 			if tc.lookup {
 				var stdout, stderr bytes.Buffer
@@ -244,14 +245,14 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 				if err != nil {
 					t.Fatal(err)
 				}
-				handed = environmentOf(strings.Split(strings.TrimSuffix(string(printed), "\n"), "\n"))
+				handed = clicmd.EnvironmentOf(strings.Split(strings.TrimSuffix(string(printed), "\n"), "\n"))
 			} else {
 				read, err := ghVisibilityReadChild(environ, "/invented/wrapper/gh", repo, call.relays)
 				if err != nil {
 					t.Fatalf("ghVisibilityReadChild refused the read: %v", err)
 				}
 				call.guardReads(repo, read.Env)
-				handed = environmentOf(read.Env)
+				handed = clicmd.EnvironmentOf(read.Env)
 				wantRepository, wantOwner, wantApp := "", "", ""
 				if tc.direct {
 					wantRepository, wantOwner, wantApp = repo.String(), "sjawhar", app

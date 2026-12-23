@@ -148,7 +148,7 @@ func (r remote) remove() error {
 
 // Source is how provisioning reaches the repository. The tmux runtime uses FromGitHub; a
 // Kubernetes issue pod uses ForIssuePod, which fills its one clone from its repository cache and
-// GitHub under the provisioning token.
+// GitHub under the provisioning token, or, where its cache is a git cache, ForIssuePodFromGitCache.
 type Source interface {
 	// check refuses a Source that cannot reach repository, before provisioning runs anything.
 	check(repository ghrepo.Repository) error
@@ -189,10 +189,27 @@ func ForIssuePod(token func() (string, error), credentialDir, cacheURL, cacheTok
 	}
 }
 
+// ForIssuePodFromGitCache is ForIssuePod's source for a pod whose cache is a stock git cache,
+// cache: GitHub is reached as ForIssuePod reaches it, and the cache is read with git, sending the
+// provisioning token as it stands at each read, which the cache checks with GitHub (stockgit). A
+// virtual provision asks it which commits the default branch reaches (ProvisionVirtual), and its
+// checkout instead fills the clone from it before the delta from GitHub (issuePodClone). Nothing
+// of it reads or streams from a repository cache.
+func ForIssuePodFromGitCache(token func() (string, error), credentialDir string, cache GitCache, clock Clock, bound time.Duration, log func(string)) Source {
+	return issuePodSource{
+		gitHubSource: gitHubSource{token: token, credentialDir: credentialDir},
+		gitCache:     cache,
+		clock:        clock,
+		bound:        bound,
+		log:          log,
+	}
+}
+
 type issuePodSource struct {
 	gitHubSource
 	cacheURL   string
 	cacheToken string
+	gitCache   GitCache
 	clock      Clock
 	bound      time.Duration
 	start      procgroup.Starter
@@ -205,6 +222,9 @@ func (s issuePodSource) check(repository ghrepo.Repository) error {
 	}
 	if s.cacheURL != "" && s.cacheToken == "" {
 		return errors.New("workspace provision: a repository cache needs its token")
+	}
+	if s.cacheURL != "" && s.gitCache.URL != "" {
+		return errors.New("workspace provision: a pod reads one cache, a repository cache or a git cache")
 	}
 	if s.clock == nil {
 		return errors.New("workspace provision clock is required")
@@ -395,12 +415,14 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 }
 
 // issuePodClone fills the pod's only repository. The cache's refs, which come with its packs from
-// its bucket or its /tar (StreamCache), serve solely for Git's pack negotiation; the GitHub fetch
-// and the cleanup below establish every ref the clone keeps. The log says which of the cache's
-// sources filled the clone (logCacheSource), then its summary line. It begins each of the fill's
-// steps on the issue pod's step clock where the step starts: the cache's in StreamCache, GitHub's
-// in fetchIssuePod, and the clone's jj here (jj-init, jj-clone-working-copy, jj-track, which goes
-// on to the clone's rename into place in ensureRepoClone).
+// its bucket or its /tar (StreamCache), or, from a git cache, with the default branch's fetch
+// (fillFromGitCache), serve solely for Git's pack negotiation; the GitHub fetch and the cleanup
+// below establish every ref the clone keeps. The log says which of the repository cache's sources
+// filled the clone (logCacheSource), then its summary line. It begins each of the fill's steps on
+// the issue pod's step clock where the step starts: the cache's in StreamCache or
+// fillFromGitCache, GitHub's in fetchIssuePod, and the clone's jj here (jj-init,
+// jj-clone-working-copy, jj-track, which goes on to the clone's rename into place in
+// ensureRepoClone).
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {
 	issue := source.issue
 	gitDir := filepath.Join(temporary, ".git")
@@ -409,7 +431,9 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 
 	var stream StreamReport
-	if issue.cacheURL != "" {
+	var fromGitCache gitCacheFill
+	switch {
+	case issue.cacheURL != "":
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
@@ -417,6 +441,11 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
+			return err
+		}
+	case issue.gitCache.URL != "":
+		var err error
+		if fromGitCache, err = fillFromGitCache(ctx, run, issue.issuePodSource, source.steps(), gitDir, issue.defaultRef); err != nil {
 			return err
 		}
 	}
@@ -427,39 +456,17 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	// Cache readiness, streaming, verification and GitHub each have their own bounds.
 	// Only the Jujutsu setup below spends this clone budget.
-	source.steps().Begin("jj-init")
 	steps.deadline = steps.clock.Now().Add(steps.bound)
-	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
-	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
-	// Keep HEAD unborn until the clone excludes every path from its working copy.
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+	if err := initIssueJJ(ctx, run, steps, source.steps(), temporary, defaults); err != nil {
 		return err
-	}
-	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
-		return err
-	}
-	source.steps().Begin("jj-clone-working-copy")
-	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
-		return err
-	}
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
-		return err
-	}
-	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
-		return err
-	}
-	source.steps().Begin("jj-track")
-	for _, branch := range defaults {
-		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
-		if err != nil {
-			return err
-		}
-		if err := steps.runIn(ctx, run, temporary, track, nil); err != nil {
-			return err
-		}
 	}
 	issue.fetched = true
-	if issue.cacheURL == "" {
+	switch {
+	case issue.gitCache.URL != "":
+		issue.log(fmt.Sprintf("%s bytes from the git cache %s in %s; %s bytes from GitHub for the delta (%s)",
+			groupedBytes(fromGitCache.bytes), issue.gitCache.URL, fromGitCache.took.Round(time.Millisecond), groupedBytes(bytes), refCount(refs)))
+		return nil
+	case issue.cacheURL == "":
 		issue.log(fmt.Sprintf("no repository cache named: fetched the default branch of %s from GitHub (%s bytes)", issue.repository, groupedBytes(bytes)))
 		return nil
 	}
@@ -469,6 +476,46 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	issue.log(fmt.Sprintf("%s bytes from the repository cache %s in %s, its history verified in %s; %s bytes from GitHub for the delta (%s)",
 		groupedBytes(size), cache, took.Round(time.Millisecond), stream.VerifyDuration.Round(time.Millisecond), groupedBytes(bytes), refCount(refs)))
+	return nil
+}
+
+// initIssueJJ makes the git clone at temporary, which holds no files, a colocated Jujutsu
+// repository with no working copy, on defaults[0], tracking origin's row of each of defaults: the
+// issue pod's fill (issuePodClone) and a virtual provision's shallow clone (ProvisionVirtual). It
+// begins jj-init, jj-clone-working-copy and jj-track on clock, each where it starts, and runs each
+// command under steps' bound.
+func initIssueJJ(ctx context.Context, run Runner, steps cloneSteps, clock Steps, temporary string, defaults []string) error {
+	gitDir := filepath.Join(temporary, ".git")
+	clock.Begin("jj-init")
+	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
+	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
+	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
+		return err
+	}
+	clock.Begin("jj-clone-working-copy")
+	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
+		return err
+	}
+	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	clock.Begin("jj-track")
+	for _, branch := range defaults {
+		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
+		if err != nil {
+			return err
+		}
+		if err := steps.runIn(ctx, run, temporary, track, nil); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -540,7 +587,19 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", source.origin.URL(issue.repository)}, fetchRefs)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet"})
+	// A virtual provision that stopped before its commit-history step (virtual.go) left its clone
+	// with a shallow boundary, and the release's read of a checkout on it would then fail on every
+	// commit of work it finds (historyWhole). That clone's fetch here makes its history whole, with
+	// no blob, as the virtual provision's own fetches take none. A role's own filtered fetch at a
+	// depth leaves a clone that answers the same, and its fetch here completes it the same way; a
+	// clone with whole history and no partial-clone remote takes the fetch it always has.
+	if half, err := halfBuiltVirtualClone(ctx, run, gitDir, cloneDir); err != nil {
+		return 0, 0, nil, err
+	} else if half {
+		argv = append(argv, "--unshallow", "--filter=blob:none")
+	}
+	argv = slices.Concat(argv, []string{source.origin.URL(issue.repository)}, fetchRefs)
 	if _, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "fetch", argv: argv, dir: cloneDir}, held, deadline); err != nil {
 		return 0, 0, nil, err
 	}
@@ -570,6 +629,21 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
+// halfBuiltVirtualClone is whether the clone whose git directory is gitDir is a partial clone
+// (remote.origin.promisor, which provisionVirtual sets, as a role's own filtered fetch does too)
+// with a shallow boundary still in it.
+func halfBuiltVirtualClone(ctx context.Context, run Runner, gitDir, cloneDir string) (bool, error) {
+	if shallow, err := pathExists(filepath.Join(gitDir, "shallow")); err != nil || !shallow {
+		return false, err
+	}
+	read := []string{"git", "--git-dir=" + gitDir, "config", "--get", "remote.origin.promisor"}
+	result, err := runCommand(ctx, run, read, isolatedGitConfig, cloneDir)
+	if err := answered(read, result, err); err != nil {
+		return false, err
+	}
+	return result.ExitCode == 0 && strings.TrimSpace(result.Stdout) == "true", nil
+}
+
 // movedRemoteRefs is how many of origin's remote-tracking refs a fetch made, moved or deleted:
 // the count the fill's log line reports.
 func movedRemoteRefs(before, after map[string]string) int {
@@ -589,14 +663,21 @@ func movedRemoteRefs(before, after map[string]string) int {
 
 // issuePodDefaults reads GitHub's HEAD and keeps the admission-time default when GitHub still
 // advertises it. This lets an unpushed issue start at the branch it was admitted against. It
-// answers their branch names, HEAD's first.
+// answers their branch names, HEAD's first (issueDefaults).
 func issuePodDefaults(ctx context.Context, run Runner, request FetchRequest, gitDir, recordedDefault string, held *fetchCredential, deadline time.Time) ([]string, error) {
 	head, branches, err := remoteRefs(ctx, run, request, gitDir, held, deadline, "refs/heads/*")
 	if err != nil {
 		return nil, err
 	}
+	return issueDefaults(request.Repo, head, branches, recordedDefault)
+}
+
+// issueDefaults is the default branches an issue pod's clone takes from GitHub's HEAD, head, and
+// its branches: HEAD's branch first, then the recorded default where GitHub still has it and it is
+// not HEAD's.
+func issueDefaults(repository ghrepo.Repository, head string, branches map[string]string, recordedDefault string) ([]string, error) {
 	if head != "" && branches[head] == "" {
-		return nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, head)
+		return nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", repository, head)
 	}
 	defaults := []string{}
 	if head != "" {

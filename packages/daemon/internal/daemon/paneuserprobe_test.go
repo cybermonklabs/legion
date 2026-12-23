@@ -32,6 +32,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	legion := filepath.Join(dir, "legion")
+	sudo := filepath.Join(dir, "sudo")
+	if err := execfile.Write(sudo, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(dir, "operator-token")
+	if err := os.WriteFile(token, []byte("operator fixture\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Project: "PANE", StateDir: testtmp.Dir(t, ""), OperatorTokenFile: token,
+		PostgresDSN: "postgres://127.0.0.1/fixture", Runtime: config.Runtime{Name: "tmux"},
+	}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: dir}
+	cfg, host := standInPaneUser(cfg, account, &paneUserSwitch{})
+	host.sudo = func(func(string) (string, bool), string, string) (string, error) { return sudo, nil }
+	host.deployment = readPaneUser
+	o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
+	o.paneUser, o.paneLegion = host, legion
+
+	for _, row := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"config check", func(t *testing.T) {
+			_, _, _ = checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *host, legion)
+		}},
+		{"boot", func(*testing.T) { _, _ = prepare(cfg, quietLogger(), o) }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := os.Remove(sudo + ".argv"); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			row.run(t)
+			got, err := os.ReadFile(sudo + ".argv")
+			if err != nil {
+				t.Fatalf("read the pane-user probe's sudo arguments: %v", err)
+			}
+			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "worker-shim", "host", "self-test"}
+			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, want) {
+				t.Fatalf("pane-user probe sudo arguments = %q, want %q", args, want)
+			}
+		})
+	}
+}
+
 // probeSwitch is a paneuser.Switch that answers what a row planted: who the helper turned out to
 // be, which of the paths it is asked about that user reads, and why it could not read the rest
 // ("permission denied" where the row planted none). It runs nothing, so a row says what a sudo
@@ -154,7 +203,7 @@ func (h *probedHelper) sent() int {
 // this host's /proc does.
 func probedStandInPaneUser(cfg config.Config, account paneuser.Account, host paneuser.Switch, adjust ...func(*paneUserProbe)) (config.Config, *paneUserHost) {
 	cfg, panes := standInPaneUser(cfg, account, host)
-	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo string) (paneUserRead, error) {
+	panes.deployment = func(cfg config.Config, environ []string, lookup func(string) (string, bool), account paneuser.Account, sudo, _ string) (paneUserRead, error) {
 		pane, err := paneuser.NewDeployment(account, host, sudo)
 		if err != nil {
 			return paneUserRead{}, err
@@ -733,7 +782,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 			checkEnviron, getenv := tmuxCheckEnviron(checkCfg.StateDir, nil), checkGetenv(t)
 			go func() {
 				defer close(checking)
-				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes)
+				_, warnings, checked = checkStartWith(checkCfg, checkEnviron, getenv, *checkPanes, "")
 			}()
 			_, booted := prepare(cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 			testwait.Receive(t, "legion config check to answer", checking)
@@ -966,7 +1015,7 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 				cfg, account := deployment(t)
 				helper := tc.setup(t, account, cleanFor(t, cfg, account))
 				cfg, panes := probedStandInPaneUser(cfg, account, helper)
-				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes)
+				_, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, "")
 				checkRefusal(t, "legion config check", err)
 			})
 			t.Run("launch", func(t *testing.T) {

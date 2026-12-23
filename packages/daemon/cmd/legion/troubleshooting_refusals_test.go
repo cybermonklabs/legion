@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 )
 
 // troubleshootingExtract is the copy of the troubleshooting page's refusal table committed beside
@@ -76,7 +78,7 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		dsn := "postgres_dsn: postgres://legion:dsn-not-a-secret@127.0.0.1:1/legion?default_query_exec_mode="
 		accepted := refusalFile{drop: []string{"postgres_dsn:"}, top: dsn + "describe_exec\n"}.write(t)
 		var out, errb bytes.Buffer
-		if code := run(context.Background(), []string{"legion", "config", "check", "--config", accepted}, &out, &errb); code != 0 {
+		if code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", accepted}, &out, &errb); code != 0 {
 			t.Fatalf("legion config check of a DSN in describe_exec = %d, stderr %q; want 0: only exec and simple_protocol are refused", code, errb.String())
 		}
 		says := refusalFile{drop: []string{"postgres_dsn:"}, top: dsn + "exec\n"}.refuse(t)
@@ -285,8 +287,14 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 // read it does make that needs a host this test does not have. Each names the test that does
 // drive it.
 var refusalsNoFixtureDrives = map[string]string{
-	"<PROJECT> is already running (pid <n>)": "`legion start` itself prints it, from this machine's registry of running daemons, " +
-		"after the configuration is read: a fixture would have to register a daemon, and `legion config check`, which claims no team, never reads the registry",
+	"state lock <path> is held by <PROJECT> (pid <n>)": "`legion start` acquires the state lock after configuration is read; " +
+		"`legion config check` takes no lock. TestASecondDaemonOnOneStateDirectoryIsRefused exercises the refusal",
+	"control path <path> is not a socket": "`legion start` creates the control endpoint after configuration is read; " +
+		"`legion config check` opens no socket. TestAControlPathThatIsNotASocketIsNotRemoved exercises the refusal",
+	"control socket path <path> exceeds <n> bytes": "`legion start` checks the control socket path after configuration is read; " +
+		"`legion config check` opens no socket. TestAControlSocketPathOverTheLimitIsRefusedBeforeTheStore exercises the refusal",
+	"write daemon identity at <path>: …": "`legion start` writes the identity after configuration is read; " +
+		"`legion config check` writes no identity. TestIdentitySyncFailureDoesNotPublishTheSidecar exercises an identity write failure",
 	"project <PROJECT> is held by another live daemon on this database: <boot>, pid <pid>, host <host>, server session <server pid> since <time>": "`legion start` prints it " +
 		"once its boot opened the store and another live daemon holds the project on that database: `legion config check` opens no store",
 	`capability <name> is open: <detail>; to record a decision, add to legion.yaml: capabilities.decided.<name>: "<reason>"`: "the row marks it a report rather than a refusal: " +
@@ -457,7 +465,7 @@ func troubleshootingRows(t *testing.T) []string {
 // minus every base line drop names and plus the fixture's own keys, so a fixture's refusal is the
 // one thing it asks for. Its Postgres is unreachable and its App keys are never run, as every
 // `legion config check` fixture's are: the base is the one main_test.go's own passing fixtures are built
-// from (tmuxCheckKeys, kubernetesCheckKeys, kubernetesCheckRuntime, checkConfigKubeconfig), so a
+// from (tmuxCheckKeys, legiontest.KubernetesCheckKeys, legiontest.KubernetesCheckRuntime, legiontest.CheckConfigKubeconfig), so a
 // key a passing file needs is written once for both.
 type refusalFile struct {
 	kubernetes bool
@@ -473,7 +481,7 @@ func (f refusalFile) refuse(t *testing.T) string {
 	t.Helper()
 	config := f.write(t)
 	var out, errb bytes.Buffer
-	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
+	code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 	const prefix = "legion config check: "
 	says := errb.String()
 	if code != 1 || out.Len() != 0 || !strings.HasPrefix(says, prefix) || !strings.HasSuffix(says, "\n") {
@@ -485,7 +493,7 @@ func (f refusalFile) refuse(t *testing.T) string {
 // write writes the file and the files it names, and answers its path.
 func (f refusalFile) write(t *testing.T) string {
 	t.Helper()
-	legionState(t)
+	legiontest.LegionState(t)
 	omp, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -497,10 +505,10 @@ func (f refusalFile) write(t *testing.T) string {
 	beside := map[string]string{"operator-token": "operator\n"}
 	base := tmuxCheckKeys
 	if f.kubernetes {
-		base = kubernetesCheckKeys
+		base = legiontest.KubernetesCheckKeys
 		beside["envoy-token"] = "envoy\n"
 		beside["dispatch-token"] = "dispatch\n"
-		beside["kubeconfig"] = checkConfigKubeconfig
+		beside["kubeconfig"] = legiontest.CheckConfigKubeconfig
 	}
 	var body strings.Builder
 	fmt.Fprintf(&body, "state_dir: %s\n", filepath.Join(dir, "state"))
@@ -521,7 +529,7 @@ func (f refusalFile) write(t *testing.T) string {
 		body.WriteString("\n" + f.project)
 	}
 	if f.kubernetes {
-		kept(kubernetesCheckRuntime)
+		kept(legiontest.KubernetesCheckRuntime)
 		body.WriteString(f.pod)
 	}
 	config := filepath.Join(dir, "legion.yaml")

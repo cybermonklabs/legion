@@ -68,11 +68,11 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 			return err
 		}},
 		{"merge a unit that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {
-			_, err := w.SquashMerge(t.Context(), repo, 7, head, false)
+			_, err := w.SquashMerge(t.Context(), repo, 7, head, "", false)
 			return err
 		}},
 		{"merge a unit that changes a workflow", brokertokens.GITHUB_MERGE_BOT_LAND_WORKFLOWS, func(w mergebotgithub.LandWrites) error {
-			_, err := w.SquashMerge(t.Context(), repo, 7, head, true)
+			_, err := w.SquashMerge(t.Context(), repo, 7, head, "", true)
 			return err
 		}},
 		{"merge a stack that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {

@@ -108,6 +108,100 @@ func TestTheDaemonWritesAnAttestationAndAReaderListsIt(t *testing.T) {
 	}
 }
 
+func TestAttestationReadFollowsTheRegisteredPlanTaskIncarnations(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "A reused task slug")
+	actor := daemonSessionOf("LEG")
+	planID, artifactID := uuid.NewString(), uuid.NewString()
+	a, firstC, secondC := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	publishPlan := func(version int, c string) {
+		t.Helper()
+		tasks := []map[string]any{{"id": "a", "block_id": a, "steps": []string{"implementer"}}}
+		if c != "" {
+			tasks = append(tasks, map[string]any{"id": "c", "block_id": c, "steps": []string{"tester"}, "needs": []string{"a"}})
+		}
+		body := map[string]any{"actor": actor, "generation": 1, "source": "owner", "artifact_id": artifactID, "version": version, "tasks": tasks}
+		got := sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/plans/"+planID, body)
+		if got.Code != http.StatusOK {
+			t.Fatalf("write plan version %d: %d %s", version, got.Code, got.Body)
+		}
+	}
+	write := func(c, verdict, step string, attempt int) model.AttestationRecord {
+		t.Helper()
+		body := attestationBody(actor, step, verdict)
+		body["task_block_id"], body["attester_block_id"], body["attempt"] = a, c, attempt
+		got := putAttestationAt(t, handler, "/api/v1", issue, "1/a/c/1", body)
+		if got.Code != http.StatusOK {
+			t.Fatalf("write attestation at attempt %d: %d %s", attempt, got.Code, got.Body)
+		}
+		return decodeBody[model.AttestationRecord](t, got)
+	}
+	visible := func(wantStep string) {
+		t.Helper()
+		got := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, "alice")
+		if got.Code != http.StatusOK {
+			t.Fatalf("read attestations: %d %s", got.Code, got.Body)
+		}
+		rows := decodeBody[model.IssueAttestations](t, got).Attestations
+		if wantStep == "" {
+			if len(rows) != 0 {
+				t.Errorf("removed or recreated task still reads the old verdict: %s", got.Body)
+			}
+		} else if len(rows) != 1 || rows[0].Step != wantStep {
+			t.Errorf("read attestations: %s, want only step %s", got.Body, wantStep)
+		}
+	}
+	oldStep, newStep := uuid.NewString(), uuid.NewString()
+	publishPlan(1, firstC)
+	write(firstC, "pass", oldStep, 3)
+	publishPlan(2, firstC)
+	visible(oldStep)
+	publishPlan(3, "")
+	visible("")
+	publishPlan(4, secondC)
+	visible("")
+	if got := write(secondC, "fail", newStep, 0); got.Step != newStep || got.Attempt != 0 || got.Verdict != "fail" {
+		t.Errorf("new incarnation's first write kept the old attempt: %+v", got)
+	}
+	write(firstC, "pass", oldStep, 4)
+	visible(newStep)
+}
+
+func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Versioned task identity")
+	text := func(body string) string { return ":::plan_task{#test steps=\"tester\"}\n" + body + "\n:::\n" }
+	plan := uploadIssueDocument(t, handler, issue, "plan.md", text("Read the first diff."))
+	uploadIssueDocument(t, handler, issue, "plan.md", text("Read the next diff."))
+	uploadIssueDocument(t, handler, issue, "plan.md", "There is no task here.\n")
+	uploadIssueDocument(t, handler, issue, "plan.md", text("Read the first diff."))
+	read := func(version string) string {
+		t.Helper()
+		got := dispatchRequest(t, handler, http.MethodGet,
+			"/api/v1/artifacts/"+plan.ID+"/versions/"+version+"?blocks=true&task-identities=true", nil, "alice")
+		if got.Code != http.StatusOK {
+			t.Fatalf("read plan version %s: %d %s", version, got.Code, got.Body)
+		}
+		type answer struct {
+			Blocks []struct {
+				ID      string `json:"id"`
+				BlockID string `json:"block_id"`
+			} `json:"blocks"`
+		}
+		blocks := decodeBody[answer](t, got).Blocks
+		if len(blocks) != 1 || blocks[0].ID != "test" {
+			t.Fatalf("read plan version %s: %s, want the task with slug test", version, got.Body)
+		}
+		return blocks[0].BlockID
+	}
+	first, edited, recreated := read("1"), read("2"), read("4")
+	if first == "" || edited != first || recreated == "" || recreated == first {
+		t.Fatalf("block IDs from versions 1, 2, 4: %q, %q, %q; want the edited block to keep the first ID and the recreated block to get another", first, edited, recreated)
+	}
+}
+
 // Only the issue's daemon writes an attestation: a person, even the issue's assignee, and a
 // credential that proves no session naming a session that is no daemon's are each 403 STEP_WRITER,
 // and nothing is written.

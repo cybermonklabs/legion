@@ -200,6 +200,7 @@ func TestV2RouteTour(t *testing.T) {
 				var ownersBefore map[string]bool
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitRelayAndOutboxIdle(t, tour.database)
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
@@ -210,6 +211,7 @@ func TestV2RouteTour(t *testing.T) {
 				}
 				if write {
 					awaitBackgroundWrites(t, tour.served)
+					awaitRelayAndOutboxIdle(t, tour.database)
 					for _, problem := range refusedWriteProblems(before, databaseFingerprint(t, tour.database),
 						proofsBefore, dpopProofRows(t, tour.database), ownersBefore, sessionOwnerRows(t, tour.database), proof, carried,
 						tour.expectedTie(request.As.Token)) {
@@ -331,7 +333,7 @@ func TestV2RouteTour(t *testing.T) {
 				if first.Code != step.Status {
 					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
 				}
-				events := tour.eventCount(t, "", "")
+				events := tour.eventsBesideReceipts(t)
 				again := tour.send(t, route, request, key)
 				sameAnswer := again.Body.String() == first.Body.String()
 				if route.Replay != nil || route.Reread != nil {
@@ -351,7 +353,7 @@ func TestV2RouteTour(t *testing.T) {
 					t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
 						again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
 				}
-				if after := tour.eventCount(t, "", ""); after != events {
+				if after := tour.eventsBesideReceipts(t); after != events {
 					t.Fatalf("the repeat appended %d events, want none", after-events)
 				}
 			})

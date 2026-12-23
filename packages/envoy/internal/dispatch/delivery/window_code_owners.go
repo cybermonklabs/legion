@@ -462,18 +462,20 @@ func (r *WindowReconcile) readCodeOwnersFile(ctx context.Context, repo windowRep
 }
 
 // readPullFiles reads head's changed files (ListPullRequestFiles) and records them at its head and
-// base, a renamed file under both its paths, since its change touches both: or as unread where
-// GitHub lists as many as it lists at most (PullRequestFilesMost), which may be a list it cut
-// short, or where a successful page of the list passes the bound even at the smaller page size
-// (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the same
-// head. The listing answers for GitHub's current head, so the read records it only where a read of
-// the pull request after it (GET /pulls/{number}) answers head's head and base; a failed read, or
-// one at another head or base, records nothing, so a later read reads the files again. The whole
-// read takes at most windowFileReadTimeout; one it cuts short records no list. capped is whether it
-// recorded the list as unread. A read that fails on its own, its bound among the reasons but neither
-// a rate limit nor the end of outer, records its failure at head's head and base
-// (merge_window_file_failures), which puts that pull request behind those of its group whose read
-// never failed there (passFileHeads).
+// base, a renamed file under both its paths, since its change touches both. If the list reaches
+// GitHub's cap (PullRequestFilesMost) and GitHub counts more files, it is recorded as unread.
+// Otherwise, if the reported count (changed_files) differs from the number of distinct file
+// names, the read fails without recording a list, so a later pass tries again.
+// A successful page of the list that passes the bound even at the smaller
+// page size (*githubapp.PullRequestFilesPageTooLargeError), which the same list meets again at the
+// same head, is recorded as unread too. The listing answers for GitHub's current head, so the read
+// records it only where a read of the pull request after it (GET /pulls/{number}) answers head's
+// head and base; a failed read, or one at another head or base, records nothing, so a later read
+// reads the files again. The whole read takes at most windowFileReadTimeout; one it cuts short
+// records no list. capped is whether it recorded the list as unread. A read that fails on its own,
+// its bound among the reasons but neither a rate limit nor the end of outer, records its failure at
+// head's head and base (merge_window_file_failures), which puts that pull request behind those
+// of its group whose read never failed there (passFileHeads).
 func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, head PullRequestHead, postpone *[]PullRequestHead) (stored, capped bool, err error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileReadTimeout)
 	defer cancel()
@@ -530,22 +532,33 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	if pull.Head.SHA != head.HeadSHA || pull.Base.Ref != head.BaseRef {
 		return false, false, fmt.Errorf("GitHub's #%d is at %s on %s after its files were listed, not at %s on %s", head.Number, pull.Head.SHA, pull.Base.Ref, head.HeadSHA, head.BaseRef)
 	}
-	var files []string
 	unread := ""
+	var files []string
 	switch {
 	case pageTooLarge:
 		unread = fmt.Sprintf("a page of GitHub's file list passes the %d-byte bound", tooLarge.Limit)
-	case len(listed) >= PullRequestFilesMost:
-		unread = fmt.Sprintf("GitHub lists %d files, the most it lists", len(listed))
+	case len(listed) >= PullRequestFilesMost && pull.ChangedFiles > PullRequestFilesMost:
+		unread = fmt.Sprintf("GitHub lists %d of its %d files, the most it lists", len(listed), pull.ChangedFiles)
 	default:
+		files = make([]string, 0, len(listed))
 		for _, f := range listed {
 			files = append(files, f.Filename)
+		}
+		slices.Sort(files)
+		files = slices.Compact(files)
+		if pull.ChangedFiles != len(files) {
+			return false, false, fmt.Errorf("GitHub lists %d entries of #%d naming %d files, but counts %d", len(listed), head.Number, len(files), pull.ChangedFiles)
+		}
+		named := len(files)
+		for _, f := range listed {
 			if f.PreviousFilename != "" {
 				files = append(files, f.PreviousFilename)
 			}
 		}
-		slices.Sort(files)
-		files = slices.Compact(files)
+		if len(files) > named {
+			slices.Sort(files)
+			files = slices.Compact(files)
+		}
 	}
 	_, err = r.pool.Exec(ctx, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)

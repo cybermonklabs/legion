@@ -105,12 +105,10 @@
 # which is what check k4 reads. With DEV_AIRLOCK_PROXIED_GITHUB=1 the two settings send GitHub's
 # names to 127.0.0.7, where the github-tls stand serves them; with it unset they say nothing of
 # them, so the proxy resolves them as it resolves any host and a check that drives real GitHub
-# through it (airlock-check.sh's k7 and k9) reaches GitHub. Each bound host listens on port 443 of
-# a loopback address of its own (127.0.0.2 and up): the airlock refuses a request whose Host
-# header is not its CONNECT target, and an HTTP client writes the port into that header for every
-# port but 443, so a bound host anywhere else is refused "host header mismatch" before it can
-# prove anything. A machine that will not let this user bind 443 cannot run this stack; the stands
-# then fail to start and say so. DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME sets how long the GitHub stand's
+# through it (airlock-check.sh's k7 and k9) reaches GitHub. With DEV_AIRLOCK_EPHEMERAL_PORTS=1,
+# the kernel picks the loopback ports. Only the proxy's final dial uses those ports: the
+# client still sends the original CONNECT target and Host header on HTTPS port 443.
+# DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME sets how long the GitHub stand's
 # installation tokens last, so a check can make each broker mint a scope's token again.
 #
 # The airlock's secrets are owned by a registered service (BROKER_SERVICES), and the pod this
@@ -252,24 +250,26 @@ SERVICE="legion-daemon"
 # BROKER_AIRLOCK_TEST_RESOLVE tells the proxy where it is and BROKER_AIRLOCK_TEST_DIAL_ALLOW lets
 # it dial that one address.
 #
-# Every bound host listens on port 443 of a loopback address of its own, rather than on one
-# address and a port the system picks. The airlock refuses a request whose Host header is not
-# its CONNECT target, and a client writes the port in that header for every port but 443, so a
-# bound host on any other port is refused "host header mismatch" before anything else it could
-# prove. 127.0.0.0/8 is a whole /8 of loopback addresses, so each stand takes one.
+# A test dial maps an IP address to one port. Keep one IP per service
+# even when the kernel assigns ports so the proxy can distinguish them.
+case ${DEV_AIRLOCK_EPHEMERAL_PORTS:-} in
+  '') stand_port=443 ;;
+  1) stand_port=0 ;;
+  *) echo "dev-airlock: DEV_AIRLOCK_EPHEMERAL_PORTS is 1 or unset" >&2; exit 2 ;;
+esac
 S_HOST="s.airlock.test"
-S_ADDRESS="127.0.0.2:443"
+S_ADDRESS="127.0.0.2:$stand_port"
 T_HOST="t.airlock.test"
-T_ADDRESS="127.0.0.3:443"
+T_ADDRESS="127.0.0.3:$stand_port"
 MICROSOFT_HOST="microsoft.airlock.test"
 AZURE_RESOURCE_HOST="azure-resource.airlock.test"
-MICROSOFT_ADDRESS="127.0.0.4:443"
+MICROSOFT_ADDRESS="127.0.0.4:$stand_port"
 AWS_HOST="aws.airlock.test"
-AWS_ADDRESS="127.0.0.5:443"
+AWS_ADDRESS="127.0.0.5:$stand_port"
 # The anthropic kind's one host is Anthropic's own name, as the spec's kind binds it, and the
 # Admin API stand answers it here; it is never dialled anywhere else (the header).
 ANTHROPIC_HOST="api.anthropic.com"
-ANTHROPIC_ADDRESS="127.0.0.6:443"
+ANTHROPIC_ADDRESS="127.0.0.6:$stand_port"
 GITHUB_OWNER="acme-org"
 GITHUB_INSTALLATION=7
 DEMO_SECRET="AIRLOCK_DEMO_TOKEN"
@@ -296,7 +296,7 @@ POD_GITHUB_OWNER="acme"
 POD_GITHUB_INSTALLATION=8
 POD_GITHUB_PERMISSIONS='{"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "read", "workflows": "write"}'
 GITHUB_NAMES=(github.com api.github.com uploads.github.com)
-GITHUB_PROXIED_ADDRESS="127.0.0.7:443"
+GITHUB_PROXIED_ADDRESS="127.0.0.7:$stand_port"
 # The App profile grants two installation slots. The separate stored-token profile lets
 # a test distinguish a request using that App from one explicitly using a stored token.
 ROUTED_GITHUB_PROFILE="GITHUB_ROUTED_TEST"
@@ -411,11 +411,9 @@ fi
 POSTGRES_SERVER="${BASH_REMATCH[1]:-}"
 POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
 
-# DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls stand under GitHub's own three names on
-# GITHUB_PROXIED_ADDRESS's port 443 and tells the brokers where those names are and that they may
-# dial them there. A machine whose /etc/hosts names that address for them then reaches the stand
-# directly too (scripts/e2e/pod-airlock.sh). DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME is how long each
-# installation token of the GitHub stand lasts, an hour unless set.
+# DEV_AIRLOCK_PROXIED_GITHUB=1 serves the github-tls stand under GitHub's own three names.
+# Direct clients can read its listening address in stands.json. DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME
+# is how long each installation token of the GitHub stand lasts, an hour unless set.
 if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ] && [ "$DEV_AIRLOCK_PROXIED_GITHUB" != 1 ]; then
   echo "dev-airlock: DEV_AIRLOCK_PROXIED_GITHUB is 1 or unset" >&2
   exit 2
@@ -683,12 +681,21 @@ ANTHROPIC_URL="https://${ANTHROPIC_HOST}"
 # names are in both only with DEV_AIRLOCK_PROXIED_GITHUB=1, so a stack without it leaves them to
 # the proxy's own resolver.
 DIAL_ALLOW="${S_HOST}:443 ${T_HOST}:443 ${MICROSOFT_HOST}:443 ${AZURE_RESOURCE_HOST}:443 ${AWS_HOST}:443 ${ANTHROPIC_HOST}:443"
-RESOLVE="${S_HOST}=${S_ADDRESS%:*} ${T_HOST}=${T_ADDRESS%:*} ${MICROSOFT_HOST}=${MICROSOFT_ADDRESS%:*} ${AZURE_RESOURCE_HOST}=${MICROSOFT_ADDRESS%:*} ${AWS_HOST}=${AWS_ADDRESS%:*} ${ANTHROPIC_HOST}=${ANTHROPIC_ADDRESS%:*}"
+resolve_stand() {
+  if [ "$stand_port" = 0 ]; then
+    stand ".stands[\"$1\"].address"
+  else
+    printf '%s' "${2%:*}"
+  fi
+}
+microsoft_dial=$(resolve_stand microsoft "$MICROSOFT_ADDRESS")
+RESOLVE="${S_HOST}=$(resolve_stand s "$S_ADDRESS") ${T_HOST}=$(resolve_stand t "$T_ADDRESS") ${MICROSOFT_HOST}=$microsoft_dial ${AZURE_RESOURCE_HOST}=$microsoft_dial ${AWS_HOST}=$(resolve_stand aws "$AWS_ADDRESS") ${ANTHROPIC_HOST}=$(resolve_stand anthropic "$ANTHROPIC_ADDRESS")"
 GITHUB_PROXIED=""
 if [ -n "${DEV_AIRLOCK_PROXIED_GITHUB:-}" ]; then
   GITHUB_PROXIED="${GITHUB_PROXIED_ADDRESS%:*}"
+  github_dial=$(resolve_stand github-tls "$GITHUB_PROXIED_ADDRESS")
   for name in "${GITHUB_NAMES[@]}"; do
-    RESOLVE+=" ${name}=${GITHUB_PROXIED}"
+    RESOLVE+=" ${name}=${github_dial}"
     DIAL_ALLOW+=" ${name}:443"
   done
 fi

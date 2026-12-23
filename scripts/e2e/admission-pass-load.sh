@@ -327,9 +327,15 @@ if [ "$mode" = smoke ] && [ -n "${LOAD_ARMS:-}" ]; then
   esac
   read -r -a arms <<<"$LOAD_ARMS"
 fi
+# Each arm's binaries in a directory of their own: `legion start` execs the legiond beside the legion
+# that runs, and an arm whose tree has no cmd/legiond runs its daemon in legion itself.
 for arm in "${arms[@]}"; do
   mark "build $arm's legion"
-  go -C "$work/$arm/packages/daemon" build -o "$work/bin/legion-$arm" ./cmd/legion || fail "build: $arm's legion did not build"
+  mkdir -p "$work/bin/$arm"
+  go -C "$work/$arm/packages/daemon" build -o "$work/bin/$arm/legion" ./cmd/legion || fail "build: $arm's legion did not build"
+  if [ -d "$work/$arm/packages/daemon/cmd/legiond" ]; then
+    go -C "$work/$arm/packages/daemon" build -o "$work/bin/$arm/legiond" ./cmd/legiond || fail "build: $arm's legiond did not build"
+  fi
   (cd "$work/$arm" && bash scripts/daemon-contract.sh) >"$work/bin/contract-$arm" || fail "build: $arm's daemon contract could not be read"
 done
 if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
@@ -390,7 +396,7 @@ run_arm() {
   # event mix from its testdata.
   (cd "$work/head/packages/daemon/internal/daemon" &&
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
-      ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
+      ADMISSION_LOAD_LEGION="$work/bin/$arm/legion" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
       ADMISSION_LOAD_CONTRACT="$(cat "$work/bin/contract-$arm")" ADMISSION_LOAD_OUT="$dir" ADMISSION_LOAD_DELAY_MS="$delay" \
       ADMISSION_LOAD_LIVE_ISSUES_SLEEP="$live_issues_y" ADMISSION_LOAD_PASS_READ_SLEEP="$pass_read_x" ADMISSION_LOAD_SLEEP_PATCH="$sleep_hash" \
       ADMISSION_LOAD_TURN_PATCH="$(turn_of "$arm")" ADMISSION_LOAD_TURN_HOLD_LONG="$turn_long" ADMISSION_LOAD_RANK_PATCH="$(rank_of "$arm")" \

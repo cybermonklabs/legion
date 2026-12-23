@@ -5,8 +5,8 @@ name: Docs site
 # and //docs/site:build) in its test legs.
 #
 # Two booleans add trailing steps that only docs-pages.yaml needs: upload-pages-artifact the two
-# uploads of the site, and save-cache the cache save. The call passes no secret, so the build uses
-# no remote cache.
+# uploads of the site, and save-cache the cache save. The call passes none of the four cache
+# secrets this file declares optional, so the build uses no remote cache.
 #
 # A reusable workflow, not a composite action, for two reasons. A composite action's step keys do
 # not include timeout-minutes, which the screenshots step sets. `services:` is a job-level key,
@@ -36,6 +36,16 @@ on:
         description: Save the go-docs cache entry, on a push to main whose restore missed the exact key.
         type: boolean
         default: false
+    # setup-bazel uses the R2 remote cache only where the call passes all four.
+    secrets:
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
 
 env:
   # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
@@ -63,7 +73,7 @@ jobs:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
         # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
-        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        image: ghcr.io:443/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
         env:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]

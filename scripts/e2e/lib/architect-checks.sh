@@ -22,8 +22,8 @@
 # scripted stand-in, so the run unsets any model key it is given. Inputs: LEGION_TEST_PG_DSN and
 # LEGION_OMP_PATH, as lib/live-rig.sh reads them; <PREFIX>_EVIDENCE_DIR, optional; <PREFIX>_PREBUILT or
 # LIVE_RIG_PREBUILT, optional, a directory a build Job filled from this same checkout (driver,
-# legion, dispatch, dev-oidc-issuer, envoy-listener, grants.json, and driver.<control> for each
-# control that mutates the daemon), so the run builds nothing in Go.
+# legion, legiond, dispatch, dev-oidc-issuer, envoy-listener, grants.json, and driver.<control> for
+# each control that mutates the daemon), so the run builds nothing in Go.
 
 # arch_check_main ARGS: the whole run.
 arch_check_main() {
@@ -56,7 +56,7 @@ arch_check_main() {
   arch_say "evidence $evidence; head $(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown); model standin; prebuilt ${prebuilt:-none}; mutation ${mutated:-none}"
   if [ -n "$prebuilt" ]; then
     local name
-    for name in driver legion dispatch dev-oidc-issuer envoy-listener grants.json; do
+    for name in driver legion legiond dispatch dev-oidc-issuer envoy-listener grants.json; do
       [ -s "$prebuilt/$name" ] || arch_die "$prebuilt_var names $prebuilt, which holds no $name" 2
     done
   fi

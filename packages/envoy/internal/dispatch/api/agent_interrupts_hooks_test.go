@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -651,10 +653,24 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
-	var holdRegistry, registryDown atomic.Bool
+	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseRegistry) })
+	// The outbox's relay sends the two messages the stops withdraw, reading the session's registry
+	// entry before it sends, and each create answers the relay's outcome (dispatch://INFRA-7343).
+	// Until the stops begin, every call goes to a listener stand-in that delivers, so the relay's
+	// registry read moves no clock and each create answers its attempt sent to the session; from
+	// then on this stand-in answers the stop route's registry lookups alone.
+	delivering, err := url.Parse(withdrawalListenerURL(t))
+	if err != nil {
+		t.Fatalf("parse the delivering listener's URL: %v", err)
+	}
+	relayed := httputil.NewSingleHostReverseProxy(delivering)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stopping.Load() {
+			relayed.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/registry/"+interruptTestSession {
 			http.NotFound(w, r)
 			return
@@ -679,6 +695,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	stopping.Store(true)
 	fake.Set(databaseClock(t, database))
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)

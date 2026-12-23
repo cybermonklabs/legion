@@ -79,7 +79,7 @@ func TestTheEarlierCloneReadPassesEachEntryAPaneLeftOfItsOwn(t *testing.T) {
 				left := tc.leave(t, row.root(cfg.StateDir))
 				before := standing(t, left)
 
-				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes); err != nil {
+				if _, _, err := checkStartWith(cfg, tmuxCheckEnviron(cfg.StateDir, nil), checkGetenv(t), *panes, ""); err != nil {
 					t.Errorf("legion config check refused what a pane left at %s: %v", left, err)
 				}
 				var logged syncBuffer

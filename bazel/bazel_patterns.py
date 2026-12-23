@@ -217,7 +217,8 @@ class RuleGraph:
 
     QUERY = "//..."
     ATTRIBUTES = ("srcs", "tags", "target_compatible_with", "env", "env_inherit", "args", "data", "size", "timeout",
-                  "test", "service", "race", "binaries", "gotags", "gc_goopts", "x_defs", "importpath", "embedsrcs")
+                  "test", "service", "race", "binaries", "gotags", "gc_goopts", "x_defs", "importpath", "embedsrcs",
+                  "shard_count")
     FLAGS = ("--noproto:locations", "--proto:rule_inputs_and_outputs", "--proto:flatten_selects",
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 

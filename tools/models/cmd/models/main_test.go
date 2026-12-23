@@ -155,7 +155,7 @@ func runRepo(t *testing.T, catalog string) string {
 	for name, content := range map[string]string{
 		manifest.Path:     catalog,
 		"tools/go.mod":    "module example.com/tools\n",
-		manifest.ToolRows: "",
+		"go.work":         "",
 		"model/README.md": "",
 		"model/lock.qnt":  "module lock { invariant mutex = true }\n",
 		".github/actions/install-model-tools/install.sh": "printf '%s\\n' QUINT=/example/quint QUINT_VERSION=1 QUINT_HOME=/example/home QUINT_EVALUATOR_VERSION=2\n",
@@ -218,13 +218,6 @@ func TestRunExitBecomesProcessStatus(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunExitBecomesProcessStatus$")
 	catalog := strings.Replace(lockCatalog, `"steps":1}},`, `"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},`, 1)
 	cmd.Dir = runRepo(t, catalog)
-	path := filepath.Join(cmd.Dir, ".github/scripts/ci-tools.sh")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("ci_tools_field() { echo 0.62.4; }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cmd.Env = append(os.Environ(), helper+"=1", "MODELS_TOOLS_DIR="+t.TempDir(), "MODELS_JAVA=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

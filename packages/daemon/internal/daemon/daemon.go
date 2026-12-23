@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
-	"os"
 	"strconv"
 	"time"
 
@@ -221,8 +220,9 @@ func storeOpenLongest(retry bootprobe.Retry) time.Duration {
 //
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
-func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
+// paneLegion is the installed legion that the tmux runtime, launchers, and pane-user probes use.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release, paneLegion string) error {
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, paneLegion: paneLegion})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
@@ -574,6 +574,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
+		st.PublishWorkerEvents(workflow.queueWorkerEvent)
+		plan.workerEvent = workflow.enqueueWorkerEvent
+		plan.workerPrompt = workflow.enqueueWorkerPrompt
+		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the
@@ -618,15 +622,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
-		executable := o.paneLegion
-		if executable == "" {
-			executable, err = os.Executable()
-			if err != nil {
-				workflow.stop()
-				st.Close()
-				return fmt.Errorf("resolve this daemon's executable for the pane legion launcher: %w", err)
-			}
-		}
 		// Install reads the first git and jj past the launcher directory on the PATH a pane gets,
 		// to decide whether the launcher directory holds a wrapper for each. That PATH is the one
 		// the launch chooses (tmux's Spawn): runtime.tmux.pane_env's PATH where that names one, else
@@ -637,7 +632,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			paneEnvPath = block.PaneEnv["PATH"]
 		}
 		bootPath, _ := envValue(environ, "PATH")
-		if err := workerbin.Install(cfg.StateDir, executable, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
+		if err := workerbin.Install(cfg.StateDir, o.paneLegion, cmp.Or(paneEnvPath, bootPath), plan.paneModes); err != nil {
 			workflow.stop()
 			st.Close()
 			return err

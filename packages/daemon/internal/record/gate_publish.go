@@ -8,8 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GateDocuments returns the issue's step-to-document pairs in gate order. An empty set clears
-// the documents Dispatch holds. Retired decisions rows are excluded by the store's gate reads.
+// GateDocuments returns the issue's step-to-document pairs in DesignSteps' order, not the order a
+// tree is gated in (TreeSteps), so two reads of the same gates compare pair by pair. An empty set
+// clears the documents Dispatch holds. Retired decisions rows are excluded by the store's gate
+// reads.
 //
 // Each pair says whether it holds the issue's tree (DesignGateDocument.Holds): whether the steps
 // that tree is gated on (TreeSteps over steps, the deployment's list, and gates, the issue's own
@@ -24,8 +26,9 @@ func GateDocuments(steps []DesignStep, gates map[DesignStep]DesignGate) []Design
 		documents = append(documents, DesignGateDocument{Step: step, ArtifactID: gate.ArtifactID,
 			Holds: new(slices.Contains(gated, step))})
 	}
+	order := DesignSteps()
 	slices.SortFunc(documents, func(a, b DesignGateDocument) int {
-		return slices.Index(DesignSteps, a.Step) - slices.Index(DesignSteps, b.Step)
+		return slices.Index(order, a.Step) - slices.Index(order, b.Step)
 	})
 	return documents
 }

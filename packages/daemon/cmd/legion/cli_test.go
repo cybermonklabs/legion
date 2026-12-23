@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -73,6 +75,13 @@ var legionFixture = sync.OnceValues(func() (string, error) {
 	if err := copyFixtureExecutable(binary, path); err != nil {
 		return "", err
 	}
+	daemon, err := fixturePath("LEGION_TEST_FIXTURE_DAEMON")
+	if err != nil {
+		return "", err
+	}
+	if err := copyFixtureExecutable(daemon, filepath.Join(legionFixtureDir, "legiond")); err != nil {
+		return "", err
+	}
 	return path, nil
 })
 
@@ -94,6 +103,38 @@ func buildLegion(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// runDaemon drives the sibling daemon for configuration and startup checks.
+func runDaemon(t *testing.T, ctx context.Context, argv []string, stdout, stderr io.Writer) int {
+	t.Helper()
+	return runCommandBinary(t, ctx, filepath.Join(filepath.Dir(buildLegion(t)), "legiond"), argv[1:], stdout, stderr)
+}
+
+func runCommandBinary(t *testing.T, ctx context.Context, binary string, args []string, stdout, stderr io.Writer) int {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	err := cmd.Run()
+	if err == nil {
+		return 0
+	}
+	if exit, ok := err.(*exec.ExitError); ok {
+		return exit.ExitCode()
+	}
+	t.Fatalf("run %s: %v", binary, err)
+	return 1
+}
+
+// A child selected by name may not belong to its parent's Bazel shard.
+func unshardedTestChildEnv(cmd *exec.Cmd) []string {
+	return slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		switch name, _, _ := strings.Cut(entry, "="); name {
+		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
+			return true
+		}
+		return false
+	})
 }
 
 // legionCommands lists the visible commands clitest exercises, including groups.
