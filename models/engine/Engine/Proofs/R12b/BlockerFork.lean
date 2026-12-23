@@ -485,6 +485,39 @@ theorem blockerArmsReachSettlement :
 
 #print axioms blockerArmsReachSettlement
 
+/-- The refusal offered after release comes from Dispatch's durable reply
+for that ID. The mailbox arrival is separate from the receiver's receipt. -/
+theorem receiveRefusedGrant (s : RuleRunner.State) (id : Nat) (reservation : Admission.Reservation)
+    (reason : Admission.Refusal) (recorded : (fleet s).grants id = some reservation)
+    (refused : (fleet s).grantReplies id = some (.refused reason)) :
+    ∃ offered arrived received : RuleRunner.SenderState,
+      RuleRunner.SenderStep s {} .dispatch (.offer (.grant id)) offered ∧
+      RuleRunner.SenderStep s offered .daemon (.arrive (.grant id)) arrived ∧
+      RuleRunner.SenderStep s arrived .daemon (.receive (.grant id)) received ∧
+      received.reply (.grant id) = some (.grant (.refused reason)) := by
+  let req : RuleRunner.RequestRef := .grant id
+  have durable : RuleRunner.DurableReply s req = some (.grant (.refused reason)) := by
+    change ((fleet s).grantReplies id).map RuleRunner.ReplyPayload.grant = _
+    rw [refused]
+    rfl
+  have written : RuleRunner.RequestRecorded s req := by
+    change (fleet s).grants id ≠ none
+    rw [recorded]
+    intro h
+    cases h
+  let offered : RuleRunner.SenderState := { offered := put (fun _ => none) req (some ()) }
+  let arrived : RuleRunner.SenderState := { offered with arrived := put offered.arrived req (some ()) }
+  have sent := RuleRunner.SenderStep.offer (s := s) {} req
+    (fun _ impossible => by cases impossible) written (by rw [durable]; intro h; cases h) rfl rfl
+  have taken := RuleRunner.SenderStep.arrive (s := s) offered req
+    (fun _ impossible => by cases impossible) (by simp [offered, put]) rfl rfl
+  have stored := RuleRunner.SenderStep.receive (s := s) arrived req (.grant (.refused reason))
+    (fun _ impossible => by cases impossible) written durable rfl
+    (by simp [arrived, offered, put]) (by simp [arrived, put])
+  exact ⟨_, _, _, sent, taken, stored, by simp [put]⟩
+
+#print axioms receiveRefusedGrant
+
 #print axioms typedBlockerAdmissionOutcomes
 #print axioms typedBlockerEditFork
 
