@@ -63,8 +63,7 @@ import {
   type StallWatchdog,
   type StallWatchdogProcesses,
 } from "@legion/pi-shared/stall-watchdog";
-import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
-import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
+import { subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -91,12 +90,6 @@ import {
 } from "../src/capability-schedule";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, type LegionSessionKind, requiredEnvironment } from "../src/classify";
-import {
-  REREAD_DEADLINE_MS,
-  type RereadMemory,
-  readOpenRecords,
-  rereadRecords,
-} from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
@@ -259,14 +252,8 @@ export default function legionExtension(pi: PiApi): void {
       return {};
     }
   });
-  // Whether this is the daemon-launched controller, whose Slack subscriptions its role owns, and
-  // whether it is a controller of either launch form. `controllerProcess` makes the Envoy entry
-  // deliver daemon wakes and escalations, a person's input and the requests other agents address
-  // to the controller, check targeted Dispatch requests from a person against the stored copy,
-  // and drop every GitHub interest of a resumed session, the legacy
-  // watched-workflow interests among them, before restoring the rest: the controller no longer
-  // follows those workflows, and the daemon's alert route handles them. Set here, at load,
-  // because recovery runs in the Envoy entry's session_start, before this entry's claim.
+  // Envoy restores the session before Legion claims the role, so it needs the launch settings
+  // now to decide which subscriptions to restore and which Dispatch requests to verify.
   if (daemonLaunchedController(process.env)) {
     legionRoleClaimBridge().slackRoleOwned = true;
   }
@@ -540,7 +527,6 @@ export default function legionExtension(pi: PiApi): void {
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
     persistedTranscript,
-    pi,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
     // A file the daemon answered at a path no skill has is the daemon's defect: the controller
@@ -558,9 +544,7 @@ export default function legionExtension(pi: PiApi): void {
 
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
    *  rule, in the same process), or undefined where the session has none. */
-  const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
-  ): Promise<DispatchClient | undefined> => {
+  const sessionDispatchClient = async (): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
         await sessionDispatchSettings(sessionConfigFile("omp", process.env), process.env, {
@@ -573,35 +557,7 @@ export default function legionExtension(pi: PiApi): void {
       ? undefined
       : new DispatchClient(config.url, config.credential, fetch, {
           userAgent: PI_LEGION_USER_AGENT,
-          ...options,
         });
-  };
-
-  /** What the controller's re-read keeps of each session between its requests
-   *  (`rereadRecords`): due to be read again at the session's first request in this process. */
-  const rereads = new Map<string, RereadMemory>();
-  const rereadMemory = (sessionID: string): RereadMemory => {
-    let memory = rereads.get(sessionID);
-    if (memory === undefined) {
-      memory = { text: undefined, due: true, readAt: undefined };
-      rereads.set(sessionID, memory);
-    }
-    return memory;
-  };
-
-  /**
-   * Whether the host is compacting `sessionID` now, read off the live `AgentSession` in the host's
-   * roster as pi-envoy reads it for people's answers (`liveSessionCompacting`). A host with no
-   * roster, a session the roster does not list, and a read that throws read as not compacting; the
-   * re-read then still leaves a compaction's conversion alone by where the request ends on the
-   * branch (`branchPosition`).
-   */
-  const hostCompacting = async (sessionID: string): Promise<boolean> => {
-    try {
-      return liveSessionCompacting(sessionID);
-    } catch {
-      return false;
-    }
   };
 
   /**
@@ -1078,7 +1034,6 @@ export default function legionExtension(pi: PiApi): void {
   });
   pi.on("agent_start", async (_event, context) => {
     recreatedNotice = undefined;
-    clearStartupTurn(context.sessionManager.getSessionId());
     // Whether this run is a prompt of the daemon's is the turn-outcome report's to read
     // (`src/turn-outcome.ts`, and its `input` handler below).
     turnOutcomes.runStarted(context.sessionManager.getSessionId());
@@ -1088,9 +1043,7 @@ export default function legionExtension(pi: PiApi): void {
     // takes the session's Envoy name now rather than at its bound — the lane the listener kept
     // for the role is then handed over inside a turn that is already running, instead of taking
     // the session's first turn ahead of the daemon's task. A `task` subagent's event is not a
-    // turn of this session (`subagentEvent`), and the controller's own claim is not this one's:
-    // it sends its first turn and claims its role after it (`src/controller-session.ts`), and
-    // this signal reaches a claim session that booted nothing there.
+    // turn of this session, and the controller has a separate claim path.
     if (!subagentEvent(context)) {
       if (phaseWorkerSession(context)) phaseReminder.turnStarted();
       claimSession.firstTurnStarted();
@@ -1103,7 +1056,7 @@ export default function legionExtension(pi: PiApi): void {
     // host's republish of an end before it (`src/turn-end.ts`).
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
-  pi.on("session_shutdown", async (_event, context) => {
+  pi.on("session_shutdown", async () => {
     trialHost?.lineage.forget(trialHost.sessionID);
     trialHost = undefined;
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
@@ -1111,70 +1064,19 @@ export default function legionExtension(pi: PiApi): void {
     // does the same.
     claimSession.stop();
     controllerSession.stop();
-    clearStartupTurn(context.sessionManager.getSessionId());
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
   });
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
   // context, so once it is sent again every later request of this process would carry it twice:
   // the first copy, where the history put it, is the one each request keeps.
-  //
-  // The controller's job and its open records go into the first request of its main loop after
-  // each compaction and each restart (`src/controller-open-records.ts`), last.
-  pi.on("context", async (event, context) => {
+  pi.on("context", async (event) => {
     const messages =
       resentNoticeId === undefined
         ? undefined
         : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
-    return sent === undefined ? undefined : { messages: sent };
+    return messages === undefined ? undefined : { messages };
   });
-
-  /**
-   * The re-read's messages for one request of the controller's own session, or undefined for any
-   * other session, a `task` subagent's included, and for a project with no Dispatch key. Its reads
-   * run under one client bounded at `REREAD_DEADLINE_MS`, as `readOpenRecords` bounds them, since
-   * the host holds the request for this handler.
-   */
-  const rereadControllerRecords = async (
-    messages: readonly unknown[],
-    context: SessionContext
-  ): Promise<unknown[] | undefined> => {
-    const sessionID = context.sessionManager.getSessionId();
-    if (subagentEvent(context) || !controllerSession.isClaimedSession(sessionID)) return undefined;
-    const project = process.env.LEGION_PROJECT?.trim().toUpperCase();
-    if (project === undefined || project === "") return undefined;
-    return await rereadRecords(
-      {
-        messages,
-        branch: context.sessionManager.getBranch?.() ?? [],
-        compacting: await hostCompacting(sessionID),
-        read: async (since) => {
-          try {
-            const client = await sessionDispatchClient({
-              deadlineMs: REREAD_DEADLINE_MS,
-              retryNoRoute: false,
-            });
-            if (client === undefined) {
-              return { kind: "failed", reason: "this session has no Dispatch configuration" };
-            }
-            return await readOpenRecords(client, project, since);
-          } catch (error) {
-            return { kind: "failed", reason: messageFor(error) };
-          }
-        },
-        // The entry belongs to the session the request was built from; once the host is on
-        // another, it is written nowhere, and the next request of that session decides again.
-        record: (customType, data) => {
-          if (context.sessionManager.getSessionId() === sessionID) pi.appendEntry(customType, data);
-        },
-        project,
-        now: Date.now,
-      },
-      rereadMemory(sessionID)
-    );
-  };
 
   // A reply the provider's stream ended, which the host's agent loop awaits this handler for
   // while the run that produced it still runs on its route: a refused reply keeps that route for
@@ -1517,7 +1419,7 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
-        dispatch: () => sessionDispatchClient(),
+        dispatch: sessionDispatchClient,
       })
     );
   };
@@ -1540,8 +1442,7 @@ export default function legionExtension(pi: PiApi): void {
   });
 
   pi.registerCommand("legion-controller-start", {
-    description:
-      "Claim the Legion controller and send its start message as the session's first turn; `legion controller start` passes this command on Oh My Pi's command line",
+    description: "Claim the Legion controller after terminal startup without starting a model turn",
     // Why a command and not a claim from session_start: `controllerSession.startCommand`.
     handler: async (_args, context) => {
       await controllerSession.startCommand(context);

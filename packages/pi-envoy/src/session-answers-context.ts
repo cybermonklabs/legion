@@ -394,12 +394,13 @@ function withoutPlacedLists(
   return clean;
 }
 
-/** Suppress answers addressed to another session, including a list an older handler placed. */
+/** A subagent excludes answers for its parent. A controller excludes every synthetic list. */
 export function withoutSessionAnswers(
   messages: readonly unknown[],
-  entries: readonly unknown[]
+  entries: readonly unknown[],
+  controller = false
 ): unknown[] | undefined {
-  let clean = withoutPlacedLists(messages, entries);
+  let clean = withoutPlacedLists(messages, entries, controller);
   const current = clean ?? messages;
   if (endsWithSessionAnswers(current) && isPerRequestMessage(current.at(-1))) {
     clean = current.slice(0, -1);

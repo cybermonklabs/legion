@@ -838,8 +838,7 @@ export async function withBound<T>(
 }
 
 /** `work`'s answer, or `onDeadline()` once `ms` have passed without one. pi-legion's capability
- * checks (`src/capability-report.ts`), the controller's re-read of its records
- * (`src/controller-open-records.ts`) and a stopped stall watch's report to the daemon
+ * checks (`src/capability-report.ts`) and a stopped stall watch's report to the daemon
  * (`src/stall-evidence.ts`) are bounded through it. */
 export async function withinBudget<T>(
   work: Promise<T>,

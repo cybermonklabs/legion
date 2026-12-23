@@ -664,10 +664,7 @@ func TestLookupRejectsNonUUIDWithoutError(t *testing.T) {
 	}
 }
 
-// TestSessionID covers enroll.Service.SessionID's three answers: a live enrollment's own
-// session_id, a live enrollment with none (null), and an id with no live row at all (revoked or
-// never existed) — every case answers ("", nil) except the first.
-func TestSessionID(t *testing.T) {
+func TestWakeTargetKeepsTheEnrollmentIdentityAndSeparatesRevocation(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	cred := mintCredential(t, svc, str("ada@example.com"), nil, "devbox")
@@ -676,27 +673,27 @@ func TestSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(withSession): %v", err)
 	}
-	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "session-123" {
-		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-123")
+	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{SessionID: "session-123"}) {
+		t.Fatalf("wake target for current enrollment = %+v, %v; want session-123, not revoked", got, err)
 	}
 
 	noSession, err := svc.Create(ctx, cred, Enrollment{Kind: "session", RuntimeID: "box-no-session", Operator: str("ada@example.com"), Thumbprint: "tp-no-session"})
 	if err != nil {
 		t.Fatalf("Create(noSession): %v", err)
 	}
-	if got, err := svc.SessionID(ctx, noSession.ID.String()); err != nil || got != "" {
-		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
+	if got, err := svc.WakeTarget(ctx, noSession.ID.String()); err != nil || got != (WakeTarget{}) {
+		t.Fatalf("wake target for unnamed enrollment = %+v, %v; want no session", got, err)
 	}
 
 	if err := svc.Revoke(ctx, cred, withSession.ID.String(), record.LauncherActor(cred.ID.String())); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	if got, err := svc.SessionID(ctx, withSession.ID.String()); err != nil || got != "" {
-		t.Fatalf("SessionID(revoked) = %q, %v, want empty, nil", got, err)
+	if got, err := svc.WakeTarget(ctx, withSession.ID.String()); err != nil || got != (WakeTarget{SessionID: "session-123", Revoked: true}) {
+		t.Fatalf("wake target for revoked enrollment = %+v, %v; want session-123 marked revoked", got, err)
 	}
 
-	if got, err := svc.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
-		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
+	if got, err := svc.WakeTarget(ctx, uuid.NewString()); err != nil || got != (WakeTarget{}) {
+		t.Fatalf("wake target for absent enrollment = %+v, %v; want no session", got, err)
 	}
 }
 

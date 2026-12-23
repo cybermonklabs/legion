@@ -1,12 +1,7 @@
 package daemon
 
-// The sentence a relaunched process is told of what the last let-go of its process ended
-// (dispatch://INFRA-3276 R3), end to end over the real supervision, the real workflow and a real
-// Postgres, with a faked runtime: a root architect relaunched holding a task and holding none,
-// either one's catch-up, and the catch-up of one whose relaunch also lost its session; the
-// daemon-launched controller's start message; a phase worker's resume task behind the daemon's
-// own delivery of the sentence; and the phase task the operator's retry gives a phase worker the
-// operator stopped in its task's turn.
+// These cases use real supervision and workflow with a fake runtime. They check when relaunch
+// context reaches phase workers, architects and the controller.
 
 import (
 	"context"
@@ -345,11 +340,7 @@ func workTurn(sh *shim, prompt shimwire.Prompt) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
-// The daemon-launched controller is given no delivery of the daemon's own at a relaunch: its
-// keeper sends the start message at every ready and only logs a refusal of it, so a delivery
-// queued first would make the start procedure wait behind a sentence. The start message is the
-// delivery that carries the sentence, in front of it, and the turn that takes it tells the record.
-func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(t *testing.T) {
+func TestARelaunchedControllerTellsItsProcessEndWithAnOperatorTask(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -363,12 +354,21 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	token := claim.ControllerToken(project)
 	first := controllerLaunched(t, rt, token)
 	sh := controllerReady(t, d, &record, first, "ses_controller")
-	start := sh.prompt()
-	if start.Message != ControllerStartMessage {
-		t.Fatalf("the controller's first launch was prompted %q, want the start message alone", start.Message)
+	deliver := func(task string) {
+		t.Helper()
+		status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true)
+		if status != http.StatusOK {
+			t.Fatalf("operator's delivery = %d; body %s", status, body)
+		}
 	}
-	workTurn(sh, start)
-	testwait.Eventually(t, "the start turn to end", func() bool {
+	const warmup = "Read the board."
+	deliver(warmup)
+	prompt := sh.prompt()
+	if prompt.Message != warmup {
+		t.Fatalf("the controller received %q, want its operator's task %q", prompt.Message, warmup)
+	}
+	workTurn(sh, prompt)
+	testwait.Eventually(t, "the operator's turn to end", func() bool {
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
@@ -382,23 +382,29 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 		return lastLaunch(t, rt, token).Generation > first.Generation
 	})
 	sh = controllerReady(t, d, &record, lastLaunch(t, rt, token), "ses_controller")
+	if stored := storedClaim(t, cfg, token); stored.Pending != nil || !stored.EndedWork.Tells() {
+		t.Fatalf("the ready left pending %+v with record %+v, want no delivery and an untold record", stored.Pending, stored.EndedWork)
+	}
 
-	prompt := sh.prompt()
+	const task = "Which issues are blocked?"
+	deliver(task)
+
+	prompt = sh.prompt()
 	if strings.HasPrefix(prompt.DeliveryID, relaunchDeliveryPrefix) {
-		t.Fatalf("the relaunched controller was sent the daemon's own delivery %s, want its start message", prompt.DeliveryID)
+		t.Fatalf("the relaunched controller was sent the daemon's own delivery %s, want the operator's task", prompt.DeliveryID)
 	}
 	if !strings.HasPrefix(prompt.Message, "Your previous process ended because the process died") ||
 		!strings.Contains(prompt.Message, "The daemon has no report of the background work of your last turn.") ||
-		!strings.HasSuffix(prompt.Message, "\n\n"+ControllerStartMessage) {
-		t.Fatalf("the relaunched controller was prompted %q, want its start message behind the relaunch's sentence", prompt.Message)
+		!strings.HasSuffix(prompt.Message, "\n\n"+task) {
+		t.Fatalf("the relaunched controller received %q, want the operator's task after the process-end context", prompt.Message)
 	}
-	if stored := storedClaim(t, cfg, token); stored.Pending == nil || stored.Pending.Task != ControllerStartMessage || !stored.EndedWork.Tells() {
-		t.Fatalf("the relaunched controller's claim holds %+v with record %+v, want the start message pending and the record untold",
+	if stored := storedClaim(t, cfg, token); stored.Pending == nil || stored.Pending.Task != task || !stored.EndedWork.Tells() {
+		t.Fatalf("the relaunched controller's claim holds %+v with record %+v, want the operator's task pending and the record untold",
 			stored.Pending, stored.EndedWork)
 	}
 
 	workTurn(sh, prompt)
-	testwait.Eventually(t, "the start turn to end with nothing left pending", func() bool {
+	testwait.Eventually(t, "the operator's turn to end with nothing left pending", func() bool {
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
@@ -406,7 +412,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	// that leaves the claim idle (supervise's confirmCarrying), so it is read once the turn is
 	// over.
 	if !storedClaim(t, cfg, token).EndedWork.Told {
-		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
+		t.Fatal("the operator's turn left the record untold")
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -344,59 +343,41 @@ func storedDelivery(sup *supervisor) (supervise.Delivery, bool) {
 	return d, ok
 }
 
-// The keeper's start message is the daemon's own task and resumes nothing
-// (supervise.RequestDeliver.ResumesNothing): a controller an operator suspended at or after its
-// ready refuses it, queues nothing and launches nothing, and stays suspended by the operator on its
-// session, with one Info line of the keeper's. Two ways reach that claim: an operator's suspension
-// between the ready and the message, and one made while the controller was launching, held until
-// its ready and ended there, after which the ready route still hands the keeper its turn. The
-// control: on main the message reads as an operator's delivery, which resumes the claim whoever
-// suspended it, so both rows find the controller launching with the message queued.
-func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
+func TestControllerReadyDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	// wantUndisturbed is the controller after the keeper's start message: suspended by the operator
-	// on session, holding no delivery in memory or in the store, launched no more than launches
-	// times, with the keeper's one Info line.
-	wantUndisturbed := func(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *syncBuffer, session string, launches int) {
+	wantUndisturbed := func(t *testing.T, sup *supervisor, rt *fake.Runtime, session string, launches int) {
 		t.Helper()
 		after := controllerOf(t, sup)
 		if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator || after.Session != session || after.Pending != nil {
-			t.Errorf("after the start message the controller is %s, suspended by %q, on %q, holding %+v; want it suspended by the operator on %s, holding nothing",
+			t.Errorf("after the ready hook the controller is %s, suspended by %q, on %q, holding %+v; want it suspended by the operator on %s, holding nothing",
 				after.State, after.SuspendedBy, after.Session, after.Pending, session)
 		}
 		if d, queued := storedDelivery(sup); queued {
-			t.Errorf("the store holds the delivery %q for the suspended controller, want none: the start message queues nothing", d.Task)
+			t.Errorf("the store holds the delivery %q for the suspended controller, want none", d.Task)
 		}
 		if got := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn")); got != launches {
-			t.Errorf("the start message launched the controller %d times, want never", got-launches)
-		}
-		if lines := linesOf(t, logs, startMessageRefusedLine); len(lines) != 1 || lines[0]["level"] != "INFO" {
-			t.Errorf("the keeper's lines for a start message the suspension refused are %+v, want one at Info", lines)
+			t.Errorf("the ready hook launched the controller %d times, want never", got-launches)
 		}
 	}
 
-	t.Run("an operator's suspension between the controller's ready and its start message", func(t *testing.T) {
+	t.Run("suspension before the ready hook", func(t *testing.T) {
 		old := sessionAged(now, 73*time.Hour)
-		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: old,
+		k, sup, rt, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: old,
 			LastTurnStart: now.Add(-2 * time.Hour), LastTurnEnd: now.Add(-time.Hour), SessionRun: supervise.SessionRun{TurnFinished: true}})
 		m, _ := sup.Machine(claim.ControllerToken("legion"))
-		// The operator suspends the ready controller before the ready route hands it the start
-		// message.
 		if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: m.Claim().Token, Reason: "an operator stops the controller", By: supervise.SuspendedByOperator}); err != nil {
 			t.Fatalf("the operator's suspension: %v", err)
 		}
-		k.ready(m.Claim())
+		claimReadyHook(k, nil)(m.Claim())
 		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
-		wantUndisturbed(t, sup, rt, logs, old, 0)
+		wantUndisturbed(t, sup, rt, old, 0)
 	})
 
 	t.Run("an operator's suspension of a launching controller, held until its ready", func(t *testing.T) {
-		// A session younger than the age, so the keeper's retry resumes it on main and at this head
-		// alike, and the row reads the suspension alone.
 		young := sessionAged(now, time.Hour)
-		k, sup, rt, logs := keptController(t, supervise.Claim{State: supervise.StateFailed, Session: young})
+		k, sup, rt, _ := keptController(t, supervise.Claim{State: supervise.StateFailed, Session: young})
 		// The keeper retries the failed controller after its first wait, which resumes its session.
 		start := time.Now()
 		k.now = func() time.Time { return start }
@@ -424,21 +405,14 @@ func TestTheStartMessageDoesNotUndoAnOperatorsSuspension(t *testing.T) {
 			t.Fatalf("after its ready the controller is %s, suspended by %q, want the operator's held suspension in force", c.State, c.SuspendedBy)
 		}
 		launches := len(rt.CallsOf("Resume")) + len(rt.CallsOf("Spawn"))
-		// The ready route still hands the keeper its turn.
-		k.ready(m.Claim())
+		claimReadyHook(k, nil)(m.Claim())
 		testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
 
-		wantUndisturbed(t, sup, rt, logs, young, launches)
+		wantUndisturbed(t, sup, rt, young, launches)
 	})
 }
 
-// dispatch://INFRA-2045 R4 for a replacement under R3: one Warn line names the claim, the old
-// session and the reason; one line at the fresh session's ready names the old and the new session;
-// and the fresh session's first prompt, the keeper's start message, names the old session and the
-// reason and says that messages sent to the old session may be lost, before the start message.
-// internal/supervise's test of the same name holds the replacement under R1. The control: on main
-// no relaunch replaces a session for its age, so none of the three is written.
-func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+func TestAnAgedControllerSessionReplacementIsLogged(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	old := sessionAged(now, 73*time.Hour)
@@ -460,8 +434,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 		t.Errorf("the replacement line's reason is %q, want it to name the age bound", reason)
 	}
 
-	// The fresh agent comes up: its shim connects, it registers a session of its own and says
-	// ready, and the keeper hands it the start message.
+	// The ready log must name both sessions even though the replacement gets no prompt.
 	m, _ := sup.Machine(claim.ControllerToken("legion"))
 	token := m.Claim().Token
 	conn := fake.NewConn()
@@ -477,20 +450,16 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	if len(ready) != 1 || ready[0]["oldSession"] != old || ready[0]["newSession"] != fresh || ready[0]["claim"] != string(token) {
 		t.Fatalf("the fresh session's ready lines are %+v, want one naming %s and %s", ready, old, fresh)
 	}
-	k.ready(m.Claim())
+	claimReadyHook(k, nil)(m.Claim())
 	testwait.Returns(t, "the controller's machine's decisions in flight to end", m.Wait)
-	prompts := conn.Prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the fresh controller was prompted %d times, want the start message once", len(prompts))
+	if got := conn.Prompts(); len(got) != 0 {
+		t.Fatalf("the fresh controller received %v before an operator gave it a task", got)
 	}
-	first := prompts[0].Message
-	for _, want := range []string{strconv.Quote(old), "was replaced", "older than controller_session_max_age_hours", "Envoy messages sent to that session may be lost"} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
-	}
-	if !strings.HasSuffix(first, "\n\n"+ControllerStartMessage) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
+	const task = "Report the release blockers."
+	handleAll(t, m, supervise.RequestDeliver{Claim: token, Task: task})
+	testwait.Returns(t, "the controller's operator task to reach the connection", m.Wait)
+	if got := conn.Prompts(); len(got) != 1 || got[0].Message != task {
+		t.Fatalf("the fresh controller received %v, want the operator's task alone: %q", got, task)
 	}
 }
 

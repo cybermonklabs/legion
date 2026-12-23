@@ -1,11 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import {
-  controllerToken,
-  legionControllerNoticeSubject,
-  ROLE_TOPIC_PREFIX,
-} from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { LegionHealthResponse } from "@legion/contracts/legion-api";
 import {
@@ -32,39 +27,10 @@ import { connect, headers as natsHeaders, StringCodec } from "nats";
 import { z } from "zod";
 import pkg from "../package.json";
 
-// The operator's controller on the real, interactive Oh My Pi, as `legion controller start` runs
-// it: both plugins, the controller's environment, and `/legion-controller-start` on the command
-// line, which pi-legion's extension command of that name (extensions/legion.ts,
-// src/controller-session.ts `startCommand`) answers by claiming the controller and sending the
-// start message right before the role claim. Oh My Pi runs a command-line word once its startup is
-// over and the TUI listens, so the start turn is the operator's to see, type into and interrupt; a
-// send from `session_start`, which Oh My Pi drains at the end of its startup, ran the whole turn
-// before the TUI subscribed, with no start message and no busy row on screen, Enter not taking
-// typed text and Esc doing nothing; and a role claim made there let a card on the role's lane
-// start its turn ahead of the start message. Only a terminal shows that, so the session runs under
-// a pseudo-terminal whose screen the cases read (`spawnInteractive`), against one stand-in that is
-// the model gateway — each Messages request held until the case answers it — the daemon, Dispatch
-// and the Envoy listener, and the real NATS server the Envoy role claim needs, over which the
-// cases also send the controller cards and notices. The controller the daemon launches, which runs
-// Oh My Pi in RPC mode and gets its start message as the daemon's prompt, runs against the same
-// stand-in (`startDaemonController`). LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the
-// NATS server, as in pi-envoy's real-binary tests. A run without both skips, except on GitHub
-// Actions, where it fails instead (`ompNatsGuard`): there //packages/pi-legion:bun_test_plugin and
-// :bun_test run Oh My Pi as their declared tool (LEGION_TEST_OMP) on a NATS server of their own
-// (LEGION_TEST_NATS_URL, their nats service), and bun_test's env sets LEGION_E2E_DISPATCH_STACK=1
-// for the cases on a real Dispatch, on its own postgres_bun service.
+// Real Oh My Pi loads both plugins. The terminal controller takes the daemon command-line
+// word; the daemon-launched controller uses RPC. Both have a loopback model gateway and
+// listener, and receive Envoy frames through the real NATS server.
 const { setup } = ompNatsGuard();
-
-/**
- * The start message `legion controller start` hands the controller as
- * LEGION_CONTROLLER_START_MESSAGE: daemon.ControllerStartMessage in
- * packages/daemon/internal/daemon/controller.go, copied literally.
- */
-const START_MESSAGE =
-  "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
-
-/** The start message inside JSON (a request body, a transcript line), its quotes escaped. */
-const START_MESSAGE_JSON = JSON.stringify(START_MESSAGE).slice(1, -1);
 
 /** The command-line word `legion controller start` passes (daemon.ControllerStartCommand). */
 const START_COMMAND = "/legion-controller-start";
@@ -72,7 +38,6 @@ const START_COMMAND = "/legion-controller-start";
 /**
  * What `legion controller start` puts on Oh My Pi's command line after its own flags: the
  * controller's instructions as an appended system prompt (a stand-in here) and the start word.
- * A run at the commit before the start word existed drops its last element.
  */
 const CONTROLLER_ARGS = [
   "--append-system-prompt",
@@ -89,38 +54,6 @@ const PROJECT = "legion";
  * `notifications.slack.*.<channel>.mention`); the stream stores a mention on the team's own
  * subject, which that topic covers.
  */
-/**
- * The lever a person sets by hand to see the notice case red without the delivery it rests on,
- * and to see that red arrive by name rather than as a wait that ran out
- * (LEGION_TEST_CONTROLLER_NOTICE; nothing in CI or in this repository sets it).
- *
- *   - `undecodable` relays the notice with `Envoy-Delivered: 0`, which a real session cannot
- *     decode, so it answers `done` first and `sendRelayFrame` refuses that word at once.
- *   - `unheld` relays the notice to a session id nobody holds, so the server answers no
- *     responders and the relay refuses it at the row's deadline, naming the 503 it last met.
- *
- * Both are refusals the relay names, and the case ends on the next poll of any wait, because the
- * refusal is given to the stand-in's `fault` hook. A notice lost in a way the relay cannot see -
- * one published before the session followed the lane, which a session still answers `received` -
- * is no arm here and stays what it has always been: the case's wait running out with no cause.
- *
- * A value that is neither of the two and not unset is refused as this file loads, naming what it
- * read, rather than running the shipped shape under a title claiming an arm.
- */
-const NOTICE_ARMS = ["undecodable", "unheld"] as const;
-type NoticeArm = (typeof NOTICE_ARMS)[number];
-const noticeArm: NoticeArm | undefined = ((): NoticeArm | undefined => {
-  const given = process.env.LEGION_TEST_CONTROLLER_NOTICE;
-  if (given === undefined) return undefined;
-  if (!(NOTICE_ARMS as readonly string[]).includes(given)) {
-    throw new Error(
-      `LEGION_TEST_CONTROLLER_NOTICE is ${JSON.stringify(given)}, which is none of ` +
-        `${NOTICE_ARMS.join(", ")}; leave it unset for the shipped shape`
-    );
-  }
-  return given as NoticeArm;
-})();
-
 const SLACK_CHANNEL = "C0CONTROLLER";
 const SLACK_TEAM = "T0LEGION";
 // The stand-in stream every registration answer and relay frame of a case names is the
@@ -136,20 +69,13 @@ const CONTROLLER_EXTENSIONS = [
   path.resolve(import.meta.dir, "../extensions/legion.ts"),
 ];
 
-/**
- * What pi-envoy's wake (src/card-wake.ts, `CardWake`) says, in any count, and for the one card the
- * startup cases send.
- */
-const WAKE_TEXT = /Envoy messages? above arrived with no turn to read (it|them)/;
+/** What pi-envoy's wake says for the single card the RPC startup case sends. */
 const WAKE_ONE = "1 Envoy message above arrived with no turn to read it";
 
 /** The TUI's busy row while a turn runs (`⎋ Working…`). */
 const BUSY = "Working…";
 
-/**
- * Wide enough that the start message, as the TUI renders the user message, fits on one row, so
- * the screen holds it verbatim.
- */
+/** Fits the claim diagnostics the terminal cases read on one line. */
 const COLUMNS = 200;
 
 /**
@@ -171,11 +97,7 @@ const BUSY_FIRST_DELAY_MS = 100;
 // afterEach, whose cleanup kills a real Oh My Pi, passes it as its own hook timeout.
 const COLD_PANE_GUARD_MS = 300_000;
 
-/**
- * What every controller of a case shares: the cleanup list the test file's `afterEach` runs,
- * newest first. A records fixture (`createRecordsFixture`) is handed this same list, so the
- * Dispatch stack and listener it starts stop with the case's controllers.
- */
+/** The cleanup list shared by the controller and its stand-ins. */
 interface ControllerFixture {
   readonly cleanup: Cleanup;
 }
@@ -300,8 +222,7 @@ const STARTUP_HOLD_ROUTE = "/test/startup-hold";
  * loaded after both plugins: its own `session_start` awaits the stand-in's `STARTUP_HOLD_ROUTE`,
  * which a case holds (`StandinHooks.startupHold`). Oh My Pi runs each extension's `session_start`
  * in load order, awaiting each, so while it is held the Envoy entry has opened the session's agent
- * subject and the Legion entry has marked the start turn, and Oh My Pi is still inside its startup:
- * `/legion-controller-start` has not run.
+ * subject but `/legion-controller-start` has not run.
  */
 const STARTUP_HOLD_EXTENSION = `export default function startupHold(pi) {
   pi.on("session_start", async () => {
@@ -329,16 +250,8 @@ interface StandinHooks {
    */
   readonly roleSetBusy?: () => boolean;
   /**
-   * Called with the session's id as the first listener registration after that role claim
-   * arrives (`/v1/interests/subscribe`): the one envoy.ts sends right after it opens the
-   * controller topic's NATS subscription (`subscribeNotice`), which the claim awaits. A promise
-   * holds that registration until it settles.
-   */
-  readonly onNoticeInterest?: (sid: string) => void | Promise<void>;
-  /**
    * Read by every wait of this file on each of its polls: a failure a stand-in callback recorded
-   * is the case's answer, so a wait ends on it at once rather than at its own deadline. The
-   * notice's own delivery is what records one, since nothing awaits it.
+   * is the case's answer, so a wait ends on it at once rather than at its own deadline.
    */
   readonly fault?: () => Error | undefined;
   /** Called with the session id each Envoy listener request names, as it arrives. */
@@ -351,9 +264,8 @@ interface StandinHooks {
    */
   readonly startupHold?: Hold;
   /**
-   * Holds the daemon-launched controller's `POST /legion/v1/claims/ready`, the last step of its
-   * claim in `session_start`, sent once it holds the role and the controller topic, with the
-   * start-turn mark set sent right before it.
+   * Holds the daemon-launched controller's `POST /legion/v1/claims/ready`, sent once it holds
+   * the role and its configured mention interests.
    */
   readonly ready?: Hold;
   /**
@@ -364,7 +276,11 @@ interface StandinHooks {
    * nothing at all until a later registration is accepted (`sendRegistration` in
    * packages/pi-envoy/extensions/envoy.ts).
    */
-  readonly onRegistration?: (sid: string, topics: readonly string[]) => Response | undefined;
+  readonly onRegistration?: (
+    sid: string,
+    topics: readonly string[],
+    roleTopics: readonly string[]
+  ) => Response | undefined;
   /**
    * Called with the topics of each removal from the registry (`/v1/interests/unsubscribe`): what
    * a role's end takes out of the session's registration, and so out of its consumer's filter.
@@ -380,15 +296,13 @@ interface StandinHooks {
   readonly roleHeldBy?: () => string | undefined;
   /**
    * Answers a listener route (`/v1/…`) with its request's body before the stand-in's own answer;
-   * undefined leaves the route to the stand-in. The open-records cases serve here the two routes
-   * a real Dispatch calls to deliver a person's message (`dispatchListener`).
+   * undefined leaves the route to the stand-in. The Dispatch-backed cases serve the listener's
+   * message and handover routes here.
    */
   readonly listener?: (
     url: URL,
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
-  /** Lines appended to the profile's config.yml (`writeStandinProfile`). */
-  readonly config?: readonly string[];
 }
 
 /** A controller's scratch root, and the stand-in it runs against. */
@@ -412,8 +326,7 @@ interface ControllerStandin {
  * `stateFixture` and the controller's registration from the contract fixtures (or
  * `hooks.register`'s answer), answers the health route, acknowledges a ready and mints grants;
  * Dispatch is unavailable; and the Envoy listener records the session that sets a role and names
- * it as that role's holder, calling `hooks`' role-claim and notice-interest callbacks as those
- * requests arrive. `hooks`' holds hold the requests they name.
+ * it as that role's holder. `hooks`' holds hold the requests they name.
  *
  * The daemon's routes here are the five the plugin reads of a controller's boot and its turns:
  * `GET /healthz`, `GET /legion/v1/state`, `POST /legion/v1/claims/register`,
@@ -459,8 +372,6 @@ async function serveController(
   const turns: Turn[] = [];
   let roleHolder = "";
   let grants = 0;
-  // Set at the controller role's first claim, until the registration after it arrives.
-  let noticeInterestDue = false;
   const { base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
@@ -547,7 +458,6 @@ async function serveController(
       }
       if (body.role === registered.claimToken && roleHolder === "") {
         setImmediate(() => hooks.onRoleClaim?.(sid));
-        noticeInterestDue = true;
       }
       roleHolder = sid;
     }
@@ -556,11 +466,10 @@ async function serveController(
       : [];
     if (url.pathname === "/v1/interests/unsubscribe") hooks.onUnsubscribe?.(topics);
     if (url.pathname === "/v1/interests/subscribe") {
-      if (noticeInterestDue) {
-        noticeInterestDue = false;
-        await hooks.onNoticeInterest?.(sid);
-      }
-      const answer = hooks.onRegistration?.(sid, topics);
+      const roleTopics = Array.isArray(body.role_topics)
+        ? body.role_topics.filter((topic): topic is string => typeof topic === "string")
+        : [];
+      const answer = hooks.onRegistration?.(sid, topics, roleTopics);
       if (answer !== undefined) return answer;
     }
     if (url.pathname === `/v1/roles/${registered.claimToken}`) {
@@ -588,7 +497,7 @@ async function serveController(
     hooks.ready?.release();
     for (const turn of turns) turn.reply("Case over.");
   });
-  await writeStandinProfile(home, base, hooks.config);
+  await writeStandinProfile(home, base);
   if (hooks.keybindings !== undefined) {
     await writeFile(path.join(home, ".omp", "agent", "keybindings.yml"), hooks.keybindings);
   }
@@ -598,9 +507,8 @@ async function serveController(
 /**
  * Starts the controller as `legion controller start` does: interactive Oh My Pi with the Envoy and
  * Legion extensions from this checkout (and `STARTUP_HOLD_EXTENSION` after them, for a case that
- * holds the startup), the controller's environment (LEGION_CONTROLLER, its capability file, its
- * start message, the daemon, Envoy and its NATS server) and `args` (`CONTROLLER_ARGS` unless a
- * case drops the start word), against the controller's stand-in (`serveController`) with `hooks`.
+ * holds the startup), the controller's environment and `args` (`CONTROLLER_ARGS` unless a case
+ * drops the start word), against the controller's stand-in (`serveController`) with `hooks`.
  * `launch.roleClaimRetryFirstDelayMs` is the first wait after a 503 to the role claim
  * (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS, 1 s by default), which a case that waits it out
  * shortens.
@@ -639,7 +547,6 @@ async function startController(
         LEGION_PROJECT: PROJECT,
         LEGION_STATE_DIR: state,
         LEGION_CONTROLLER_SECRET_FILE: secretFile,
-        LEGION_CONTROLLER_START_MESSAGE: START_MESSAGE,
         ENVOY_URL: base,
         ENVOY_NATS_URL: nats,
         LEGION_TEST_STARTUP_HOLD_URL: `${base}${STARTUP_HOLD_ROUTE}`,
@@ -734,18 +641,12 @@ interface DaemonController {
    * daemon's delivery reads only the turn it starts.
    */
   deliver(message: string): void;
-  /** Answers one RPC `get_state`, which Oh My Pi reads only once its startup is over. */
+  /** Answers one RPC `get_state`, which does not wait for `session_start` to finish. */
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   /** Sends one RPC `abort`, as the terminal's Esc does, and resolves on its answer. */
   abort(): Promise<void>;
-  /** Sends one RPC `compact`, Oh My Pi's own compaction, and resolves on its answer's data. */
-  compact(): Promise<unknown>;
-  /**
-   * Kills Oh My Pi with SIGKILL, as a process dies, and launches it again as before, against the
-   * same stand-in and in the same scratch root, with `args` after its flags (`--resume <id>`
-   * resumes the session the transcript under `sessions` names; none starts a new session).
-   */
-  restart(args?: readonly string[]): Promise<void>;
+  /** Kills the child and starts Oh My Pi again on a new session. */
+  restart(): Promise<void>;
   /** The one transcript's lines, raw; none until Oh My Pi writes the file. */
   transcriptLines(): Promise<string[]>;
   /** Waits through the shared wait until `probe` returns a value, failing at the row's deadline
@@ -755,13 +656,9 @@ interface DaemonController {
 
 /**
  * Starts the controller as the daemon launches it (`controller: daemon`): `omp --mode rpc` with
- * both extensions and the pod's environment — its boot token's file in place of a capability, the
- * project's Slack channels (none unless `launch` names them), and no
- * LEGION_CONTROLLER_START_MESSAGE, since the daemon delivers the start message itself once the
- * controller reports ready — against the controller's stand-in (`serveController`), which answers
- * the daemon's state while the daemon holds the controller's claim (state-controller-claim.json,
- * which internal/daemon's composition test writes), with `hooks`. `launch.heartbeatMs` is Envoy's registration heartbeat
- * (ENVOY_HEARTBEAT_MS, 90 s by default), which a case that watches a pass shortens.
+ * both extensions, the pod's boot token and any configured Slack channels. The stand-in uses
+ * `state-controller-claim.json`, in which the daemon holds the controller's launch claim.
+ * `launch.heartbeatMs` shortens Envoy's registration heartbeat for cases that need to observe it.
  */
 async function startDaemonController(
   fixture: ControllerFixture,
@@ -770,8 +667,6 @@ async function startDaemonController(
     readonly slackChannels?: readonly string[];
     readonly heartbeatMs?: number;
     readonly stuckToolDeadlineMs?: number;
-    /** Extensions loaded after both plugins. */
-    readonly extensions?: readonly string[];
     /** Environment of the launch beside its own, made once the stand-in at `base` serves. */
     readonly environment?: (base: string) => Promise<Readonly<Record<string, string>>>;
   } = {}
@@ -782,7 +677,7 @@ async function startDaemonController(
   const bootFile = path.join(root, "LEGION_BOOT_TOKEN");
   // Random, as the daemon's boot token is (see the capability above).
   await writeFile(bootFile, `${fixtureSecret("boot")}\n`, { mode: 0o600 });
-  let extensions = [...CONTROLLER_EXTENSIONS, ...(launch.extensions ?? [])];
+  const extensions = [...CONTROLLER_EXTENSIONS];
   if (launch.stuckToolDeadlineMs !== undefined) {
     const tool = path.join(root, "stuck-controller-tool.ts");
     await writeFile(
@@ -795,16 +690,14 @@ async function startDaemonController(
         });
       }`
     );
-    extensions = [...extensions, tool];
+    extensions.push(tool);
   }
 
   const environment = (await launch.environment?.(base)) ?? {};
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   // One life of the process: its RPC stream, and the error its stream closed on. A restart
   // replaces it, so the stream of the process the restart killed fails no later wait.
-  const spawn = (
-    args: readonly string[]
-  ): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
+  const spawn = (): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
     const closed: { error?: unknown } = {};
     const rpc = spawnRpc(
       binary,
@@ -832,7 +725,6 @@ async function startDaemonController(
           ENVOY_NATS_URL: nats,
           ...environment,
         },
-        args,
         onFrame: (frame) => {
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
@@ -846,7 +738,7 @@ async function startDaemonController(
     });
     return { rpc, closed };
   };
-  let life = spawn([]);
+  let life = spawn();
 
   const waitFor = async <T>(
     what: string,
@@ -894,14 +786,11 @@ async function startDaemonController(
     async abort() {
       await command({ type: "abort" });
     },
-    async compact() {
-      return (await command({ type: "compact" })).data;
-    },
-    async restart(args = []) {
+    async restart() {
       const { rpc } = life;
       process.kill(rpc.pid, "SIGKILL");
       await rpc.exited;
-      life = spawn(args);
+      life = spawn();
     },
     // As in `startController`, the writer's state is read before the file: the RPC stream closes
     // when Oh My Pi exits, so an error on `closed` is a transcript nothing appends to any more.
@@ -943,18 +832,6 @@ async function settledOn(session: ControllerSession, reply: string): Promise<voi
   );
 }
 
-/** A card the case published on the controller role's lane: its text, and the frame it went in. */
-interface Card {
-  readonly summary: string;
-  readonly frame: Uint8Array;
-}
-
-/** A card in flight: the card, and the server's acknowledgement that it took the frame. */
-interface SentCard {
-  readonly card: Card;
-  readonly taken: Promise<unknown>;
-}
-
 /**
  * One message the stream stored for a session: its summary, and the relay of that one frame.
  * `deliver` sends it on the session's deliver subject under the sequence and the stored time the
@@ -973,55 +850,9 @@ interface StoredMessage {
   deliver(sid: string, delivered?: number): Promise<unknown>;
 }
 
-/**
- * What reaches a controller session over the real NATS server. A session takes its messages from
- * its own consumer and from nothing else (INFRA-771), so every frame here goes where the Envoy
- * listener's relay would send it: the session's deliver subject
- * (`notifications.envoy.deliver.<session>`), under the headers that name the subject the stream
- * stored it on. A card is the listener's forward of a role-lane message to the session's agent
- * subject; a notice is what a daemon of an earlier release posts on the controller topic, in the
- * envelope the listener's publish route builds (`MessageEnvelope`,
- * packages/envoy/internal/contracts/message_envelope.go), and only a session holding that
- * project's controller role registers that topic, so only its consumer carries a notice (a current
- * daemon's controller-notice executor, packages/daemon/internal/daemon/outbox.go
- * `controllerNotice`, posts it on the controller's role topic instead); a mention is what Envoy's
- * Slack webhook publishes for an app mention in a channel, which only that controller's launch
- * names.
- */
+/** Frames the listener would relay to a controller's own consumer over the real NATS server. */
 interface ControllerInbound {
-  /**
-   * Relays one card to session `sid` and returns it with the session's answer that it took the
-   * frame: the forwarded envelope keeps the role topic, and the frame travels the session's
-   * deliver subject, which it answers `received` on as it decodes it.
-   */
-  card(sid: string, label: string): SentCard;
-  /**
-   * Relays `card`'s frame to `sid` again, as the listener redelivers a frame, and resolves once
-   * the session has taken the repeat. The session delivers a repeat nowhere (its dedupe), so this
-   * adds no message: it only puts another frame behind the ones relayed before it, which the
-   * session takes in that order.
-   */
-  repeat(sid: string, card: Card): Promise<unknown>;
-  /**
-   * The controller topic of the project, where a daemon of an earlier release posts its controller
-   * notices (a current daemon posts them on the controller's role topic): the topic this inbound
-   * relays a notice on and a case derives from.
-   */
-  readonly noticeSubject: string;
-  /**
-   * Relays one triage notice on the controller topic to session `sid`, as a daemon of an earlier
-   * release posts it there, and returns its summary (`triage on <issue>`, the daemon's
-   * `noticeSummary`), whose issue key no other notice shares. The session receives it only while
-   * its registration carries that lane, which its controller role is what allows.
-   */
-  notice(sid: string): string;
-  /**
-   * The first refusal of a notice this inbound relayed and nobody awaited, for the stand-in's
-   * `fault` hook, so a notice that never reached its session ends the case's next wait by name.
-   */
-  fault(): Error | undefined;
-  /** The same notice, stored and not relayed: the stream holds it until `deliver`. */
-  storeNotice(): StoredMessage;
+  storeCard(sid: string, label: string): StoredMessage;
   /**
    * One app mention of `channel`, stored and not relayed, on the subject Envoy's Slack webhook
    * publishes it on (`notifications.slack.<team>.<channel>.mention`) — the concrete subject the
@@ -1035,189 +866,86 @@ async function controllerInbound(
   nats: string
 ): Promise<ControllerInbound> {
   const { cleanup } = fixture;
-  // The first refusal of a notice nobody awaits, which `fault` hands to every wait of the case.
-  let noticeFault: Error | undefined;
   const connection = await connect({ servers: nats });
   cleanup.push(() => connection.close());
   // No stream another suite left on this server may answer the frames
   // (`deleteRelayCapturingStreams`).
   await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
-  const noticeSubject = legionControllerNoticeSubject(PROJECT);
-  // The stream's sequence: one stream for the whole case, so every frame of it is ordered by the
-  // sequence it was stored at, and a frame the session has written already is recognised by it.
   let sequence = 0;
-  /** The sequence the stream stores the next message at. */
-  const nextSequence = (): number => {
-    sequence += 1;
-    return sequence;
-  };
-  /**
-   * One relay frame, as the harness sends it (`sendRelayFrame`). A frame with no stamp of its
-   * own is stored as it is relayed, at the sequence after the last.
-   */
-  const relay = (
-    sid: string,
-    subject: string,
-    payload: Uint8Array,
-    stamp: { readonly seq: number; readonly storedAt: string; readonly delivered: number } = {
-      seq: nextSequence(),
-      storedAt: new Date().toISOString(),
-      delivered: 1,
-    }
-  ): Promise<unknown> =>
-    sendRelayFrame({
-      connection,
-      newHeaders: natsHeaders,
-      sessionID: sid,
-      subject,
-      payload,
-      ...stamp,
-    });
   /** One message the stream stores now on `subject`, its envelope's summary and topic set. */
   const store = (
     subject: string,
     summary: string,
     envelope: Record<string, unknown>
   ): StoredMessage => {
-    const stored = { seq: nextSequence(), storedAt: new Date().toISOString() };
+    const seq = ++sequence;
+    const storedAt = new Date().toISOString();
     const frame = codec.encode(
       JSON.stringify({ ...envelope, topic: subject, payload_summary: summary })
     );
     return {
       summary,
-      deliver: (sid, delivered = 1) => relay(sid, subject, frame, { ...stored, delivered }),
+      deliver: (sid, delivered = 1) =>
+        sendRelayFrame({
+          connection,
+          newHeaders: natsHeaders,
+          sessionID: sid,
+          subject,
+          payload: frame,
+          seq,
+          storedAt,
+          delivered,
+        }),
     };
   };
-  const storeNotice = (): StoredMessage =>
-    store(noticeSubject, `triage on LEGION-${100_000 + Math.floor(Math.random() * 900_000)}`, {
-      event_id: randomUUID(),
-      // The daemon names no source, so the listener's default.
-      source: "agent",
-      source_event_id: randomUUID(),
-      dedupe_key: `legion-outbox:${randomUUID()}`,
+  const storeMention = (channel: string): StoredMessage => {
+    const id = randomUUID();
+    const words = `@controller MENTION-${id.slice(0, 8)}`;
+    const timestamp = (Date.now() / 1_000).toFixed(6);
+    return store(`notifications.slack.${SLACK_TEAM}.${channel}.mention`, words, {
+      event_id: id,
+      source: "slack",
+      source_event_id: id,
+      dedupe_key: `slack:${id}`,
       issued_at: Date.now(),
-      payload: JSON.stringify({ kind: "triage" }),
+      payload: JSON.stringify({
+        kind: "mention",
+        event_type: "app_mention",
+        subtype: "",
+        team_id: SLACK_TEAM,
+        channel_id: channel,
+        channel_type: "channel",
+        user_id: "U0CONTROLLERTEST",
+        bot_id: "",
+        bot_name: "",
+        ts: timestamp,
+        event_ts: timestamp,
+        thread_ts: "",
+        text: words,
+      }),
       trace_id: randomUUID(),
     });
-  const storeMention = (channel: string): StoredMessage =>
-    store(
-      `notifications.slack.${SLACK_TEAM}.${channel}.mention`,
-      `@controller MENTION-${randomUUID().slice(0, 8)}`,
-      {
-        event_id: randomUUID(),
-        source: "slack",
-        source_event_id: `slack-${randomUUID()}`,
-        dedupe_key: `slack:${randomUUID()}`,
-        issued_at: Date.now(),
-        trace_id: randomUUID(),
-      }
-    );
+  };
   return {
-    noticeSubject,
-    card(sid, label) {
-      const summary = `CARD-${label}-${randomUUID().slice(0, 8)}`;
+    storeCard(sid, label) {
       const key = `${label}-${randomUUID()}`;
-      const minted = createHash("sha256").update(key).digest("hex").slice(0, 32);
-      const frame = codec.encode(
-        JSON.stringify({
-          event_id: `evt-${key}`,
-          source: "envoy",
-          source_event_id: `source-${key}`,
-          topic: `${ROLE_TOPIC_PREFIX}${controllerToken(PROJECT)}`,
-          dedupe_key: `envoy.role.forward.publish.${minted}`,
-          issued_at: Date.now(),
-          payload_summary: summary,
-          trace_id: `trace-${key}`,
-        })
-      );
-      return {
-        card: { summary, frame },
-        taken: relay(sid, `notifications.agent.${sid}`, frame),
-      };
-    },
-    repeat: (sid, card) => relay(sid, `notifications.agent.${sid}`, card.frame),
-    notice(sid) {
-      const message = storeNotice();
-      // The arm decides what this delivery is, and nothing awaits it: its refusal goes into the
-      // fault box, which every wait of the case reads on its next poll, so a notice that never
-      // reached the session ends the case by name rather than at the case's own bound.
-      //
-      //   - no arm: the notice as it ships, relayed to the session itself.
-      //   - undecodable: delivered 0, which no session can decode, so it answers `done` first
-      //     and the relay refuses that word at once.
-      //   - unheld: relayed to a session id nobody holds, so the server answers no responders and
-      //     the relay refuses it at the row's deadline, naming that cause.
-      const delivery =
-        noticeArm === "undecodable"
-          ? message.deliver(sid, 0)
-          : noticeArm === "unheld"
-            ? message.deliver(`${sid}-unheld`)
-            : message.deliver(sid);
-      void delivery.catch((error: unknown) => {
-        noticeFault ??= new Error(
-          `the notice ${message.summary} never reached ${sid}: ${String(error)}`
-        );
+      return store(`notifications.agent.${sid}`, `CARD-${key}`, {
+        event_id: `evt-${key}`,
+        source: "agent",
+        source_session: "ses-peer-agent",
+        source_event_id: `source-${key}`,
+        dedupe_key: `agent.${sid}.${key}`,
+        issued_at: Date.now(),
+        trace_id: `trace-${key}`,
       });
-      return message.summary;
     },
-    fault: () => noticeFault,
-    storeNotice,
     storeMention,
   };
 }
 
-/**
- * Answers each model request `session` makes from the one at `from` on with "Turn answered." (a
- * new session's start turn, the turn a message or a card starts), until `done` answers a value.
- * Resolves with that value and the index of the first request it did not answer.
- */
-async function answerTurnsUntil<T>(
-  session: DaemonController,
-  from: number,
-  what: string,
-  done: () => T | undefined | Promise<T | undefined>
-): Promise<{ readonly value: T; readonly next: number }> {
-  let next = from;
-  for (;;) {
-    const step = await session.until(
-      what,
-      async (): Promise<{ readonly value: T } | { readonly turn: Turn } | undefined> => {
-        const value = await done();
-        if (value !== undefined) return { value };
-        const turn = session.turns[next];
-        return turn === undefined ? undefined : { turn };
-      }
-    );
-    if ("value" in step) return { value: step.value, next };
-    next += 1;
-    step.turn.reply("Turn answered.");
-  }
-}
-
-/** Answers each model request from `from`, the first one not answered yet, until one request of
- *  the session carries `words`, then each until the session settles. */
-async function answerUntilWordsReachTheModel(
-  session: DaemonController,
-  from: number,
-  words: string
-): Promise<void> {
-  const reached = await answerTurnsUntil(
-    session,
-    from,
-    "the person's words to reach the model",
-    () =>
-      session.turns.some((turn) => conversation(turn.request).includes(words)) ? true : undefined
-  );
-  await answerTurnsUntil(session, reached.next, "the session to settle", async () =>
-    (await session.state()).isSettled ? true : undefined
-  );
-}
-
-export type { ControllerFixture, ControllerSession, DaemonController, FixtureArgs, StandinHooks };
+export type { ControllerFixture, ControllerSession, DaemonController, StandinHooks };
 export {
-  answerTurnsUntil,
-  answerUntilWordsReachTheModel,
   BUSY,
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
@@ -1230,11 +958,8 @@ export {
   PROJECT,
   SLACK_CHANNEL,
   START_COMMAND,
-  START_MESSAGE,
-  START_MESSAGE_JSON,
   settledOn,
   startDaemonController,
   ToolListSchema,
   WAKE_ONE,
-  WAKE_TEXT,
 };

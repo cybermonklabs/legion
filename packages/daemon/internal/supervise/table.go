@@ -1016,10 +1016,8 @@ type RequestDeliver struct {
 	PlanTask string
 	// WaitID identifies a wait-time task and survives queueing and relaunch.
 	WaitID string
-	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
-	// operator's own, the controller's start message). It decides a repeat of a request that
-	// carries no entry: such a row the claim already queued a task from (Claim.DeliveredRows)
-	// queues nothing, its task having been given once.
+	// Row identifies a workflow delivery. An operator's task carries zero. A repeated row
+	// without an entry queues nothing once the claim records it in DeliveredRows.
 	Row int64
 	// Kept is what the task names of what its tree is owed, as the row recorded it
 	// (record.KeptDecisions, encoded JSON), carried onto the delivery and persisted with it, which
@@ -1050,17 +1048,6 @@ type RequestDeliver struct {
 	// every phase task of a next change's generation (record.SuperviseRequest.StartAt). Every other
 	// task names none (Delivery.StartAt, workingCopyLine).
 	StartAt StartAt
-	// ResumesNothing marks the daemon's own task that carries no ID and is no operator's: the
-	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
-	// claim refuses it with a *RefusedError, queuing nothing and launching nothing (deliverResuming),
-	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
-	// (operatorDelivery). Without it an operator's suspension of the controller at or after its
-	// ready would be undone by the message, which reads as an operator's delivery and resumes the
-	// claim whoever suspended it, keeping a session older than its age (replaceAgedSession,
-	// dispatch://INFRA-2045 R3): a suspension that lands between the ready and the message, and one
-	// an operator made while the controller was launching, held until that ready and ended there
-	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
-	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
 	// prompt's acknowledgement records on a running claim that records none, the rule Delivery.Agent owns.
@@ -4516,18 +4503,10 @@ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
 	return m.sendPending(ctx)
 }
 
-// deliverResuming queues a task on a suspended claim and resumes it for that task, for two of the
-// three kinds of task. The workflow's task (an outbox delivery, which carries a durable id) resumes
-// an agent unless a suspension that holds is over it: the operator's or the controller's answers
-// that holder's wait (RuleHoldError), queuing nothing, and its start waits for a resume to lift it.
-// The operator's own delivery (no id) resumes the agent whoever suspended it. The daemon's own task
-// of no id, the controller keeper's start message (RequestDeliver.ResumesNothing), resumes nothing:
-// a suspended claim refuses it with a *RefusedError, queuing nothing, and the next launch's ready
-// sends it again.
+// An operator's task has no ID and resumes the agent whoever suspended it. A workflow task
+// carries a durable ID and waits if an operator or controller suspension holds the claim.
 //
-// Which of the first two it is decides the pacing too, and the id is what says which
-// (RequestDeliver.ID, which the API's deliver route leaves empty). The workflow's own task is a
-// wake of the daemon's own and waits its turn like every other (reserveWake): the task waits on
+// A workflow task is a daemon wake and waits its turn like every other (reserveWake): the task waits on
 // the claim until the launch it waits for runs. The operator's task never waits — a person is
 // waiting on it, as they are on the resume and the retry the same route sends (exemptWake) — so it
 // launches where it arrives and takes nothing from the rate. A wake the pacing already holds over
@@ -4535,9 +4514,6 @@ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
 // found (dropsWaitingWake, dropWakeFor).
 func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	d := ev.(RequestDeliver)
-	if d.ResumesNothing {
-		return &RefusedError{State: m.claim.State, Request: "deliver", Reason: "the claim is suspended, and the daemon's own task resumes nothing: the next launch's ready sends it again"}
-	}
 	if d.ID != "" && !m.claim.RuleMayResume() {
 		return fmt.Errorf("deliver %s to %s: %w", d.ID, m.claim.Token, m.current().RuleHoldError())
 	}

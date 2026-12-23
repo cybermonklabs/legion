@@ -170,6 +170,11 @@ export async function bootConsumer(
     /** The host refuses to append an entry of each custom type this answers true for, as a
      *  session file that cannot be written refuses it. */
     readonly refuseEntry?: (customType: string) => boolean;
+    readonly beforeStart?: () => void;
+    readonly mode?: HostSessionContext["mode"];
+    readonly cwd?: string;
+    readonly sendUserInput?: PiApi["sendUserInput"];
+    readonly respond?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
   } = {}
 ) {
   // The row the session is booted in. Each method below that hands the session an event checks
@@ -190,7 +195,7 @@ export async function bootConsumer(
     const url = new URL(input.toString());
     if (url.pathname.endsWith("/reply")) {
       dispatchReplies.push(url.pathname);
-      return response({});
+      return options.respond?.(url, init) ?? response({});
     }
     if (url.pathname === "/v1/interests/subscribe") {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
@@ -205,6 +210,8 @@ export async function bootConsumer(
       });
       const held = holding;
       if (held !== undefined) await held.promise;
+      const answer = options.respond?.(url, init);
+      if (answer !== undefined) return answer;
       if (refusing !== undefined) {
         return new Response(
           JSON.stringify({
@@ -226,6 +233,8 @@ export async function bootConsumer(
         }),
       });
     }
+    const answer = options.respond?.(url, init);
+    if (answer !== undefined) return answer;
     if (url.pathname === "/v1/interests/unsubscribe" && options.registry !== undefined) {
       const body = JSON.parse(init?.body?.toString() ?? "{}") as {
         readonly topics: readonly string[];
@@ -291,6 +300,7 @@ export async function bootConsumer(
   // supplies, and the cast is that same narrowing.
   await envoyExtension({
     ...fixture.pi,
+    ...(options.sendUserInput !== undefined && { sendUserInput: options.sendUserInput }),
     sendMessage: (message: SentCard, sendOptions: unknown) => {
       if (options.refuseCard?.(message) === true) throw new Error("the host refused the card");
       fixture.pi.sendMessage(message, sendOptions);
@@ -310,6 +320,8 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
+    ...(options.mode !== undefined && { mode: options.mode }),
+    ...(options.cwd !== undefined && { cwd: options.cwd }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],
@@ -329,6 +341,7 @@ export async function bootConsumer(
   const untilFact = (what: string, fact: () => boolean, clock: PassClock | undefined) =>
     clock === undefined ? until(what, rowProbe(fact)) : clock.hold(what, fact);
   const stop = rowSessionShutdown(fixture, context);
+  options.beforeStart?.();
   const started = fixture.handlers.get("session_start")?.({}, context);
   if (options.clock === undefined) await started;
   else await options.clock.stepping("the boot", started, 1_000);
@@ -339,6 +352,7 @@ export async function bootConsumer(
   let inboxes = 0;
   const session = {
     fixture,
+    context,
     events,
     registrations,
     dispatchReplies,

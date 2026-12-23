@@ -157,24 +157,10 @@ func diedEnding(beforeReady bool, cause string) string {
 	return "its process died after the controller was ready: " + cause
 }
 
-// replaceEndedSession forgets the project controller's recorded session where its run says the
-// session has failed (SessionRun): it finished a turn, and then controllerSessionEnds of its
-// launches in a row ended before it finished another. It runs in every launch, after that launch
-// let the old process go (launchNow, letGo), so the launch the second end raised — the death's
-// relaunch, the relaunch of a turn ended past its bound, or the keeper's retry of a claim that end
-// failed — spawns a fresh agent, and what the old process ended is recorded before the forget, which
-// tells the fresh agent none of it (forgetStored). The fresh agent is told in its first prompt
-// which session it replaces and why (abandonedTask), and one Warn line names the old session, the
-// reason and how each of the two launches ended (dispatch://INFRA-2045 R4). The old session's
-// transcript stays in its store.
-//
-// A session the claim may not clear yet — one it records and does not hold, whose role the Envoy
-// listener still names it the holder of (mayForget) — is resumed as before, and the line says why;
-// the next launch asks again.
-//
-// It answers whether the rule applied, forgotten or refused, so the launch asks the same session's
-// forget no second time for R3 (launchNow, replaceAgedSession): a refusal of R1's is a lookup under
-// the machine's lock, and its line already says the session is resumed.
+// replaceEndedSession starts a fresh controller after two consecutive launch ends without a
+// completed turn. It runs after the old process's record is written so the fresh session
+// does not inherit that record. The warning tells the operator why the session changed.
+// If the session cannot be cleared, the launch resumes it and does not try the age rule.
 func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 	run := m.claim.SessionRun
 	if m.claim.Role != claim.RoleController || m.claim.Session == "" || !run.TurnFinished || run.Ends < controllerSessionEnds {
@@ -193,31 +179,9 @@ func (m *Machine) replaceEndedSession(ctx context.Context) (applied bool) {
 	return true
 }
 
-// replaceAgedSession forgets the project controller's recorded session where its id says it began
-// more than Deps.ControllerSessionMaxAge ago, so the relaunch running it spawns a fresh agent
-// (dispatch://INFRA-2045 R3). It runs in every launch, after the launch let the old process go
-// (launchNow, letGo), which is what makes it a rule of relaunches alone: the daemon stops no live
-// controller for its session's age, and an old session is replaced at the next launch the daemon
-// makes anyway — every launch of the controller that no operator's request raised, a death's, a
-// launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-// its bound, the keeper's spawn, retry or resume by rule, and the boot relaunch of an unfinished
-// launch among them. It is not asked where replaceEndedSession applied, forgotten or refused, so
-// one launch asks mayForget once. A launch an operator's own request raises keeps its session,
-// because the operator asked for that session: an operator's resume (RequestResume), and a task an
-// operator delivers to a suspended controller (deliverResuming). Those are the controller's two
-// exempt launches that keep a session (exemptWake; an operator's retry never reaches the
-// controller, askedRetry; the operator's spawn route names an issue; and the
-// keeper's start message, the daemon's own task of no row, resumes nothing:
-// RequestDeliver.ResumesNothing), and the wake gate lets every launch of the controller through by
-// identity, so for the controller exempt is read for this rule alone. The
-// fresh agent is told in its first prompt which session it replaces and why (abandonedTask), and
-// one Warn line names the old session, the reason and when it started (R4). The old session's
-// transcript stays in its store.
-//
-// The age is the time the session id records, a UUIDv7, so it survives a daemon restart and a new
-// pod. An id of another form says nothing of its age: the session is resumed, and one Warn line,
-// once for each such session, says the rule cannot read it. A session the claim may not clear yet
-// (mayForget) is resumed as replaceEndedSession resumes one, and the next relaunch asks again.
+// replaceAgedSession checks age only when a relaunch is already needed. An operator's resume
+// or task keeps the session they addressed. If the identifier records no age, or the session
+// cannot be cleared, the launch resumes it.
 func (m *Machine) replaceAgedSession(ctx context.Context, exempt bool) {
 	maxAge, old := m.deps.ControllerSessionMaxAge, m.claim.Session
 	if maxAge <= 0 || exempt || m.claim.Role != claim.RoleController || old == "" {

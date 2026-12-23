@@ -2073,12 +2073,19 @@ The command checks the file and the plugins, reads the project's repositories fr
 controller is told them), fetches a fresh controller credential from the daemon
 with your operator token, then fetches the review App's token for the controller's `gh` and keeps
 it refreshed while the session runs (against a daemon with no GitHub App, it says so and the
-controller's `gh` acts as nobody), and starts Oh My Pi in the foreground; its first turn runs the
-controller's start procedure with nothing typed. Running it again replaces the previous controller.
+controller's `gh` acts as nobody), and starts Oh My Pi in the foreground. It claims the controller
+role without starting a model turn. Running it again replaces the previous controller.
 Closing the terminal leaves the project without one, and the daemon logs
 `controller not registered; run legion controller start` until someone starts it.
 
+Run `legion controller prompt` to print the headless prompt, or add `--terminal` for the interactive
+prompt. To include a repository role file, pass `--repository-role <file>`.
+
 ## Upgrade
+
+When upgrading from a daemon that sends a controller startup task, let the supervised controller finish its pending task first.
+Run `legion claims list --json` and check that its `controller` claim has no `pending` field.
+The old daemon stored startup tasks and operator tasks in the same form, so the upgrade preserves anything still pending.
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
    `legion` binary and both plugins from it.

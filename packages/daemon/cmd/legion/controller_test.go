@@ -623,6 +623,26 @@ func (c *operatorMachine) run(extra ...string) (int, string, string) {
 	return code, out.String(), errb.String()
 }
 
+//nolint:paralleltest // Sets the old startup environment variable and swaps stdinIsTerminal.
+func TestControllerStartPassesNoStartMessage(t *testing.T) {
+	const startMessage = "LEGION_CONTROLLER_START_MESSAGE"
+	d := newControllerDaemon(t)
+	c := newControllerStart(t, d, controllerOptions{})
+	t.Setenv(startMessage, "inherited start message")
+	if code, _, errb := c.run(); code != 0 {
+		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+	}
+	if args := c.argv(); len(args) != 3 || args[0] != "--append-system-prompt" || args[2] != "/legion-controller-start" {
+		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", args)
+	}
+	if text, ok := c.env()[startMessage]; ok {
+		t.Errorf("Oh My Pi inherited %s=%q", startMessage, text)
+	}
+	if text, ok := c.probeEnv()[startMessage]; ok {
+		t.Errorf("the Oh My Pi probe inherited %s=%q", startMessage, text)
+	}
+}
+
 // refused runs the command and requires it to fail with want on stderr.
 func (c *operatorMachine) refused(want string, extra ...string) {
 	c.t.Helper()
@@ -788,9 +808,7 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 	}
 }
 
-// The interactive launch gives Oh My Pi its temporary system prompt file and the
-// start command. The start message travels in the environment. Credential values
-// stay in their files, and the prompt file is private and removed after launch.
+// The prompt file is private and is removed when Oh My Pi exits.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *testing.T) {
@@ -805,9 +823,6 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	if code != 0 {
 		t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 	}
-	// The one value of --append-system-prompt is this run's own prompt file under the secrets
-	// directory, never the text. The start message travels as LEGION_CONTROLLER_START_MESSAGE;
-	// argv ends with the command that sends it.
 	argv := c.argv()
 	if len(argv) != 3 || argv[0] != "--append-system-prompt" || argv[2] != "/legion-controller-start" {
 		t.Fatalf("Oh My Pi's argv = %q, want --append-system-prompt <file> /legion-controller-start", argv)
@@ -837,30 +852,29 @@ func TestControllerStartLaunchesOhMyPiWithTheSharedControllerEnvironment(t *test
 	secrets := filepath.Join(c.defaultDir, "secrets")
 	bin := filepath.Join(c.defaultDir, "bin")
 	want := map[string]string{
-		"LEGION_TEST_PREFIX_RAN":          "1",
-		"LEGION_CONTROLLER":               "1",
-		"LEGION_ROLE":                     "controller",
-		"LEGION_ROLE_PROFILE":             "rebuilt",
-		"LEGION_DAEMON_URL":               d.url,
-		"LEGION_PROJECT":                  "demo",
-		"LEGION_STATE_DIR":                c.defaultDir,
-		"ENVOY_NATS_URL":                  "nats://a:4222,nats://b:4222",
-		"ENVOY_URL":                       "http://envoy.test:9020",
-		"PATH":                            bin + ":/usr/bin:/bin",
-		"PI_SHELL_PREFIX":                 shellprefix.For(bin),
-		"GH_CONFIG_DIR":                   filepath.Join(c.defaultDir, "gh"),
-		"GH_TOKEN":                        "",
-		"GITHUB_TOKEN":                    "",
-		"GH_HOST":                         "",
-		"LEGION_GH_OWNERS_DIR":            filepath.Join(c.defaultDir, "gh"),
-		"LEGION_GH_PATH":                  c.gh,
-		"LEGION_CONTROLLER_START_MESSAGE": daemon.ControllerStartMessage,
-		"PERSON_SIGNIN_TRADE":             "off",
-		"DISPATCH_URL":                    "https://dispatch.test",
-		"DISPATCH_TOKEN_FILE":             filepath.Join(c.dir, "dispatch-token"),
-		"LEGION_CONTROLLER_SECRET_FILE":   filepath.Join(secrets, "legion-demo-controller"),
-		"ENVOY_TOKEN_FILE":                filepath.Join(c.dir, "envoy-token"),
-		"NATS_NKEY_SEED_FILE":             filepath.Join(c.dir, "nats-seed"),
+		"LEGION_TEST_PREFIX_RAN":        "1",
+		"LEGION_CONTROLLER":             "1",
+		"LEGION_ROLE":                   "controller",
+		"LEGION_ROLE_PROFILE":           "rebuilt",
+		"LEGION_DAEMON_URL":             d.url,
+		"LEGION_PROJECT":                "demo",
+		"LEGION_STATE_DIR":              c.defaultDir,
+		"ENVOY_NATS_URL":                "nats://a:4222,nats://b:4222",
+		"ENVOY_URL":                     "http://envoy.test:9020",
+		"PATH":                          bin + ":/usr/bin:/bin",
+		"PI_SHELL_PREFIX":               shellprefix.For(bin),
+		"GH_CONFIG_DIR":                 filepath.Join(c.defaultDir, "gh"),
+		"GH_TOKEN":                      "",
+		"GITHUB_TOKEN":                  "",
+		"GH_HOST":                       "",
+		"LEGION_GH_OWNERS_DIR":          filepath.Join(c.defaultDir, "gh"),
+		"LEGION_GH_PATH":                c.gh,
+		"PERSON_SIGNIN_TRADE":           "off",
+		"DISPATCH_URL":                  "https://dispatch.test",
+		"DISPATCH_TOKEN_FILE":           filepath.Join(c.dir, "dispatch-token"),
+		"LEGION_CONTROLLER_SECRET_FILE": filepath.Join(secrets, "legion-demo-controller"),
+		"ENVOY_TOKEN_FILE":              filepath.Join(c.dir, "envoy-token"),
+		"NATS_NKEY_SEED_FILE":           filepath.Join(c.dir, "nats-seed"),
 	}
 	for name := range want {
 		if old, ok := baseline[name]; ok && old == want[name] {
@@ -1036,6 +1050,103 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 	}
 }
 
+// expectedControllerRoleText reads the source parts, not either assembled file
+// that the CLI could accidentally select for both modes or both launch variants.
+func expectedControllerRoleText(t *testing.T, composer *prompts.Composer, launchPart string) (whole, workingWithLegion string) {
+	t.Helper()
+	const title = "# Controller"
+	sections := [...]string{"Principles", "Workflow", "Working with Legion"}
+	chunks := [len(sections)][]string{{"## Principles"}, {"## Workflow"}, {"## Working with Legion"}}
+	for _, part := range []struct {
+		file, heading, label string
+		firstSection         int
+	}{
+		{"controller.md", "## ", "", 0},
+		{"core/common.md", "### ", "### In every role", 0},
+		{launchPart, "## ", "### How this controller runs", 2},
+	} {
+		raw, err := os.ReadFile(composer.Part(part.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(raw)
+		for i := part.firstSection; i < len(sections); i++ {
+			_, text, found := strings.Cut(body, "\n"+part.heading+sections[i]+"\n")
+			if !found {
+				t.Fatalf("%s does not contain the %q section", part.file, sections[i])
+			}
+			for _, later := range sections[i+1:] {
+				text, _, _ = strings.Cut(text, "\n"+part.heading+later+"\n")
+			}
+			text = strings.Trim(text, "\n")
+			if text == "" {
+				t.Fatalf("%s has an empty %q section", part.file, sections[i])
+			}
+			if part.label != "" {
+				text = part.label + "\n\n" + text
+			}
+			chunks[i] = append(chunks[i], text)
+		}
+	}
+	principles := strings.Join(chunks[0], "\n\n")
+	workflow := strings.Join(chunks[1], "\n\n")
+	legion := strings.Join(chunks[2], "\n\n")
+	return strings.Join([]string{title, principles, workflow, legion}, "\n\n"), title + "\n\n" + legion
+}
+
+func TestControllerPromptPrintsTheAssembledText(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range []struct {
+		name, part string
+		flags      []string
+	}{
+		{"headless", "controller-headless.md", nil},
+		{"terminal", "controller-interactive.md", []string{"--terminal"}},
+	} {
+		whole, workingWithLegion := expectedControllerRoleText(t, composer, variant.part)
+		for _, mode := range []string{"none", "overlay", "replace"} {
+			t.Run(variant.name+"/"+mode, func(t *testing.T) {
+				args := append([]string{"legion", "controller", "prompt"}, variant.flags...)
+				want := whole
+				if mode == "replace" {
+					want = workingWithLegion
+				}
+				if mode != "none" {
+					const guidance = "The repository's controller guidance."
+					file := filepath.Join(t.TempDir(), "controller.md")
+					if err := os.WriteFile(file, []byte("---\nmode: "+mode+"\n---\n\n"+guidance+"\n"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args = append(args, "--repository-role", file)
+					want += "\n\n" + runtime.RepositoryRolePreamble + "\n\n" + guidance
+				}
+				var out, errb bytes.Buffer
+				if code := run(context.Background(), args, &out, &errb); code != 0 || errb.Len() != 0 {
+					t.Fatalf("legion controller prompt = %d, stderr %q", code, errb)
+				}
+				if got := out.String(); got != want+"\n" {
+					t.Errorf("controller prompt = %q, want %q", got, want+"\n")
+				}
+			})
+		}
+	}
+	t.Run("invalid repository role mode", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "controller.md")
+		if err := os.WriteFile(file, []byte("---\nmode: invalid\n---\nRepository guidance.\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errb bytes.Buffer
+		code := run(context.Background(), []string{"legion", "controller", "prompt", "--repository-role", file}, &out, &errb)
+		if code != 1 || out.Len() != 0 || !strings.Contains(errb.String(), `mode is "invalid"`) {
+			t.Fatalf("invalid repository role = %d, stdout %q, stderr %q", code, out.String(), errb.String())
+		}
+	})
+}
+
 // The operator's controller composes the daemon's repository role file after the role text
 // its mode keeps, before the addressing: Legion's whole text where the
 // file's mode is overlay, and only its Working with Legion section where it is replace. The skills
@@ -1051,6 +1162,7 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	if err != nil {
 		t.Fatalf("compose the rebuilt prompts: %v", err)
 	}
+	whole, workingWithLegion := expectedControllerRoleText(t, composer, "controller-interactive.md")
 	skills := []api.RepositorySkillFile{
 		{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nFollow references/procedure.md.\n")},
 		{Path: ".omp/skills/filing/references/procedure.md", Content: []byte("The procedure.\n")},
@@ -1058,13 +1170,14 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 	}
 	for _, tc := range []struct {
 		mode string
-		role func(headless bool) ([]string, error)
+		role string
 	}{
-		{"overlay", composer.ControllerPromptPaths},
-		{"replace", composer.ControllerWorkingWithLegion},
+		{"overlay", whole},
+		{"replace", workingWithLegion},
 	} {
 		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
-			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
+			const guidance = "the controller's repository file"
+			file := "---\nmode: " + tc.mode + "\n---\n" + guidance + "\n"
 			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps,
 				controllerRepository: func(context.Context) (api.ControllerRepository, error) {
 					return api.ControllerRepository{Role: file, Skills: skills}, nil
@@ -1082,21 +1195,14 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 			}
 			prompt := c.systemPrompt()
-			paths, err := tc.role(false)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
-			}
-			role, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
-				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
+			want := tc.role + "\n\n" + runtime.RepositoryRolePreamble + "\n\n" + guidance + "\n\n"
+			if !strings.HasPrefix(prompt, want) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's %s role text and repository guidance %q", prompt, tc.mode, want)
 			}
 			if strings.Contains(prompt, "mode: "+tc.mode) {
 				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
 			}
-			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
+			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, guidance)
 			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
 			if preamble <= 0 || at <= preamble || addressing <= at {
 				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
@@ -1123,7 +1229,11 @@ func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing
 		if code, _, errb := c.run(); code != 0 {
 			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
 		}
-		if strings.Contains(c.systemPrompt(), runtime.RepositoryRolePreamble) {
+		prompt := c.systemPrompt()
+		if !strings.HasPrefix(prompt, whole+"\n\n") {
+			t.Fatalf("Oh My Pi's system prompt = %q; want the full terminal role text without a repository role file", prompt)
+		}
+		if strings.Contains(prompt, runtime.RepositoryRolePreamble) {
 			t.Fatal("Oh My Pi's system prompt carries a repository part, want none")
 		}
 	})

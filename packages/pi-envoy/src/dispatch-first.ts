@@ -1,5 +1,9 @@
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { leadingText, userTextMessage } from "@legion/pi-shared/context-request";
+import {
+  isPerRequestMessage,
+  leadingText,
+  userTextMessage,
+} from "@legion/pi-shared/context-request";
 
 /**
  * The messages one provider request carries, with the dispatch-first skill as a user message
@@ -15,6 +19,26 @@ export function withDispatchFirst(
   messages: readonly unknown[],
   context: string
 ): unknown[] | undefined {
+  const index = dispatchFirstPosition(messages);
+  if (leadingText(messages[index], "user")?.startsWith(DISPATCH_FIRST_MARKER) === true) {
+    return undefined;
+  }
+  return [...messages.slice(0, index), userTextMessage(context), ...messages.slice(index)];
+}
+
+export function withoutDispatchFirst(messages: readonly unknown[]): unknown[] | undefined {
+  const index = dispatchFirstPosition(messages);
+  let end = index;
+  while (
+    isPerRequestMessage(messages[end]) &&
+    leadingText(messages[end], "user")?.startsWith(DISPATCH_FIRST_MARKER) === true
+  ) {
+    end += 1;
+  }
+  return end === index ? undefined : [...messages.slice(0, index), ...messages.slice(end)];
+}
+
+function dispatchFirstPosition(messages: readonly unknown[]): number {
   let index = 0;
   for (const message of messages) {
     const summary =
@@ -25,8 +49,5 @@ export function withDispatchFirst(
     if (!summary) break;
     index += 1;
   }
-  if (leadingText(messages[index], "user")?.startsWith(DISPATCH_FIRST_MARKER) === true) {
-    return undefined;
-  }
-  return [...messages.slice(0, index), userTextMessage(context), ...messages.slice(index)];
+  return index;
 }

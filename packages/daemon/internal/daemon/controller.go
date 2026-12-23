@@ -17,23 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ControllerStartMessage starts the rebuilt controller prompt's Workflow.
-// `legion controller start` carries it to the operator's Oh My Pi
-// as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand claims the controller
-// and sends it as the session's first turn, ahead of any Envoy card or Legion notice (LEGION-392:
-// that command, which runs after Oh My Pi's startup, sends it once the controller is registered,
-// right before the controller role's Envoy claim and the live Envoy subscription a wake could
-// arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
-// each time that controller reports ready, after its claims.
-const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
-
-// ControllerStartCommand is the positional word `legion controller start` passes to the operator's
-// Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
-// pi-legion's extension command of that name claims the controller and sends
-// ControllerStartMessage as the session's first turn. A claim from pi-legion's session_start
-// handler instead would run inside Oh My Pi's startup, which drains every send made there at its
-// end: the start turn would run inside the startup wait, with no TUI and no input, and a card on
-// the controller role's lane could start its own turn first.
+// Oh My Pi runs the positional command after startup, when the terminal can accept input.
 const ControllerStartCommand = "/legion-controller-start"
 
 // The waits before a failed or retired controller is retried: the first (plan.controllerRetry,
@@ -44,24 +28,8 @@ const (
 	controllerRetryMax   = 30 * time.Minute
 )
 
-// controllerKeeper keeps the daemon's own controller running (`controller: daemon`). The controller
-// is one claim, on the controller role with no issue, which its machine supervises as any claim's:
-// a death relaunches the same session, within the launch failure budget, the launch after the
-// session's second end in a row with no finished turn between starts a fresh session (supervise's
-// SessionRun, dispatch://INFRA-2045 R1), and a daemon-driven relaunch of a session older than
-// `controller_session_max_age_hours` starts a fresh one too (supervise's replaceAgedSession, R3).
-// What the machine leaves to its caller is the keeper's: the claim is created when the store holds
-// none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
-// agent ended it (retired), retried with fresh budgets after a wait that doubles while it keeps
-// failing, whatever failed it. At each ready it sends ControllerStartMessage and confirms the
-// record of the generation whose ready it was (confirm).
-// At each look of a working controller it ends a turn open longer than turnBound (TurnPastBound,
-// R2). At each look of a live controller whose runtime keeps no record of its launch (tmux), it
-// compares that generation's recorded catalog with rebuilt (launchProfile), and a legacy
-// controller is relaunched in its session once
-// its turn is over, as the Sandbox runtime's address record has it relaunched there. It stops no
-// live controller for any other reason. The liveness sweep (watchController) says when the
-// controller is not registered, from a loop of its own.
+// controllerKeeper retries the daemon's controller because no issue workflow owns its claim.
+// It enforces the turn bound and waits for a turn to end before replacing a stale launch profile.
 type controllerKeeper struct {
 	supervisor *supervisor
 	// project is the project token the claim is filed under.
@@ -90,11 +58,8 @@ type controllerKeeper struct {
 	// turnBound is `controller_turn_bound_minutes`, 0 for the rule off
 	// (config.Config.ControllerTurnBound).
 	turnBound time.Duration
-	// confirm records that the daemon accepted the ready of the controller's generation c records
-	// (ready): on the Sandbox runtime's address record of that generation (runtime.LaunchConfirmer),
-	// or, under a runtime that keeps none (tmux), on that generation's claim_launches row
-	// (store.Store.ConfirmLaunch). Either writes only while its record still names that generation,
-	// so a ready of an earlier generation never confirms a newer one. nil confirms nothing.
+	// Use the Sandbox launch record or the tmux claim_launches row, so a ready can only
+	// confirm its own generation. Nil confirms nothing.
 	confirm func(ctx context.Context, c supervise.Claim) error
 	// launchProfile is the role profile a generation of the controller was launched on, as its
 	// claim_launches row names it ("" for none, which reads as legacy), where the runtime keeps no
@@ -284,38 +249,6 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 // and no later retry's Warn names a reason that is no longer the claim's.
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
-// ready hands the controller the start message once its agent says it is ready, at every launch, so
-// each one runs its controller start step before any wake (ControllerStartMessage).
-// A start message still pending from an
-// earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
-// instead, so none is queued behind it. The message is the daemon's own and resumes nothing
-// (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between
-// the ready and the message, or while it was launching, the suspension held until this ready and
-// ended there — refuses it and stays suspended, and the next launch's ready sends it again.
-//
-// First it confirms the record of the generation whose ready the machine took (confirmLaunch),
-// which a deployment reads as the profile its controller came up on.
-func (k *controllerKeeper) ready(c supervise.Claim) {
-	m, ok := k.supervisor.Machine(c.Token)
-	if !ok {
-		return
-	}
-	k.confirmLaunch(c)
-	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
-	// takes a fresh hold mark at the call.
-	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
-	var refused *supervise.RefusedError
-	switch {
-	case err == nil:
-	case errors.Is(err, supervise.ErrDeliveryPending):
-		k.log.Info("controller: the start message waits behind the controller's pending delivery", "claim", c.Token)
-	case errors.As(err, &refused):
-		k.log.Info(startMessageRefusedLine, "claim", c.Token, "reason", err)
-	default:
-		k.log.Error("controller: hand the daemon's controller its start message", "claim", c.Token, "error", err)
-	}
-}
-
 // confirmLaunch confirms the record of c's generation (confirm), c being the claim as the ready
 // route read it once its machine took the ready. The route reads the claim after the machine let
 // it go, so a relaunch can have moved it on in between: only a claim that reads ready, working or
@@ -342,13 +275,6 @@ func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
 		k.log.Error("controller: confirm the launch of the daemon's controller", "claim", c.Token, "generation", c.Generation, "error", err)
 	}
 }
-
-// startMessageRefusedLine is the keeper's Info line for a start message the machine refused with a
-// *RefusedError (ready): a controller that left its ready before the message — suspended, by an
-// operator at or after this ready or by anyone else (supervise.RequestDeliver.ResumesNothing), or
-// failed, retired or launch-uncertain, each of which ignores a delivery. The next launch's ready
-// sends the message again.
-const startMessageRefusedLine = "controller: the start message is not sent: the controller left its ready before it"
 
 // stopLaunchedController ends the daemon's own controller on a daemon that leaves the controller to
 // its operator (`controller: operator`). A claim an earlier boot under `controller: daemon` stored
@@ -520,7 +446,7 @@ func claimReadyHook(keeper *controllerKeeper, workflow func(supervise.Claim)) fu
 	}
 	return func(c supervise.Claim) {
 		if c.Role == claim.RoleController {
-			keeper.ready(c)
+			keeper.confirmLaunch(c)
 			return
 		}
 		if workflow != nil {

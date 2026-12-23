@@ -18,7 +18,7 @@
 import { writeSync } from "node:fs";
 import path from "node:path";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
-import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
 import { postmortem } from "@oh-my-pi/pi-utils";
@@ -118,7 +118,6 @@ const claimed =
         ...host,
         daemon: () => daemon,
         persistedTranscript: async () => transcript,
-        pi: {} as PiApi,
       }).handleSessionStart(context)
     : createClaimSession({
         ...host,

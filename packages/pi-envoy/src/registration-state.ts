@@ -8,6 +8,7 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport";
+import { claimStandsWithoutHandover } from "@legion/pi-shared/legion-claim-core";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
 import {
@@ -113,6 +114,8 @@ export interface RegistrationStateDeps {
   /** Tells the pane what a state write decided. */
   readonly notify: (message: string, level: "warning") => void;
   readonly log: RegistrationStateLog;
+  readonly roleEnded?: (sessionID: string) => void;
+  readonly roleConfirmed?: (sessionID: string, role: string, controllerClaim?: boolean) => void;
   /**
    * Writes the durable transcript record of a claim this process landed: the role, the session
    * it was claimed for, and this process's own client instance, so a later read of that record
@@ -245,6 +248,7 @@ export interface TaskHandle {
     options?: {
       readonly soft?: boolean;
       readonly previousSessionID?: string;
+      readonly controllerClaim?: boolean;
       readonly retryUnansweredConditionally?: boolean;
       readonly retryState?: RoleClaimRetryState;
     }
@@ -483,6 +487,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleSessionID = undefined;
     roleEnds += 1;
     roleNoticeSubjects.clear();
+    if (held !== "") deps.roleEnded?.(held);
     if (closed.length > 0) deps.closeSubjects(held, closed);
   };
 
@@ -520,6 +525,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   ): Promise<void> => {
     const movedOff = previousTopic === topic ? undefined : previousTopic;
     if (movedOff !== undefined) endRole();
+    else if (previousHoldID !== undefined && previousHoldID !== sessionID) {
+      deps.roleEnded?.(previousHoldID);
+    }
     landHold(topic, sessionID);
     recordClaim?.();
     if (movedOff !== undefined && previousHoldID) {
@@ -642,6 +650,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       options: {
         readonly soft?: boolean;
         readonly previousSessionID?: string;
+        readonly controllerClaim?: boolean;
         readonly retryUnansweredConditionally?: boolean;
         readonly retryState?: RoleClaimRetryState;
       } = {}
@@ -657,18 +666,26 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
-      const result = await deps.client().setRole({
-        sessionID: id,
-        role,
-        soft: options.soft,
-        previousSessionID: options.previousSessionID,
-        retryUnansweredConditionally: options.retryUnansweredConditionally,
-        retryState: options.retryState,
-        // The process making the claim: a role already held under this very session id is the
-        // listener's to decide on, and it decides on this id — granted where the standing claim
-        // names this same process, refused where another process still renews it.
-        clientInstanceID,
-      });
+      let handoverError: unknown;
+      const result = await deps
+        .client()
+        .setRole({
+          sessionID: id,
+          role,
+          soft: options.soft,
+          previousSessionID: options.previousSessionID,
+          retryUnansweredConditionally: options.retryUnansweredConditionally,
+          retryState: options.retryState,
+          // The process making the claim: a role already held under this very session id is the
+          // listener's to decide on, and it decides on this id — granted where the standing claim
+          // names this same process, refused where another process still renews it.
+          clientInstanceID,
+        })
+        .catch((error: unknown) => {
+          if (options.controllerClaim !== true || !claimStandsWithoutHandover(error)) throw error;
+          handoverError = error;
+          return { claimed: true as const, warnings: [] };
+        });
       // The session's stop began while the claim was in flight. The stop has handed back what
       // this process held and deletes the session's record next, so nothing of the claim is kept:
       // no hold, no transcript record, no word. A claim the listener granted all the same waits
@@ -703,6 +720,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
+      }
+      if (!result.claimed && previousTopic === topic && previousHoldID === id) {
+        deps.roleEnded?.(id);
       }
       if (!result.claimed && !options.soft) {
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
@@ -750,18 +770,21 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       // the claim: the listener releases a role claim one session TTL after heartbeats stop, and
       // this process's memory dies with it. The record names the session claimed for and this
       // process, so a reader tells it from a record another process wrote on the same transcript.
-      await moveHold(topic, id, previousTopic, previousHoldID, () =>
+      await moveHold(topic, id, previousTopic, previousHoldID, () => {
+        deps.roleConfirmed?.(id, role, options.controllerClaim);
         deps.appendRoleClaimEntry({
           role: topic.slice(ROLE_TOPIC_PREFIX.length),
           sessionID: id,
           clientInstanceID,
-        })
-      );
+        });
+      });
       // The stop began while the role this claim moved off was handed back. The stop handed back
       // the new hold with every other, so the move reports no role the session no longer holds.
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
+      // Ownership landed. The caller still has to retry the handover.
+      if (handoverError !== undefined) throw handoverError;
       return { claimed: true, warnings: result.warnings };
     };
 
@@ -788,6 +811,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       // standing under this very session id that another process made is not this one's to
       // renew, while a holder naming no process at all is read as this one's.
       if (roleHeldBy(holding, id, clientInstanceID)) {
+        deps.roleConfirmed?.(id, role);
         return afterOutage ? { decided: true, regain: "reregistered" } : { decided: true };
       }
       const result = await client.setRole({ sessionID: id, role, soft: true, clientInstanceID });
@@ -804,6 +828,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           // the state is normal, self-resolving, and would otherwise be written out again on
           // every heartbeat for as long as the other process lives. `claimRole` keeps the same
           // rule for the same state.
+          deps.roleEnded?.(id);
           return { decided: true };
         }
         endRole();
@@ -819,6 +844,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { decided: true };
       }
+      deps.roleConfirmed?.(id, role);
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
         role,

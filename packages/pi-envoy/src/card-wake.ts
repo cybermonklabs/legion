@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
-import { type EnvoyPluginInterface, LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { shorterInterval } from "@legion/pi-shared/shorter-interval";
 
 /**
  * How an Envoy card is delivered, and the wake for a card the host folds into the context with no
@@ -95,11 +94,9 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * `abort_and_prompt`, the session changes, `compact`, `handoff`, the live types, and every `goal`
  * op but `get`) until `initializeExtensions` has returned, after `session_start` and startup
  * discovery, and its goal controller has reconciled (`startupSettled`). The host gives extensions
- * no event once the drain is over. Without the start-turn mark (below) the phase needs `ctx.mode`
- * "rpc", the mode that on 18.12.2 read nothing until the drain returned. ACP initialises
- * extensions with "rpc" too (`acp-agent.ts` 3488 at the pinned tag), so the phase holds there as
- * well. ACP's bridge can defer an agent-initiated turn to hidden next-turn context
- * (`agent-session.ts` 16233-16238 for a `nextTurn` wake, 16295-16298 for an idle aside).
+ * no event once the drain is over. The phase applies only in RPC mode, including ACP, which
+ * also initializes its extensions with mode "rpc". ACP can defer agent-initiated turns to the
+ * hidden next-turn context (`agent-session.ts` 16233-16238 for a `nextTurn` wake, 16295-16298 for an idle aside).
  * Print and JSON mode prompt right after their own awaits that follow it (`print-mode.ts`, MCP
  * readiness and tool refresh, 451-457; `session.prompt`, 518-531), and that prompt can throw
  * `AgentBusyError` (`agent-session.ts` 13016-13024, 13129-13135) if a wake claims the turn first.
@@ -109,13 +106,12 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * extension send of its startup, an idle card's own `triggerTurn` included, starts only once init
  * has subscribed and settled the mode, and the terminal tracks and drains no send
  * (`extension-ui-controller.ts` 1766 at the pinned tag), so that turn holds none of its startup
- * back. In those modes, and on a context with no `mode`, an idle card is therefore an aside with
- * `triggerTurn` from the start unless the start-turn mark holds.
+ * back. In those modes, and on a context with no `mode`, an idle card is an aside with
+ * `triggerTurn` from the start.
  *
- * So with mode "rpc", or in any mode while the start-turn mark holds, a card that finds the host
- * idle while the phase holds goes as a `followUp` with no `triggerTurn`. If the host is still idle
- * after the send's image normalization, it appends the card, persists it and emits `message_end`
- * without starting a turn (`agent-session.ts` 16185-16186, 16359-16384 at the pinned tag). A held
+ * In RPC mode, an idle card in the startup phase goes as a `followUp` with no `triggerTurn`.
+ * If the host is still idle after image normalization, it appends the card, persists it and
+ * emits `message_end` without starting a turn (`agent-session.ts` 16185-16186, 16359-16384 at the pinned tag). A held
  * send does not start until the hold settles (`send-queue.ts` 40-67 at the pinned tag), so its
  * `message_end` follows the hold. That event arms a check on the host's timer, a macrotask
  * (`managed-timers.ts` 35-47 at the pinned tag). Once the tracked sends settle, the drain and the
@@ -126,83 +122,18 @@ import { shorterInterval } from "@legion/pi-shared/shorter-interval";
  * idle host can still have another extension's startup send pending before turn setup, while it
  * loads pictures or waits for deferred extensions (`agent-session.ts` 16185-16186, 6004-6008 at
  * the pinned tag). RPC skips the drain, so the check does not wait for its goal reconciliation.
- * The first check that finds no unseen startup card still within its wait, an idle host and no
- * hold from the start-turn mark ends the phase.
+ * The first idle check with no unseen startup card still within its wait ends the phase.
  *
  * A startup card is unseen from its send to its `message_end`. While one is younger than
  * `STARTUP_CARD_CAP_MS`, the check waits for it. An older unseen card no longer holds the
  * check back, whether its send failed or the event has not arrived. A seen startup card is in the
  * context: a running turn reads it, so a busy check keeps it and the run's `agent_end` checks
  * again, and an idle check wakes for it whatever the run.
- *
- * The start turn. A session whose first turn is a start sent after Oh My Pi's startup, the Legion
- * controller's start message, is named in the plugin interface's start-turn mark
- * (`EnvoyPluginInterface.startupTurn`, which `@sjawhar/pi-legion` sets and clears): `session`,
- * and `sentAt` once the start was sent, undefined while it is due and unsent. The operator's
- * controller is marked unsent at its `session_start`, and `/legion-controller-start`, which Oh My
- * Pi runs after its startup, sends the start and marks it sent; the daemon's controller in RPC
- * mode is marked sent right before it reports ready, which is when the daemon writes the start
- * prompt, read only once the drain has returned. That start must be the session's first turn,
- * however slowly the pod starts, and every startup card still gets a turn after it. Without the
- * mark, a terminal's idle card starts a turn that runs ahead of the start command, and an RPC
- * card's wake fires once the host is idle after the drain, which can be before the daemon's prompt
- * arrives. So while the mark names this session (the instance's own and the host's live one),
- * with its start unsent however long ago, or sent less than `STARTUP_TURN_CAP_MS` ago, the phase
- * holds whatever `ctx.mode` is: an idle card in any mode goes as a startup card. No clock ends an
- * unsent mark's hold: only the mark going does, and the Legion entry clears it on a fact. The
- * session's first `agent_start` clears it (the start turn's, or an operator's turn typed before
- * the start command ran), and so does the session's shutdown. So does each fact that says the
- * start is not coming: the start claim refused before the send (`/legion-controller-start`'s or
- * `/legion-claim-controller`'s), the start's send failing, and the session changing before the
- * send. A sent mark goes on those facts too, and holds nothing once `STARTUP_TURN_CAP_MS` has
- * passed since its send (that cap's own doc says why it stays). Every daemon-launched controller
- * marks its start due at `session_start`, before claiming the role, then marks it sent before
- * ready. If the claim fails, the daemon relaunches it. An operator's controller whose claim never
- * answers, or whose start command never runs, holds its
- * startup cards until the operator's own first turn: the person at that terminal is the one who
- * can act on either. An idle check while the mark holds keeps the phase and the seen startup
- * cards, sends no wake and reads the mark again `STARTUP_TURN_POLL_MS` later, or at a sent mark's
- * cap if that comes sooner. A busy check is as before. The run whose
- * `agent_start` cleared the mark checks again at its `agent_end`: that check ends the phase and
- * sends one wake. A startup card seen while the mark held, at its `message_end` or at a check, is
- * owed that wake unless a turn after the start turn read it, since the start turn's replies after
- * it ran the start procedure rather than reading it (`unreadCards`); every other card is counted
- * as before. A mark
- * naming another session (a `task` subagent's, or a session switched away from) changes nothing,
- * and nor does a mark whose start was sent `STARTUP_TURN_CAP_MS` ago or more.
  */
 
 /** How long a card sent in the startup phase may go without its `message_end` before the wake's
  *  check stops waiting for it: one older than this is a send the host failed. */
 export const STARTUP_CARD_CAP_MS = 30_000;
-
-/** How long a sent start-turn mark holds the startup wake back, from its start's send
- *  (`startupTurn.sentAt`): a mark sent this long ago or more holds nothing, a start the host or
- *  the daemon failed. Only a sent mark has a cap; an unsent one holds until a fact clears it.
- *
- *  The cap stays for the daemon's own controller. Its Legion entry marks the start sent right
- *  before it reports ready (`packages/pi-legion/src/controller-session.ts`, before `client.ready`),
- *  and the daemon hands the controller its start at that ready, but a delivery that fails there
- *  is only logged (`packages/daemon/internal/daemon/controller.go`, `ready`): nothing retries it,
- *  and nothing tells this process. With no cap, that mark would hold the controller's startup
- *  cards, its wakes, until some other run started. The mark does not say which path set it, so the
- *  operator's sent mark, whose failed send the Legion entry clears itself, is capped too. Piece C
- *  of INFRA-3149 removes this cap, in the same commit as the daemon's retry of a failed start
- *  delivery and its relaunch of the controller claim after those retries. Every deployment runs on
- *  this cap; a test whose daemon stand-in never delivers the start may set a shorter one
- *  (`startupTurnCap`, `CardWakeDeps.startupTurnCapMs`). */
-export const STARTUP_TURN_CAP_MS = 30_000;
-
-/** How long after an idle check the start-turn mark held the check reads the mark again, or
- *  sooner, at a sent mark's cap (`CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` unless a
- *  test sets another). This is a re-read, never a cap of its own: an unsent mark's hold ends only
- *  once the mark is gone, and a sent one's then or at its cap. It polls because no event tells
- *  this module that the Legion entry cleared the mark on a fact with no run of this session behind
- *  it (a start claim refused before the send, a failed send, a session change before the send).
- *  The facts that start a run need no poll, since that run's `agent_end` checks again. An event
- *  for the clearing would be a hook on the plugin interface, which every reader of it would have
- *  to take at a new interface version. */
-export const STARTUP_TURN_POLL_MS = 1_000;
 
 /** How long after a check that found the host busy with no run the check looks again. The host is
  *  setting a prompt up or settling after a run, and no event tells this module when that ends
@@ -274,29 +205,13 @@ export interface CardWakeDeps {
   /** The host's `pi.sendMessage`, which the wake goes through. */
   readonly sendMessage: PiApi["sendMessage"];
   readonly now: () => number;
-  /** The start-turn mark (`EnvoyPluginInterface.startupTurn`) as it stands now; undefined where
-   *  there is none, or no interface at this build's version was published. */
-  readonly startupTurn: () => EnvoyPluginInterface["startupTurn"];
-  /** Whether `session` is the session the cards go into: this instance's own, and the host's
-   *  live one. */
-  readonly isOwnSession: (session: string) => boolean;
-  /** How long a sent start-turn mark holds the startup wake back, from its start's send
-   *  (`startupTurnCap`); undefined, as every deployment runs, leaves `STARTUP_TURN_CAP_MS`. An
-   *  unsent mark has no cap and never reads it. */
-  readonly startupTurnCapMs?: number | undefined;
   /** The tests' record of the startup phase's hold and wake (`cardWakeRecord`); unset in
    *  production. */
   readonly record?: ((step: CardWakeStep) => void) | undefined;
 }
 
-/** One step of the startup phase, for `CardWakeDeps.record`, in this process's `Date.now()`: a
- *  check the start-turn mark held, with the delay it reads the mark again after (a poll, or a
- *  sent mark's time to its cap if that is sooner) and the moment the hold's decision read (`at`);
- *  a check an unseen startup card held back, with the delay to that card's cap, the moment the
- *  decision read and the card's send (`sentAt`); and the wake a check sent, with how many cards it
- *  named. Every number is the one the decision itself used. */
+/** An unseen startup card's remaining wait, or the number of cards a check woke for. */
 export type CardWakeStep =
-  | { readonly heldFor: number; readonly at: number }
   | { readonly unseenFor: number; readonly at: number; readonly sentAt: number }
   | { readonly woke: number };
 
@@ -312,25 +227,6 @@ export function cardWakeRecord(
   return jsonLineRecord<CardWakeStep>(env, CARD_WAKE_RECORD_FILE);
 }
 
-/** Tests only: the variable that shortens a sent start-turn mark's cap below `STARTUP_TURN_CAP_MS`.
- *  Where a test's daemon stand-in never delivers the controller's start (the skill scenarios'
- *  controller-p0 T36), the mark holds the startup card's wake for that whole cap, so the test sets
- *  a shorter one. Unset, as every deployment runs, the cap is `STARTUP_TURN_CAP_MS`. An unsent mark
- *  has no cap, so this changes nothing for it. */
-const STARTUP_TURN_CAP_VARIABLE = "ENVOY_STARTUP_TURN_CAP_MS";
-
-/** The `startupTurnCapMs` `env` sets (`STARTUP_TURN_CAP_VARIABLE`): its value where that is a
- *  whole number from 1 to `STARTUP_TURN_CAP_MS` written in digits alone, else
- *  `STARTUP_TURN_CAP_MS` (`shorterInterval`, `@legion/pi-shared/shorter-interval`). Any value other
- *  than none, 0 and one above the cap among them, leaves one `warn` naming the variable and the
- *  cap: no value holds a deployment's startup wake back longer. */
-export function startupTurnCap(
-  env: Readonly<Record<string, string | undefined>>,
-  warn: (text: string) => void
-): number {
-  return shorterInterval(env, STARTUP_TURN_CAP_VARIABLE, STARTUP_TURN_CAP_MS, warn);
-}
-
 /** A card whose `message_end` was seen and that waits for the check: the run it came in, and
  *  whether it was sent in the startup phase. */
 interface SeenCard {
@@ -339,38 +235,17 @@ interface SeenCard {
   readonly startup: boolean;
 }
 
-/** Whether `message`, an assistant message, ends a model turn: the model stopped there rather than
- *  calling a tool, whose result the same turn goes on with. An errored one may be retried within
- *  the run (`auto_retry`), so it ends nothing. */
-function endsModelTurn(message: object): boolean {
-  if (!("stopReason" in message) || typeof message.stopReason !== "string") return false;
-  return message.stopReason !== "toolUse" && message.stopReason !== "error";
-}
-
-const NO_CARDS: ReadonlySet<string> = new Set();
-
 /**
  * How many of `cards` (card ids) are unread in `branch`, the session's active branch; one the
- * branch does not hold yet is unread. A card with the model's reply anywhere after it was read. A
- * card in `owed` (a startup card seen while the start-turn mark held) is ahead of the start turn,
- * whose replies ran the start procedure rather than reading it: it was read only by a reply after
- * the start turn ended, which is the first assistant message after the card that ends a model turn
- * (`endsModelTurn`). That later reply is a run of its own, or the start turn's run going on for an
- * aside, a steer or a follow-up the host took at the model's stop (`agent-loop.ts` 2791-2798 at
- * the pinned tag). Only the branch's order decides, as for every other card, so the order the host
- * emits its events in changes nothing. Walked from the end, stopping once every card is placed.
+ * branch does not hold yet is unread. A card with the model's reply anywhere after it was read.
+ * Only branch order decides, not the order in which the host emits events. Walk back from the
+ * end, stopping once every card is placed.
  */
-export function unreadCards(
-  branch: readonly unknown[],
-  cards: ReadonlySet<string>,
-  owed: ReadonlySet<string> = NO_CARDS
-): number {
+export function unreadCards(branch: readonly unknown[], cards: ReadonlySet<string>): number {
   const unplaced = new Set(cards);
   let unread = 0;
   // Whether an assistant message is after the entry the walk is at.
   let replied = false;
-  // Whether an assistant message is after an assistant message, after that entry, that ends a turn.
-  let repliedAfterTurn = false;
   for (let index = branch.length - 1; index >= 0 && unplaced.size > 0; index -= 1) {
     const entry = branch[index];
     if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
@@ -378,13 +253,12 @@ export function unreadCards(
       const { message } = entry;
       if (typeof message === "object" && message !== null && "role" in message) {
         if (message.role !== "assistant") continue;
-        repliedAfterTurn ||= replied && endsModelTurn(message);
         replied = true;
       }
     } else if (entry.type === "custom_message" && "details" in entry) {
       const marker = envoyCardMarker(entry.details);
       if (marker === undefined || !unplaced.delete(marker.envoyCard)) continue;
-      if (!(owed.has(marker.envoyCard) ? repliedAfterTurn : replied)) unread += 1;
+      if (!replied) unread += 1;
     }
   }
   return unread + unplaced.size;
@@ -403,9 +277,6 @@ export class CardWake {
   /** Startup cards sent and not yet seen, with when each was sent. */
   readonly #unseenStartup = new Map<string, number>();
   #seen: SeenCard[] = [];
-  /** Startup cards seen while the start-turn mark held, which only a reply after that turn reads:
-   *  the start turn's replies after them ran the start procedure (`unreadCards`). */
-  readonly #owed = new Set<string>();
   /** When the armed check runs, if one is armed: a sooner one replaces it, a later one waits. */
   #checkDue: number | undefined;
   // A check that a sooner one replaced, or a cancel dropped, is skipped by its generation when it
@@ -427,12 +298,8 @@ export class CardWake {
     const idle = context?.isIdle?.();
     // An idle host has no run, whatever end of it no extension was told of.
     if (idle === true) this.#runActive = false;
-    // In the startup phase, an idle card waits for the start turn: it goes as a follow-up with no
-    // turn, owed a wake.
-    const held =
-      this.#startupPhase &&
-      idle === true &&
-      (context?.mode === "rpc" || this.#startTurnHold() !== undefined);
+    // Holding these sends until the host appends them keeps their turn outside the RPC drain.
+    const held = this.#startupPhase && idle === true && context?.mode === "rpc";
     const handOver = this.#handOverOf(idle, held);
     // A card sent while the host sets a prompt up is never woken: the prompt's run reads it, or the
     // host starts the turn its `triggerTurn` asks for (the module's doc says when). Under main
@@ -484,7 +351,6 @@ export class CardWake {
     if (marker?.wake === undefined) return;
     if (marker.wake === "startup") {
       this.#unseenStartup.delete(marker.envoyCard);
-      if (this.#startTurnHold() !== undefined) this.#owed.add(marker.envoyCard);
     }
     this.#seen.push({ id: marker.envoyCard, run: this.#run, startup: marker.wake === "startup" });
     this.#arm(context);
@@ -520,23 +386,6 @@ export class CardWake {
     this.#checkDue = undefined;
     this.#seen = [];
     this.#unseenStartup.clear();
-    this.#owed.clear();
-  }
-
-  /**
-   * How long from `now` the start-turn mark holds the startup wake back before the check reads it
-   * again: undefined when it does not hold (no mark, a mark naming another session, or one whose
-   * start was sent its cap ago or more: `CardWakeDeps.startupTurnCapMs`, `STARTUP_TURN_CAP_MS` in
-   * every deployment), `STARTUP_TURN_POLL_MS` for a mark whose start is unsent however long ago,
-   * which only the mark going ends, and for a sent one the poll or its time to the cap, whichever
-   * is sooner.
-   */
-  #startTurnHold(now = this.#deps.now()): number | undefined {
-    const mark = this.#deps.startupTurn();
-    if (mark === undefined || !this.#deps.isOwnSession(mark.session)) return undefined;
-    if (mark.sentAt === undefined) return STARTUP_TURN_POLL_MS;
-    const left = mark.sentAt + (this.#deps.startupTurnCapMs ?? STARTUP_TURN_CAP_MS) - now;
-    return left > 0 ? Math.min(left, STARTUP_TURN_POLL_MS) : undefined;
   }
 
   #arm(context: CardWakeContext, delayMs = 0): void {
@@ -582,33 +431,14 @@ export class CardWake {
     }
     // An idle host has no run, whatever end of it no extension was told of.
     this.#runActive = false;
-    // The start turn is still to come: the seen startup cards wait for it, owed their wake after
-    // it, and the phase goes on. No event tells this module of a mark the Legion entry cleared on
-    // a fact that starts no run, so the check reads the mark again a poll later, or at a sent
-    // mark's cap.
-    const held = this.#startTurnHold(now);
-    if (held !== undefined) {
-      for (const card of this.#seen) {
-        if (card.startup) this.#owed.add(card.id);
-      }
-      if (this.#seen.length > 0) {
-        this.#deps.record?.({ heldFor: held, at: now });
-        this.#arm(context, held);
-      }
-      return;
-    }
-    // A card fed to a run that has since started is that run's to read; a startup card is not.
-    // The branch decides which are unread, an owed card's start-turn replies not counting as its
-    // reading.
+    // A card fed to a run that since started is that run's to read. Startup cards still need a
+    // branch check because the drain itself did not start a turn for them.
     const pending = new Set(
       this.#seen.filter((card) => card.startup || card.run === this.#run).map((card) => card.id)
     );
     const unread =
-      pending.size === 0
-        ? 0
-        : unreadCards(context.sessionManager.getBranch?.() ?? [], pending, this.#owed);
+      pending.size === 0 ? 0 : unreadCards(context.sessionManager.getBranch?.() ?? [], pending);
     this.#seen = [];
-    this.#owed.clear();
     this.#startupPhase = false;
     if (unread === 0) return;
     this.#deps.record?.({ woke: unread });

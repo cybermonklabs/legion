@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -59,14 +58,7 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	return sh, registration
 }
 
-// Under `controller: daemon` the daemon launches the project's controller itself, with nobody
-// asking: a claim on the controller role, on no issue, with no repository. Its agent registers with
-// the launch's boot token — the credential the daemon minted for that launch, never one fetched
-// over the operator's bearer — and is answered as the operator's controller is, then recorded as
-// the project's controller (the state's controllerLocator, its grants). Once it says it is ready
-// the daemon hands it the start message, so every launch runs the skill's start procedure. The
-// operator's secret route refuses meanwhile: one controller runs per project.
-func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
+func TestTheDaemonLaunchesItsController(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -127,20 +119,34 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	}, false); status != http.StatusNoContent {
 		t.Fatalf("ready = %d; body %s", status, body)
 	}
-	prompt := sh.prompt()
-	if prompt.Message != ControllerStartMessage {
-		t.Fatalf("the controller was prompted %q, want the start message %q", prompt.Message, ControllerStartMessage)
+	if c := d.claim(token); c.State != string(supervise.StateReady) || c.Pending != nil {
+		t.Fatalf("the controller after ready = %s with pending %+v, want ready with no task", c.State, c.Pending)
 	}
-	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
-	sh.send(shimwire.AgentStart{})
-	sh.send(shimwire.AgentEnd{})
-	// What Oh My Pi writes behind the agent_end of the turn its prompt ran, and the only frame
-	// that names that prompt: the delivery's life ends on it.
-	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
-	testwait.Eventually(t, "the start turn to end", func() bool {
-		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
-	})
+
+	// A task can have the exact text the old daemon used. Only its sender decides
+	// whether it should reach the controller.
+	for _, task := range []string{
+		"Legion controller start: read the issue board and the live state, as step 1 of your role's Workflow says. Then end the turn.",
+		"Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.",
+		`Legion controller start: follow skill://legion-controller's start procedure now ("What happened before you started"), then end the turn.`,
+	} {
+		if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver", api.DeliverRequest{Task: task}, true); status != http.StatusOK {
+			t.Fatalf("addressed controller task = %d %s, want 200", status, body)
+		}
+		prompt := sh.prompt()
+		if prompt.Message != task {
+			t.Fatalf("controller got %q, want the addressed task %q", prompt.Message, task)
+		}
+		workTurn(sh, prompt)
+		testwait.Eventually(t, "the controller to retire its addressed task", func() bool {
+			c := d.claim(token)
+			return c.State == string(supervise.StateIdle) && c.Pending == nil
+		})
+	}
+	d.stop()
+	if c := storedClaim(t, cfg, token); c.Pending != nil {
+		t.Fatalf("the stopped daemon left a controller delivery queued: %+v", c.Pending)
+	}
 }
 
 // A daemon whose operator launches the controller (the default) launches none, and its secret

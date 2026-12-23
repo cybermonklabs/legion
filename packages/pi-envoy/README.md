@@ -425,13 +425,13 @@ For tmux to accept OSC 52 clipboard writes, enable clipboard support in the tmux
 set -g set-clipboard on
 ```
 
-## What every model request carries
+## Context added to model requests
 
-A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent —
-sends the `dispatch-first` skill after any compaction summary. A top-level session also receives
-what people wrote to it in the last 72 hours: answers to its asks, replies on them and in its
-comment threads, comments on its documents and routed issues, mentions, and messages, newest
-first and word for word. A task subagent does not read or receive session answers. The list
+A session with Dispatch configured sends the `dispatch-first` skill after any compaction summary,
+unless it holds the live Legion controller claim. A top-level session other than the controller
+also receives what people wrote to it in the last 72 hours: answers to its asks, replies on them
+and in its comment threads, comments on its documents and routed issues, mentions, and messages.
+The newest item comes first. A task subagent does not read or receive session answers. The list
 block stays under 8,000 characters: it leaves out the items that do not fit, and its last line
 says how many and that `dispatch answers` prints them all. Each read waits at most 800 ms for
 Dispatch. Past that,

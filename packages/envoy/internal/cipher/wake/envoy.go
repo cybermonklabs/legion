@@ -17,10 +17,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -41,11 +46,68 @@ type secretRequestPayload struct {
 	State     string `json:"state"`
 }
 
-// Notify tells sessionID that requestID reached state. Any failure — building the request,
+const noSecretRequestWake = "no-secret-request-wake"
+
+// ControllerClaim recognises exactly the project controller's claim, where the
+// token came from a verified enrollment or the listener's role registry.
+func ControllerClaim(claim string) bool {
+	project := contracts.RoleProject(claim)
+	return project != contracts.NoProject && claim == contracts.ControllerRoleToken(strings.ToLower(project))
+}
+
+// Notify reads the recipient's authenticated registration. The
+// registration's preference stays on the known-session record after role
+// release. The current role bridges old controllers that did not advertise it.
+func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
+	bearer, err := e.Account.Read()
+	if err != nil {
+		slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
+		return
+	}
+	quiet, err := e.quiet(ctx, bearer, sessionID)
+	if err != nil {
+		slog.Warn("wake envoy: cannot read the recipient", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
+		return
+	}
+	if !quiet {
+		e.notify(ctx, bearer, sessionID, requestID, state)
+	}
+}
+
+func (e Envoy) quiet(ctx context.Context, bearer, sessionID string) (bool, error) {
+	targetURL := e.URL + "/v1/registry/" + url.PathEscape(sessionID) + "?include=unresponsive,stopped"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	resp, err := e.HTTP.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// The listener may still hand a send to a stopped worker's daemon.
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("registry returned status %d", resp.StatusCode)
+	}
+	var recipient listenerwire.SessionInfo
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&recipient); err != nil {
+		return false, err
+	}
+	if recipient.SessionID != sessionID {
+		return false, fmt.Errorf("registry did not answer for the requested session")
+	}
+	return slices.Contains(recipient.Capabilities, noSecretRequestWake) || slices.ContainsFunc(recipient.Roles, ControllerClaim), nil
+}
+
+// notify tells sessionID that requestID reached state. Any failure — building the request,
 // reaching Envoy, or a non-2xx response (including a 404 for a session that is no longer live) —
 // is logged with slog.Warn and otherwise ignored: the caller has already applied the decision
 // and this is only a best-effort nudge.
-func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
+func (e Envoy) notify(ctx context.Context, bearer, sessionID, requestID, state string) {
 	payload, err := json.Marshal(secretRequestPayload{
 		Type:      "secret-request",
 		RequestID: requestID,
@@ -71,11 +133,6 @@ func (e Envoy) Notify(ctx context.Context, sessionID, requestID, state string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.URL+"/v1/messages/send", bytes.NewReader(body))
 	if err != nil {
 		slog.Warn("wake envoy: build request", "session", sessionID, "request", requestID, "error", redact.Error(err, e.URL))
-		return
-	}
-	bearer, err := e.Account.Read()
-	if err != nil {
-		slog.Warn("wake envoy: read the broker's account token", "session", sessionID, "request", requestID, "error", err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")

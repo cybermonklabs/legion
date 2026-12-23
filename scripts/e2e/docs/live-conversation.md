@@ -139,7 +139,7 @@ An ordinary Pi prompt enters through the host's typed-input API.
 The driver also submits a real `/skill:conversation-test-fixture` command and compares its person row with the agent's `skill-prompt` event.
 After the unmanaged cases, the fixture claims a Legion role through Envoy.
 Native RPC input appears under `Legion daemon`.
-Native typed input with the controller tag appears under `Legion controller`.
+A direct Envoy send to that managed session appears as an Envoy card and starts a turn.
 The real composer sends different words into that same managed session, where they retain the stored Dispatch ID and person style.
 The consumed fixture commands do not become their own conversation rows.
 
@@ -701,6 +701,7 @@ bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --baseline --plugins
 ```
 
 Each case is joined to the reference's case of the same phase, kind and operation, in the order the cases come, never by a row's id, which differs from run to run.
+Use the same fixture revision for both runs, so the report names the cases the comparison runs.
 A case `main` drew must be drawn once, in `main`'s style, with its words.
 Where its frame holds the same words in both runs, the drawn words must be the same; elsewhere, they must be the frame's own wherever `main`'s were.
 Where `main`'s row passed the case's own check, this web app's row must pass it too.

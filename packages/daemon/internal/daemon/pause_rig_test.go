@@ -824,10 +824,6 @@ func (r *pauseDaemonRig) dialShim(bootToken string) *shim {
 	return s
 }
 
-// controllerUp brings the daemon's own controller up: its launch's shim says hello, its agent
-// registers with the launch's boot token and says it is ready, and it takes the start message the
-// daemon hands it in a turn that ends, as controllerLaunched and registeredLaunch drive it
-// (controller_launch_test.go). It answers the shim the daemon prompts the controller on.
 func (r *pauseDaemonRig) controllerUp() *shim {
 	r.t.Helper()
 	token := r.controller()
@@ -850,8 +846,7 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	}, false); status != http.StatusNoContent {
 		r.t.Fatalf("the controller's ready = %d; body %s", status, body)
 	}
-	r.takeTurn(sh, ControllerStartMessage)
-	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
+	r.awaitState(token, supervise.StateReady, "the controller reports ready")
 	return sh
 }
 

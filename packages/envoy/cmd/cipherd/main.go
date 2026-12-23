@@ -746,13 +746,21 @@ func main() {
 	if cfg.EnvoyURL != "" {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
-			sid, _ := reqMachine.SessionID(ctx, requestID) // requests.session_id, else the enrollment's
-			if sid == "" {
-				sid, _ = enr.SessionID(ctx, enrollmentID)
+			sid, _ := reqMachine.SessionID(ctx, requestID)
+			target, err := enr.WakeTarget(ctx, enrollmentID)
+			if err != nil {
+				slog.Warn("broker wake: read enrollment target", "request", requestID, "error", err)
+				return
 			}
-			if sid != "" {
-				w.Notify(ctx, sid, requestID, state)
+			if sid == "" && !target.Revoked {
+				sid = target.SessionID
 			}
+			if sid == "" || (sid == target.SessionID && wake.ControllerClaim(target.Claim)) {
+				return
+			}
+			// The request body can name a different target from the enrollment.
+			// Use that recipient's own registration, not the requesting pod's claim.
+			w.Notify(ctx, sid, requestID, state)
 		}
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)

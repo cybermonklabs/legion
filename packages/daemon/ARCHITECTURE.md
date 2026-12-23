@@ -216,6 +216,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  A daemon-launched controller's ready confirms its launch without starting a turn.
+  `legion controller start` passes `/legion-controller-start` to claim the session after startup.
+  The supervisor logs a session replacement instead of adding a preface to the next task.
+  Pending operator tasks still reach the controller.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
@@ -228,6 +232,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A head read naming another commit within that hour is GitHub's lag behind the push: the launch reads the head once more a few seconds later, and the daemon learns nothing from a read that still lags; a 404 saying GitHub knows no such commit is read once more and then fails the read, never meaning no file.
   A push that does not follow the held commit, a deletion of the branch, or an hour since the daemon last learned the commit sends the next launch back to the head and the file, which bounds how long a push the daemon never hears leaves a launch on an older file.
   The boot gate checks that Oh My Pi resolves every task agent and skill a prompt names (root `ARCHITECTURE.md`, "Skills, in `skills/`").
+
+- `legion controller prompt` prints the role prompt without starting a session. It prints the daemon-launched variant unless the operator passes `--terminal`.
+  `--repository-role <file>` uses the same `overlay` and `replace` modes as a launch: `overlay` keeps the full role prompt, and `replace` keeps the title and `Working with Legion` section before the repository guidance.
+  The command applies the local file without reading the deployed repository. It does not add project addressing or deployment instructions.
 
 ## Build and deploy
 

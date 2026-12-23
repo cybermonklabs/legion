@@ -1,6 +1,5 @@
-import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -17,21 +16,17 @@ import {
 import {
   deleteRelayCapturingStreams,
   ompNatsGuard,
-  type Request,
   STANDIN_STREAM_ID,
   sendRelayFrame,
 } from "@legion/pi-shared/test/omp-harness";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { connect, headers as natsHeaders, StringCodec } from "nats";
-import { REQUEST_LABEL, REREAD_MARKER } from "../src/controller-open-records";
 import {
   type ControllerFixture,
   type DaemonController,
-  type FixtureArgs,
   newHold,
   PROJECT,
-  START_MESSAGE,
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
@@ -39,90 +34,13 @@ import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
-// A person's request to a daemon-launched controller becomes an open Dispatch record, an issue
-// with the label `REQUEST_LABEL`, and the first model request after a compaction and after a
-// restart holds the controller's job, its open records, and the records closed since its last
-// read with their outcomes, with no second message from the person. Dispatch is the real server
-// this checkout builds (`startDispatchStack`, on a database of its own), and every write and read
-// of the records is that server's: the files and the closes the real `dispatch issue` and
-// `dispatch issue-update` make as the controller's session, as a controller keeps its records,
-// and the re-read's own reads. A person's message is the real Dispatch's too, sent as a person
-// sends it (POST /api/v1/agents/<session>/messages, header identity), and so is the accept the
-// session asks Dispatch for before it takes the message as its turn. What stands in is what stands
-// in for every controller-start case: the model, whose requests the case reads and answers; the
-// daemon; and the Envoy listener, which here also serves the two routes Dispatch delivers a
-// message through (`dispatchListener`).
-//
-// Three requests a person sends, one of them before the controller's start turn, which waits in
-// the relay until that turn is over; the controller files each as a labelled issue, closes one as
-// done and one as declined; an agent sends a message for its person through Dispatch (its actor's
-// `act` names the agent) and an agent's own Envoy message arrives, and neither reaches the model.
-// Then, each followed by a prompt of the daemon's:
-//   - a compaction, Oh My Pi's own (RPC `compact`), under `compaction.keepRecentTokens: 1`, so the
-//     turns that carried the requests are summarized;
-//   - a restart of the process that resumes the session (`--resume`), as the daemon resumes its
-//     controller's recorded session after a death;
-//   - a restart into a new session, as the daemon's controller starts one when it replaces a
-//     session, which has no transcript of any request and a session id of its own.
-// The first request after each holds the open record in the newest re-read. After the compaction
-// it also holds the two closed records with their outcomes, which closed after the read at the
-// start; after the resume it holds neither, since they closed before the read it takes its time
-// from; and the new session, which holds no read of its own, holds them again from the day before.
-// Outside the re-read, the open request's words are in fewer texts after the compaction than
-// before it: what carries them there is pi-envoy's reference of what people wrote to the session in
-// the last 72 hours, which it reads from Dispatch by the session's id. A new session's id reads
-// none of it, so in the new session the re-read, read again from Dispatch by the label, is the one
-// path the open request's words come by.
-//
-// The control is LEGION_TEST_CONTROLLER_REREAD=off, which a person sets by hand (nothing in CI or
-// in this repository sets it): an extension loaded after both plugins takes every re-read out of
-// each request from the moment the compaction is asked for, as a controller with the re-read
-// turned off sends them, and the case fails on the first request after the compaction, by name.
-//
-// The case needs a real Dispatch, the server Bazel builds from this checkout
-// (`useControllerDispatchServer`) or, outside Bazel, one ./cmd/dispatch the file builds with Go,
-// and a database on the Postgres DISPATCH_TEST_DATABASE_URL names, so it runs only where
-// LEGION_E2E_DISPATCH_STACK=1 says both are there (`dispatchStackEnabled`), beside LEGION_TEST_OMP
-// and LEGION_TEST_NATS_URL.
-const REREAD_ARMS = ["off"] as const;
-const rereadArm = ((): (typeof REREAD_ARMS)[number] | undefined => {
-  const given = process.env.LEGION_TEST_CONTROLLER_REREAD;
-  if (given === undefined) return undefined;
-  if (!(REREAD_ARMS as readonly string[]).includes(given)) {
-    throw new Error(
-      `LEGION_TEST_CONTROLLER_REREAD is ${JSON.stringify(given)}, which is none of ` +
-        `${REREAD_ARMS.join(", ")}; leave it unset for the shipped shape`
-    );
-  }
-  return given as (typeof REREAD_ARMS)[number];
-})();
-
-/**
- * The control's extension: once the file LEGION_TEST_REREAD_OFF_FROM names exists, each request
- * carries no re-read (a user message whose first text opens with `REREAD_MARKER`).
- */
-const REREAD_OFF_EXTENSION = `import { existsSync } from "node:fs";
-const marker = ${JSON.stringify(REREAD_MARKER)};
-const reread = (message) =>
-  message?.role === "user" &&
-  Array.isArray(message.content) &&
-  typeof message.content[0]?.text === "string" &&
-  message.content[0].text.startsWith(marker);
-export default function rereadOff(pi) {
-  pi.on("context", (event) => {
-    if (!existsSync(process.env.LEGION_TEST_REREAD_OFF_FROM)) return undefined;
-    return { messages: event.messages.filter((message) => !reread(message)) };
-  });
-}
-`;
-
-/** The project's key in Dispatch: the daemon's project, as pi-legion names the re-read's project. */
+// The Dispatch stack accepts real human and agent requests; the fixture stands in for the
+// listener and relays the resulting frames to Oh My Pi over NATS.
 const DISPATCH_PROJECT = PROJECT.toUpperCase();
-/** The session of the agent that sends the controller a message for its person. */
-const PEER_SESSION = "ses-peer-agent";
+const FIXTURE_SESSION = "ses-dispatch-fixture";
 
 /**
- * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it: the one
+ * The Dispatch server a test file's stacks run, as `DispatchFixture.server` takes it: the one
  * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
  * //packages/envoy/cmd/dispatch:dispatch_test_plain, the server with testhooks, which Bazel builds
  * from this checkout's sources and caches), so no row links a server of its own; elsewhere the one
@@ -136,25 +54,19 @@ function useControllerDispatchServer(): () => Promise<string> {
   return async () => server;
 }
 
-/**
- * What the records cases run on beside the controller harness: the harness's own cleanup list
- * (`ControllerFixture`), on which every step here registers its cleanups, the test file's Dispatch
- * server (`useControllerDispatchServer`), and the person whose requests the cases send.
- */
-interface RecordsFixture extends ControllerFixture {
+interface DispatchFixture extends ControllerFixture {
   /** The person the controller's requests come from (`dispatchCliLive`'s `person`). */
   readonly person: string;
   /** The test file's one Dispatch server (`useControllerDispatchServer`): answers the binary. */
   readonly server: () => Promise<string>;
 }
 
-function createRecordsFixture(fixture: RecordsFixture) {
+function createDispatchFixture(fixture: DispatchFixture) {
   return {
-    dispatchListener: (nats: string) => dispatchListener(fixture, nats),
-    startCaseDispatch: (directories: DispatchCliDirectories, base: string) =>
-      startCaseDispatch(fixture, directories, base),
-    startRecordsController: (...args: FixtureArgs<Parameters<typeof startRecordsController>>) =>
-      startRecordsController(fixture, ...args),
+    startDispatchController: (
+      directories: DispatchCliDirectories,
+      options?: Parameters<typeof startDispatchController>[2]
+    ) => startDispatchController(fixture, directories, options),
   };
 }
 
@@ -162,17 +74,6 @@ function createRecordsFixture(fixture: RecordsFixture) {
 interface DispatchListener {
   /** The stand-in's `listener` hook. */
   readonly route: NonNullable<StandinHooks["listener"]>;
-  /**
-   * Relays `envelope`, as the stream stored it on the session's agent subject, to the session's
-   * own consumer after every frame relayed before it, and resolves with the word the session took
-   * it with.
-   */
-  relay(sid: string, envelope: Record<string, unknown>, storedAt?: string): Promise<unknown>;
-  /** Every send Dispatch made, in order: its target and the envelope relayed or kept for it. */
-  readonly sends: readonly {
-    readonly target: string;
-    readonly envelope: Record<string, unknown>;
-  }[];
   /** The first frame the session did not take, for the stand-in's `fault` hook. */
   fault(): Error | undefined;
   /**
@@ -180,8 +81,6 @@ interface DispatchListener {
    * keeps a message for a session whose process died before its consumer relayed it.
    */
   hold(sid: string): void;
-  /** Lets later sends go straight to the relay without replaying the frames already kept. */
-  resume(sid: string): void;
   /** The frames kept for `sid`, in the order Dispatch sent them, less those a hand-over copied. */
   held(sid: string): readonly StoredFrame[];
   /**
@@ -201,13 +100,6 @@ interface DispatchListener {
   ): SettlingFrame;
   /** Each copy a role claim's hand-over made, in the order the claims arrived. */
   readonly handovers: readonly Handover[];
-  /**
-   * Holds each delivery of a hand-over copy after its first until `ready` resolves, in place of
-   * the listener's own wait before it delivers a frame the session sent back
-   * (`relayNakDelayFor`: 1 s, then twice the wait before it). A case gives the moment the
-   * session can take the copy, which ends that wait for the listener as surely as its clock does.
-   */
-  redeliverHandoversWhen(ready: () => Promise<unknown>): void;
 }
 
 /** A message the stream stored: its envelope, its sequence and when it stored it. */
@@ -233,13 +125,6 @@ interface Handover {
   readonly to: string;
   readonly copy: SettlingFrame;
 }
-
-/**
- * How many failed deliveries of one frame a session's relay takes before it shows the frame's
- * failure notice in place of the frame and settles it: `RELAY_ATTEMPTS_BEFORE_FAILED` in
- * packages/envoy-client/src/consumer-delivery.ts, which that module does not export.
- */
-const RELAY_FAILURES_BEFORE_NOTICE = 3;
 
 /** Envoy's one-line summary of a message (contracts.OneLineSummary in packages/envoy). */
 function oneLineSummary(text: string): string {
@@ -278,12 +163,10 @@ async function dispatchListener(
   await deleteRelayCapturingStreams(connection);
   const codec = StringCodec();
   const registrations = new Map<string, Record<string, unknown>>();
-  const sends: { readonly target: string; readonly envelope: Record<string, unknown> }[] = [];
   const holding = new Set<string>();
   const kept = new Map<string, StoredFrame[]>();
   const successors = new Map<string, string[]>();
   const handovers: Handover[] = [];
-  let handoverReady: (() => Promise<unknown>) | undefined;
   let sequence = 0;
   let behind: Promise<unknown> = Promise.resolve();
   let relayFault: Error | undefined;
@@ -428,12 +311,7 @@ async function dispatchListener(
             handovers.push({
               from: replaced,
               to: claimant,
-              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), {
-                deliveries: RELAY_FAILURES_BEFORE_NOTICE + 1,
-                before: async (delivery) => {
-                  if (delivery > 1) await handoverReady?.();
-                },
-              }),
+              copy: deliverUntilSettled(claimant, handedOver(frame, claimant), { deliveries: 1 }),
             });
           }
         }, 0);
@@ -495,7 +373,6 @@ async function dispatchListener(
       ...(typeof body.urgency === "string" ? { urgency: body.urgency } : {}),
       ...(body.expects_reply === undefined ? {} : { expects_reply: body.expects_reply }),
     };
-    sends.push({ target, envelope });
     const storedAt = new Date().toISOString();
     if (holding.has(target)) {
       sequence += 1;
@@ -515,203 +392,22 @@ async function dispatchListener(
   };
   return {
     route,
-    relay,
-    sends,
     fault: () => relayFault,
     hold: (sid) => {
       holding.add(sid);
     },
-    resume: (sid) => {
-      holding.delete(sid);
-      kept.delete(sid);
-    },
     held: (sid) => kept.get(sid) ?? [],
     deliverUntilSettled,
     handovers,
-    redeliverHandoversWhen: (ready) => {
-      handoverReady = ready;
-    },
   };
 }
 
-/** Each text a Messages request's conversation carries, a block at a time; any other block whole. */
-function requestTexts(request: Request): string[] {
-  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
-  return messages.flatMap((message: unknown): string[] => {
-    const content =
-      typeof message === "object" && message !== null && "content" in message
-        ? message.content
-        : undefined;
-    if (typeof content === "string") return [content];
-    if (!Array.isArray(content)) return [JSON.stringify(message)];
-    return content.map((block: unknown) =>
-      typeof block === "object" &&
-      block !== null &&
-      "type" in block &&
-      block.type === "text" &&
-      "text" in block &&
-      typeof block.text === "string"
-        ? block.text
-        : JSON.stringify(block)
-    );
-  });
-}
-
-/** What a request holds of the re-read: each re-read message, in order, and every other text it
- *  carries. */
-function rereadIn(request: Request): {
-  readonly rereads: readonly string[];
-  readonly rest: string;
-} {
-  const texts = requestTexts(request);
-  return {
-    rereads: texts.filter((each) => each.startsWith(REREAD_MARKER)),
-    rest: texts.filter((each) => !each.startsWith(REREAD_MARKER)).join("\n"),
-  };
-}
-
-/** A request a person sent the controller: the person's words, and the key of the issue with the
- *  label that the controller filed for it, titled with the words. */
-interface PersonRequest {
-  readonly words: string;
-  readonly key: string;
-}
-
-/** A request the controller closed, with the outcome it closed the issue with. */
-interface ClosedRequest extends PersonRequest {
-  readonly outcome: string;
-}
-
-/**
- * Appends `entry`, with the time it was written, as one JSON line to the file
- * LEGION_TEST_CONTROLLER_REREAD_RECORD names, which a person sets by hand to keep what the case
- * read (nothing in CI or in this repository sets it); nothing where it is unset.
- */
-async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
-  const file = process.env.LEGION_TEST_CONTROLLER_REREAD_RECORD;
-  if (file === undefined || file === "") return;
-  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
-}
-
-/** Each place outside the re-read `words` appear in `rest`: the 300 characters before, and the
- *  words. */
-function placesOutsideTheReread(rest: string, words: string): string[] {
-  return rest
-    .split(words)
-    .slice(0, -1)
-    .map((before) => `${before.slice(-300)}${words}`);
-}
-
-/**
- * Holds that `request`, the first model request after `when`, carries a re-read whose open records
- * name `open` and none of `closed`, and whose closed records name each of `closed` with its outcome
- * where `closedShown`, else none of them. Answers the places outside the re-read the open request's
- * words appear in it. With `only`, there are none: the re-read is the one path they came by. What
- * it read is recorded first (`recordProof`), so a failing run keeps it too.
- */
-async function expectTheRecords(
-  request: Request,
-  open: PersonRequest,
-  closed: readonly ClosedRequest[],
-  when: string,
-  { only, closedShown }: { readonly only: boolean; readonly closedShown: boolean }
-): Promise<number> {
-  const { rereads, rest } = rereadIn(request);
-  const newest = rereads.at(-1);
-  const elsewhere = placesOutsideTheReread(rest, open.words);
-  await recordProof({
-    when: `the first model request ${when}`,
-    rereads: rereads.length,
-    newest: newest ?? null,
-    openWordsOutsideTheReread: elsewhere,
-    closedWordsOutsideTheReread: closed.flatMap((each) => placesOutsideTheReread(rest, each.words)),
-  });
-  if (newest === undefined) {
-    throw new Error(`the first model request ${when} holds no re-read of the open records`);
-  }
-  const [openPart = "", closedPart] = newest.split("\nRecords closed since ");
-  if (closedPart === undefined) {
-    throw new Error(`the newest re-read of the first model request ${when} read no records`);
-  }
-  expect(openPart).toContain(`- dispatch://${open.key} · `);
-  expect(openPart).toContain(open.words);
-  for (const each of closed) {
-    expect(openPart).not.toContain(`dispatch://${each.key} · `);
-    if (closedShown) {
-      expect(closedPart).toContain(`- dispatch://${each.key} · ${each.words}: closed at `);
-      expect(closedPart).toContain(each.outcome);
-    } else {
-      expect(closedPart).not.toContain(`dispatch://${each.key} · `);
-    }
-  }
-  if (only) {
-    expect(elsewhere).toEqual([]);
-    for (const each of closed) expect(rest).not.toContain(each.words);
-  }
-  return elsewhere.length;
-}
-
-/** Files `words` as an issue of the project with the label, as the controller's session files a
- *  person's request with the real CLI, and answers the issue's key. */
-async function fileRequest(
-  live: DispatchCliLive,
-  controller: string,
-  words: string
-): Promise<string> {
-  const filed = await live.runAs(controller, "issue", [
-    "--project",
-    DISPATCH_PROJECT,
-    "--title",
-    words,
-    "--label",
-    REQUEST_LABEL,
-    "--force",
-  ]);
-  if (filed.code !== 0) {
-    throw new Error(`dispatch issue exited ${filed.code}: ${filed.stdout}${filed.stderr}`);
-  }
-  const labelled = await live.asPerson<readonly { readonly key: string; readonly title: string }[]>(
-    "GET",
-    `/api/v1/issues?project=${DISPATCH_PROJECT}&label=${REQUEST_LABEL}`
-  );
-  const key = labelled.find((issue) => issue.title === words)?.key;
-  if (key === undefined) throw new Error(`no issue with the label is titled ${words}`);
-  return key;
-}
-
-/** Closes issue `key` with `outcome` as its reason, as the controller's session closes a record
- *  with the real CLI. */
-async function closeRequest(
-  live: DispatchCliLive,
-  controller: string,
-  key: string,
-  outcome: string
-): Promise<void> {
-  const closed = await live.runAs(controller, "issue-update", [
-    "--issue",
-    key,
-    "--status",
-    "done",
-    "--reason",
-    outcome,
-  ]);
-  if (closed.code !== 0) {
-    throw new Error(
-      `dispatch issue-update exited ${closed.code}: ${closed.stdout}${closed.stderr}`
-    );
-  }
-}
-
-/** A daemon-launched controller on a real Dispatch, past its start turn. */
-interface RecordsController {
+interface DispatchController {
   readonly session: DaemonController;
   readonly live: DispatchCliLive;
   readonly listener: DispatchListener;
-  /** The session that claimed the controller role first. */
   readonly controller: string;
-  /** The model requests answered so far: the next one is `session.turns[taken]`, and the start
-   *  turn's is `session.turns[taken - 1]`. */
-  readonly taken: number;
+  readonly dispatchURL: string;
 }
 
 /**
@@ -732,7 +428,7 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
 
 /**
  * Starts a case's real Dispatch in `directories`, its Envoy listener the stand-in at `base`, on
- * the server the fixture names (`RecordsFixture.server`). Dispatch makes every send to a session on
+ * the server the fixture names. Dispatch makes every send to a session on
  * its own identity at the listener, and with none it refuses each send before it calls the
  * listener (`ErrNoListenerIdentity`, packages/envoy/internal/dispatch/envoy/client.go, `Send`), so
  * a person's message would never reach the stand-in. The stack is given an account token file, as
@@ -740,7 +436,7 @@ function forwardToStack(upstream: string, request: globalThis.Request): Promise<
  * (`startDispatchProcessWith`): any token, since the stand-in checks no bearer.
  */
 async function startCaseDispatch(
-  fixture: RecordsFixture,
+  fixture: DispatchFixture,
   directories: DispatchCliDirectories,
   base: string
 ): Promise<DispatchStack> {
@@ -753,21 +449,15 @@ async function startCaseDispatch(
   });
 }
 
-/**
- * Starts the controller the daemon launches, as the open-records case does, on a real
- * Dispatch (`startDispatchStack`, in `directories`, on a database of its own, the stand-in its
- * Envoy listener) whose project holds no record yet, and answers its start turn. `register`
- * answers the controller's registrations in place of the fixture. `dispatchURL` makes the URL the
- * controller is given as DISPATCH_URL from the stack's own, which it is given otherwise.
- */
-async function startRecordsController(
-  fixture: RecordsFixture,
+/** Starts a controller with a real Dispatch, at ready and before any model turn. */
+async function startDispatchController(
+  fixture: DispatchFixture,
   directories: DispatchCliDirectories,
   options: {
     readonly register?: NonNullable<StandinHooks["register"]>;
     readonly dispatchURL?: (stack: string) => Promise<string>;
   } = {}
-): Promise<RecordsController> {
+): Promise<DispatchController> {
   const { cleanup, person } = fixture;
   let stack: DispatchStack | undefined;
   const running = (): DispatchStack => {
@@ -776,7 +466,7 @@ async function startRecordsController(
   };
   const live = dispatchCliLive({
     stack: () => stack,
-    session: PEER_SESSION,
+    session: FIXTURE_SESSION,
     person,
     spec: "",
     directories,
@@ -801,10 +491,10 @@ async function startRecordsController(
         cleanup.push(() => running().stop());
         await live.asPerson("POST", "/api/v1/projects", {
           key: DISPATCH_PROJECT,
-          name: "Legion open records",
+          name: "Controller delivery fixture",
         });
         return {
-          LEGION_ROLE_PROFILE: "rebuilt",
+          ENVOY_ASK_NUDGE: "off",
           DISPATCH_URL:
             options.dispatchURL === undefined
               ? running().url
@@ -817,30 +507,7 @@ async function startRecordsController(
   await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
   const controller = await session.until("the controller role's claim", () => sid);
   ready.release();
-  await session.state();
-  session.deliver(START_MESSAGE);
-  const start = await session.nextTurn("the start turn's model request");
-  start.reply("Start procedure done.");
-  await session.until("the start turn to settle", async () =>
-    (await session.state()).isSettled ? true : undefined
-  );
-  return { session, live, listener, controller, taken: session.turns.length };
+  return { session, live, listener, controller, dispatchURL: running().url };
 }
 
-export type { ClosedRequest, PersonRequest, RecordsFixture };
-export {
-  closeRequest,
-  createRecordsFixture,
-  DISPATCH_PROJECT,
-  expectTheRecords,
-  fileRequest,
-  forwardToStack,
-  PEER_SESSION,
-  placesOutsideTheReread,
-  RELAY_FAILURES_BEFORE_NOTICE,
-  REREAD_OFF_EXTENSION,
-  recordProof,
-  rereadArm,
-  rereadIn,
-  useControllerDispatchServer,
-};
+export { createDispatchFixture, DISPATCH_PROJECT, forwardToStack, useControllerDispatchServer };

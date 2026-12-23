@@ -102,20 +102,9 @@ export type LegionRoleClaimBridge = {
    */
   slackRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
-   * sets it from its environment, in that process alone, so it is the same in every instance;
-   * false in any other process. A
-   * `task` subagent registers no Envoy session, so every delivery of such a process is the
-   * controller session's. While it is true, the Envoy entry:
-   *
-   * - checks a person's targeted Dispatch message or comment against the copy that Dispatch
-   *   stored, before delivery, including side turns. Every event Envoy delivers reaches the
-   *   session as it came.
-   * - restores a resumed session's registered interests after unregistering every GitHub topic
-   *   among them the session did not subscribe to itself, in the same removal as the Slack topics
-   *   `slackRoleOwned` drops: an edge listener judges the GitHub topics of the session's stored row
-   *   at each registration, so a restored one would refuse the role claim and every other topic
-   *   while the edge cannot read the project's repositories.
+   * Whether Legion launched this process as a controller. Envoy uses the launch setting before
+   * the role claim lands: it checks a person's targeted Dispatch request against the stored
+   * copy and excludes legacy subscriptions when it restores the session's interests.
    */
   controllerProcess: boolean;
 };

@@ -3426,25 +3426,22 @@ func (s *Service) Get(ctx context.Context, id string) (Enrollment, error) {
 	return e, err
 }
 
-// SessionID answers a live (non-revoked) enrollment's own session_id — the Envoy session a
-// launcher recorded at Create time — for wake.Envoy's notification target. It follows Get's own
-// "non-revoked" filter, not Lookup's stricter lease-not-expired one: main.go's waker calls this
-// only as a fallback after requests.Machine.SessionID and discards its error, so a null
-// session_id or an id that matches no live row both answer ("", nil); only a genuine Postgres
-// failure is a non-nil error.
-func (s *Service) SessionID(ctx context.Context, id string) (string, error) {
-	var sessionID *string
-	err := s.Store.Pool.QueryRow(ctx, `select session_id from enrollments where id=$1 and revoked_at is null`, id).Scan(&sessionID)
+// WakeTarget keeps the launcher-provided claim bound to the enrollment's own
+// session, even when a released enrollment is no longer a fallback address.
+type WakeTarget struct {
+	SessionID string
+	Claim     string
+	Revoked   bool
+}
+
+func (s *Service) WakeTarget(ctx context.Context, id string) (WakeTarget, error) {
+	var target WakeTarget
+	err := s.Store.Pool.QueryRow(ctx, `select coalesce(session_id,''), coalesce(claim,''), revoked_at is not null
+		from enrollments where id=$1`, id).Scan(&target.SessionID, &target.Claim, &target.Revoked)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return WakeTarget{}, nil
 	}
-	if err != nil {
-		return "", err
-	}
-	if sessionID == nil {
-		return "", nil
-	}
-	return *sessionID, nil
+	return target, err
 }
 
 // jtiPruneEvery is how often one broker process prunes the expired jtis: every DPoP proof it

@@ -77,6 +77,58 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 	return cmd
 }
 
+func newControllerPromptCommand(stdout, stderr io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "prompt",
+		Short: "print the controller's assembled role prompt",
+		Args:  noArguments,
+	}
+	terminal := cmd.Flags().Bool("terminal", false, "print the prompt for a controller started in a terminal")
+	repositoryRole := cmd.Flags().String("repository-role", "", "read repository role guidance from this file")
+	cmd.RunE = runs(func(_ context.Context, _ []string) int {
+		if err := printControllerPrompt(stdout, !*terminal, *repositoryRole); err != nil {
+			printRefusal(stderr, "legion controller prompt", err)
+			return 1
+		}
+		return 0
+	})
+	return cmd
+}
+
+func printControllerPrompt(stdout io.Writer, headless bool, rolePath string) error {
+	var role prompts.RepositoryRole
+	if rolePath != "" {
+		text, err := os.ReadFile(rolePath)
+		if err != nil {
+			return fmt.Errorf("read repository role: %w", err)
+		}
+		role, err = prompts.ParseRepositoryRole(string(text))
+		if err != nil {
+			return fmt.Errorf("parse repository role %q: %w", rolePath, err)
+		}
+	}
+
+	dir, err := os.MkdirTemp("", "legion-controller-prompt-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	composer, err := prompts.New(dir)
+	if err != nil {
+		return fmt.Errorf("snapshot controller role prompts: %w", err)
+	}
+	paths, err := daemon.ControllerPromptPaths(composer, headless, role.Mode)
+	if err != nil {
+		return err
+	}
+	prompt, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: role.Text})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, prompt)
+	return err
+}
+
 // controllerStart is `legion controller start`, the operator's side of the controller under
 // `controller: operator`, where the daemon launches none. In order, and nothing is kept, and nothing
 // but the probe is launched, until the daemon has answered: read the strict operator-side file;
@@ -110,11 +162,10 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // (controllerCredentialSuperseded); then run Oh My Pi interactive — the launch prefix and the
 // resolved invocation with one `--append-system-prompt` naming the file the joined controller
 // prompt is written to (`<state_dir>/secrets/<controller claim>-<run>-system-prompt.md`, this
-// run's own, removed when Oh My Pi exits), and the one
-// positional word daemon.ControllerStartCommand, no `--resume`, no `--mode rpc`, and
-// daemon.ControllerStartMessage as LEGION_CONTROLLER_START_MESSAGE in its environment for that
-// pi-legion command to send as the first turn — in the foreground with the same environment, and
-// answer its exit code. A refusal before the secret is written removes the directories made for
+// run's own, removed when Oh My Pi exits) and one positional command to claim the controller
+// after startup. It runs in the foreground with the same environment, without resuming a session,
+// and returns Oh My Pi's exit code.
+// A refusal before the secret is written removes the directories made for
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
@@ -230,6 +281,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, "LEGION_CONTROLLER_START_MESSAGE")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -309,23 +361,8 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 			return 0, err
 		}
 	}
-	// The design-gate steps the daemon gates, then the owner accounts the controller's GitHub App
-	// is installed on, is the controller's addressing. The owners are the ones the
-	// daemon has just answered with the controller's gh bundle (controllerStartGitHubCredential,
-	// controllerReach): the accounts it read the review App installed on, less any whose
-	// directory the bundle does not hold, and none where the daemon has no GitHub App to act as.
-	// They are not the owners of the repositories the state lists (api.RepositoriesView.Live):
-	// the repositories the live records name bound no token's reach (INFRA-2543), so those name
-	// too few owners where the review App is installed on an account no live record names a
-	// repository of, and no owner at all where no record is live while the controller's gh still
-	// holds its directories (daemon.RepositoriesClause). It is the sentence
-	// a daemon that launches its own controller writes from its own read of the installations
-	// (daemon.RepositoriesSentence), so the one controller prompt quotes one sentence.
-	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole)
-	// selects the controller composition by its mode, as it does for a daemon launch.
-	// An answer without it, including an older daemon's, adds none.
-	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
-	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
+	// The live repository list does not bound the GitHub App's reach. Use the owners
+	// whose credentials the daemon returned for this controller.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
@@ -394,11 +431,8 @@ func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
 // directory's bin (the legion launcher, the gh wrapper and, where Install writes one, the git
-// wrapper) first in the agent's bash tool as on every pane,
-// LEGION_ROLE_PROFILE=rebuilt, the launch metadata every launch carries, and
-// LEGION_CONTROLLER_START_MESSAGE, which the pi-legion extension's daemon.ControllerStartCommand,
-// the word on Oh My Pi's command line, sends as the session's first turn
-// (daemon.ControllerStartMessage). LEGION_GH_OWNERS_DIR names
+// wrapper) first in the agent's bash tool, and the role profile every launch carries.
+// LEGION_GH_OWNERS_DIR names
 // `<state_dir>/gh`, the gh bundle controllerStartGitHubCredential writes and keeps fresh, and
 // LEGION_GH_PATH gh, the real gh the wrapper runs; GH_CONFIG_DIR names the bundle's root here, an
 // empty directory when the daemon has no GitHub App, and controllerStart points it at the default
@@ -438,7 +472,6 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"GH_HOST", ""},
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
-		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if cfg.DispatchURL != "" {

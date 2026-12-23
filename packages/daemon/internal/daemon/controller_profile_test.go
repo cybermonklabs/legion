@@ -98,11 +98,43 @@ func TestTheKeeperRelaunchesAControllerLaunchedOnAnotherProfileAfterItsTurn(t *t
 	})
 }
 
-// The keeper confirms the record of the generation whose ready the machine took, at that ready
-// (confirmLaunch), and only of a claim that reads ready, working or idle: a claim the route read
-// launching again, at a later generation, confirms nothing, since that generation's ready is still
-// to come. A record that names a later generation is no fault: the keeper says so at Info and the
-// start message still goes.
+func TestTheKeeperReadyConfirmsTheLaunchAndDeliversNothing(t *testing.T) {
+	t.Parallel()
+	k, sup, _, _ := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
+	m, ok := sup.Machine(claim.ControllerToken("legion"))
+	if !ok {
+		t.Fatal("the supervisor holds no controller machine")
+	}
+	before := m.Claim()
+	conn := fake.NewConn()
+	sup.deps.Conns.(*fake.Conns).Register(before.Token, conn)
+	var confirmed []uint64
+	k.confirm = func(_ context.Context, c supervise.Claim) error {
+		if c.Token != before.Token {
+			t.Errorf("confirmed claim %s, want %s", c.Token, before.Token)
+		}
+		confirmed = append(confirmed, c.Generation)
+		return nil
+	}
+
+	claimReadyHook(k, nil)(before)
+	m.Wait()
+
+	if len(confirmed) != 1 || confirmed[0] != before.Generation {
+		t.Fatalf("confirmed generations = %v, want [%d]", confirmed, before.Generation)
+	}
+	if delivery, queued := storedDelivery(sup); queued {
+		t.Errorf("ready queued %q, want no delivery", delivery.Task)
+	}
+	if after := m.Claim(); after.Pending != nil {
+		t.Errorf("ready left an in-memory delivery: %+v", after.Pending)
+	}
+	if got := conn.Prompts(); len(got) != 0 {
+		t.Errorf("ready sent %v, want no prompt", got)
+	}
+}
+
+// A ready can confirm its own generation, but not a generation that is still launching.
 func TestTheKeeperConfirmsTheGenerationWhoseReadyItTook(t *testing.T) {
 	t.Parallel()
 	k, sup, _, logs := keptController(t, supervise.Claim{State: supervise.StateReady, Session: "ses_controller"})
@@ -112,20 +144,21 @@ func TestTheKeeperConfirmsTheGenerationWhoseReadyItTook(t *testing.T) {
 		confirmed = append(confirmed, c.Generation)
 		return answer
 	}
-	k.ready(controllerOf(t, sup))
+	ready := claimReadyHook(k, nil)
+	ready(controllerOf(t, sup))
 	if len(confirmed) != 1 || confirmed[0] != 1 {
 		t.Fatalf("the ready confirmed the generations %v, want 1 alone", confirmed)
 	}
 
 	launching := controllerOf(t, sup)
 	launching.State, launching.Generation = supervise.StateLaunching, 2
-	k.ready(launching)
+	ready(launching)
 	if len(confirmed) != 1 {
 		t.Fatalf("a claim read launching at generation 2 confirmed %v, want nothing more", confirmed)
 	}
 
 	answer = fmt.Errorf("sandbox legion-legion-controller records generation 2: %w", runtime.ErrLaunchRecordMovedOn)
-	k.ready(controllerOf(t, sup))
+	ready(controllerOf(t, sup))
 	if lines := linesOf(t, logs, "controller: the launch record names a later generation; the ready confirms nothing"); len(lines) != 1 {
 		t.Fatalf("the keeper wrote %d lines for a record a later generation holds, want one", len(lines))
 	}

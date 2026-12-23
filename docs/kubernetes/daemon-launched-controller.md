@@ -18,9 +18,8 @@ the launch's boot token, which reaches the pod's launcher in the daemon's authen
 The session's pi-legion extension sees `LEGION_BOOT_TOKEN_FILE` beside `LEGION_CONTROLLER=1` and registers on `POST /legion/v1/claims/register` with that token.
 The daemon records the registration on the claim and records the session as the project's controller, under a fresh capability nobody holds (never the boot token), which ends every earlier controller grant;
 the answer is the operator's controller's registration (`{claimToken, role: "controller", generation, secret}`, its generation the launch's).
-The session then takes the controller role, subscribes to the controller topic, and calls `POST /legion/v1/claims/ready`;
-the daemon then delivers the start message `legion controller
-start` passes, so every launch runs the skill's start procedure.
+The session takes the controller role and calls `POST /legion/v1/claims/ready`.
+The daemon confirms the launch without sending a task.
 A claim step that fails exits Oh My Pi, and the daemon relaunches it.
 No operator token reaches the pod.
 Under `controller: daemon` the claim route registers the controller only from a launch of this claim:
@@ -129,7 +128,26 @@ remove it before enabling issue pods ([Upgrading a deployment with running trees
 Nobody types into the pod.
 A person reaches the controller through Dispatch (a message to its session on the Agents page, a reply to its ask, a mention) or Envoy, and reads its session with `kubectl -n <namespace> logs legion-<project>-controller -c controller` (its launcher's log, which carries the shim's and Oh My Pi's) or its session in the session database, where every session is a row rather than a file on any volume.
 A Send from the Agents page is answered in the conversation that page shows.
-Wakes reach it as they reach the operator's controller: the daemon publishes each to the controller's role topic, `notifications.role.legion-<project>-controller`, once the controller's registered session holds that role live, and holds it until then.
+The controller's Envoy role is `legion-<project>-controller`. Messages sent to the role reach its current holder.
+
+## Upgrading from a controller that starts a turn on ready
+
+The old daemon recorded its startup prompt in the same queue as a task from an operator. The queue does not say which produced a delivery. The new daemon preserves pending deliveries and does not create a startup prompt.
+
+Before switching releases, let the old controller complete its pending task. Stop the old daemon and wait for it to release its project hold. Then read the queue for the exact controller claim in the daemon database:
+
+```sql
+select c.token, c.state, d.delivery_id
+from claims c
+left join pending_task_deliveries d on d.claim_token = c.token
+where c.token = 'legion-<project>-controller';
+```
+
+For a project that has had a daemon-launched controller, expect one row with a null `delivery_id`. If a delivery is still present, let the old release serve it and repeat the check after stopping it. Do not delete a delivery to make the check pass.
+
+Start the matching daemon and worker release only after this check. A resumed transcript keeps ordinary conversation history, including any untagged startup text the old controller already took. The new daemon does not send that history as a new task.
+
+If the operator also wants a clean conversation, let the old controller finish its pending work and suspend its claim while the old daemon is still serving. Run `legion claims forget-session --claim legion-<project>-controller --session <recorded-session>`. This clears the claim's resume pointer; the old transcript remains in the session store. Stop the old daemon, check the queue as above, and resume the claim on the new release.
 
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.

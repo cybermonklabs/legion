@@ -2,7 +2,6 @@ package supervise
 
 import (
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -10,9 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// controllerStart is the task the controller keeper hands every launch of the controller at its
-// ready (internal/daemon's ControllerStartMessage), for the prompts these tests read.
-const controllerStart = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+const controllerOperatorTask = "Report the release blockers."
 
 // controllerUp is the project controller's claim brought up on its session and through one
 // finished turn, which makes it a session that has worked (SessionRun.TurnFinished): the shape
@@ -117,19 +114,24 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		}
 	})
 
-	t.Run("b: a resumed session says ready and dies with its start message waiting, twice", func(t *testing.T) {
+	t.Run("b: a pending operator task survives replacement", func(t *testing.T) {
 		h := controllerUp(t)
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 		h.dies()
 		h.wantEnds(1)
 		h.relaunched()
-		if p := h.claim().Pending; p == nil || p.Task != controllerStart {
-			t.Fatalf("the relaunched controller holds %+v, want its start message still waiting", p)
+		if p := h.claim().Pending; p == nil || p.Task != controllerOperatorTask {
+			t.Fatalf("the relaunched controller holds %+v, want the operator's task still waiting", p)
 		}
 		resumes, spawns := h.startsSoFar()
 		h.dies()
 
 		h.wantFreshSince(resumes, spawns, session)
+		base := len(h.prompts())
+		h.registerFresh()
+		if got := h.wantPrompts(base + 1)[base].Message; got != controllerOperatorTask {
+			t.Fatalf("the fresh controller was prompted %q, want the pending operator task alone: %q", got, controllerOperatorTask)
+		}
 	})
 
 	t.Run("c: ready alone does not reset the count", func(t *testing.T) {
@@ -148,7 +150,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h := controllerUp(t)
 		h.dies()
 		h.relaunched()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 		h.must(StreamTurnStart{Claim: h.token})
 		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantEnds(0)
@@ -208,7 +210,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		h.relaunched()
 		h.dies()
 		h.registerFresh()
-		h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+		h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 
 		h.dies()
 		resumes, spawns := h.startsSoFar()
@@ -286,14 +288,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 	})
 }
 
-// A replacement under R1 is logged, and the fresh session is told (dispatch://INFRA-2045 R4): one
-// Warn line names the claim, the old session, the reason and how each of the two launches ended;
-// one line at the fresh session's ready names the old and the new session; and the fresh
-// session's first prompt names the old session and the reason, and says that messages sent to the
-// old session may be lost, before the start message. The replacement under R3 is
-// replaceAgedSession's; agedsession_test.go and internal/daemon's test of the same name read it.
-// The control: on main no replacement of this kind exists, so none of the three is written.
-func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+func TestAReplacedControllerSessionGetsNoPreface(t *testing.T) {
 	t.Parallel()
 	h := controllerUp(t)
 	// The first launch dies after the controller said ready, and its relaunch dies before the
@@ -332,22 +327,12 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 	}
 
 	base := len(h.prompts())
-	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
-	first := h.wantPrompts(base + 1)[base].Message
-	for _, want := range []string{
-		strconv.Quote(session), "was replaced", "ended before it finished a turn", "died before the controller was ready",
-		"Envoy messages sent to that session may be lost",
-	} {
-		if !strings.Contains(first, want) {
-			t.Errorf("the fresh session's first prompt does not say %q:\n%s", want, first)
-		}
-	}
-	if !strings.HasSuffix(first, "\n\n"+controllerStart) {
-		t.Errorf("the fresh session's first prompt is %q, want the replacement told before the start message", first)
+	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
+	if got := h.wantPrompts(base + 1)[base].Message; got != controllerOperatorTask {
+		t.Fatalf("the fresh controller was prompted %q, want the operator's task alone: %q", got, controllerOperatorTask)
 	}
 
-	// The fresh session dies before its first prompt's turn, and comes back: the ready line is
-	// written once for the replacement, not at each ready until the replacement is told.
+	// A relaunch of the fresh session must not repeat its replacement log.
 	h.dies()
 	h.registerFresh()
 	if ready := h.records.of(freshSessionReadyLine); len(ready) != 1 {

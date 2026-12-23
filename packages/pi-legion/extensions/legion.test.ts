@@ -240,7 +240,6 @@ const environmentKeys = [
   "ENVOY_NATS_URL",
   "ENVOY_URL",
   "LEGION_CONTROLLER",
-  "LEGION_CONTROLLER_START_MESSAGE",
   "LEGION_CONTROLLER_SECRET",
   "LEGION_DAEMON_URL",
   "LEGION_BOOT_TOKEN",
@@ -275,9 +274,8 @@ const environmentKeys = [
   "PI_CODING_AGENT_DIR",
   // The secrets broker and the identity this machine trades there (`brokerRouteConfigured`,
   // `@legion/envoy-client/broker-credential`). A dev box sets both, and then a listener call the
-  // fixture gives no token of its own trades for one first: the trade fails here and waits to
-  // try again, and "closes its controller-topic subscription once a later controller takes the
-  // role" saw no unregister reach the stand-in. Unset, nothing trades.
+  // fixture gives no token of its own trades for one first; the trade would delay listener
+  // calls and hide when an unregister reaches the stand-in.
   "AGENT_SECRETS_URL",
   "AGENT_SECRETS_MACHINE_IDENTITY",
 ] as const;
@@ -562,9 +560,6 @@ async function createPi(
     readonly agentsExposed?: boolean;
     /** The Envoy entry the pane binds; the one this file loaded unless a test loads another. */
     readonly envoyEntry?: typeof envoyExtension;
-    /** The host's answer to each `sendUserMessage`: the promise the host returns, which settles
-     *  when it has taken the prompt and rejects when it fails the send; taken unless a test says. */
-    readonly sendUserMessage?: () => Promise<void>;
   } = {}
 ): Promise<{
   readonly commands: RegisteredCommand[];
@@ -582,8 +577,6 @@ async function createPi(
   /** Every `sendMessage` call's options, in the order of sentMessages. */
   readonly sentMessageOptions: unknown[];
   readonly sentUserMessages: string[];
-  /** Every `sendUserMessage` call's options, in the order of sentUserMessages. */
-  readonly sentUserMessageOptions: unknown[];
   readonly entries: AppendedEntry[];
   readonly activeTools: string[];
   readonly title: HostTitle;
@@ -597,7 +590,6 @@ async function createPi(
   const sentMessages: SentMessage[] = [];
   const sentMessageOptions: unknown[] = [];
   const sentUserMessages: string[] = [];
-  const sentUserMessageOptions: unknown[] = [];
   const entries: AppendedEntry[] = [];
   const models: HostModels = { set: [], current: "anthropic/claude-opus-5-5", failures: [] };
   const title: HostTitle = { set: [] };
@@ -635,15 +627,14 @@ async function createPi(
       sentMessages.push(message);
       sentMessageOptions.push(sendOptions);
     },
-    sendUserMessage: (content, sendOptions) => {
+    sendUserMessage: (content) => {
       if (typeof content !== "string") {
         throw new Error(
           "createPi's sendUserMessage stub tracks string content only; no legion.test.ts fixture call sends ContentBlock[] (images)"
         );
       }
       sentUserMessages.push(content);
-      sentUserMessageOptions.push(sendOptions);
-      return options.sendUserMessage?.() ?? Promise.resolve();
+      return Promise.resolve();
     },
     appendEntry: (customType, data) => {
       entries.push({ type: "custom", customType, data });
@@ -701,7 +692,6 @@ async function createPi(
     sentMessages,
     sentMessageOptions,
     sentUserMessages,
-    sentUserMessageOptions,
     entries,
     activeTools,
     title,
@@ -1742,7 +1732,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       },
       injectedUserTurns: new Map(),
       bootstrappedSession: { file: undefined },
-      startupTurn: undefined,
+      controllerSession: undefined,
     });
 
     test("a worker whose process has no Envoy plugin logs one line naming @sjawhar/pi-envoy, the version it needs and none, exits, and claims nothing", async () => {
@@ -5818,8 +5808,6 @@ interface LaunchedController {
   /** Every `pi.sendMessage` the controller's process made, with each call's options beside it. */
   readonly sentMessages: SentMessage[];
   readonly sentMessageOptions: unknown[];
-  /** Every `sendUserMessage` call's options, in the order of sentUserMessages. */
-  readonly sentUserMessageOptions: unknown[];
   /** Every `pi.appendEntry` the controller's process made, in order. */
   readonly entries: AppendedEntry[];
   readonly exits: number[];
@@ -5830,8 +5818,8 @@ interface LaunchedController {
   readonly models: HostModels;
   readonly handlers: Map<string, Handler>;
   readonly context: (sessionId: string, sessionFile?: string) => SessionContext;
-  /** The listener lost the role's claim: its role read names no holder until the next claim. */
-  readonly listener: { lost: boolean };
+  /** The listener's role registry, which can change outside this process. */
+  readonly listener: { holder: string; lost: boolean };
   readonly holder: () => string;
   /** Settles at the next soft claim the listener grants after the call. */
   readonly nextSoftClaim: () => Promise<void>;
@@ -5854,14 +5842,9 @@ interface LaunchedControllerOptions {
   readonly order?: "envoy.ts" | "legion.ts";
   /** The daemon's answer to every `/legion/v1/grants`, in place of a minted grant. */
   readonly grant?: () => Response;
-  /** LEGION_CONTROLLER_START_MESSAGE, the text `legion controller start` carries for the
-   * extension to send as the session's first turn; a fixed literal unless a test says otherwise. */
-  readonly startMessage?: string;
   /** The Go-written state document the daemon's `GET /legion/v1/state` answers with, its project
    * replaced by `daemonProject`: `state.json` unless a test names another. */
   readonly stateFixture?: string;
-  /** Called with each request's path as the stub takes it, before it answers. */
-  readonly onRequest?: (path: string) => void;
   /** Tried for each request, with its body, after it is recorded and before the stub's own
    * routes: a `Response` it returns is the answer, so a test can refuse one listener call. A test
    * cannot wrap the stub's `fetch` itself — the Envoy client captures it when the pane binds. */
@@ -5869,11 +5852,11 @@ interface LaunchedControllerOptions {
     path: string,
     body: Record<string, unknown> | undefined
   ) => Response | undefined;
+  /** Holds an interest registration's reply after the listener stores it. */
+  readonly holdInterestReply?: (body: Record<string, unknown>) => Promise<void> | undefined;
   /** The listener's answer to a `/v1/roles/set` for the controller role, in place of its own
    * registry's when it gives one. */
   readonly roleClaim?: () => Response | undefined | Promise<Response | undefined>;
-  /** The host's answer to each `sendUserMessage` (`createPi`'s): taken unless a test says. */
-  readonly sendUserMessage?: () => Promise<void>;
   /** The daemon API contract the daemon's health route states; none unless given, as a daemon
    * before the header states. */
   readonly daemonContract?: number;
@@ -5907,8 +5890,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   process.env.ENVOY_URL = "http://envoy.test";
   process.env.LEGION_PROJECT = project;
   process.env.LEGION_STATE_DIR = stateDir;
-  process.env.LEGION_CONTROLLER_START_MESSAGE =
-    options.startMessage ?? "Legion controller start: read your open records and the live state";
 
   const requests: DaemonRequest[] = [];
   const goldenState = JSON.parse(
@@ -5926,15 +5907,13 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     daemon: { ...goldenState.daemon, project: options.daemonProject ?? project.toUpperCase() },
   };
   let grants = 0;
-  let holder = options.sessionId;
-  const listener = { lost: false };
+  const listener = { holder: options.sessionId, lost: false };
   let softClaim = Promise.withResolvers<void>();
   const interests = new Map<string, Set<string>>();
   globalThis.fetch = (async (input, init) => {
     const url = new URL(input.toString());
     const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
     requests.push({ path: url.pathname, body });
-    options.onRequest?.(url.pathname);
     const answered = options.answer?.(url.pathname, body);
     if (answered !== undefined) return answered;
     if (url.pathname === "/legion/v1/claims/register") {
@@ -5972,16 +5951,20 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       if (refused !== undefined) return refused;
       if (
         body?.soft === true &&
-        body.session_id !== holder &&
-        body.previous_session_id !== holder &&
+        body.session_id !== listener.holder &&
+        body.previous_session_id !== listener.holder &&
         !listener.lost
       ) {
         return Response.json(
-          { error: `role ${token} is held by ${holder}`, role: token, holder },
+          {
+            error: `role ${token} is held by ${listener.holder}`,
+            role: token,
+            holder: listener.holder,
+          },
           { status: 409 }
         );
       }
-      holder = body?.session_id ?? holder;
+      listener.holder = body?.session_id ?? listener.holder;
       listener.lost = false;
       if (body?.soft === true) {
         softClaim.resolve();
@@ -5992,7 +5975,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       if (listener.lost) {
         return Response.json({ error: `no holder for role ${token}` }, { status: 404 });
       }
-      return Response.json({ role: token, holder, last_seen: 1 });
+      return Response.json({ role: token, holder: listener.holder, last_seen: 1 });
     }
     // The listener's interest registry: a registration adds its topics, an unsubscribe removes
     // them, and a read returns what the session holds.
@@ -6000,6 +5983,8 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
       const topics = interests.get(body.session_id) ?? new Set<string>();
       for (const topic of body.topics ?? []) topics.add(topic);
       interests.set(body.session_id, topics);
+      const held = options.holdInterestReply?.(body);
+      if (held !== undefined) await held;
     }
     if (url.pathname === "/v1/interests/unsubscribe") {
       for (const topic of body.topics ?? []) interests.get(body.session_id)?.delete(topic);
@@ -6020,10 +6005,7 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     exits.push(code);
     throw new Error("process would exit");
   });
-  const fixture = await createPi({
-    bindEnvoy: options.order !== "legion.ts",
-    sendUserMessage: options.sendUserMessage,
-  });
+  const fixture = await createPi({ bindEnvoy: options.order !== "legion.ts" });
   legionExtension(fixture.pi);
   if (options.order === "legion.ts") await envoyExtension(fixture.pi as never);
   return {
@@ -6034,7 +6016,6 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     sentUserMessages: fixture.sentUserMessages,
     sentMessages: fixture.sentMessages,
     sentMessageOptions: fixture.sentMessageOptions,
-    sentUserMessageOptions: fixture.sentUserMessageOptions,
     entries: fixture.entries,
     exits,
     tools: fixture.tools,
@@ -6045,14 +6026,12 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
     context: (sessionId, sessionFile = `/tmp/${sessionId}.jsonl`) =>
       sessionContext(sessionId, sessionFile, undefined, fixture.title),
     listener,
-    holder: () => holder,
+    holder: () => listener.holder,
     nextSoftClaim: () => softClaim.promise,
   };
 }
 
-/** The controller the daemon launched: its boot token in place of the operator's capability, no
- * start message, `channels` as the daemon names them, and `options` as `launchedController` takes
- * them. The environment is set before the extensions load, as a pod's is. */
+/** The daemon-launched controller carries a boot token in place of the operator's capability. */
 async function daemonController(
   sessionId: string,
   channels: string | undefined,
@@ -6071,7 +6050,6 @@ async function daemonController(
     stateFixture: "state-controller-claim.json",
   });
   delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-  delete process.env.LEGION_CONTROLLER_START_MESSAGE;
   return controller;
 }
 
@@ -6081,34 +6059,26 @@ interface CommandNotice {
   readonly level: "info" | "warning";
 }
 
-/** `context` as the host hands it to a command: `isIdle()` answers `idle` (idle unless given),
- * and each notice goes to `notices` when given. */
-function commandContext(
-  context: SessionContext,
-  options: { readonly idle?: boolean; readonly notices?: CommandNotice[] } = {}
-): CommandContext {
-  const { idle = true, notices } = options;
+/** Command context with notices captured when the caller supplies a list. */
+function commandContext(context: SessionContext, notices?: CommandNotice[]): CommandContext {
   return {
     ...context,
-    isIdle: () => idle,
+    isIdle: () => true,
     ...(notices === undefined
       ? {}
       : { ui: { notify: (message, level) => notices.push({ message, level }) } }),
   };
 }
 
-/** Runs `/legion-controller-start` as Oh My Pi runs a command-line word: with `context` as the
- * session's command context, whose `isIdle()` answers `idle` (idle unless given), and resolves to
- * what it notified. */
+/** Runs the launch command and collects the notices it shows. */
 async function runStartCommand(
   fixture: { readonly commands: readonly RegisteredCommand[] },
-  context: SessionContext,
-  options: { readonly idle?: boolean } = {}
+  context: SessionContext
 ): Promise<CommandNotice[]> {
   const command = fixture.commands.find((entry) => entry.name === "legion-controller-start");
   if (command === undefined) throw new Error("controller start command was not registered");
   const notices: CommandNotice[] = [];
-  await command.handler("", commandContext(context, { ...options, notices }));
+  await command.handler("", commandContext(context, notices));
   return notices;
 }
 
@@ -6120,11 +6090,10 @@ async function startOperatorController(
     readonly handlers: Map<string, Handler>;
     readonly commands: readonly RegisteredCommand[];
   },
-  context: SessionContext,
-  options: { readonly idle?: boolean } = {}
+  context: SessionContext
 ): Promise<CommandNotice[]> {
   await fixture.handlers.get("session_start")?.({}, context);
-  return runStartCommand(fixture, context, options);
+  return runStartCommand(fixture, context);
 }
 
 /** The info `/legion-controller-start` gives when it has nothing to do. */
@@ -6133,17 +6102,8 @@ const NOTHING_TO_DO = {
   level: "info",
 } as const;
 
-/** The one warning `/legion-controller-start` gives when its claim fails with `error` before the
- * start message is sent. */
 const claimRefused = (error: string): CommandNotice => ({
-  message: `legion: the controller claim failed: ${error}. Run /legion-claim-controller to claim again; it sends the start message once the claim succeeds.`,
-  level: "warning",
-});
-
-/** The one warning `/legion-controller-start` gives when its claim fails with `error` after the
- * start message is sent (the role claim, or the controller-topic subscription). */
-const claimRefusedAfterSend = (error: string): CommandNotice => ({
-  message: `legion: the controller claim failed after the start message was sent: ${error}. The start turn has the controller's registration; run /legion-claim-controller to claim the controller role and its wakes again.`,
+  message: expect.stringContaining(error),
   level: "warning",
 });
 
@@ -6302,10 +6262,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     retryDraw?.mockRestore();
   });
 
-  // Oh My Pi holds every send a session_start handler makes and drains them at the end of its
-  // startup, and an Envoy card starts its own turn, so a role claim made there would let a card
-  // take the first turn: the operator's controller claims nothing until its start command runs.
-  test("its startup makes no daemon call and claims no role; /legion-controller-start reads the daemon's project, registers on the claim route with its capability, then claims the controller role, and asks nothing else", async () => {
+  test("the operator launch command registers and claims the controller without starting a turn, and a repeat does nothing", async () => {
     const controller = await launchedController({ sessionId: "ses_controller" });
     await controller.handlers.get("session_start")?.({}, controller.context("ses_controller"));
 
@@ -6351,6 +6308,18 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         JSON.stringify(request.body) === JSON.stringify(roleClaimBody)
     );
     expect(roleClaim).toBeGreaterThan(paths.indexOf("/legion/v1/claims/register"));
+    expect(controller.sentUserMessages).toEqual([]);
+
+    const requestsBeforeRepeat = controller.requests.length;
+    expect(await runStartCommand(controller, controller.context("ses_controller"))).toEqual([
+      NOTHING_TO_DO,
+    ]);
+    expect(
+      controller.requests
+        .slice(requestsBeforeRepeat)
+        .filter(({ path }) => path === "/legion/v1/claims/register" || path === "/v1/roles/set")
+    ).toEqual([]);
+    expect(controller.sentUserMessages).toEqual([]);
     expect(controller.exits).toEqual([]);
   });
 
@@ -6385,81 +6354,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     ]);
     expect(controller.exits).toEqual([]);
-  });
-
-  // LEGION-392's race: Oh My Pi's own positional-argument first message can lose the session's one
-  // first-turn slot to an Envoy notice. The start command's claim sends the start message once the
-  // registration is in, right before the role claim, so neither the role's lane nor the controller
-  // topic can deliver anything ahead of it: a card the listener forwards as soon as it records the
-  // role can reach the session before the role claim's answer does, and a notice on the controller
-  // topic reaches the session once the registration naming that topic builds its consumer. The
-  // startup-turn mark is set sent right before the send.
-  test("/legion-controller-start sends LEGION_CONTROLLER_START_MESSAGE once, after the registration and before the role claim and the controller topic's registration, marking the start turn sent before it", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const message = "Legion controller start: read your open records and the live state";
-    const sentAtRegister: string[][] = [];
-    const sentAtRoleClaim: string[][] = [];
-    /** What had been sent, and the startup-turn mark, at each registration carrying the topic. */
-    const atTopicRegistration: { sent: string[]; mark: unknown }[] = [];
-    const controller = await launchedController({
-      sessionId: "ses_controller_start",
-      startMessage: message,
-      onRequest: (path) => {
-        if (path === "/legion/v1/claims/register") {
-          sentAtRegister.push([...controller.sentUserMessages]);
-        }
-        if (path === "/v1/roles/set") sentAtRoleClaim.push([...controller.sentUserMessages]);
-        // The request is recorded before this runs, so the newest registration is this one.
-        if (
-          path === "/v1/interests/subscribe" &&
-          registeredTopics(controller.requests).includes(topic)
-        ) {
-          atTopicRegistration.push({
-            sent: [...controller.sentUserMessages],
-            mark: envoyPluginInterface().startupTurn,
-          });
-        }
-      },
-    });
-    const context = controller.context("ses_controller_start");
-    await controller.handlers.get("session_start")?.({}, context);
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(atTopicRegistration).toEqual([]);
-
-    // The mark reads this process's clock, which the row holds still for the command's run.
-    const sentAt = Date.UTC(2026, 10, 14, 9, 30);
-    setSystemTime(new Date(sentAt));
-    try {
-      expect(await runStartCommand(controller, context)).toEqual([]);
-    } finally {
-      setSystemTime();
-    }
-
-    expect(sentAtRegister).toEqual([[]]);
-    expect(sentAtRoleClaim).toEqual([[message]]);
-    expect(atTopicRegistration).toEqual([
-      { sent: [message], mark: { session: "ses_controller_start", sentAt: expect.any(Number) } },
-    ]);
-    // The topic is the session's to be delivered on from that registration: it follows it, and
-    // the listener's record of it — the consumer's filter — names it.
-    expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_start")).toContain(topic);
-    expect(controller.sentUserMessages).toEqual([message]);
-    expect(controller.sentUserMessageOptions).toEqual([undefined]);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_start",
-      sentAt,
-    });
-
-    // A second run finds the claim done: it says so, and neither claims nor sends again.
-    const registrations = controller.requests.filter(
-      (request) => request.path === "/legion/v1/claims/register"
-    ).length;
-    expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
-    expect(controller.sentUserMessages).toEqual([message]);
-    expect(
-      controller.requests.filter((request) => request.path === "/legion/v1/claims/register")
-    ).toHaveLength(registrations);
   });
 
   // Oh My Pi reads the terminal while the start command's claim runs, so the operator can run the
@@ -6499,9 +6393,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       NOTHING_TO_DO,
     ]);
     expect(registrations).toBe(1);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toHaveLength(1);
   });
 
   // The same race through the manual claim: /legion-claim-controller typed while the start
@@ -6536,7 +6428,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const start = runStartCommand(controller, context);
     await firstRegistration.promise;
     const manualNotices: CommandNotice[] = [];
-    const manual = claimCommand.handler("", commandContext(context, { notices: manualNotices }));
+    const manual = claimCommand.handler("", commandContext(context, manualNotices));
     const waiting: CommandNotice = {
       message: "legion: waiting for the controller claim already running to finish.",
       level: "info",
@@ -6558,36 +6450,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(registrations).toBe(2);
     expect(mostInFlight).toBe(1);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
   });
 
-  // The start message is read and validated before anything that mutates daemon-side state
-  // (registerController, which replaces the running controller's session; claimEnvoyRole, which
-  // takes its role): a missing value refuses here, leaving the previous controller, if any, still
-  // running and still registered.
-  test("a launched claim with LEGION_CONTROLLER_START_MESSAGE unset warns and makes no /legion/v1/claims/register request", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_no_start_message" });
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-
-    const { notices } = await startRefusedController(
-      controller,
-      controller.context("ses_controller_no_start_message")
-    );
-
-    expect(notices).toEqual([
-      claimRefused("LEGION_CONTROLLER_START_MESSAGE is required for Legion"),
-    ]);
-    expect(
-      controller.requests.filter((request) => request.path === "/legion/v1/claims/register")
-    ).toEqual([]);
-    expect(controller.sentUserMessages).toEqual([]);
-  });
-
-  // The daemon's refusal reaches the operator as one warning naming it and the command that claims
-  // again; that command sends the start message once its claim succeeds.
-  test("a refused registration warns naming the daemon's refusal and /legion-claim-controller, sends nothing, and /legion-claim-controller then claims and sends the start message once", async () => {
+  test("a refused registration warns, and /legion-claim-controller can then claim the role", async () => {
     let refuse = true;
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
@@ -6602,12 +6467,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(notices).toEqual([
       claimRefused("POST /legion/v1/claims/register failed with 403: capability revoked"),
     ]);
+    expect(notices[0]?.message).toContain("/legion-claim-controller");
     expect(errors).toContain(
       "[legion] the controller claim failed: POST /legion/v1/claims/register failed with 403: capability revoked"
     );
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
 
     refuse = false;
     const claimCommand = controller.commands.find(
@@ -6615,84 +6480,17 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
     await claimCommand.handler("", commandContext(controller.context("ses_controller_refused")));
-    await claimCommand.handler("", commandContext(controller.context("ses_controller_refused")));
-
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_refused",
-      sentAt: expect.any(Number),
-    });
-  });
-
-  // The start message goes out once per process: a claim that throws after the start is sent
-  // (here, the controller topic's registration) says so, and a retried claim sends nothing more.
-  // The registration is the subscription: a session takes every topic it follows from the one
-  // consumer the listener builds for it out of the topics it registered (INFRA-771), so a
-  // listener that refuses the registration carrying the topic is what makes the subscribe throw.
-  // A failed dial is not: envoy.ts retries it quietly in the background, and nothing of it
-  // reaches subscribeNotice.
-  test("a start command whose controller-topic subscribe throws after the send warns that the start message was sent, and a retried claim registers the topic and sends one start message in total", async () => {
-    const topic = "notifications.legion.omp.controller";
-    // The listener refuses the first registration that carries the topic, and takes the next. A
-    // 409 is the client's one-shot refusal; it retries a 5xx once, which would hide the failure.
-    let refused = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_subscribe_retry",
-      answer: (path) => {
-        // The request is recorded before this runs, so the newest registration is this one.
-        if (refused || path !== "/v1/interests/subscribe") return;
-        if (!registeredTopics(controller.requests).includes(topic)) return;
-        refused = true;
-        return Response.json({ error: "this registration was not requested" }, { status: 409 });
-      },
-    });
-
-    const context = controller.context("ses_controller_subscribe_retry");
-    const { notices } = await startRefusedController(controller, context);
-    expect(notices).toEqual([claimRefusedAfterSend("this registration was not requested")]);
-    // The start was sent before the role claim, which went through; then the subscribe threw.
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_subscribe_retry",
-      sentAt: expect.any(Number),
-    });
-    // Nothing of the refused subscription is left behind: the session does not follow a topic
-    // the listener never took, so no consumer of its would carry it.
-    expect(await followedTopics(controller, context)).not.toContain(topic);
-
-    // Retried in the same session and process: /legion-claim-controller re-enters claim()
-    // directly, as a lost-claim recovery would.
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    const requestsBeforeRetry = controller.requests.length;
-    await claimCommand.handler("", commandContext(context));
-
-    // This time the registration lands, so the topic is in the filter the listener builds the
-    // session's consumer from, and the session follows it.
-    expect(await followedTopics(controller, context)).toContain(topic);
-    expect(
-      registeredTopics(
-        controller.requests.slice(requestsBeforeRetry),
-        "ses_controller_subscribe_retry"
-      )
-    ).toContain(topic);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
+    expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({
+          role: controller.token,
+          session_id: "ses_controller_refused",
+        }),
+      }),
     ]);
   });
 
-  // The start turn calls the `legion` tool (read_state, set_status) as soon as it runs, which is
-  // before the role claim answers: the session is the controller to the tool from its
-  // registration on. A role claim refused after the send leaves the start turn that registration,
-  // and the operator is told the start message went out; /legion-claim-controller then claims the
-  // role again and sends nothing more, and the start command, run again before that, claims nothing.
-  test("a role claim refused after the send leaves the start turn's legion tool minting with the registration's secret, warns that the start message was sent, and /legion-claim-controller claims again and sends nothing more", async () => {
+  test("a refused role claim leaves the daemon registration usable and the launch command can retry", async () => {
     const roleClaimReached = Promise.withResolvers<void>();
     const roleClaimHeld = Promise.withResolvers<void>();
     let refuseRole = true;
@@ -6708,22 +6506,20 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const context = controller.context("ses_controller_role_refused");
     const started = startRefusedController(controller, context);
     await roleClaimReached.promise;
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
+    expect(envoyPluginInterface().controllerSession).toBeUndefined();
 
-    // The start turn's calls, made while the role claim is still unanswered.
+    // The registration can authorize tool calls before the separate Envoy role claim answers.
     const legion = controller.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the controller's legion tool was not registered");
     const requestsBeforeTool = controller.requests.length;
     await expect(
-      legion.execute("start-turn-state", { op: "read_state" }, undefined, undefined, context)
+      legion.execute("pending-role-state", { op: "read_state" }, undefined, undefined, context)
     ).resolves.toMatchObject({
       content: [{ type: "text", text: expect.stringContaining("project OMP") }],
     });
     await expect(
       legion.execute(
-        "start-turn-status",
+        "pending-role-status",
         { op: "set_status", issue: "REPO-42", status: "todo", sequence: 17 },
         undefined,
         undefined,
@@ -6748,8 +6544,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
 
     roleClaimHeld.resolve();
-    const { notices } = await started;
-    expect(notices).toEqual([claimRefusedAfterSend("role claims are closed")]);
+    const { notices, errors } = await started;
+    expect(notices).toEqual([claimRefused("role claims are closed")]);
+    expect(errors).toContain("[legion] the controller claim failed: role claims are closed");
+    expect(envoyPluginInterface().controllerSession).toBeUndefined();
     // Still registered once the claim has failed.
     await expect(
       legion.execute("after-refusal-state", { op: "read_state" }, undefined, undefined, context)
@@ -6760,103 +6558,35 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const registrations = () =>
       controller.requests.filter((request) => request.path === "/legion/v1/claims/register");
     expect(registrations()).toHaveLength(1);
-    // The start command run again claims nothing: the start message is out, and the claim that
-    // finishes it is /legion-claim-controller.
-    expect(await runStartCommand(controller, context)).toEqual([
-      {
-        message:
-          "legion: this process already sent the start message, but its controller claim did not finish; run /legion-claim-controller to claim the controller role and its wakes again.",
-        level: "warning",
-      },
-    ]);
-    expect(registrations()).toHaveLength(1);
-
     refuseRole = false;
+    expect(await runStartCommand(controller, context)).toEqual([]);
+    expect(registrations()).toHaveLength(2);
+    expect(envoyPluginInterface().controllerSession).toBe("ses_controller_role_refused");
+  });
+
+  test("the launch command ignores a hand-started session, which can still take the role manually", async () => {
+    const controller = await launchedController({ sessionId: "ses_controller_takeover_only" });
+    // A session opened by hand carries no controller launch marker.
+    delete process.env.LEGION_CONTROLLER;
+    delete process.env.LEGION_ROLE;
+    const context = controller.context("ses_controller_takeover_only");
+    expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
+    expect(daemonRequests(controller.requests)).toEqual([]);
+    expect(controller.requests.map(({ path }) => path)).not.toContain("/v1/roles/set");
     const claimCommand = controller.commands.find(
       (command) => command.name === "legion-claim-controller"
     );
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
     await claimCommand.handler("", commandContext(context));
-
-    expect(registrations()).toHaveLength(2);
-    expect(controller.holder()).toBe("ses_controller_role_refused");
-    expect(await followedTopics(controller, context)).toContain(
-      "notifications.legion.omp.controller"
-    );
-    expect(registeredTopics(controller.requests, "ses_controller_role_refused")).toContain(
-      "notifications.legion.omp.controller"
-    );
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
+    expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({
+          role: controller.token,
+          session_id: "ses_controller_takeover_only",
+        }),
+      }),
     ]);
-    expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
-  });
-
-  // Reading LEGION_CONTROLLER_START_MESSAGE is gated on the operator-launched controller (a
-  // `legion controller start` launch, never a hand-started takeover), checked on a process that has
-  // made no prior claim at all: `startMessageSent` alone would not catch a dropped gate here, since
-  // it starts `false` the same way a genuine first launch does.
-  test("a hand-started takeover with no prior claim in this process sends no start message of its own", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_takeover_only" });
-    // No session_start: this process's controllerSession has made no claim yet. A hand-started
-    // takeover carries no controller marker.
-    delete process.env.LEGION_CONTROLLER;
-    delete process.env.LEGION_ROLE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    await claimCommand.handler(
-      "",
-      commandContext(controller.context("ses_controller_takeover_only"))
-    );
-
     expect(controller.sentUserMessages).toEqual([]);
-    // Nor does the start command run there: this process claims no controller from it.
-    expect(
-      await runStartCommand(controller, controller.context("ses_controller_takeover_only"))
-    ).toEqual([NOTHING_TO_DO]);
-    expect(controller.sentUserMessages).toEqual([]);
-  });
-
-  test("a hand-started takeover sends no start message of its own: the operator's own session speaks for itself", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_takeover_pane" });
-    await startOperatorController(controller, controller.context("ses_controller_takeover_pane"));
-    delete process.env.LEGION_CONTROLLER;
-    delete process.env.LEGION_ROLE;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    await claimCommand.handler(
-      "",
-      commandContext(controller.context("ses_controller_takeover_hand"))
-    );
-    expect(
-      await runStartCommand(controller, controller.context("ses_controller_takeover_hand"))
-    ).toEqual([NOTHING_TO_DO]);
-
-    // One send, from the fresh launch's start command; the hand-started takeover added none.
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-  });
-
-  test("a session switch (/new, /resume) does not resend the start message: only a fresh process launch does", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_switch_before" });
-    await startOperatorController(controller, controller.context("ses_controller_switch_before"));
-    await controller.handlers.get("session_switch")?.(
-      {},
-      controller.context("ses_controller_switch_after", "/tmp/ses_controller_switch_after.jsonl")
-    );
-    expect(
-      await runStartCommand(controller, controller.context("ses_controller_switch_after"))
-    ).toEqual([NOTHING_TO_DO]);
-
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
   });
 
   // A re-claim after a session change registers the new session before it claims the role, so a
@@ -6894,7 +6624,14 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         ],
       },
     ]);
-    expect(notices).toEqual([]);
+    expect(notices).toEqual([
+      { level: "warning", message: expect.stringContaining("notice: session id changed") },
+    ]);
+    expect(
+      controller.sentMessages.some((message) =>
+        JSON.stringify(message).includes("session id changed")
+      )
+    ).toBe(false);
     expect(scheduledTimeouts).toEqual([]);
     const legion = controller.tools.find((tool) => tool.name === "legion");
     if (legion === undefined) throw new Error("the controller's legion tool was not registered");
@@ -6910,11 +6647,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     expect(registrations()).toHaveLength(3);
     expect(controller.holder()).toBe("ses_controller_reclaim_after");
-    expect(notices).toEqual([]);
+    expect(notices).toHaveLength(1);
     expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
   });
 
   // A re-claim refused at its registration (a later `legion controller start` revoked the
@@ -6982,17 +6716,22 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
     const back: SessionContext = {
       ...controller.context(registered),
+      sessionManager: {
+        ...controller.context(registered).sessionManager,
+        getBranch: () => [
+          { type: "custom", customType: "envoy-role-claim", data: { role: controller.token } },
+        ],
+      },
       ui: { notify: () => undefined, setWidget: recordWidget },
     };
     await controller.handlers.get("session_switch")?.({ reason: "resume" }, back);
 
+    expect(controller.holder()).toBe(registered);
+    expect(envoyPluginInterface().controllerSession).toBe(registered);
     expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
   });
 
-  // The widget stays up until the operator moves on: the session's next run takes it down. The
-  // run of the start message that session's claim sent does not, since it may begin after the
-  // widget went up (here it does), and neither does a `task` subagent's run.
-  test("a re-claim's widget comes down at the session's next run, not at its start turn's run or a subagent's", async () => {
+  test("a re-claim's widget comes down when its own session next runs, not when a subagent runs", async () => {
     let refuseRegister = false;
     const session = "ses_controller_widget_cleared";
     const controller = await launchedController({
@@ -7013,8 +6752,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     ]);
 
     await controller.handlers.get("agent_start")?.({}, controller.context("ses_task_subagent"));
-    // The start message's own run, which the start command's claim sent before the widget went up.
-    await controller.handlers.get("agent_start")?.({}, controller.context(session));
     expect(widgetCalls).toHaveLength(1);
 
     await controller.handlers.get("agent_start")?.({}, controller.context(session));
@@ -7049,30 +6786,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await runScheduledTimeouts();
     expect(notices).toEqual([{ message: REGISTRATION_REVOKED_WARNING, level: "warning" }]);
     expect(widgetCalls).toEqual([]);
-  });
-
-  // The operator's own first turn started before the command ran: that run's one `agent_start` has
-  // fired, clearing the unsent mark `session_start` set (a `task` subagent's run leaves it), and the
-  // follow-up runs inside it (Oh My Pi drains follow-ups in the same run), so no later
-  // `agent_start` would clear a mark. None is set.
-  test("the start command run while the operator's own first turn runs queues the start message behind it as a follow-up and leaves no startup-turn mark", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_typed_first" });
-    const context = controller.context("ses_controller_typed_first");
-    await controller.handlers.get("session_start")?.({}, context);
-    const unsent = { session: "ses_controller_typed_first", sentAt: undefined };
-    expect(envoyPluginInterface().startupTurn).toEqual(unsent);
-    await controller.handlers.get("agent_start")?.({}, controller.context("ses_task_subagent"));
-    expect(envoyPluginInterface().startupTurn).toEqual(unsent);
-    await controller.handlers.get("agent_start")?.({}, context);
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-
-    expect(await runStartCommand(controller, context, { idle: false })).toEqual([]);
-
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(controller.sentUserMessageOptions).toEqual([{ deliverAs: "followUp" }]);
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 
   // A `/new` behind a start claim that hangs at its registration: Oh My Pi's `/new` waits on its
@@ -7138,36 +6851,20 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(registrations).toBe(2);
   });
 
-  // A `/new` while the command's claim runs: the claim registered the replaced session, and the
-  // start message sent there would mark a session Envoy holds no role claim for, the role claim
-  // for it would fail, and the warning would say the start message was sent. The claim stops at its
-  // registration instead, sending nothing and saying nothing, and the session change's re-claim
-  // registers the new session, sends the one start message there, marking it, and says the claim
-  // moved to the new session. It says so in the host's widget: Oh My Pi's `/new` resets the
-  // transcript after its session_switch handlers return, which wipes a notice shown before (the
-  // start claim ends while the handler still waits behind it), and keeps the widget. The start
-  // turn's own run leaves the widget up.
-  test("a /new during the start command's claim sends nothing from that claim, and the session change's re-claim registers the new session, sends the one start message there, and says so where the /new's reset leaves it", async () => {
+  // The /new transcript reset would wipe a notice from the old command, so the queued claim
+  // reports the handover in a widget that survives the reset.
+  test("a /new behind a pending registration skips the old role claim and reports the move to the new session", async () => {
     const before = "ses_controller_before_new";
     const after = "ses_controller_after_new";
-    const message = "Legion controller start: read your open records and the live state";
     let current = before;
     const firstRegistration = Promise.withResolvers<void>();
     const held = Promise.withResolvers<void>();
-    const sentAtRegister: {
-      session: string;
-      sent: string[];
-      mark: EnvoyPluginInterface["startupTurn"];
-    }[] = [];
+    const registeredSessions: unknown[] = [];
     const controller = await launchedController({
       sessionId: before,
       register: async (body) => {
-        sentAtRegister.push({
-          session: String(body.sessionId),
-          sent: [...controller.sentUserMessages],
-          mark: envoyPluginInterface().startupTurn,
-        });
-        if (sentAtRegister.length === 1) {
+        registeredSessions.push(body.sessionId);
+        if (registeredSessions.length === 1) {
           firstRegistration.resolve();
           await held.promise;
         }
@@ -7215,132 +6912,32 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(widgetCalls).toEqual([
       {
         key: "legion-controller-claim",
-        lines: [
-          "legion: the session changed while the controller claim ran; the claim for the new session follows and sends the start message there.",
-        ],
+        lines: [expect.stringMatching(/session changed|claim moved/i)],
       },
     ]);
     expect(scheduledTimeouts).toEqual([]);
-    // The start claim registered the replaced session and sent nothing, and its unsent mark from
-    // session_start is gone by the re-claim, which registered the new one, then sent the start
-    // message into it.
-    expect(sentAtRegister).toEqual([
-      { session: before, sent: [], mark: { session: before, sentAt: undefined } },
-      { session: after, sent: [], mark: undefined },
+    expect(registeredSessions).toEqual([before, after]);
+    expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ role: controller.token, session_id: after }),
+      }),
     ]);
-    expect(controller.sentUserMessages).toEqual([message]);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: after,
-      sentAt: expect.any(Number),
-    });
+    expect(controller.sentUserMessages).toEqual([]);
     expect(controller.holder()).toBe(after);
     expect(await runStartCommand(controller, controller.context(after))).toEqual([NOTHING_TO_DO]);
     await controller.handlers.get("agent_start")?.({}, controller.context(after));
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-    expect(widgetCalls).toHaveLength(1);
+    expect(widgetCalls.slice(1)).toEqual([{ key: "legion-controller-claim", lines: undefined }]);
   });
 
-  test("the session's first run clears the startup-turn mark; a run in another session (a task subagent) leaves it", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_first_run" });
-    await startOperatorController(controller, controller.context("ses_controller_first_run"));
-    const sent = envoyPluginInterface().startupTurn;
-    expect(sent?.session).toBe("ses_controller_first_run");
-
-    await controller.handlers.get("agent_start")?.({}, controller.context("ses_task_subagent"));
-    expect(envoyPluginInterface().startupTurn).toEqual(sent);
-
-    await controller.handlers.get("agent_start")?.(
-      {},
-      controller.context("ses_controller_first_run")
-    );
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  test("the session's shutdown clears the startup-turn mark", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_shutdown" });
-    await startOperatorController(controller, controller.context("ses_controller_shutdown"));
-    expect(envoyPluginInterface().startupTurn?.session).toBe("ses_controller_shutdown");
-
-    await controller.handlers.get("session_shutdown")?.(
-      {},
-      controller.context("ses_controller_shutdown")
-    );
-
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // The host rejects a start it fails to send (a prompt it drops before dispatch, or refuses): no
-  // run starts, so no `agent_start` clears the mark the send set, and every check pi-envoy makes
-  // would hold the session's startup cards until that sent mark's 30 s cap. Cleared, the mark
-  // holds no later check; a check that read it before the rejection and held the cards it saw
-  // reads the mark again at most `STARTUP_TURN_POLL_MS` (1 s) later (pi-envoy's
-  // `src/card-wake.ts`), finds it gone and wakes for them: clearing the mark schedules no check.
-  test("a start message whose send the host fails clears the startup-turn mark the send set", async () => {
-    const failed = Promise.withResolvers<void>();
-    const marksAtSend: EnvoyPluginInterface["startupTurn"][] = [];
-    const controller = await launchedController({
-      sessionId: "ses_controller_send_failed",
-      sendUserMessage: () => {
-        marksAtSend.push(envoyPluginInterface().startupTurn);
-        failed.reject(new Error("the host dropped the prompt before dispatch"));
-        return failed.promise;
-      },
-    });
-    await startOperatorController(controller, controller.context("ses_controller_send_failed"));
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(marksAtSend).toEqual([
-      { session: "ses_controller_send_failed", sentAt: expect.any(Number) },
-    ]);
-
-    // The claim's handler was attached at the send, before this one, so it has run once this has.
-    await failed.promise.catch(() => undefined);
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // `/legion-claim-controller` claims and sends the start message as the start command does, so
-  // its refusal before the send says the same: the start `session_start` marked due is not coming
-  // from it, and the mark goes.
-  test("/legion-claim-controller refused before the send clears the unsent startup-turn mark", async () => {
-    const controller = await launchedController({
-      sessionId: "ses_controller_claim_refused",
-      register: () => Response.json({ error: "capability revoked" }, { status: 403 }),
-    });
-    const context = controller.context("ses_controller_claim_refused");
-    await controller.handlers.get("session_start")?.({}, context);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_claim_refused",
-      sentAt: undefined,
-    });
-
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    await loggedErrors(async () => {
-      await expect(claimCommand.handler("", commandContext(context))).rejects.toThrow(
-        "POST /legion/v1/claims/register failed with 403: capability revoked"
-      );
-    });
-
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // A claim refused before the send while another claim waits behind it leaves the unsent mark:
-  // the claim behind it may still send the start, and a card the cleared mark let take an idle turn
-  // would run ahead of it. The mark each registration read is what shows it.
-  test("a claim refused before the send while another claim waits behind it leaves the unsent startup-turn mark for that claim's send", async () => {
+  test("a queued manual claim runs after the preceding registration is refused", async () => {
     const session = "ses_controller_claim_queued";
     const firstRegistering = Promise.withResolvers<void>();
     const refuseFirst = Promise.withResolvers<void>();
-    const marksAtRegister: EnvoyPluginInterface["startupTurn"][] = [];
+    let registrations = 0;
     const controller = await launchedController({
       sessionId: session,
       register: async () => {
-        marksAtRegister.push(envoyPluginInterface().startupTurn);
-        if (marksAtRegister.length > 1) return undefined;
+        if (++registrations > 1) return undefined;
         firstRegistering.resolve();
         await refuseFirst.promise;
         return Response.json({ error: "capability revoked" }, { status: 403 });
@@ -7356,8 +6953,17 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     await loggedErrors(async () => {
       const first = claimCommand.handler("", commandContext(context));
       await firstRegistering.promise;
-      // Queued while the first claim waits on its registration.
-      const second = claimCommand.handler("", commandContext(context));
+      const notices: CommandNotice[] = [];
+      const second = claimCommand.handler("", commandContext(context, notices));
+      expect(notices).toEqual([
+        {
+          message: "legion: waiting for the controller claim already running to finish.",
+          level: "info",
+        },
+      ]);
+      await turn();
+      expect(registrations).toBe(1);
+      expect(controller.requests.map(({ path }) => path)).not.toContain("/v1/roles/set");
       refuseFirst.resolve();
       await expect(first).rejects.toThrow(
         "POST /legion/v1/claims/register failed with 403: capability revoked"
@@ -7365,201 +6971,19 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       await second;
     });
 
-    expect(marksAtRegister).toEqual([
-      { session, sentAt: undefined },
-      { session, sentAt: undefined },
+    expect(registrations).toBe(2);
+    expect(controller.requests.filter(({ path }) => path === "/v1/roles/set")).toEqual([
+      expect.objectContaining({
+        body: expect.objectContaining({ role: controller.token, session_id: session }),
+      }),
     ]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(envoyPluginInterface().startupTurn).toEqual({ session, sentAt: expect.any(Number) });
   });
 
-  // The operator's controller claims and sends only from `/legion-controller-start`, which Oh My
-  // Pi runs after its startup, while the Envoy entry opens the session's agent subject at its own
-  // `session_start`: a card arriving in between would start its turn ahead of the start message.
-  // So `session_start` marks the start turn unsent, which the Envoy entry reads
-  // (packages/pi-envoy/src/card-wake.ts), and claims nothing; the start command's send marks it
-  // sent.
-  test("the operator's controller marks its start turn unsent at session_start and claims nothing, and the start command's send marks it sent", async () => {
-    const marksAtRegister: EnvoyPluginInterface["startupTurn"][] = [];
-    const controller = await launchedController({
-      sessionId: "ses_controller_pending",
-      onRequest: (path) => {
-        if (path === "/legion/v1/claims/register") {
-          marksAtRegister.push(envoyPluginInterface().startupTurn);
-        }
-      },
-    });
-    const context = controller.context("ses_controller_pending");
-    await controller.handlers.get("session_start")?.({}, context);
-
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_pending",
-      sentAt: undefined,
-    });
-    expect(daemonRequests(controller.requests)).toEqual([]);
-    expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-
-    // The mark reads this process's clock, which the row holds still for the command's run.
-    const sentAt = Date.UTC(2026, 10, 14, 9, 30);
-    setSystemTime(new Date(sentAt));
-    try {
-      expect(await runStartCommand(controller, context)).toEqual([]);
-    } finally {
-      setSystemTime();
-    }
-
-    expect(marksAtRegister).toEqual([{ session: "ses_controller_pending", sentAt: undefined }]);
-    expect(controller.sentUserMessages).toEqual([
-      "Legion controller start: read your open records and the live state",
-    ]);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_pending",
-      sentAt,
-    });
-  });
-
-  // Every daemon-launched controller reserves its start turn before registration. An operator
-  // controller with no start message and a hand-started takeover reserve no start turn.
-  for (const [name, arrange, marks] of [
-    [
-      "the daemon-launched controller",
-      async (controller: LaunchedController) => {
-        const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-        await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-        delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-        process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-        process.env.LEGION_SLACK_CHANNELS = "";
-      },
-      [
-        {
-          path: "/legion/v1/claims/register",
-          mark: { session: "ses_no_pending_mark", sentAt: undefined },
-        },
-        {
-          path: "/legion/v1/claims/ready",
-          mark: { session: "ses_no_pending_mark", sentAt: expect.any(Number) },
-        },
-      ],
-    ],
-    [
-      "a controller session with no start message",
-      async () => {
-        delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-      },
-      [],
-    ],
-    [
-      "a hand-started takeover's session",
-      async () => {
-        delete process.env.LEGION_CONTROLLER;
-        delete process.env.LEGION_ROLE;
-      },
-      [],
-    ],
-  ] as const) {
-    test(`${name} marks its startup turn according to its launch form`, async () => {
-      const marksAtRequest: { path: string; mark: EnvoyPluginInterface["startupTurn"] }[] = [];
-      const controller = await launchedController({
-        sessionId: "ses_no_pending_mark",
-        stateFixture: "state-controller-claim.json",
-        onRequest: (path) => {
-          if (path.startsWith("/legion/v1/claims/")) {
-            marksAtRequest.push({ path, mark: envoyPluginInterface().startupTurn });
-          }
-        },
-      });
-      await arrange(controller);
-      try {
-        await controller.handlers.get("session_start")?.(
-          {},
-          controller.context("ses_no_pending_mark")
-        );
-      } finally {
-        delete process.env.LEGION_BOOT_TOKEN_FILE;
-      }
-
-      expect(marksAtRequest).toEqual([...marks]);
-      if (marks.length === 0) expect(envoyPluginInterface().startupTurn).toBeUndefined();
-    });
-  }
-
-  // A phase worker is no controller: whatever LEGION_CONTROLLER_START_MESSAGE it inherited, its
-  // `session_start` boots its claim and marks no start turn.
-  test("a phase worker marks no unsent start turn at session_start", async () => {
-    const pane = await claimPane({ role: "implementer", sessionId: "ses_worker_no_mark" });
-    process.env.LEGION_CONTROLLER_START_MESSAGE = "Legion controller start: inherited";
-
-    await pane.start();
-
-    expect(pane.exits).toEqual([]);
-    expect(pane.requests.map((request) => request.path)).toContain("/legion/v1/claims/ready");
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // A claim refused before the send leaves no start coming: the unsent mark goes, so the Envoy
-  // entry stops holding its startup cards for it.
-  test("a start command whose claim is refused before the send clears the unsent mark", async () => {
-    const controller = await launchedController({
-      sessionId: "ses_controller_pending_refused",
-      register: () => Response.json({ error: "capability revoked" }, { status: 403 }),
-    });
-    const context = controller.context("ses_controller_pending_refused");
-    await controller.handlers.get("session_start")?.({}, context);
-    expect(envoyPluginInterface().startupTurn).toEqual({
-      session: "ses_controller_pending_refused",
-      sentAt: undefined,
-    });
-
-    const { value: notices } = await loggedErrors(() => runStartCommand(controller, context));
-
-    expect(notices).toEqual([
-      claimRefused("POST /legion/v1/claims/register failed with 403: capability revoked"),
-    ]);
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(envoyPluginInterface().startupTurn).toBeUndefined();
-  });
-
-  // `controller: daemon`: the pod carries its launch's boot token, never a capability fetched over
-  // the operator's bearer. The session registers with that token and, holding the role and the
-  // topic, reports ready, which is when the daemon hands it the start message, so it marks the
-  // start turn sent just before that report. The state it reads first is the daemon's own while
-  // that daemon holds the controller's claim (internal/daemon's composition test), which the
-  // plugin's client parses. The pod carries no LEGION_CONTROLLER_START_MESSAGE, and the session
-  // sends no start message of its own: the daemon's delivery at ready is its one start message.
   test("a controller the daemon launched registers with its boot token, then reports ready once it holds the role", async () => {
-    const markAtReady: EnvoyPluginInterface["startupTurn"][] = [];
-    const controller = await launchedController({
-      sessionId: "ses_controller_pod",
-      stateFixture: "state-controller-claim.json",
-      onRequest: (path) => {
-        if (path === "/legion/v1/claims/ready")
-          markAtReady.push(envoyPluginInterface().startupTurn);
-      },
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    // The daemon always names its controller's Slack channels; this project has none.
-    process.env.LEGION_SLACK_CHANNELS = "";
-    // The mark reads this process's clock, which the row holds still from the session's start.
-    const readyAt = Date.UTC(2026, 10, 14, 9, 30);
-    setSystemTime(new Date(readyAt));
-    let commandNotices: CommandNotice[];
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_pod")
-      );
-      // Its start command, run while the process is still the daemon's controller.
-      commandNotices = await runStartCommand(controller, controller.context("ses_controller_pod"));
-    } finally {
-      setSystemTime();
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
+    const controller = await daemonController("ses_controller_pod", "");
+    const context = controller.context("ses_controller_pod");
+    await controller.handlers.get("session_start")?.({}, context);
+    expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
     expect(daemonRequests(controller.requests)).toEqual([
       {
         path: "/legion/v1/claims/register",
@@ -7582,12 +7006,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       },
     ]);
     const paths = controller.requests.map((request) => request.path);
-    expect(paths.indexOf("/v1/roles/set")).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
-    expect(controller.sentUserMessages).toEqual([]);
-    expect(markAtReady).toEqual([{ session: "ses_controller_pod", sentAt: readyAt }]);
-    // Its start command had nothing to do: it claimed at session_start, and the daemon delivers
-    // the start message.
-    expect(commandNotices).toEqual([NOTHING_TO_DO]);
+    const roleClaim = paths.indexOf("/v1/roles/set");
+    expect(roleClaim).toBeGreaterThan(paths.indexOf("/legion/v1/claims/register"));
+    expect(roleClaim).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.exits).toEqual([]);
   });
@@ -7662,7 +7083,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     process.env.LEGION_SLACK_CHANNELS = "";
     let warnings: LoggedWarning[];
@@ -7738,7 +7158,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
       await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
       delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-      delete process.env.LEGION_CONTROLLER_START_MESSAGE;
       process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
       process.env.LEGION_SLACK_CHANNELS = "";
       let elapsedMs: number;
@@ -7798,7 +7217,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     process.env.LEGION_SLACK_CHANNELS = "";
     try {
@@ -7851,7 +7269,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     process.env.LEGION_SLACK_CHANNELS = "";
     const notices: CommandNotice[] = [];
@@ -7947,7 +7364,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
     await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
     delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
     process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
     process.env.LEGION_SLACK_CHANNELS = "";
     let failure: unknown;
@@ -8046,64 +7462,13 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     );
   });
 
-  // A typed claim in the daemon-launched controller stays up only when its role claim gave up on
-  // the listener's 503. One whose role claim landed and whose controller-topic subscription then
-  // met a 503 (the listener's session registry unavailable) exits as the daemon's own claim does,
-  // so the daemon launches a controller that holds its topics again, rather than one that holds
-  // the role without them and sends no ready.
-  test("/legion-claim-controller typed in a daemon-launched controller whose controller-topic subscription is answered 503 after the role landed exits", async () => {
-    let typed = false;
-    let landed = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_typed_topic",
-      stateFixture: "state-controller-claim.json",
-      roleClaim: () => {
-        if (typed) landed = true;
-        return undefined;
-      },
-      answer: (path) =>
-        landed && path === "/v1/interests/subscribe"
-          ? Response.json({ error: "envoy: session registry unavailable" }, { status: 503 })
-          : undefined,
-    });
-    const bootFile = path.join(controller.secretsDir, "LEGION_BOOT_TOKEN");
-    await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
-    delete process.env.LEGION_CONTROLLER_SECRET_FILE;
-    delete process.env.LEGION_CONTROLLER_START_MESSAGE;
-    process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
-    process.env.LEGION_SLACK_CHANNELS = "";
-    try {
-      await controller.handlers.get("session_start")?.(
-        {},
-        controller.context("ses_controller_typed_topic")
-      );
-      typed = true;
-      const claimCommand = controller.commands.find(
-        (command) => command.name === "legion-claim-controller"
-      );
-      if (claimCommand === undefined)
-        throw new Error("controller claim command was not registered");
-      await loggedErrors(async () => {
-        await claimCommand
-          .handler("", commandContext(controller.context("ses_controller_typed_topic")))
-          .catch(() => undefined);
-      });
-    } finally {
-      delete process.env.LEGION_BOOT_TOKEN_FILE;
-    }
-    expect(landed).toBe(true);
-    expect(controller.exits).toEqual([1]);
-  });
-
-  // A claim that waited on the listener's 503 and then landed takes its waiting line down as soon
-  // as the role is held: a step after it that fails, here the controller-topic subscription, leaves
-  // no line saying the claim is still being made.
-  test("a typed controller claim that waited, landed and then failed at its controller topic leaves no waiting line", async () => {
+  test("a typed daemon controller claim clears its waiting widget and exits if Slack mention registration fails after it takes the role", async () => {
+    const sessionId = "ses_controller_landed_failed";
+    const mention = slackMentionTopic("C00000000");
     let typed = false;
     let claims = 0;
-    let landed = false;
-    const controller = await launchedController({
-      sessionId: "ses_controller_landed_failed",
+    let mentionAttempts = 0;
+    const controller = await daemonController(sessionId, "C00000000", {
       roleClaim: () => {
         if (!typed) return undefined;
         if (++claims <= LISTENER_CALL_ATTEMPTS) {
@@ -8112,40 +7477,55 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             { status: 503 }
           );
         }
-        landed = true;
         return undefined;
       },
-      answer: (path) =>
-        landed && path === "/v1/interests/subscribe"
-          ? Response.json({ error: "envoy: session registry unavailable" }, { status: 503 })
-          : undefined,
+      answer: (route, body) => {
+        if (
+          typed &&
+          claims > LISTENER_CALL_ATTEMPTS &&
+          route === "/v1/interests/subscribe" &&
+          Array.isArray(body?.topics) &&
+          body.topics.includes(mention)
+        ) {
+          mentionAttempts += 1;
+          return Response.json({ error: "envoy: session registry unavailable" }, { status: 503 });
+        }
+        return undefined;
+      },
     });
-    await startOperatorController(controller, controller.context("ses_controller_landed_failed"));
+    const context = controller.context(sessionId);
+    await controller.handlers.get("session_start")?.({}, context);
+    expect(registeredTopics(controller.requests, sessionId)).toContain(mention);
+    const requestsBeforeTyped = controller.requests.length;
     typed = true;
     const claimCommand = controller.commands.find(
       (command) => command.name === "legion-claim-controller"
     );
     if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    let failure: unknown;
     const {
-      value: { elapsedMs },
+      value: { elapsedMs, value: failure },
       warnings,
     } = await loggedWarnings(() =>
-      onFakeClock("the typed claim to fail at its controller topic", async () => {
-        failure = await claimCommand
-          .handler("", commandContext(controller.context("ses_controller_landed_failed")))
-          .then(
+      onFakeClock("the Slack mention registration to fail", () =>
+        loggedErrors(() =>
+          claimCommand.handler("", commandContext(context)).then(
             () => undefined,
             (error: unknown) => error
-          );
-      })
+          )
+        )
+      )
     );
     // The claim's one wait, and then envoy-client's delay between the transport attempts of the
     // subscription, which the listener answered 503 at each attempt as it did the claim.
     expect(claimWaitsLogged(warnings)).toEqual([1_000]);
     expect(elapsedMs).toBeGreaterThanOrEqual(2 * BUSY_CLAIM_TRANSPORT_WAITS_MS + 1_000);
-    expect(landed).toBe(true);
-    expect(failure).toBeInstanceOf(Error);
+    expect(claims).toBe(LISTENER_CALL_ATTEMPTS + 1);
+    expect(mentionAttempts).toBe(LISTENER_CALL_ATTEMPTS);
+    expect(controller.exits).toEqual([1]);
+    expect(failure.value).toEqual(new Error("process would exit"));
+    expect(controller.requests.slice(requestsBeforeTyped).map(({ path }) => path)).not.toContain(
+      "/legion/v1/claims/ready"
+    );
     const shown = widgetCalls.filter((call) => call.key === "legion-controller-claim");
     expect(shown.some((call) => call.lines?.[0]?.includes("at attempt 1") === true)).toBe(true);
     expect(shown.at(-1)?.lines).toBeUndefined();
@@ -8179,6 +7559,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       }),
     ]);
     expect(controller.holder()).toBe("ses_controller_takeover");
+    expect(controller.sentUserMessages).toEqual([]);
   });
 
   test("set_status fails naming the daemon's refusal when it refuses the controller grant", async () => {
@@ -8429,58 +7810,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   });
 
-  test("subscribes to its project's controller topic: it follows it and registers it with the listener", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const controller = await launchedController({ sessionId: "ses_controller_notices" });
-    const context = controller.context("ses_controller_notices");
-    await startOperatorController(controller, context);
-
-    // The registration is the subscription: the listener builds the session's one consumer from
-    // the topics it registered, and nothing else is delivered to it (INFRA-771).
-    expect(await followedTopics(controller, context)).toContain(topic);
-    expect(registeredTopics(controller.requests, "ses_controller_notices")).toContain(topic);
-  });
-
-  test("closes its controller-topic subscription once a later controller takes the role: it unregisters the topic, and the later controller keeps its own", async () => {
-    const topic = "notifications.legion.omp.controller";
-    const first = await launchedController({ sessionId: "ses_controller_first" });
-    const ticks: (() => void)[] = [];
-    const refused = Promise.withResolvers<void>();
-    const firstContext = first.context("ses_controller_first");
-    await startOperatorController(first, {
-      ...firstContext,
-      setInterval: (callback) => ticks.push(callback),
-      ui: {
-        notify: (message) => {
-          if (message.includes("this session no longer holds it")) refused.resolve();
-        },
-      },
-    });
-    expect(await followedTopics(first, firstContext)).toContain(topic);
-    // A later `legion controller start`: a second session registers and takes the role. It is
-    // another process, so this one's record of the session it bootstrapped does not apply to it.
-    envoyPluginInterface().bootstrappedSession.file = undefined;
-    const second = await createPi();
-    legionExtension(second.pi);
-    const secondContext = first.context("ses_controller_second");
-    await startOperatorController(second, secondContext);
-
-    // The first session's next heartbeat finds the role held by the second and is refused.
-    for (const tick of ticks) tick();
-    await refused.promise;
-
-    // The replaced session takes the topic out of its interest, so the listener drops it from
-    // the filter its consumer is built on and nothing more is relayed to it on the lane.
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-    expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    // The session that took the role keeps the lane: registered, followed, and never handed back.
-    expect(registeredTopics(first.requests, "ses_controller_second")).toContain(topic);
-    expect(await followedTopics(second, secondContext)).toContain(topic);
-    expect(unregisteredTopics(first.requests, "ses_controller_second")).toEqual([]);
-  });
-
-  test("a replaced controller that is resumed takes no controller wakes", async () => {
-    const topic = "notifications.legion.omp.controller";
+  test("a replaced controller can resume its direct inbox but cannot reclaim the role", async () => {
     let replaced = false;
     // The daemon refuses the first session's capability once a later start replaced it.
     const first = await launchedController({
@@ -8536,17 +7866,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
             })
       )
     ).toHaveLength(1);
-    // The registration the resumed session makes is the filter its consumer is built from: it
-    // names its own agent subject and not the lane, so no controller wake is relayed to it. The
-    // lane comes back into the follow set from the listener's registry, as any stored interest
-    // does, and a registration leaves out every topic the session holds no role for
-    // (`reachesPrivateStreamSubject`), which is also what the listener refuses it.
     const resumedRegistration = registeredTopics(
       first.requests.slice(requestsBeforeResume),
       "ses_controller_first"
     );
     expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-    expect(resumedRegistration).not.toContain(topic);
+    expect(first.holder()).toBe("ses_controller_second");
   });
 
   // The daemon tells the controller it launches the project's Slack channels as
@@ -8594,8 +7919,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       return resumed;
     };
 
-    test("the daemon's controller registers each channel's mentions while it holds its role, and once the role ends unregisters them with its lane and registers neither again", async () => {
-      const lane = "notifications.legion.omp.controller";
+    test("the daemon's controller registers channel mentions as role-owned and drops them when it loses the role", async () => {
       const controller = await daemonController("ses_controller_slack", "C00000000,G00000001");
       const ticks: (() => void)[] = [];
       const refused = Promise.withResolvers<void>();
@@ -8614,41 +7938,61 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       );
 
       expect(controller.exits).toEqual([]);
-      const held = registeredTopics(controller.requests, "ses_controller_slack");
-      expect(slackAmong(held)).toEqual([mention("C00000000"), mention("G00000001")]);
-      expect(held).toContain(lane);
-      expect(slackAmong(await followedTopics(controller, context))).toEqual([
-        mention("C00000000"),
-        mention("G00000001"),
-      ]);
+      const channelMentions = [mention("C00000000"), mention("G00000001")];
+      expect(slackAmong(registeredTopics(controller.requests, "ses_controller_slack"))).toEqual(
+        channelMentions
+      );
+      const latestRegistration = controller.requests
+        .filter(({ path }) => path === "/v1/interests/subscribe")
+        .at(-1);
+      expect(latestRegistration?.body).toMatchObject({ role_topics: channelMentions });
+      expect(slackAmong(await followedTopics(controller, context))).toEqual(channelMentions);
 
-      // Another session takes the controller role, and this one's next heartbeat is refused.
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await second.handlers.get("session_start")?.({}, controller.context("ses_controller_other"));
+      expect(envoyPluginInterface().controllerSession).toBe("ses_controller_slack");
+      controller.listener.holder = "ses_controller_other";
       for (const tick of ticks) tick();
       await refused.promise;
-      // Every continuation of that heartbeat settles before the next macrotask: the role's end
-      // closes its topics and hands them back there.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await turn();
+      expect(envoyPluginInterface().controllerSession).toBeUndefined();
       // One more heartbeat, which registers whatever the session holds now.
       const requestsBeforeEnd = controller.requests.length;
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The role's lane and its channels go back to the listener together, and the registration
-      // that follows carries neither: the session's consumer takes no mention and no wake again.
       expect(unregisteredTopics(controller.requests, "ses_controller_slack")).toEqual([
-        [lane, mention("C00000000"), mention("G00000001")],
+        channelMentions,
       ]);
       const afterEnd = registeredTopics(
         controller.requests.slice(requestsBeforeEnd),
         "ses_controller_slack"
       );
       expect(afterEnd).toContain("notifications.agent.ses_controller_slack");
-      expect(afterEnd).not.toContain(lane);
       expect(slackAmong(afterEnd)).toEqual([]);
+    });
+
+    test("a resumed daemon controller opens Slack mentions without following its stored legacy controller topic", async () => {
+      const sessionId = "ses_controller_legacy_resume";
+      const legacy = "notifications.legion.omp.controller";
+      const controller = await daemonController(sessionId, "C00000000");
+      const seeded = await fetch("http://envoy.test/v1/interests/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ session_id: sessionId, topics: [legacy] }),
+      });
+      expect(seeded.ok).toBe(true);
+      const stored = await fetch(`http://envoy.test/v1/interests/${sessionId}`);
+      expect(await stored.json()).toMatchObject({ topics: [legacy] });
+      const requestsBeforeResume = controller.requests.length;
+
+      const resumed = await resume(controller, sessionId, "C00000000");
+      const requests = controller.requests.slice(requestsBeforeResume);
+      expect(requests.map(({ path }) => path)).toContain("/legion/v1/claims/ready");
+      const registered = registeredTopics(requests, sessionId);
+      expect(registered).toContain(`notifications.agent.${sessionId}`);
+      expect(slackAmong(registered)).toEqual([mention("C00000000")]);
+      expect(interestTopics(requests, "/v1/interests/subscribe", sessionId).flat()).not.toContain(
+        legacy
+      );
+      expect(await followedTopics(resumed, controller.context(sessionId))).not.toContain(legacy);
     });
 
     test("a resumed controller takes the list it is launched with: a removed channel, and every channel of an emptied list, are no longer heard", async () => {
@@ -8789,9 +8133,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The role's end hands back everything it owned: its lane and the listed channel's topic.
       expect(unregisteredTopics(first.requests.slice(requestsBeforeEnd))).toEqual([
-        ["notifications.legion.omp.controller", mention("C00000000")],
+        [mention("C00000000")],
       ]);
       expect(owned()).toEqual([]);
     });
@@ -8804,7 +8147,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       expect(controller.exits).toEqual([]);
       const registered = registeredTopics(controller.requests, "ses_controller_operator_slack");
-      expect(registered).toContain("notifications.legion.omp.controller");
+      expect(registered).toContain("notifications.agent.ses_controller_operator_slack");
       expect(slackAmong(registered)).toEqual([]);
       expect(slackAmong(await followedTopics(controller, context))).toEqual([]);
     });
@@ -8841,12 +8184,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
   });
 
-  // Controllers no longer follow watched workflows; the daemon's alert route handles those
-  // runs. A resumed session still retires the GitHub topics an older controller left in its stored
-  // interests and did not subscribe to itself, before claiming, so an edge repository outage cannot
-  // refuse the role claim or notice lane.
+  // Retire stored workflow topics before claiming so a repository outage cannot block startup.
   describe("watched workflows", () => {
-    const lane = "notifications.legion.omp.controller";
     const mention = slackMentionTopic("C00000000");
     const scheduled = githubDefaultBranchWorkflowSubject(
       "acme",
@@ -8877,7 +8216,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
       expect(controller.exits).toEqual([]);
       const held = registeredTopics(controller.requests, sessionId);
-      expect(held).toContain(lane);
       expect(held).toContain(mention);
       expect(watchedAmong(held)).toEqual([]);
       expect(watchedAmong(await followedTopics(controller, context))).toEqual([]);
@@ -8931,105 +8269,89 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         resumedRequests.findIndex((request) => request.path === "/v1/roles/set")
       ).toBeGreaterThan(removal);
       expect(unregisteredTopics(resumedRequests, sessionId)).toEqual([[scheduled, dispatched]]);
-      // No registration carried the legacy topics, so none met the repository outage. The role
-      // claim and its notice lane still opened.
+      // The repository outage did not stop the controller reporting ready.
       expect(withheldAfterResume).toBe(0);
       expect(controller.exits).toEqual([]);
       expect(controller.holder()).toBe(sessionId);
+      expect(resumedRequests.map(({ path }) => path)).toContain("/legion/v1/claims/ready");
       const held = registeredTopics(resumedRequests, sessionId);
-      expect(held).toContain(lane);
+      expect(held).toContain(`notifications.agent.${sessionId}`);
       expect(watchedAmong(held)).toEqual([]);
       const followed = await followedTopics(controller, resumedContext);
-      expect(followed).toContain(lane);
       expect(watchedAmong(followed)).toEqual([]);
     });
   });
 
-  // The subscription is the registration that carries the lane (INFRA-771), and the registration
-  // needs the connection the session's relay subject rides on: here that connection is still
-  // being redialled when a later controller takes the role. What the role's end leaves behind is
-  // what this proves: the lane handed back to the listener, and in no registration after it.
-  test("a controller whose role ends while its topic subscription is opening hands the lane back, and no registration after it carries the lane", async () => {
-    const topic = "notifications.legion.omp.controller";
+  test("role loss during a pending Slack mention registration drops the mention and keeps it out of later registrations", async () => {
+    const sessionId = "ses_controller_first";
+    const topic = slackMentionTopic("C00000000");
     const ticks: (() => void)[] = [];
     const refused = Promise.withResolvers<void>();
-    const connectGate = Promise.withResolvers<void>();
-    const reconnecting = Promise.withResolvers<void>();
-    // Registration is where the claim stands when its connection drops: the role claim and the
-    // topic's subscription follow, and the subscription waits for the reconnect.
-    const first = await launchedController({
-      sessionId: "ses_controller_first",
-      register: () => {
-        const live = natsConnections.find(
-          (candidate) => candidate.name === "omp-ses_controller_first"
-        );
-        if (live !== undefined) live.closed = true;
-        natsConnectGates.set("omp-ses_controller_first", () => connectGate.promise);
-        reconnecting.resolve();
-        return undefined;
+    const subscribing = Promise.withResolvers<void>();
+    const subscribed = Promise.withResolvers<void>();
+    let held = false;
+    const first = await daemonController(sessionId, "C00000000", {
+      holdInterestReply: ({ topics }) => {
+        if (held || !Array.isArray(topics) || !topics.includes(topic)) return undefined;
+        held = true;
+        subscribing.resolve();
+        return subscribed.promise;
       },
     });
-    const firstContext = first.context("ses_controller_first");
-    const starting = startOperatorController(first, {
-      ...firstContext,
-      setInterval: (callback) => ticks.push(callback),
-      ui: {
-        notify: (message) => {
-          if (message.includes("this session no longer holds it")) refused.resolve();
-        },
-      },
-    });
-    await reconnecting.promise;
-    // While the subscription waits, a later `legion controller start` takes the role, and the
-    // first session's heartbeat is refused.
-    envoyPluginInterface().bootstrappedSession.file = undefined;
-    const second = await createPi();
-    legionExtension(second.pi);
-    await startOperatorController(second, first.context("ses_controller_second"));
-    for (const tick of ticks) tick();
-    await refused.promise;
-    connectGate.resolve();
-    await starting;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
-    expect(await followedTopics(first, firstContext)).not.toContain(topic);
-    expect(unregisteredTopics(first.requests, "ses_controller_first")).toEqual([[topic]]);
-    // The heartbeats that follow register what the session still holds, and the lane is not on
-    // that list: the listener builds its consumer without it, so no wake reaches it again.
-    const requestsBefore = first.requests.length;
-    for (const tick of ticks) tick();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const next = registeredTopics(first.requests.slice(requestsBefore), "ses_controller_first");
-    expect(next).toContain("notifications.agent.ses_controller_first");
-    expect(next).not.toContain(topic);
-  });
-
-  // A session that lost its role stops following its lane and hands it back. The machinery that
-  // brings a session's inbound back after a dropped connection — the redial, and the
-  // registration that follows it — must not bring the lane back with it (INFRA-771).
-  test("a controller whose role ended does not take its lane back when its dropped connection reconnects", async () => {
-    const topic = "notifications.legion.omp.controller";
-    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
-    try {
-      const first = await launchedController({ sessionId: "ses_controller_first" });
-      const ticks: (() => void)[] = [];
-      const refused = Promise.withResolvers<void>();
-      const firstContext = first.context("ses_controller_first");
-      await startOperatorController(first, {
-        ...firstContext,
+    const context = first.context(sessionId);
+    const starting = first.handlers.get("session_start")?.(
+      {},
+      {
+        ...context,
         setInterval: (callback) => ticks.push(callback),
         ui: {
           notify: (message) => {
             if (message.includes("this session no longer holds it")) refused.resolve();
           },
         },
-      });
-      // A later `legion controller start` takes the role, and the first session's heartbeat is
-      // refused: the lane goes back to the listener.
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
+      }
+    );
+    await subscribing.promise;
+    expect(registeredTopics(first.requests, sessionId)).toContain(topic);
+    first.listener.holder = "ses_controller_second";
+    for (const tick of ticks) tick();
+    await refused.promise;
+    subscribed.resolve();
+    await starting;
+    await turn();
+
+    expect(await followedTopics(first, context)).not.toContain(topic);
+    expect(unregisteredTopics(first.requests, sessionId)).toEqual([[topic]]);
+    const requestsBefore = first.requests.length;
+    for (const tick of ticks) tick();
+    await turn();
+    const next = registeredTopics(first.requests.slice(requestsBefore), sessionId);
+    expect(next).toContain(`notifications.agent.${sessionId}`);
+    expect(next).not.toContain(topic);
+  });
+
+  test("a controller that loses its role does not recover Slack mentions when its relay reconnects", async () => {
+    const topic = slackMentionTopic("C00000000");
+    process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
+    try {
+      const first = await daemonController("ses_controller_first", "C00000000");
+      const ticks: (() => void)[] = [];
+      const refused = Promise.withResolvers<void>();
+      const firstContext = first.context("ses_controller_first");
+      await first.handlers.get("session_start")?.(
+        {},
+        {
+          ...firstContext,
+          setInterval: (callback) => ticks.push(callback),
+          ui: {
+            notify: (message) => {
+              if (message.includes("this session no longer holds it")) refused.resolve();
+            },
+          },
+        }
+      );
+      expect(registeredTopics(first.requests, "ses_controller_first")).toContain(topic);
+      first.listener.holder = "ses_controller_second";
       for (const tick of ticks) tick();
       await refused.promise;
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -9049,8 +8371,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       for (const tick of ticks) tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
-      // The session is on a live connection again, taking its relay subject, and the lane is
-      // neither followed nor in the registration the listener builds its consumer from.
+      // A live direct inbox is the control: the reconnect did register this session.
       const openSubjects = natsConnections
         .filter((candidate) => candidate.name === "omp-ses_controller_first" && !candidate.closed)
         .flatMap((connection) =>
@@ -9066,17 +8387,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     }
   });
 
-  // The role ends first; then the session's connection dies and every redial fails for a while.
-  // Neither the retries nor the resume that follows may bring the lane back into what the
-  // session registers, which is the one list its consumer is built from (INFRA-771).
-  test("a controller whose role ended keeps its lane out of every later retry's registration, and a resume does not get it back", async () => {
-    const topic = "notifications.legion.omp.controller";
+  test("a replaced daemon controller does not restore Slack mentions after a failed redial or a resume", async () => {
+    const topic = slackMentionTopic("C00000000");
     process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "1";
     try {
       let replaced = false;
-      // The daemon refuses the first session's capability once a later start replaced it.
-      const first = await launchedController({
-        sessionId: "ses_controller_first",
+      const first = await daemonController("ses_controller_first", "C00000000", {
         register: (body) =>
           replaced && body.sessionId === "ses_controller_first"
             ? Response.json({ error: "Invalid boot token" }, { status: 403 })
@@ -9084,21 +8400,20 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       });
       const ticks: (() => void)[] = [];
       const refused = Promise.withResolvers<void>();
-      await startOperatorController(first, {
-        ...first.context("ses_controller_first"),
-        setInterval: (callback) => ticks.push(callback),
-        ui: {
-          notify: (message) => {
-            if (message.includes("this session no longer holds it")) refused.resolve();
+      await first.handlers.get("session_start")?.(
+        {},
+        {
+          ...first.context("ses_controller_first"),
+          setInterval: (callback) => ticks.push(callback),
+          ui: {
+            notify: (message) => {
+              if (message.includes("this session no longer holds it")) refused.resolve();
+            },
           },
-        },
-      });
-      // A later `legion controller start` takes the role, and this session's heartbeat is
-      // refused: the lane goes back to the listener.
-      envoyPluginInterface().bootstrappedSession.file = undefined;
-      const second = await createPi();
-      legionExtension(second.pi);
-      await startOperatorController(second, first.context("ses_controller_second"));
+        }
+      );
+      expect(registeredTopics(first.requests, "ses_controller_first")).toContain(topic);
+      first.listener.holder = "ses_controller_second";
       replaced = true;
       for (const tick of ticks) tick();
       await refused.promise;
@@ -9115,7 +8430,6 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       });
       natsConnections.find((candidate) => candidate.name === "omp-ses_controller_first")?.drop();
       await reconnecting.promise;
-      await refused.promise;
       // Each retry schedules the next on the long interval, and the next reconnect succeeds.
       const relaySubject = deliverSubject("ses_controller_first");
       const reopened = Promise.withResolvers<void>();
@@ -9157,47 +8471,72 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         "ses_controller_first"
       );
       expect(afterRetries).toContain("notifications.agent.ses_controller_first");
-      expect(afterRetries).not.toContain(topic);
+      expect(
+        interestTopics(
+          first.requests.slice(requestsAfterEnd),
+          "/v1/interests/subscribe",
+          "ses_controller_first"
+        ).flat()
+      ).not.toContain(topic);
 
-      // The replaced session is resumed in a new process: nothing in the registry brings the
-      // lane back into what it registers.
+      // A new process resumes the replaced session with the boot token the daemon revoked.
       envoyPluginInterface().bootstrappedSession.file = undefined;
       const requestsBeforeResume = first.requests.length;
 
       const resumed = await createPi();
       legionExtension(resumed.pi);
       const context = first.context("ses_controller_first");
-      const { notices } = await startRefusedController(resumed, {
-        ...context,
-        sessionManager: {
-          ...context.sessionManager,
-          getBranch: () => [
-            { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
-          ],
-        },
+      const { errors } = await loggedErrors(async () => {
+        await expect(
+          Promise.resolve(
+            resumed.handlers.get("session_start")?.(
+              {},
+              {
+                ...context,
+                sessionManager: {
+                  ...context.sessionManager,
+                  getBranch: () => [
+                    { type: "custom", customType: "envoy-role-claim", data: { role: first.token } },
+                  ],
+                },
+              }
+            )
+          )
+        ).rejects.toThrow("process would exit");
       });
-      expect(notices).toEqual([
-        claimRefused("POST /legion/v1/claims/register failed with 403: Invalid boot token"),
-      ]);
+      expect(errors).toContain(
+        "[legion] claims/register for the controller failed (403): Invalid boot token"
+      );
+      expect(first.exits).toEqual([1]);
+      expect(first.holder()).toBe("ses_controller_second");
+      expect(
+        interestTopics(
+          first.requests.slice(requestsBeforeResume),
+          "/v1/interests/subscribe",
+          "ses_controller_first"
+        ).flat()
+      ).not.toContain(topic);
       const resumedRegistration = registeredTopics(
         first.requests.slice(requestsBeforeResume),
         "ses_controller_first"
       );
       expect(resumedRegistration).toContain("notifications.agent.ses_controller_first");
-      expect(resumedRegistration).not.toContain(topic);
     } finally {
       jest.useRealTimers();
       delete process.env.ENVOY_RESUBSCRIBE_DELAY_MS;
     }
   });
 
-  test("a session switch in the controller registers the new session", async () => {
+  test("a controller session switch registers the new session without making the launch command claim again", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_before" });
     await startOperatorController(controller, controller.context("ses_controller_before"));
     await controller.handlers.get("session_switch")?.(
       {},
       controller.context("ses_controller_after", "/tmp/ses_controller_after.jsonl")
     );
+    expect(await runStartCommand(controller, controller.context("ses_controller_after"))).toEqual([
+      NOTHING_TO_DO,
+    ]);
 
     const registrations = controller.requests.filter(
       (request) => request.path === "/legion/v1/claims/register"
@@ -9210,6 +8549,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "/legion/v1/claims/register",
       "/legion/v1/claims/register",
     ]);
+    expect(controller.sentUserMessages).toEqual([]);
   });
 
   // Oh My Pi runs one event's handlers extension by extension in manifest order (envoy.ts, then
@@ -9218,27 +8558,23 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   // packages/coding-agent/src/extensibility/extensions/runner.ts at the pinned fork release), so a
   // slow rebind can still be running when legion.ts reclaims. Nothing may depend on the order.
   for (const order of ["envoy.ts", "legion.ts"] as const) {
-    test(`keeps its controller topic open across /new and /resume when ${order} handles the switch first`, async () => {
-      const topic = "notifications.legion.omp.controller";
+    test(`moves the role and direct inbox across /new and /resume when ${order} handles the switch first`, async () => {
       const controller = await launchedController({ sessionId: "ses_controller_before", order });
       const before = controller.context("ses_controller_before");
       await startOperatorController(controller, before);
-      // The topic is open while the session follows it and the newest registration under the
-      // session's own id carries it: the listener builds that session's consumer from that list,
-      // so a switch that dropped either would leave the controller deaf on its lane.
-      const openFor = async (sessionId: string, context: SessionContext) => {
-        expect(await followedTopics(controller, context)).toContain(topic);
-        const registered = registeredTopics(controller.requests, sessionId);
-        expect(registered).toContain(`notifications.agent.${sessionId}`);
-        expect(registered).toContain(topic);
+      const expectRoleAndInbox = (sessionId: string) => {
+        expect(controller.holder()).toBe(sessionId);
+        expect(registeredTopics(controller.requests, sessionId)).toContain(
+          `notifications.agent.${sessionId}`
+        );
       };
-      await openFor("ses_controller_before", before);
+      expectRoleAndInbox("ses_controller_before");
 
       for (const sessionId of ["ses_controller_new", "ses_controller_resumed"] as const) {
         const reason = sessionId === "ses_controller_new" ? "new" : "resume";
         const context = controller.context(sessionId, `/tmp/${sessionId}.jsonl`);
         await controller.handlers.get("session_switch")?.({ reason }, context);
-        await openFor(sessionId, context);
+        expectRoleAndInbox(sessionId);
       }
     });
   }
@@ -9262,9 +8598,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       "/legion/v1/claims/register"
     );
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(natsConnections.flatMap((connection) => connection.subjects)).not.toContain(
-      "notifications.legion.demo.controller"
-    );
+    expect(envoyPluginInterface().controllerSession).toBeUndefined();
   });
 
   test("refuses before claiming the role when the registration names another controller role", async () => {
@@ -9284,14 +8618,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ),
     ]);
     expect(controller.requests.map((request) => request.path)).not.toContain("/v1/roles/set");
-    expect(natsConnections.flatMap((connection) => connection.subjects)).not.toContain(
-      "notifications.legion.demo.controller"
-    );
+    expect(envoyPluginInterface().controllerSession).toBeUndefined();
   });
 
   test("a controller without LEGION_PROJECT refuses before it registers", async () => {
-    // Registering replaces the running controller's session and secret, so a claim that cannot
-    // name its topic must stop before it.
+    // Registering replaces the running controller's session and secret, so the project is
+    // required before that write.
     const controller = await launchedController({ sessionId: "ses_controller_no_project" });
     delete process.env.LEGION_PROJECT;
 

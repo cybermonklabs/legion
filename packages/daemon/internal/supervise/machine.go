@@ -7175,7 +7175,7 @@ func (m *Machine) abandonedSession(why string) AbandonedSession {
 func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		m.lostCause = ""
-		if e := m.claim.EndedWork; e.Tells() {
+		if e := m.claim.EndedWork; m.claim.Role != claim.RoleController && e.Tells() {
 			m.log.Info("supervise: the claim abandons its session, so the record of what the old session's process ended is not told to the fresh agent; the abandoned session's sentence says that work is gone",
 				"session", m.claim.Session, "cause", e.Cause, "ended", e.Generation)
 		}
@@ -7184,26 +7184,14 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 	m.admitted.Store(nil)
 }
 
-// forgetStored makes on c every stored-field change of forgetting the session the claim records:
-// the session and its file are cleared, and where c holds one to leave — abandoned names it — the
-// session is recorded as abandoned, with why it was (AbandonedSession), since nothing else keeps
-// where it went and the fresh agent is told of it in its first task (abandonedTask). The turns
-// reported for that session go with it (Claim.TurnOutcomes): the next agent is one the provider has
-// refused nothing of, so the claim's run of refused turns starts again. The mark of a start Oh My
-// Pi resumed by the session's id goes with it too (Claim.AgentResumeGeneration).
+// forgetStored keeps the abandoned session's identity and reason after clearing its live
+// session and file. It resets the counters and replay marks that belong to the old session.
 //
 // It changes c alone. forget runs the memory-only state beside it (forgetMemory).
 //
-// A fresh session is not told the old session's record of what the last let-go of its process
-// ended (EndedWork): a record that still tells is marked told, by no delivery (ToldBy empty), so no
-// take-back of a confirmation ever untells it (untellBy). The abandoned session's sentence
-// already says that the turns, tool calls, subagents and background jobs of the old session are
-// gone, and the fresh agent started none of them, so the record's sentence would tell it that work
-// it never had has stopped. A record that tells beside an abandoned session that tells is therefore
-// always one of the fresh session's own processes, and each reader tells both: the prompt's
-// composer (Delivery.message), the delivery of the record alone (queueRelaunch), and the ready's
-// sentence for an architect's catch-up (the daemon's applyTerminal). A delivery of the record alone
-// that the claim still holds has nothing left to say, and its next send retires it (sendPending).
+// The fresh session did not own the old process's work. Mark its record told without a delivery
+// ID so a take-back cannot expose it. A record that still tells belongs to the fresh session.
+// If a pending relaunch delivery no longer has a record to send, sendPending retires it.
 //
 // It puts the claim's run of provider-error turns back to zero as well (Claim.ProviderErrorRun).
 // The run counts the turns one session had refused in a row, and the new session has had none, so

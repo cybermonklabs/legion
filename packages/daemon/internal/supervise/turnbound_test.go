@@ -16,12 +16,10 @@ import (
 // default, dispatch://INFRA-2045 R2).
 const turnBound = 90 * time.Minute
 
-// inATurn is the controller handed its start message and in the turn that message began, a second
-// after the harness clock's moment, so its start is after the last turn's end (Claim.OpenTurn
-// reads a start and an end at one moment as closed): the turn whose start a TurnPastBound names.
+// Move the clock forward so this turn starts after the previous one ends.
 func (h *harness) inATurn() time.Time {
 	h.t.Helper()
-	h.must(RequestDeliver{Claim: h.token, Task: controllerStart})
+	h.must(RequestDeliver{Claim: h.token, Task: controllerOperatorTask})
 	h.advance(time.Second)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -83,7 +81,7 @@ func TestAControllerTurnOpenPastItsBoundIsEnded(t *testing.T) {
 
 		h.wantResumedSince(resumes, spawns, session)
 		h.wantEnds(1)
-		if p := h.claim().Pending; p == nil || p.Task != controllerStart {
+		if p := h.claim().Pending; p == nil || p.Task != controllerOperatorTask {
 			t.Fatalf("the relaunched controller holds %+v, want the task its ended turn served still owed", p)
 		}
 	})

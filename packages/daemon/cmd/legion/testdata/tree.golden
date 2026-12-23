@@ -21,6 +21,7 @@ legion config
 legion config check	--config string
 legion config reference	--json bool
 legion controller
+legion controller prompt	--repository-role string	--terminal bool
 legion controller start	--config string	--daemon-url string
 legion gh	hidden	words unread
 legion git	hidden	words unread

@@ -67,6 +67,7 @@ const (
 	// controller's, which shares no words with it, so no listing holds one inside the other.
 	issueCreateProbeTitle      = "issue-create probe"
 	issueCreateControllerTitle = "controller create probe"
+	issueCreateControllerTask  = "Run the controller's issue-create probe."
 	// issueCreateCloseReason is the reason the control closes its architect's probe issue with.
 	issueCreateCloseReason = "Closed by the issue-create production proof: the negative control's Dispatch, built from before DISPATCH_ISSUE_CREATE_SCOPE, let the architect's 'issue-create probe' create this issue, and the check read that as a fail."
 	// issueCreateProductionResources sizes both pods below the defaults, so the controller's pod
@@ -281,14 +282,9 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	// Registered before the daemon starts, so it runs once the daemon has stopped.
 	t.Cleanup(func() { sweepIssueCreateArm(t, in, arm.namespace, evidence) })
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
-	// The stand-in drives a launch's script on any turn of its session, prompted or not, and the
-	// controller's only once the architect has finished its own: a turn of the controller's before
-	// then, its start message's (ControllerStartMessage) or a wake of the daemon's, ends with no
-	// call. The driver requests each script's turn with a kept message to its launch's role topic,
-	// which the listener holds for that role's first holder, so the probe waits on no turn of the
-	// seeded task or the daemon's own wakes: the architect's now, the controller's once the
-	// architect is done. A wake of the daemon's between the architect's end and that message can
-	// run the controller's calls first.
+	// The listener keeps each addressed probe for its role's first holder. Send the
+	// controller's probe only after the architect has finished. Neither script needs
+	// an automatic startup prompt.
 	awaitScript := func(what string, scripted claim.Token, bound time.Duration) {
 		r.await(what, bound, func() bool {
 			// A launch the daemon gave up on ends the wait with its cause, not the wait's bound.
@@ -306,7 +302,7 @@ func runIssueCreateArm(t *testing.T, in issueCreateInputs, arm issueCreateArm) {
 	}
 	awaitScript("the architect's scripted calls", architect, 30*time.Minute)
 	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(controller),
-		"Run the issue-create probe.", nil, "issue-create-controller-"+issue, rigLaunchSession); err != nil {
+		issueCreateControllerTask, nil, "issue-create-controller-"+issue, rigLaunchSession); err != nil {
 		t.Fatalf("publish the controller's turn: %v", err)
 	}
 	awaitScript("the controller's scripted calls", controller, 10*time.Minute)
@@ -1023,18 +1019,16 @@ func (s *issueCreateStandin) ServeHTTP(w http.ResponseWriter, req *http.Request)
 	s.note(kind, token, step.id)
 }
 
-// launch is the launch m is from: the one whose own role topic its system prompt names first
-// (ownTopic), and otherwise the project's controller where m's conversation holds the start
-// message the daemon gives each controller it launches as its session's first turn
-// (ControllerStartMessage). The controller's addressing names no role topic of its own
-// (controllerSpawnSpec), and no other launch is sent that message.
+// The architect's system prompt names its role topic. The controller's does not,
+// so the stand-in starts that script only on the probe addressed to its role.
+// The issue.created actor check independently confirms which session ran it.
 func (s *issueCreateStandin) launch(m roleProfileMessages) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if token := ownTopic(m.systemText(), func(token string) bool { _, ok := s.scripts[token]; return ok }); token != "" {
 		return token
 	}
-	if !strings.Contains(m.userText(), ControllerStartMessage) {
+	if !strings.Contains(m.userText(), issueCreateControllerTask) {
 		return ""
 	}
 	for token := range s.scripts {

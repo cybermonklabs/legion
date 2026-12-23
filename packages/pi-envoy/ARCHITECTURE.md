@@ -25,7 +25,9 @@ claude-envoy is the same design for Claude Code.
 
 - A card reaches the session as an aside that triggers a turn, never as a steer:
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
-  The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
+  The exceptions are an idle card during the Remote Procedure Call (RPC) startup drain and an inert card handed only to a settled host.
+  The first starts one wake after the drain (`src/card-wake.ts`).
+  The second starts no turn (`src/unwritten-frames.ts`).
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
@@ -35,7 +37,19 @@ claude-envoy is the same design for Claude Code.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
+- The plugin interface names the session that holds the controller claim.
+  Losing or releasing the role clears only that session's identity.
+
+- A Legion controller is told every event delivered to its conversation; a person's targeted Dispatch request is checked against Dispatch's stored copy first.
+
+- Local diagnostics and shell results go to the live controller's host notification and log, not its model.
+  The host notification can be an unshown frame in RPC mode.
+  Envoy still records handled deliveries in the ledger.
+  The controller's requests omit Dispatch-first, session answers, and visible local notices already present in the transcript.
+  The listener does not identify which service sent a sessionless message, so broker receipts and matching sends both reach the model as cards.
+
+- A controller does not restore the retired `notifications.legion.<project>.controller` interest.
+  Role claims and Slack mention subscriptions use their own paths.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.

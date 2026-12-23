@@ -1,7 +1,6 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
 /** The branch record of the Dispatch instructions inserted in the main conversation. */
@@ -22,6 +21,8 @@ interface RuntimeContextRecord {
 }
 
 export const USER_TURN_ORIGIN_ENTRY = "envoy-user-turn-origin";
+/** The tag older builds left on automatic controller startup turns in saved transcripts. */
+export const LEGACY_CONTROLLER_START_TAG = "legion:controller-start";
 export type LegionTurnOrigin = "legion-controller" | "legion-daemon";
 export type UserTurnOrigin = LegionTurnOrigin | "interactive" | "dispatch" | "rpc" | "ordinary";
 
@@ -287,10 +288,6 @@ export function nativeUserTurn(message: unknown): message is NativeUserTurn {
   );
 }
 
-export function isControllerStartTurn(turn: NativeUserTurn): boolean {
-  return turn.role === "user" && turn.tag === CONTROLLER_START_TAG;
-}
-
 export function journalUserTurn(raw: unknown): NativeUserTurn | undefined {
   const entry = fields(raw);
   if (entry?.type === "message" && nativeUserTurn(entry.message)) return entry.message;
@@ -337,7 +334,8 @@ export class UserTurnOrigins {
       const origin = data?.origin;
       if (
         typeof data?.message_entry_id === "string" &&
-        (origin === "legion-daemon" ||
+        (origin === "legion-controller" ||
+          origin === "legion-daemon" ||
           origin === "interactive" ||
           origin === "dispatch" ||
           origin === "rpc" ||
@@ -388,10 +386,6 @@ export class UserTurnOrigins {
       this.#observed.size === 0 ? undefined : this.#observed.get(userTurnKey(message));
     if (observed !== undefined) observed.bound = true;
     const existing = this.#written.get(id);
-    // The controller tag is already durable; it needs no second journal record.
-    if (!dispatch && existing !== "dispatch" && isControllerStartTurn(message)) {
-      return "legion-controller";
-    }
     if (existing !== undefined) return dispatch ? "dispatch" : existing;
     const newTerminalTurn =
       this.#historicalTerminalTurns !== undefined && !this.#historicalTerminalTurns.has(id);

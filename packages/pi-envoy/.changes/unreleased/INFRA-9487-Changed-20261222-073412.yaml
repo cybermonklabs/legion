@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A live Legion controller receives Envoy diagnostics and shell results through host notifications
+  and the log. Its model requests omit those diagnostics, Dispatch-first, and session answers.
+  Messages that match the format of a secrets broker receipt still reach the model. Envoy drains
+  startup cards before it starts a turn.
+time: 2026-12-22T07:34:12Z
+custom:
+    Issue: INFRA-9487

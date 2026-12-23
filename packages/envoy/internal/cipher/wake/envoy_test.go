@@ -59,6 +59,13 @@ func TestNotifyPresentsTheAccountToken(t *testing.T) {
 	// The body is read as the listener's send route reads it.
 	var gotBody listenerwire.SendRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			if r.URL.Path != "/v1/registry/sess-123" || r.URL.Query().Get("include") != "unresponsive,stopped" {
+				t.Errorf("registry read has wrong destination or state filter: %s", r.URL.String())
+			}
+			_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: "sess-123"})
+			return
+		}
 		gotMethod = r.Method
 		gotPath = r.URL.Path
 		gotAuth = r.Header.Get("Authorization")
@@ -116,6 +123,10 @@ func TestNotifyPresentsTheAccountToken(t *testing.T) {
 
 func TestNotifySwallowsServerErrorAndLogsIt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()

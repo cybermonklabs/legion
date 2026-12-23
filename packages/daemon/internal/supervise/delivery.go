@@ -670,15 +670,15 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
-	if c.Abandoned.Tells() {
+	abandoned := c.Abandoned.Tells()
+	if abandoned && c.Role != claim.RoleController {
 		// The task's instruction ends the last sentence before the task, so the abandoned
 		// session's carries it only where no record's sentence follows it.
 		prefix, carried.abandoned = abandonedTask(c, &d, !relaunch && !c.EndedWork.Tells() && !again), true
 	}
-	// oldTurn is whether a turn this task was taken back from is the abandoned session's, whose
-	// sentence stands in place of the notes of that turn: an abandoned session still tells, and
-	// no record of the fresh process says the task was in a turn of its own.
-	oldTurn := c.Abandoned.Tells() && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
+	// A taken-back task can predate the session that receives it. Do not describe it as
+	// that session's interruption unless a record of the session's own process says so.
+	oldTurn := abandoned && !(c.EndedWork.Tells() && c.EndedWork.TaskTurn)
 	switch {
 	case relaunch:
 		// Its text is the record's sentence already.
@@ -1712,9 +1712,8 @@ func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
 // (Deps.RootHears). Only a root architect's task of a run is put to the answer (asksRoot): it names
 // no phase, so the phase check never drops it, and the decisions it names are told at its own
 // confirmation, so a prompt while the tree is parked, lingering or waiting for its slot would tell
-// them to an architect no run of the root owns. Every other delivery — a phase worker's, an
-// operator's, a production check's look, the controller's start message — is sent as it always was,
-// and a daemon with no workflow configured supplies no answer, where every delivery is sent.
+// them to an architect no run of the root owns. Other deliveries do not ask the workflow.
+// A daemon with no workflow configured supplies no answer, so it sends every delivery.
 func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
 	if !m.asksRoot(d) {
 		return true, nil
@@ -3076,18 +3075,8 @@ func (c Claim) sentAgain(d Delivery) bool {
 // abandoned (forgetStored): one whose last turns the provider refused, one left behind by a
 // fresh session the operator or the controller asked for or by the operator's forget-session
 // (forgottenBy), one no session store holds any more, one left behind by a start for another agent
-// than the one whose session the claim held (revive), or one the daemon replaced for the project
-// controller (replaceEndedSession, replaceAgedSession). Nothing in a new session says that an
-// older one existed, so a worker reading an empty transcript takes its task for a fresh start and
-// does again what is already pushed (item 4 of the refusal section of the phase-workflow spec). It
-// names the session that was left behind and why in the words the claim recorded, and then the
-// two things that outlive a session: the branch of the delivery's task (d.BranchOf(c.Issue)), and
-// the handoff records the issue's phases wrote on the Dispatch issue.
-//
-// The controller works no checkout and has no architect, so it is told neither: its sentence
-// (controllerAbandonedTask) names the session it replaces and why, and says that Envoy messages
-// sent to that session may be lost, before the start message its keeper sends it
-// (dispatch://INFRA-2045 R4).
+// than the one whose session the claim held (revive). A worker with an empty transcript might
+// repeat work already pushed, so the sentence points it to the branch and the handoff records.
 //
 // last is whether this sentence is the last one before the task, and so ends in the task's own
 // instruction: in front of a task with no record's sentence after it. Where the record's sentence
@@ -3109,9 +3098,6 @@ func (c Claim) sentAgain(d Delivery) bool {
 // lost and must not be repeated. That holds whether the start of the new agent left the session
 // behind or the earlier agent lost it before that start.
 func abandonedTask(c Claim, d *Delivery, last bool) string {
-	if c.Role == claim.RoleController {
-		return controllerAbandonedTask(c, last)
-	}
 	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
 		d.BranchOf(c.Issue), c.Issue, handoffWords())
@@ -3134,22 +3120,6 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 		if last {
 			sentence += " Then continue the task."
 		}
-	}
-	return sentence + "\n\n"
-}
-
-// controllerAbandonedTask is abandonedTask for the project's controller: the session it replaces
-// and why, quoted as abandonedTask quotes them, that the old session's work is gone, and that an
-// Envoy message sent to the old session may never reach this one, so the controller reads the
-// records its start procedure reads rather than wait for a message it may never get.
-func controllerAbandonedTask(c Claim, last bool) string {
-	sentence := fmt.Sprintf("The session this controller ran before this one, %q, was replaced by this one: %q. "+
-		"This session is a new one: the turns, tool calls, subagents and background jobs of that session are "+
-		"gone, and Envoy messages sent to that session may be lost, so read the daemon's state and the Dispatch "+
-		"records your start procedure reads before you act on any of that session's work.",
-		c.Abandoned.Session, c.Abandoned.Why)
-	if last {
-		sentence += " Then continue the task."
 	}
 	return sentence + "\n\n"
 }

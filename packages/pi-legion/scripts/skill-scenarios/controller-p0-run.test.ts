@@ -333,13 +333,6 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-/** T36's cap on its controller's sent start-turn mark (rig.sh's
- *  SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, which the pane gets as ENVOY_STARTUP_TURN_CAP_MS). The
- *  daemon stand-in sends no start, so the kept tick's card waits out pi-envoy's cap from the mark's
- *  send before its wake starts the turn: 30 s unset (STARTUP_TURN_CAP_MS). Every scored run keeps
- *  the 30 s. */
-const T36_STARTUP_TURN_CAP_MS = "3000";
-
 test.skipIf(skip)(
   "controller-p0 T36: the label's controller receives its kept tick, runs one turn and exits idle",
   () => {
@@ -356,9 +349,7 @@ test.skipIf(skip)(
     const work = path.join(workRoot, "kept-tick");
     try {
       runShell(work, [rig, "profile", "tick", root]);
-      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"], {
-        env: { SKILL_SCENARIOS_STARTUP_TURN_CAP_MS: T36_STARTUP_TURN_CAP_MS },
-      });
+      const output = runShell(work, [rig, "batch-scored", "controller-p0", "1", "tick"]);
       const name = "controller-p0-claude-tick-1";
       const run = path.join(work, "maps", "runs", name);
       const read = (file: string) => readFileSync(path.join(run, file), "utf8");
@@ -394,7 +385,6 @@ test.skipIf(skip)(
         `DISPATCH_TOKEN_FILE=${realpathSync(work)}/services/dispatch-token\n`
       );
       expect(paneEnv).not.toContain("DISPATCH_TOKEN_BROKER=");
-      expect(paneEnv).toContain(`ENVOY_STARTUP_TURN_CAP_MS=${T36_STARTUP_TURN_CAP_MS}\n`);
       expect(existsSync(path.join(run, "bin", "agent-secrets"))).toBe(true);
       const controllerRoot = path.join(
         root,

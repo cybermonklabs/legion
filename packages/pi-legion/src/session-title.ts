@@ -29,7 +29,7 @@ export function legionSessionTitle(
 /**
  * Gives the session `title` unless a person already chose its title. Oh My Pi stores a title in the
  * session's header with its source: `auto` for one its title model generated from the first
- * message (an interactive controller's `Legion Controller Start Procedure`), `user` for a rename
+ * message, `user` for a rename
  * (`/rename`, the RPC `set_session_name`, or an extension's `pi.setSessionName`, which the host
  * records as `user` too). So a session with no title, or an `auto` one, gets `title`; a resumed
  * session already carrying `title` is left as it is, and so is any other title whose source is not

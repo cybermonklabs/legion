@@ -42,26 +42,8 @@ export interface EnvoyPluginInterface {
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
   /** The transcript of the session this process bootstrapped as its Legion identity. */
   readonly bootstrappedSession: { file: string | undefined };
-  /**
-   * The session whose first turn is the Legion controller's start turn, and when its start was
-   * sent (ms since epoch), `sentAt` undefined while the start is due but not sent yet; undefined
-   * while there is none. A daemon controller marks the start due at `session_start` and sent
-   * before `claims/ready`. After that ready the daemon sends its prompt.
-   * The operator's controller marks the start due at `session_start` if it has a start message,
-   * then claims from `/legion-controller-start` after Oh My Pi's startup.
-   * A claim that sends it a start message to an idle session marks it sent before the send. A start
-   * message queued as a follow-up behind a turn the operator already started marks nothing, since
-   * that session's first run has already started and its `agent_start` cleared an unsent mark. It
-   * is cleared once that session's first run starts or the session shuts down, an unsent mark
-   * once a controller claim fails before the send with no other claim queued behind it or hands
-   * over to a new session, and a sent one when the host fails the start message's send (the
-   * operator-launched controller's). The Envoy entry reads it
-   * (`packages/pi-envoy/src/card-wake.ts`): while it names the Envoy entry's own live session,
-   * sent less than 30 s ago or unsent however long ago, a card that arrived while that session
-   * started takes no turn, and its wake waits for the start turn. Only the mark going ends an
-   * unsent mark's hold.
-   */
-  startupTurn: { readonly session: string; readonly sentAt: number | undefined } | undefined;
+  /** The live session that holds the controller's Envoy role, if any. */
+  controllerSession: string | undefined;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -106,7 +88,7 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
-    startupTurn: undefined,
+    controllerSession: undefined,
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;
