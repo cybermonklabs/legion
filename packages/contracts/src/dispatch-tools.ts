@@ -24,8 +24,6 @@ import {
 } from "./dispatch-api-constants";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
-  ARTIFACT_NAME_EXISTS_RULE,
-  ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -38,8 +36,6 @@ import {
   PATH_KEEPS_BYTES,
   PROJECT_KEY_PATTERN,
   SEARCH_KINDS,
-  SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
-  SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_MAX,
   uploadTypeFrom,
 } from "./dispatch-tools-constants";
@@ -2597,36 +2593,52 @@ export const dispatchToolSpecs = [
       precondition: { blocks: [{ id: "table-123", token: "sha256:current-table-token" }] },
     },
     description:
-      "Apply deterministic document edits: replace or delete quoted text, insert markdown at an anchor, retype an identified paragraph or typed block into a schema-declared typed block, delete or move a whole block by its id, or delete a table row or column in place. " +
-      "Do not use it for review feedback or for reading; use dispatch comment, dispatch suggest, or dispatch doc-read instead. " +
-      "For replace, delete, and quote anchors, find text as rendered: inline Markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A find that opens with a list marker ('- ', '5. ', with an optional '[ ] ' or '[x] ' after it) and matches no text as written selects an item of that kind of list whose text starts with the rest, its number not matched and a box matching only a task item in that state. A find or quote anchor stays inside one block, and in a table inside one cell: ' | ' is the boundary markdown writes between two cells, not text a cell holds, so a quote that runs across cells is refused, naming the cells; change several cells with one operation per cell in the same batch, and anchor on one cell's text. replace parses with as markdown, as insert parses its markdown: a with that parses to one paragraph is the new text of the matched span, and one that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, so a marker of a different kind from the block's own opens the block it names ('4. Design' is an ordered list, which a heading cannot hold) unless you escape it ('4\\. Design'). A with that opens with a marker of the same kind as the matched block's own would write it twice and is INVALID_OP - including prose that merely looks like one ('1999. was a year' into an ordered item), which you write as text by escaping it ('1999\\. was a year'). The exceptions are an item a find's list marker selected (it matched no text as written): replace(find=\"5. Old\", with=\"5. New\") gives the item the text 'New' under its own number, and a with that is the marker alone is INVALID_OP; and a heading rename whose find carried a heading marker: replace(find=\"## Old\", with=\"## New\") gives '## New', where a different level applies only when find named the heading's actual level (find \"## Old\" with \"### New\" makes it an h3), since '# ' selects a heading without naming its level. A task item (`- [ ]` / `- [x]`) is ticked the same way: when find matches from the start of the item's text and with opens with '[x] ' or '[ ] ', the opening sets the item's box and the rest is its new text (replace(find=\"Write it\", with=\"[x] Write it\") ticks it); the same opening over a plain list item or a paragraph stays literal text. Any non-empty with that renders to no text - whitespace alone - is INVALID_OP rather than a silent deletion; pass an empty with to delete the matched text on purpose - a list item, quote, typed block or footnote definition left holding only the emptied paragraph keeps it. " +
-      "The blocks a with writes are refused, with the document unchanged, where the block holding the match cannot hold them: a heading and any cell of a table, which hold one line of text, and a typed block whose content rule they break - write that block's new text alone, and insert the blocks beside it (beside a typed block, anchor the insert on the typed block's own block:<id>). A hard break in with is INVALID_OP when the matched text is in a heading or a table cell, which are written on one line. In a table cell, with is the cell's text: write a | in it bare, in code too, since code whose text has an odd run of backslashes right before a | cannot be stored in a cell and is INVALID_OP, naming the cell. " +
-      "A delete whose find is a block's entire text removes the block (a list emptied of its items goes too), and one whose find's list marker selected an item removes that whole item, the items nested in it included; delete with block removes any block by id, and move with block relocates one. A delete or retype that would take an ask block out of the document while its ask is open is refused, with nothing sent; an answered ask block stays in its document (only a resolved one may be removed, and an agent's removal or retype of an answered one is refused 409 ANSWERED_ASK_KEPT). delete_row and delete_column take a table block and a zero-based index, preserving the table block id and refusing to remove cells with open asks or unresolved comments. " +
-      "The ops apply in order, each reading the document as the ops before it left it, and none removes or changes a block it does not name: a delete of a block removes all it holds but the blocks an earlier insert or move wrote into it, so a list an earlier insert joined to it stays where it stood. An op whose block field names a block an earlier delete with block removed, that block or one inside it, is refused with INVALID_OP naming that delete; an after or before anchor block:<id> naming such a block, and an op naming any other block, text or heading an earlier op removed, get TARGET_NOT_FOUND, the document unchanged. " +
-      'Insert and move anchors also accept "start", "end", "heading:<exact heading text>", and "block:<id>"; dispatch doc-read --blocks lists every block\'s id, type, opening words and token, and each table\'s rows and cells with the indexes delete_row and delete_column take (GET /api/v1/artifacts/{artifact UUID}/blocks serves the same list). ' +
-      `${DOC_EDIT_ANCHOR_PLACEMENT_RULE} ` +
-      'An insert writes inside a block instead with into, "block:<id>", after that block\'s last child: that is how a reading goes into a decision or an answered ask. ' +
-      "Optionally require the state just read: precondition selects exactly one of a document token from dispatch doc-read, or block {id, token} values from dispatch doc-read --blocks. A block guard must include the block each op names or whose text it matches, and for a move the block it moves; Dispatch resolves quote targets and rejects an uncovered batch rather than applying it, naming each block it lacks. A guarded removal is refused when it takes a block that neither the guard names nor a named block contains, such as the nested lists of a list item a find's marker selects: it is refused with PRECONDITION_FAILED and nothing is written, and the refusal's unguarded_blocks, and a line of it, name each such block with the token it carries now. A list or quote a removal empties of blocks the guard covers is taken. A typed block a replace's with of blocks rewrites in place under its own id the guard need not name: the result's unguarded_blocks, and a line of the result, name each such block the guard left out with the token it carried before the edit, and naming it in the guard refuses the edit with PRECONDITION_FAILED if it changed. Use a document token for insert or move, which depend on document order. Prefer block tokens when the covered content blocks are independent sections. Tokens include inline marks, so a fresh human comment also makes a stale edit fail. A PRECONDITION_FAILED carrying unguarded_blocks is answered by comparing each block's token there with the token your own read listed for it, never by sending the token it names: where they match, add the block to precondition.blocks at the token you read and send the edit again; where they differ, or your read listed no token for it, another writer changed or added that block since your read, so read the document again before you remove it. Any other PRECONDITION_FAILED means re-read. " +
+      "Edit a live document in one ordered batch. Use --ref, --issue with optional --artifact, or --project with --artifact. " +
+      "Use dispatch comment or dispatch suggest for feedback. Use dispatch doc-read for the text.\n\n" +
+      "Use replace or delete with quoted text. Use insert with an anchor. Use move or delete with a block ID. " +
+      "Use retype to change a paragraph or typed block to a supported typed block. " +
+      "Use delete_row or delete_column with a table ID and zero-based index from dispatch doc-read --blocks. " +
+      "The table keeps its ID. Dispatch refuses removal of cells with open asks or unresolved comments. Resolve them first. " +
+      "Dispatch refuses removal or retyping of open ask blocks. A session also gets ANSWERED_ASK_KEPT for an answered block. Keep the answer in the document.\n\n" +
+      "Each operation sees the previous operations' changes. A block delete removes its original descendants but keeps blocks inserted or moved there earlier in the batch. " +
+      "If the block field names a block deleted earlier by ID, INVALID_OP identifies that delete. Reorder only if that still makes the intended edit. " +
+      "Other missing targets get TARGET_NOT_FOUND, including anchors or text removed earlier in the batch. Nothing was written. Fix the batch before retrying.\n\n" +
+      `${DOC_EDIT_ANCHOR_PLACEMENT_RULE}\n\n` +
+      "Use a document token for insert or move, which depend on document order. Prefer block tokens for independent edits. " +
+      "Include each named or matched block in a block guard. Include the block a move relocates. " +
+      "A guarded removal can delete descendants of a guarded parent. Otherwise removing an unguarded block gives PRECONDITION_FAILED. " +
+      "Dispatch can remove a list or quote when the deletion empties it of guarded blocks. " +
+      "A replacement that rewrites a typed block in place can succeed without that block's token. " +
+      "The result's `unguarded_blocks` lists those blocks with their previous tokens. Guard them too if a change to them must refuse the batch. " +
+      "A comment can change a token even if the text stays the same.\n\n" +
+      "On PRECONDITION_FAILED with `unguarded_blocks`, compare the current tokens to your last block read. " +
+      "If all match, add those blocks using the tokens you read and retry. " +
+      "If a token differs or is missing from your read, read again before deciding what to remove. " +
+      "On other PRECONDITION_FAILED responses, read again. " +
       `${WRITE_REFUSAL_RETRY} ` +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
-      "The result carries the document token this edit produced, so a chain of guarded edits passes each result's token as the next edit's precondition with no dispatch doc-read between them. " +
-      "A batch that leaves the document exactly as it was mints no version, named or not, and the result says nothing changed and names each operation that did nothing. " +
-      "A change a browser removes while the edit is in flight is never reported as applied: EDIT_LOST_TO_CONCURRENT_CHANGE means the write was refused and nothing was written, so re-read the document and decide again, as with a PRECONDITION_FAILED that carries no unguarded_blocks; lost_ops on a successful result names operations whose text the live document no longer has, because the deletion landed after the version was written. " +
-      "Several paragraphs, or a list, go in one replace, since with writes the blocks its markdown names; blocks beside a block go in one insert, since two inserts at one anchor come out reversed. The result prints the markdown of each block the edit wrote, so read that rather than the document again. " +
-      "Each ask block the edit adds gets the related-item check dispatch ask gets, waiting at most five seconds for all of them together: the result prints, after its first line, `Ask block <id>:` and what that check found, that it found nothing, or that it was not made and why. " +
-      "A block id written as {#id} longer than 256 bytes is stored, but its block is no graph node, so no reference reaches it. " +
-      `The spec holds requirements, design, and decisions - never progress, status, or timestamps. Work still to do is a task in the issue's plan, an issue, or an ask, never a separate document that lists it. ${OWNER_REFERENCE} ${SPEC_WRITING_POINTER}`,
+      "Use the returned `Document token:` for the next document guard. The edit preview has at most 2,000 characters, including block notes. " +
+      "Moved, empty or removed blocks can have a note instead of Markdown. If the result says text is not shown, use dispatch doc-read. " +
+      "A no-op batch creates no version and lists the operations that did nothing. " +
+      "On EDIT_LOST_TO_CONCURRENT_CHANGE, nothing was written. Read the live document and decide again. " +
+      "On success, a `lost_ops` list names edits a concurrent change removed after the version was written. Read the live document again. " +
+      "If the result cannot confirm the edit survived, read again before relying on it. " +
+      "Read `Ask block <id>:` for matches, no matches or why the check did not run. " +
+      "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
+      "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
+      `Put requirements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
-        .describe(
-          "Optional project document artifact id, slug, or filename; primary document by default for an issue."
-        )
+        .describe("Document ID, slug or filename. Omit on an issue to edit its primary document.")
         .optional(),
-      ref: z.string().describe("Optional dispatch:// issue or document reference.").optional(),
+      ref: z
+        .string()
+        .describe("A dispatch:// issue or live document reference without a version pin.")
+        .optional(),
       ops: z
         .array(
           // Strict: every key but `op` is optional, so a misspelled one (`replace` for `with`)
@@ -2638,13 +2650,25 @@ export const dispatchToolSpecs = [
               find: z
                 .string()
                 .describe(
-                  "Text of the target as rendered, for replace or delete; inline markdown (**bold**, `code`) is tolerated and must be balanced; a leading '# ' matches a heading at any level whose whole text is the rest. A delete of a block's entire text removes the block."
+                  "Quote text as rendered for replace or delete. Use balanced inline Markdown to name formatting. After '# ', quote the whole heading at any level. " +
+                    "If a quote starting with a list marker like '- ' or '5. ' finds no literal match, match the start of an item of that list kind. " +
+                    "The item number does not matter. A checkbox must match the task's state. Quote within one block or cell. Edit multiple cells with one operation per cell. " +
+                    "Use block to delete a whole block. Deleting a cell's full text leaves the cell. " +
+                    "Deleting a list item's full text can keep its nested items. Match the list marker to delete the item and its nested items. " +
+                    "Dispatch removes a list when no items remain."
                 )
                 .optional(),
               with: z
                 .string()
                 .describe(
-                  "Replacement text for replace, which every replace names: an empty value deletes the match on purpose. A replace takes op, find, with and occurrence alone, and one without with, or carrying any other key whatever it holds, is refused before it is sent, and by the server with 400 REPLACE_FIELDS, the document unchanged. Inside a code block, with is the code's literal text as sent (line breaks at its end do not survive a read); elsewhere parsed as markdown, as insert's markdown is. Text that parses to one paragraph is written inside the matched block, where a backslash escape keeps prose that merely looks like a marker, a leading '[x] ' or '[ ] ' over a task item's text matched from its start sets the item's checkbox, and any non-empty value that renders to no text is refused - only an empty value deletes the match. Such text keeps every bold, italic, strikethrough, link or code span the match lies wholly inside, so replacing 'said' in '**Sami said bold**' gives '**Sami answered bold**'; a find that spells a span's own markup ('**Sami bold**') lets with decide that span's formatting, keeping it by writing it or dropping it by leaving it off. A find that matched the text as written spells no markup: '2*3*4' in '*a 2\\*3\\*4 b*' is the span's own text, so the italic stays. A find that crosses a span's edge, covering text inside it and text outside it ('wrote this' where only 'this' is a link), is refused with 400 FIND_CROSSES_SPAN, naming the span and the find that keeps the text it names, and nothing is written: spell the span's markup over the part of it find covers ('wrote [this](https://example.com/Sami)', a link with the URL and title it has), which lets with decide that part's formatting. A bold or italic span the find cuts so that its kept part would end or start on a space is refused, and no find keeps that range ('bold now' and '**bold** now' over '**Sami said bold** now'): move the space out of the span. A link the edit removes whole must be spelled as it is wherever find spells it, since the edit would remove a link another writer may have changed: a find, a replace's or a delete's, that spells it with another URL or title is refused the same way, over the link's whole text ('[this](https://wrong.example/9)') or over part of it where the edit removes the rest - a delete whose list marker selects the item holding the link, or a with of blocks, which drops the whitespace beside find - while an edit that removes only part of any other link changes only the text find names, and the rest of the link keeps the document's URL and title. A find, a replace's or a delete's, over part of a link written as its own text (a bare URL, an autolink, a www link, an email address) is refused the same way whatever it spells, since the link would show one address and go to another: find the whole link text the refusal names, with the whole new address in with. A find over the whole text of such a link spells its markup, so with decides the link: an address in with is a link to that address, and words that are no address are written with no link. No find spells strikethrough's markup, so replace the text outside a struck span in an operation of its own. Text that parses to blocks ('---' over a paragraph, a list, a table, two paragraphs) writes those blocks where the match sits, fitted as the editor fits them, and keeps none of the spans the match lies inside; it is refused, with the document unchanged, where the block holding the match cannot hold them: a heading, any cell of a table, and a typed block whose content rule they break. A leading marker of the same kind as the matched block's own is refused either way, since the block renders it already, unless it is a heading rename (where a level named by find is what lets with change it) or an item find's own marker selected. A CR LF or a lone carriage return in it is written as a line feed."
+                  'Give each replace op, find and with, plus optional occurrence. On REPLACE_FIELDS, supply with and remove extra keys. Use "" to delete the match. A nonempty value that renders no text is refused. An emptied paragraph stays if it is the only child of a list item, quote, typed block or footnote.\n\n' +
+                    "In a code block, give literal code. A read omits trailing line breaks. Elsewhere give Markdown. Carriage returns and CRLF become line feeds. One paragraph replaces just the match in its block. Other Markdown replaces the match with blocks and keeps none of the matching text's inline formatting. Use one replace for multiple paragraphs or a list.\n\n" +
+                    "Use one line of replacement text in a heading or table cell. These blocks cannot hold other blocks or hard line breaks. In a cell's replacement text, write | unescaped, including in code. Code with an odd number of backslashes immediately before | is refused. If a typed block cannot hold the replacement blocks, edit its text alone. Insert the blocks beside its own block:<id>.\n\n" +
+                    "Escape prose that starts like a Markdown block, for example '4\\. Design'. A marker that repeats the target block's kind is refused, except in a heading rename or list-marker match. For a heading rename, include a heading marker in find. To change the level, name its actual level instead of using the generic '# ' selector. For a list-marker match, you can repeat the marker and supply new text. A marker alone is refused. To set a task checkbox, match from the start of the item text and begin with '[x] ' or '[ ] '. In other text those prefixes stay literal.\n\n" +
+                    "A literal match inside a block takes priority over Markdown. The occurrence field does not switch to markup matches. " +
+                    "A literal find of '2*3*4' replaces the text without removing surrounding italics. " +
+                    "When find matches by markup instead, with controls the matched span's formatting. " +
+                    "On FIND_CROSSES_SPAN, use the span's markup over the part your quote covers. If your quote names a link removed by the edit, use the exact URL and title. If part of the link survives, it keeps the URL and title. For a bare URL, autolink, www link or email address, match its full text. Give a complete new address or use other text to remove the link. Adjust the range if a split would leave a space at the edge of bold or italic text. You cannot match strikethrough markup. Edit the text outside it separately."
                 )
                 .optional(),
               occurrence: z
@@ -2654,27 +2678,25 @@ export const dispatchToolSpecs = [
               markdown: z
                 .string()
                 .describe(
-                  "Markdown to insert; a CR LF or a lone carriage return in it is written as a line feed."
+                  "Markdown to insert. Carriage returns and CRLF become line feeds. Use one insert per anchor to keep the blocks in order."
                 )
                 .optional(),
               after: z
                 .string()
                 .describe(
-                  'Insert or move after this anchor: a quote of a block\'s text, or one of "start", "end", "heading:<exact heading text>", "block:<id>". ' +
-                    DOC_EDIT_ANCHOR_PLACEMENT_RULE
+                  'Insert or move after a quote of rendered text from one block or cell, "start", "end", "heading:<exact heading text>" or "block:<id>".'
                 )
                 .optional(),
               before: z
                 .string()
                 .describe(
-                  'Insert or move before this anchor: a quote of a block\'s text, or one of "start", "end", "heading:<exact heading text>", "block:<id>". ' +
-                    DOC_EDIT_ANCHOR_PLACEMENT_RULE
+                  'Insert or move before a quote of rendered text from one block or cell, "start", "end", "heading:<exact heading text>" or "block:<id>".'
                 )
                 .optional(),
               into: z
                 .string()
                 .describe(
-                  'Insert inside this block, after its last child: "block:<id>" is the one form it takes. The markdown is read as that block\'s content, so it may hold what only that block holds, such as a reading closing a decision or an answered ask: {"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}. An insert names exactly one of after, before and into. A Dispatch server older than into ignores it and refuses that insert with INVALID_OP naming after or before, writing nothing.'
+                  'Use "block:<id>" to insert after the last child and apply that block\'s content rules. An insert takes exactly one of after, before and into. For example, add a reading inside an answered ask: {"op":"insert","into":"block:a1","markdown":":::reading{#r1}\\nThe agent reads the answer as REST for every service.\\n:::"}. If an older server refuses into with INVALID_OP and asks for after or before, it wrote nothing.'
                 )
                 .optional(),
               block: z
@@ -2699,7 +2721,7 @@ export const dispatchToolSpecs = [
           )
         )
         .describe(
-          `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
+          `Give an array of edits in the order to apply them. Use only the keys the operation takes. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
@@ -2710,30 +2732,29 @@ export const dispatchToolSpecs = [
     name: "dispatch_doc_read",
     example: { issue: "DSP-1" },
     description:
-      "Read a live document or a named document version, or the text of an uploaded file at its latest or named version. " +
-      "Do not use it for issue status, asks, or events; " +
-      "use dispatch read instead. Supply ref, issue, or project plus artifact; issue plus an omitted artifact reads the primary document. " +
-      "A live read returns its document token for an optional dispatch doc-edit precondition. With blocks it lists the live document's blocks instead of its markdown, in document order: each block's id, type, token, anchored comments and asks, and opening words, then its typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, \"##[\", or a control, format or line-separator character prints as one JSON string. It lists each table row by the index delete_row takes and each cell by its row and the column delete_column takes. Block ids, block tokens and those indexes are what dispatch doc-edit takes. " +
-      "A live read's markdown holds no ask block's state or answer, so it uploads back unchanged; beside its document token it prints one `Answered <block id> by <answerer> at <time>: <answer>` line per answered ask block (with the options chosen) and one `Resolved <block id>` line per resolved ask block, each block id JSON-quoted, read from the server's asks. The approval line's content sha256 names the approved version's stored bytes, which differ from a live read's text where they still hold ask attributes; a version read prints those stored bytes and no Answered or Resolved line. " +
-      "After the markdown it prints every open thread anchored on the document in full: an open ask with its id and question and each reply's author, time and text, and a comment thread with its root's id, author, time, quote and text and each reply's author, time and text, in order; a resolved thread, and an ask that is answered or resolved, is not printed. " +
-      "A picture (an uploaded PNG, JPEG, GIF or WebP of at most 3,750,000 bytes, 5 MB once base64-encoded) comes back as an image you see, with its name, type, size and version, every time you ask, including one a read already showed this session; " +
-      "any other file that is not UTF-8 text is described, with the route that serves its bytes. " +
-      "A read of an uploaded file or picture prints, in its header before the file's text, the latest version's token as a `Document token: sha256:…` line, which dispatch artifact's precondition takes for the next version, or a named version's hash as a `Content: sha256:…` line; the text after the header is the stored file unchanged, except that the dispatch command adds a line feed after a file that ends without one and, under Claude Code or Codex, cuts an output past 25,000 characters and writes the whole of it to a file it names. " +
-      OWNER_REFERENCE,
+      "Read a live document, an uploaded file, or a version of either. Use dispatch read for issue status, events or an individual ask. " +
+      "For a live document, use its `Document token:` to guard a dispatch doc-edit. Use --blocks for IDs, block tokens and table indexes.\n\n" +
+      "Live Markdown omits ask states and answers. `Answered` names the block, answerer, time, selected options and answer. `Resolved` names the block. " +
+      "After the Markdown, Dispatch prints every open comment or ask thread anchored to the document. It omits answered and resolved asks. " +
+      "Read a version for the stored Markdown that the approval hash describes. A version read has no separate `Answered` or `Resolved` lines.\n\n" +
+      "For uploaded files and pictures, use the latest `Document token:` to guard a replacement with dispatch artifact. " +
+      "A version read prints `Content: sha256:…` instead. Text keeps its stored bytes except for a final line feed Dispatch adds if missing. " +
+      "Claude Code and Codex name a file containing the full output when they cut it at 25,000 characters. " +
+      "Dispatch shows each requested PNG, JPEG, GIF or WebP up to 3,750,000 bytes with its name, type, size and version. Repeat reads show it again. " +
+      "For other files that do not contain UTF-8 text, Dispatch gives the route that serves the bytes. " +
+      "Pass --ref, --issue with optional --artifact, or --project with --artifact. Select a version with --version or @vN in the reference.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
-        .describe(
-          "Optional project document artifact id, slug, or filename; primary document by default for an issue."
-        )
+        .describe("Document ID, slug or filename. Omit for the issue's primary document.")
         .optional(),
       version: z.number({ int: true, min: 1 }).describe("Optional version number.").optional(),
       blocks: z
         .boolean()
         .describe(
-          'List the live document\'s blocks instead of its markdown, with typed-block attributes and table rows and cells: each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string. Refused with a version or for an uploaded file.'
+          'List blocks in order instead of Markdown. Read IDs, types, tokens, anchored comments and asks, opening words and typed attributes. Use a live read to get zero-based table indexes for delete_row and delete_column. Nonempty attributes use one line each. String lists and strings with quotes, backslashes, "##[" or control, format or line-separator characters use JSON. Use --as-of for past blocks without tokens or anchor counts. Dispatch refuses --blocks with a version or for uploaded bytes.'
         )
         .optional(),
       ref: z
@@ -2753,38 +2774,36 @@ export const dispatchToolSpecs = [
     name: "dispatch_spec_form",
     example: { issue: "DSP-1" },
     description:
-      "Read the form of a document's texts of The Spec, as an approval request would judge them. " +
-      "It lists each statement, check, component purpose and term that breaks the form, with its rule. " +
-      "It writes nothing. " +
-      "It says whether the document is under a root of The Spec, and how many texts it read. " +
-      "With root, it lists each issue under that root and the form of each document that the root covers. " +
-      "With terms, it lists the terms of the document's root in place of the findings, each with its definition and the document that defines it.",
+      "Check whether the spec text meets the form required for approval. This check writes nothing. " +
+      "Findings name the affected text and the rule. If no text breaks the form, the result counts the texts it checked. " +
+      "The approval check covers each configured root's terms document and the spec and Verification document of its descendants. " +
+      "A nested root sets its own scope. If the document is outside that scope, the result explains why its findings do not block approval.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
         .describe(
-          "Optional document artifact id, slug, or filename. Without it, the command reads the latest settled version of the spec and of the Verification document of the issue."
+          "Check this document by ID, slug or filename. Omit on an issue to check its spec and Verification document."
         )
         .optional(),
       version: z
         .number({ int: true, min: 1 })
         .describe(
-          "Optional version number of the document that artifact or ref names: a version belongs to one document, so a version with an issue and no artifact is refused. Without it, the command reads the latest settled version, which an approval request would name."
+          "Check this version of one document. Name it with --artifact or a document --ref. Omit the version to check the latest settled text."
         )
         .optional(),
       root: z
         .string()
         .describe(
-          "An issue key. The command lists each issue under that root, with the form of the spec and the Verification document of each issue. Name no other argument with it."
+          "List scope and counts for the spec and Verification document of each descendant, excluding the root. Use --root alone. Check each document separately for finding details."
         )
         .optional(),
       ref: z.string().describe("Optional dispatch:// document reference.").optional(),
       terms: z
         .boolean()
         .describe(
-          "List the terms of the document's root, each with its definition and the document that defines it, in place of the findings."
+          "List the terms of the document's root, with each definition and its source document, instead of the findings."
         )
         .optional(),
     }),
@@ -2794,53 +2813,28 @@ export const dispatchToolSpecs = [
     name: "dispatch_request_approval",
     example: { issue: "DSP-1", summary: "A live sync replaces the nightly export." },
     description:
-      "Ask a human to approve a document at its current version. Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. Opens an approval ask (Approve / " +
-      "Request changes) in the human's Inbox whose question names the document and version, " +
-      "followed by the summary; the answer pins a review to that version and arrives as " +
-      "artifact.approved or artifact.changes_requested. " +
-      "The request reaches its explicit recipient, else the issue's assignee, else the " +
-      "project's default assignee, so it always reaches a person, and this tool's answer names " +
-      "that person. " +
-      "An open request follows the document: a " +
-      "later version moves it to that version and leaves it waiting on you, as a human's reply in " +
-      "its thread does. Only the first move since the request was opened or handed back sends an " +
-      "event, and never to the session whose version made it; dispatch doc-read shows whom it " +
-      "waits on. Once the revision is complete and " +
-      HUMAN_AGREED_TO_DOCUMENT +
-      ", call this again to hand that same Inbox row back. The request carries nothing new. A " +
-      "call while it already waits on the human hands nothing back: the same summary changes " +
-      "nothing, and a different one is refused, since it would rewrite the card the human is " +
-      "reading. Approve and Request changes each close the request, so the next call opens a new " +
-      "one. Call it once per revision, when the revision is complete, never after each edit. An " +
-      "approval goes stale when the document changes outside its ask blocks after it, until " +
-      "a later version's text is exactly the approved version's again, as when an accidental " +
-      "edit is undone exactly, and no ask block in it was decided since: that version " +
-      "carries the approval and the document reads approved at it, so nothing is requested for " +
-      "it. When the document does not read approved, request approval again once that revision " +
-      "is complete and " +
-      HUMAN_AGREED_TO_DOCUMENT +
-      ", with a one-sentence summary naming what changed since the earlier approval: the card " +
-      "names that approval (version, date, reviewer) and its Show diff control carries the detail. " +
-      "A human's answer, resolve, decline, close or reopen of an ask writes one version. When " +
-      "the answer, resolve, decline, close or reopen is that version's whole change, the version " +
-      "changes only the server-owned attributes of the ask's block: its state, and who answered " +
-      "and when. An approval carries across the version an answer, a resolve or a decline writes, " +
-      "and the request keeps whoever held its turn. The version carries an approval only when the " +
-      "person's answer, resolve or decline is its whole change. If text that a person was editing " +
-      "in the browser is settled into the same version, the approval does not carry, and the " +
-      "request goes back to its agent. A close's version carries none, so the " +
-      "approval reads stale until the reopen's version carries it. A new " +
-      "version of a Legion root spec closes its armed design gate until a human approves it; a " +
-      "carried approval reopens it too. " +
-      "Refused, with nothing sent, while the document holds an open ask block, even when a " +
-      "human asked for approval: the refusal names each block; ask the human to answer or waive " +
-      "it first. " +
-      "Refused 409 PLAN_APPROVED_BY_REVIEW on an issue's plan, which its plan review approves " +
-      "(dispatch plan-approve), never a person. " +
-      "On an issue's spec the answer ends with a `Coverage of <name>:` line naming each requirement " +
-      "the spec marks that no check serves, in any document of the issue or of its descendants, or saying " +
-      "the spec marks no requirements; a spec every requirement of which has a check gets no such line. It never " +
-      "names a missing plan task, and a gap refuses nothing. " +
+      "Ask a person to approve the current document version. Call once per complete revision. " +
+      "A new card goes to the issue's assignee or, if none, the project's default assignee. An open card keeps its named recipient. " +
+      "Read the result to check who received it. " +
+      "Approve and Request changes each record a review at the requested version and close the ask. A later request opens a new card. " +
+      "Watch for artifact.approved or artifact.changes_requested.\n\n" +
+      "A new edit or upload version moves the open request to that version and returns it to you. " +
+      "A browser save can keep the person's turn if it preserves the requested text or only updates ask details. " +
+      "A person's reply in the thread also returns the request to you. " +
+      "After the card goes to the person, the first version move that requires a hand-back notifies followers other than the session that wrote it. " +
+      "Use dispatch doc-read to see whose turn it is. Call again to send the same card back when the revision is ready. " +
+      "While the person has the turn, the same summary leaves the card unchanged but can add this session as a follower. " +
+      "Dispatch refuses a different summary or another document during that turn.\n\n" +
+      "Dispatch opens no request if all requested versions are already approved. An edit can make approval stale. " +
+      "Some changes, including an answer, resolve or decline that only changes the ask's state or answer details, can preserve approval. " +
+      "An exact undo can restore approval. A changed version saved on a closed issue skips carry-forward. Reopening the issue rechecks it. " +
+      "Check `Approval:` with dispatch doc-read for each current version before asking again. A carried approval can reopen the Legion design gate.\n\n" +
+      "The command checks the selected document for open ask blocks before requesting approval, unless it already reads approved. " +
+      "Ask the person to answer or waive any open blocks the refusal names. This check does not cover the companion Verification document. " +
+      "Use dispatch plan-approve for a plan. On SPEC_FORM, run dispatch spec-form for the findings. " +
+      "`Coverage of <name>:` reports missing checks, not missing plan tasks. It skips proposed requirements and does not count proposed checks. " +
+      "Checks can come from the issue or a descendant. If the spec marks no requirements, the line says so. A gap does not block approval. " +
+      "If coverage says `unread`, run dispatch read --issue. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -2854,12 +2848,12 @@ export const dispatchToolSpecs = [
       summary: z
         .string({ min: 1 })
         .describe(
-          `What the human is approving, in one to three sentences, and nothing else: no commentary on itself or the conversation, and no question; after an earlier approval, one sentence naming what changed since it, since the card shows that approval and a diff. Request approval only once ${HUMAN_AGREED_TO_DOCUMENT}.`
+          `Say what the person is approving in one to three sentences. Request approval after ${HUMAN_AGREED_TO_DOCUMENT}. After an earlier approval, give one sentence on what changed. The card shows the earlier approval and its diff.`
         ),
       include_verification: z
         .boolean()
         .describe(
-          "Ask for the issue's Verification document in the same request, beside this one: one Inbox card names both at their current versions, and the answer records the human's review on each. 409 NO_VERIFICATION_DOCUMENT when the issue has no verification.md. Without it the request names this document alone and records nothing on the Verification document."
+          "Include the issue's Verification document when requesting approval of its spec. One card names both current versions. The answer reviews both. On NO_VERIFICATION_DOCUMENT, attach the Verification document first."
         )
         .optional(),
     }),
@@ -2869,18 +2863,16 @@ export const dispatchToolSpecs = [
     name: "dispatch_plan_approve",
     example: { issue: "DSP-1", version: 2 },
     description:
-      "Record the plan review's approval of an issue's plan at the version it reviewed. A plan is " +
-      "approved by that review, never by a person: dispatch request-approval on a plan is refused " +
-      "409 PLAN_APPROVED_BY_REVIEW, so no plan approval ever reaches a human's Inbox. The approval " +
-      "is pinned to the version named, so a later plan version makes it stale and the review runs " +
-      "again. Refused 409 NOT_PLAN_DOCUMENT on any other document, the issue's spec included, and " +
-      "400 INVALID_REVIEW for a version the plan does not have. " +
+      "Record the plan review's approval at the version it reviewed. This does not send an approval request to a person. " +
+      "The review records approval at the named version. Dispatch can carry it to a later version, for example after an exact undo. " +
+      "Read `Approval:` with dispatch doc-read. Run the plan review again if the current plan lacks approval. " +
+      "On NOT_PLAN_DOCUMENT, select the issue's Plan document. On INVALID_REVIEW, check that the version exists and matches the review. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
       artifact: z
         .string()
-        .describe("Plan document artifact id, slug, or filename; the issue's plan.md by default.")
+        .describe("Plan document ID, slug or filename. The issue's Plan document is the default.")
         .optional(),
       version: z
         .number({ int: true, min: 1 })
@@ -2891,26 +2883,13 @@ export const dispatchToolSpecs = [
     name: "dispatch_review",
     example: { issue: "DSP-1", version: 2, verdict: "approved" },
     description:
-      "Approve one version of an issue's document, or request changes on it, as the person your " +
-      "token names: what the document header's Approve and Request changes record. A review " +
-      "records an approval or a changes request in the person's name at that version, so it " +
-      "works only with a token that names a person who holds approve; Dispatch refuses it to " +
-      "any other token, with 403 OAUTH_SCOPE_REQUIRED or 403 SIGN_IN_REQUIRED. A box sign-in " +
-      "whose person confirmed approve in Dispatch after agent-secrets login --approve sends " +
-      "the review straight to Dispatch. Any other box sign-in sends the review through Cipher's " +
-      "proxy with the approve placeholder. A broker that serves no approve capability refuses " +
-      "the placeholder trade with 400 invalid_request and explains why. The session sends no " +
-      "review to Dispatch in that case. --version is the " +
-      "version you read, sent in the review route's path, and it must be the version the review " +
-      "would record: the document's latest settled version, or, while an approval request is " +
-      "open on it, the version that request names for it. Any other is refused 409 " +
-      "REVIEW_VERSION_MOVED, which names the version to read, and nothing is recorded. A " +
-      "Dispatch build without the versioned review route answers no route and records nothing; " +
-      "the command then says so and names /healthz, which names the commit of the build that " +
-      "answers it when that build was stamped with one. With a request open the review answers " +
-      "it, and records the same verdict on every document the " +
-      "request names, each at the version the request names. A later version makes an approval " +
-      "stale. A review is the one browser action this command takes for a person. " +
+      "Record a person's approval or request for changes. If an approval ask is open, read every document version on it before submitting a verdict. " +
+      "That verdict answers the ask and applies to every document version it names. The result shows only the selected document's review. " +
+      "Read the result for the recorded verdict. Use dispatch doc-read to check whether an approval still applies to the current text.\n\n" +
+      "Use a person's credential with approve permission. For SIGN_IN_REQUIRED or OAUTH_SCOPE_REQUIRED, sign in with the required permission. " +
+      "On a box, use agent-secrets login --approve and have the person confirm approve in Dispatch. " +
+      "Other box sign-ins use the credential broker. If it refuses approve with invalid_request, no review reaches Dispatch. " +
+      "If this Dispatch build lacks versioned reviews, it records nothing. Check its build at /healthz. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),
@@ -2921,13 +2900,11 @@ export const dispatchToolSpecs = [
       version: z
         .number({ int: true, min: 1 })
         .describe(
-          "The document version you read and review, sent as a segment of the review route's path: the version the review would record, or Dispatch refuses it 409 REVIEW_VERSION_MOVED naming the version to read."
+          "Name the version you read. Use the requested version if an approval ask is open, otherwise the latest settled version. On REVIEW_VERSION_MOVED, read the version Dispatch names before reviewing it."
         ),
       verdict: z
         .enum(["approved", "changes_requested"])
-        .describe(
-          "approved records an approval; changes_requested records a request for changes and requires reason."
-        ),
+        .describe("Choose approved or changes_requested. For changes_requested, give a reason."),
       reason: z
         .string()
         .describe(
@@ -3366,19 +3343,26 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_artifact",
     example: { issue: "DSP-1", name: "design.md", content: "# Design\n" },
-    dryRunHelp: `Before it asks Dispatch anything, and with Dispatch off too, it refuses with exit 1 a text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, whether it is read from --content-file, from stdin (--content-file -) or from a --path file Dispatch stores as a Markdown document, ${ARTIFACT_DOCUMENT_BYTES_ORDER} It refuses such a text once the flags are read, before it checks the arguments as the call would and before anything that needs Dispatch, as the call does. A --path file is such a Markdown file when the upload's name has the extension .md or .markdown, whatever the path, or has no extension and the path, as the command resolves it, ends in .md or .markdown. A name's trailing extensions of the digits 0 to 9 alone do not count (the name plan.md.1 reads as .md); a path counts only when it ends in .md or .markdown (the path plan.md.1 does not). Then, for text given inline, read from --content-file or from stdin, it asks Dispatch how it would store the text (POST /api/v1/markdown/round-trip), and refuses, with the call's own refusal and exit code, a text that Dispatch would store under another spelling, but for typed blocks' attributes in another order, which the call uploads in Dispatch's order, or that the call refuses for the text alone: one past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB of UTF-8, which it refuses without asking, or one Dispatch refuses as its upload would, such as one making more elements than one write may, or holding markdown the parser refuses. For a Markdown --path file, it then sends Dispatch the file's bytes (POST /api/v1/markdown/file-round-trip), as the call does before it uploads them, and refuses, with the call's own refusal and exit code, what Dispatch refuses of them as their upload would, but never their spelling. Without force it also refuses what Dispatch refuses only of a new document, such as an ask block that breaks its content rule, a block id written twice, a check proved by CI that breaks its rules, or a rendering past the bytes one document holds; with force (--force), which may replace a document Dispatch judges by looser rules, it asks for none of those and checks the spelling Dispatch answers as for any text, so it passes with no warning a text the call can then refuse for one of those: under a name the owner does not hold, because the call uploads a new document; under a name the owner holds, because a replacement holds those rules for the blocks it adds or changes, and refuses a rendering that grows past the bytes one document holds over the version it replaces. It does not read whether the owner holds the name, which the call reads only after it checks the text: a text this check refuses is refused alike under a held name, and a text it passes the call without force still refuses under a held name, though the dry run passes it. Otherwise it prints the arguments as JSON. It stores nothing. For any other text but an empty one given inline, read from --content-file or from stdin, which it asks Dispatch nothing about and passes with no warning, when Dispatch cannot answer, or cannot check the text or the file, it says so on stderr and passes.`,
+    dryRunHelp:
+      "Validate the arguments and print them as JSON without uploading. The local Markdown byte checks also run without Dispatch. " +
+      "The command asks Dispatch to check Markdown. It compares the stored text for --content and --content-file, not for --path. " +
+      "Without --force, it checks rules for new documents, including duplicate block IDs. With --force, a dry run can pass a duplicate ID the upload refuses. " +
+      "The dry run does not check whether the name exists. A pass does not guarantee the upload succeeds. " +
+      "If Dispatch cannot check a nonempty text or Markdown file, the dry run passes with a warning. Empty inline text needs no server check.",
     description:
-      "Attach a local file or inline text as an issue artifact or project document, or make an empty document from its name alone. Do not use it to edit a live document; use " +
-      "dispatch doc-edit instead. Never upload a document's own name to change it (spec.md replaces the spec whole); edit it with dispatch doc-edit. " +
-      `${ARTIFACT_SOURCE_RULE} ` +
-      `${ARTIFACT_NAME_EXISTS_RULE} A call that stores nothing - no path, and content absent or blank - is refused under a held name even with force and a token, so a title typed twice never empties the document that holds it; that refusal names no token, since no token makes such a call one Dispatch takes. ` +
-      `A markdown document is at most ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB and any other file at most 25 MiB. ` +
-      "An upload that replaces a document the owner already holds under that name says which version it replaces: precondition.document takes the document token dispatch doc-read prints as `Document token: sha256:…`, and Dispatch checks it under the write's own lock. An upload that names none is taken for now without a check, since older dispatch commands cannot name one; name the token wherever the command can, because a later release refuses an upload naming none with 400 PRECONDITION_REQUIRED. A token behind the live document is refused with 409 PRECONDITION_FAILED. The refusal tells you to read the document again with dispatch doc-read, which prints the token the document carries now, and to upload again naming that token. An upload that replaces a file or a picture names the token of the version it replaces the same way, the `Document token:` line dispatch doc-read prints for its latest version, and any other token is refused with 409 PRECONDITION_FAILED; one naming none is taken unchecked. The command's refusal of a name the owner holds prints no token: for a file or a picture it names --force with the token your own dispatch doc-read printed, or --force alone where Dispatch states no token for the file, since such a Dispatch refuses a token on a file's upload; for an upload of another kind than the name holds (a declared Markdown upload is a document, PNG, JPEG, GIF or WebP bytes a picture, anything else a file) it names another name, since Dispatch refuses it under that name with 400 ARTIFACT_KIND_MISMATCH. A first upload under a name replaces no version, so it names none. " +
-      `${ARTIFACT_CONTENT_NAME_RULE} ${ARTIFACT_STORED_TEXT_RULE} ` +
-      `A text past ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB, or holding a NUL character or a byte that is not UTF-8, read from content-file, from stdin or from a Markdown path file, is refused once the flags are read, before the arguments are checked and before anything that needs Dispatch, by the call and its dry run alike, with Dispatch on or off, ${ARTIFACT_DOCUMENT_BYTES_ORDER} ` +
-      `Markdown is also refused with 413 CAP_EXCEEDED when it makes more than 65,536 elements (a block weighs 3, and an empty list item, quote, footnote definition or typed block 3 more for the empty paragraph it holds; a table cell 4, a hard line break 3, an image 3, a piece of inline HTML 2, an autolink 2, a footnote reference 2; inline syntax, marks, lines of text and backslash escapes or character references 1 each), or when a new version would leave the document's stored markdown (what its text reads back as) longer than ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB or making more than 65,536 elements, and longer or heavier than before; shorten it or split it across documents. ` +
-      "In a table row, write every | in a cell as \\|, in code too: a | after two backslashes ends the cell, and a row with more cells than its table is refused. " +
-      "Markdown holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK; a new version of a document is held to it only for the asks it writes or changes. " +
+      "Attach a document, picture or file to an issue or project. Use dispatch doc-edit to change part of a live document. " +
+      `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
+      'To replace an entire artifact, use --force and --precondition-json \'{"document":"sha256:…"}\' with the `Document token:` from dispatch doc-read. ' +
+      "A replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
+      "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
+      "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
+      `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
+      `The command and dry run check Markdown from --content-file (including stdin) and Markdown --path files before contacting Dispatch, ${ARTIFACT_DOCUMENT_BYTES_ORDER} ` +
+      "On CAP_EXCEEDED for more than 65,536 weighted Markdown elements or too much stored text, shorten the document or split it. " +
+      "Dispatch also refuses a replacement that grows the stored document beyond either limit. " +
+      "Use each block ID at most once in the uploaded Markdown. In table rows, escape pipes inside cells as \\|, including in code. " +
+      "A pipe after an even number of backslashes ends the cell. Dispatch refuses text in cells past the table width. " +
+      "In each new or changed ask block, write its question in paragraphs, then at most one bullet list of options. " +
       CHECK_WRITE_RULES +
       PLAN_TASK_WRITE_RULES +
       `${OWNER_REFERENCE}`,
@@ -3388,18 +3372,24 @@ export const dispatchToolSpecs = [
       name: z.string().describe(`Artifact filename shown in Dispatch. ${WRITE_RECIPIENTS_RULE}`),
       path: z
         .string()
-        .describe(`Local path to the file to upload. ${WRITE_RECIPIENTS_RULE}`)
+        .describe(
+          "Upload this local file. A .md or .markdown name makes a Markdown document. For a name without an extension, use the resolved path's extension. Ignore trailing numeric extensions in the name, not in the path. Other files keep their bytes."
+        )
         .optional(),
       content: z
         .string()
         .describe(
-          "Inline text to store as a Markdown document, under a name whose extension is .md or .markdown or with none (trailing extensions of the digits 0 to 9 alone do not count). The command refuses a text the store would write under another spelling, a CR LF or a lone carriage return among them, which Dispatch stores as a line feed. A missing line feed at the end is not such a text: Dispatch adds one, and the upload goes on. Nor is a typed block whose attributes differ only in their order: the upload puts them in Dispatch's order. The refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. It prints the text Dispatch stores, which is the text to send."
+          "Store this text as Markdown. Use a .md or .markdown name, or a name without an extension. Ignore trailing numeric extensions. " +
+            "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. It orders typed block attributes and names the blocks it reordered. " +
+            "If Dispatch would change other text, it refuses the upload and shows the first difference. " +
+            "Resend the displayed text only if the refusal shows it in full. If it says the text is cut, edit the original and resend the full text. " +
+            "To keep the original bytes, upload with --path as a non-Markdown file."
         )
         .optional(),
       force: z
         .boolean()
         .describe(
-          "Write the next version of a document the owner already holds under this name; without it the upload of a name that exists is refused. The command checks the text first, so a text it refuses for the text alone gets that refusal, not this one."
+          "Write the next version if the name already exists. The command checks the text before checking for an existing name."
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),
@@ -3415,18 +3405,17 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_delete",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Remove a document of an open issue that is still untouched: made by typing a title and never written in. " +
-      "Only a person's credential removes one; a session's credential is refused 403 OAUTH_SCOPE_REQUIRED. " +
-      "The removal is permanent: Dispatch keeps no row of the document and marks nothing deleted, appends artifact.removed to the issue's history, " +
-      "and the document's name takes a new upload. No restore brings it back. " +
-      "A document that holds writing or a later version, an edit that has not settled, or a comment, ask, review, approval request, check result, read mark or link is refused 409 ARTIFACT_NOT_UNTOUCHED, saying which; " +
-      "so are the issue's spec, a document that plays a role, such as the issue's plan.md, and a file or an image. " +
-      "A project's document is refused 400 ARTIFACT_PROJECT_DOCUMENT, and a closed issue's document 409 ISSUE_CLOSED. " +
-      "A document a database already holds marked deleted stays as it is, and the command prints that it was already deleted and that this Dispatch does not restore documents yet. " +
-      OWNER_REFERENCE,
+      "Permanently remove a title-only document on an open issue before anyone writes in it. Use a person's credential. " +
+      "Removal cannot be undone. It frees the name for a new upload and adds artifact.removed to issue history. " +
+      "Dispatch keeps a document with text, a later version, a pending edit, a comment, ask, review, approval request, check result, read mark or link. " +
+      "It also keeps the spec, plan and other documents with a role, files, pictures, project documents and documents on closed issues. " +
+      "If Dispatch already marked the document deleted, this call reports that state and changes nothing.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
-      project: z.string().describe("Project key owning the document.").optional(),
+      project: z
+        .string()
+        .describe("Project key. This command refuses project documents.")
+        .optional(),
       artifact: z
         .string()
         .describe(
@@ -3440,10 +3429,8 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_restore",
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Restore a deleted document of an issue or of a project. This Dispatch does not restore documents yet: " +
-      "every restore is refused 409 RESTORE_NOT_AVAILABLE, and nothing changes. " +
-      "A document already marked deleted stays deleted, and its reads and writes are refused 410 ARTIFACT_DELETED, naming who deleted it and when; " +
-      "its events, comments, asks, reviews, check results and links still read as for a live document. " +
+      "Dispatch does not restore documents. This command returns RESTORE_NOT_AVAILABLE for a document and writes nothing. " +
+      "Reading or writing a document marked deleted returns ARTIFACT_DELETED and names who deleted it and when. Its events, comments, asks, reviews, check results and links remain readable. " +
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
@@ -3457,19 +3444,12 @@ export const dispatchToolSpecs = [
     name: "dispatch_artifact_rename",
     example: { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
     description:
-      "Correct the name of an issue's or a project's document, the title a reader sees, and " +
-      "nothing else: its slug, the dispatch:// reference it gives and the part it plays (an " +
-      "issue's plan or Verification document) do not move, so every reference to it still " +
-      "reads it. The rename is this session's write. Dispatch refuses a name another document " +
-      "of the owner holds, as its name or as the slug it gives (409 ARTIFACT_NAME_TAKEN); a " +
-      "name whose slug is that of an issue's plan or Verification document, on a document that " +
-      "is not that one (400 ARTIFACT_ROLE_NAME); a name whose slug is a decisions document's, " +
-      "on an issue's document that is not one (409 DECISIONS_ARE_NODES: a decision is a " +
-      "`decision` block in the spec); the " +
-      "issue's spec, whose name does not change (400 ARTIFACT_PRIMARY); an uploaded file or " +
-      "picture (400 ARTIFACT_KIND_MISMATCH); a name that is blank or too long (400 " +
-      "INVALID_ARTIFACT); and a document of a closed issue (409 ISSUE_CLOSED). To change a " +
-      `document's text, use dispatch doc-edit. ${OWNER_REFERENCE}`,
+      "Rename an issue or project document. Its slug, references, text and role stay the same. " +
+      "Choose a nonblank name within the length limit. It must not duplicate a document name or slug under the same owner. " +
+      "Use a name that gives the reserved plan or Verification slug only on the document for that role. " +
+      "Use decision blocks in the spec instead of a reserved decisions slug. " +
+      "The issue's spec, files, pictures and documents of closed issues cannot be renamed here. " +
+      `Use dispatch doc-edit to change the text. ${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key owning the document.").optional(),
@@ -3588,40 +3568,20 @@ export const dispatchToolSpecs = [
     name: "dispatch_search",
     example: { query: "astrolabe" },
     description:
-      "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
-      "Use it before creating an issue or a design document, and to find where a word was written. " +
-      'Websearch syntax: "quoted phrase", -excluded, OR. Only OR in capitals is an operator: an or in any other case is an ordinary word. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
-      "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
-      "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
-      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Where no item meets that, " +
-      "the search drops those conditions and reads the query's words as plain words, so a keyword hit may hold an excluded word or the phrase's words apart, " +
-      `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
-      "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
-      "and an issue key searched alone lists that issue first. " +
-      "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
-      "when, the options chosen and its text; a closed one says it was closed with no answer, or " +
-      "shows the last answer it had. " +
-      `The answer names how many items match: those that hold a word the query ranks by and meet its conditions, or, for a query that ranks by no word (the -ferry), those that meet its conditions, counted up to ${SEARCH_TOTAL_CAP}, with the reachable hits that count leaves out added, and a + after it where the count stopped at its cap; offset pages through the best ` +
-      `${SEARCH_KIND_DEPTH} of each kind, so narrow the query or name a project to reach the rest. Paging is exact only while the ` +
-      "corpus holds still: content added, changed, or removed between two offsets can shift rows " +
-      "across a page boundary, so one hit can come back twice and another never. " +
-      `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
-      "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
-      "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
-      "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
-      `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
-      `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
-      "its own windows and names its best block; the first of a kind that does not fit, and every " +
-      "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
-      "comment's ranking. A search at a past time finds comments and documents by their words alone. " +
-      "At that time, those hits have no own-window meaning score and no block_id. " +
-      "A historical search of only comments, documents or both takes no meaning slot and makes no embedding call. " +
-      "Its keyword answer has no degraded marker, even with no configured embedder. " +
-      "Historical issues, asks and messages still match by words and meaning. " +
-      "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
-      "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
-      "on without it, since dispatch issue and dispatch ask check for related items on their own.",
+      "Search issues, documents, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
+      "An issue key alone puts that issue first.\n\n" +
+      "A live query of plain words can match any query word, or match by meaning alone. A phrase, exclusion or OR filters both kinds of match. " +
+      "Each OR alternative has its own conditions. In `alpha OR beta gamma`, `alpha` alone can match. " +
+      `If no item matches the conditions and a search by the positive words finds hits, Dispatch can drop the conditions and print: "${SEARCH_BROADENED_NOTICE}" ` +
+      "Open a result to check that it meets the original conditions.\n\n" +
+      "Live comments and documents must match by keyword first. Meaning can change their rank. " +
+      "A document result can link to a block. A comment result opens the comment itself. " +
+      "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
+      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a capped count. ` +
+      "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +
+      "Changes between pages can repeat or skip a match. " +
+      "On SEARCH_BUSY or SEARCH_TIMEOUT, continue without a search result. Do not retry or reword that search. " +
+      "dispatch issue and dispatch ask run their own related-item checks.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3630,7 +3590,7 @@ export const dispatchToolSpecs = [
           maxHint: SEARCH_QUERY_HINT,
         })
         .describe(
-          `Keyword, phrase, or websearch expression; 2 to ${SEARCH_QUERY_MAX} characters. Use two or three words: the subject and what is wrong. OR in capitals searches alternatives; an or in any other case is an ordinary word.`
+          `Enter 2 to ${SEARCH_QUERY_MAX} characters. Start with the subject and problem. Quote a "phrase", write -excluded to exclude a word, or join alternatives with uppercase OR. Other spellings of or are ordinary words.`
         ),
       project: z.string().describe("Optional project key to search within.").optional(),
       kind: z
@@ -3647,7 +3607,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Comments and documents match by keyword alone and have no block link from meaning search. Issues, asks and messages can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held
@@ -3664,27 +3624,15 @@ export const dispatchToolSpecs = [
     name: "dispatch_related",
     example: { project: "CORE", title: "Retry failed webhook deliveries" },
     description:
-      "Run the related-item check that dispatch issue, dispatch ask and a new ask block in " +
-      "dispatch doc-edit run on their own write, and write nothing: it lists the three items of " +
-      "one project most like a title and a text (at most one per issue or document, open ones " +
-      "first), each ask with whether it is answered. Use it to check a draft before filing it. " +
-      "It calls the POST form of the related route, which is the form that also lists the " +
-      "answered asks of other projects: at most two answered questions of another project, " +
-      "each with its state, a link to the ask and its project, ranked by meaning alone " +
-      "and claiming nothing about whether they answer your question. The GET form of that " +
-      "route, which the dashboard's new-issue dialog calls, lists none of them. " +
-      "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only. " +
-      "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
-      `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
-      `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +
-      "with the meaning of its own windows; the first of a kind that does not fit, and every later one " +
-      "of the same kind, ranks on its words alone, so an oversized document stops no comment's ranking. " +
-      "When meaning search cannot run it searches by keywords only and says why. When it could not " +
-      "search at all it says why and names the dispatch search to run instead. exclude_issues " +
-      "leaves each named issue's own items out of the results, at most 50 of them, so a draft " +
-      "under a parent can leave out that parent and its children without changing how rare the " +
-      "text's words are; keywords_only skips meaning search.",
+      "Check a draft before filing it. Give its title, text or both. This check writes nothing. " +
+      "dispatch issue, dispatch ask and dispatch doc-edit run it when they create issues, asks and ask blocks.\n\n" +
+      "Read up to three matches in the project. Dispatch groups matches on an issue and its documents under that issue. " +
+      "It picks at most one match per issue or unlinked document. Issues not marked done come first, then unlinked documents, then done issues. " +
+      "Ask results show their answer state when available. " +
+      "Meaning search can also list up to two answered asks from other projects. Keyword-only checks and the dashboard's new-issue check omit them. " +
+      "Read each ask to decide whether it answers your question.\n\n" +
+      "Dispatch searches by words and meaning and reports which search ran. Comments and documents must match by keyword before meaning can change their rank. " +
+      "If meaning search fails, Dispatch gives keyword results and the reason. If neither search runs, Dispatch gives the reason and a dispatch search command.",
     arguments: (z) => ({
       project: z.string().describe("Project key to search within, such as CORE."),
       title: z
@@ -3698,7 +3646,7 @@ export const dispatchToolSpecs = [
       exclude_issues: z
         .array(z.string())
         .describe(
-          "Optional issue keys in the project whose own items are left out of the results; at most 50."
+          "Exclude the items of up to 50 named issues in the project. Name children separately to exclude their items."
         )
         .optional(),
       keywords_only: z
