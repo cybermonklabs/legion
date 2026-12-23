@@ -1,0 +1,38 @@
+bucket-read-timeout: holds the answer to request 5 on $JS.API.STREAM.INFO.KV_envoy_sessions for 11s in TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject.
+the registry watcher's first stream read (bus.KeyValue.ReadStreamState) is bounded by the client's bucket read timeout on the client's clock, RequestTimeout's 10 s on the wall clock without WithBucketReadTimeout or a held clock, and a read cut there leaves the watcher stopped, so the copy never follows.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAReapedSessionsStoredCountTakesEitherFormOfItsSubject"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 5
++// on $JS.API.STREAM.INFO.KV_envoy_sessions for 11s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.KV_envoy_sessions", Ordinal: 5}, 11*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

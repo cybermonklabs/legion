@@ -1,0 +1,39 @@
+--- a/internal/bus/stored.go
++++ b/internal/bus/stored.go
+@@ -7,9 +7,19 @@
+ 	"errors"
+ 	"fmt"
+ 	"math"
++	"os"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
++)
++
++// The C-4947-budget-418 forcing (forced-run.sh): forcingBeforeReadOnce prints its marker once, and
++// forcingBeforeReadCalls counts the calls of NextStoredMessage.
++var (
++	forcingBeforeReadOnce  sync.Once
++	forcingBeforeReadCalls atomic.Int64
+ )
+ 
+ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
+@@ -46,6 +56,16 @@
+ // ErrReconnecting when ctx ends first or when the read fails while the connection is still not
+ // connected (requestConfirmed).
+ func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
++	// C-4947-budget-418: each of the first two calls waits 3 s before its request, and the wait returns the
++	// context's error if the call's context ends first.
++	if forcingBeforeReadCalls.Add(1) <= 2 {
++		forcingBeforeReadOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-budget-418") })
++		select {
++		case <-time.After(3 * time.Second):
++		case <-ctx.Done():
++			return StoredMessage{}, ctx.Err()
++		}
++	}
+ 	return c.storedMessage(ctx, struct {
+ 		Seq     uint64 `json:"seq"`
+ 		NextFor string `json:"next_by_subj"`

@@ -1,0 +1,43 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -50,6 +50,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"sync"
+ 	"time"
+ 
+@@ -88,6 +89,10 @@
+ 	LastSeq    uint64
+ 	StreamRead uint64
+ }
++
++// forcingStopClosedOnce prints P-stop-closed's marker once, the first time the forcing runs
++// (forced-run.sh).
++var forcingStopClosedOnce sync.Once
+ 
+ // Watcher is one cache's KV watcher, from New.
+ type Watcher struct {
+@@ -561,6 +566,21 @@
+ 
+ func (w *Watcher) closed(sub *subscription, generation uint64) {
+ 	sub.cancel()
++	// P-stop-closed: the session registry's watcher that a Stop retired, not one an End ended (the
++	// watcher rebuildWatcher replaced), ends without the retired-subscription guard.
++	w.mu.Lock()
++	finalStop := w.name == "session registry" && w.stopped && !w.ended
++	w.mu.Unlock()
++	if finalStop {
++		forcingStopClosedOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: P-stop-closed") })
++		time.Sleep(10 * time.Second)
++		w.mu.Lock()
++		err := errors.New(w.name + " watcher stopped")
++		w.recordEnd(generation, err)
++		w.mu.Unlock()
++		w.reportEnd(err)
++		return
++	}
+ 	w.mu.Lock()
+ 	if w.watcher != sub {
+ 		w.mu.Unlock()

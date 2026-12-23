@@ -1,0 +1,29 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -59,6 +59,15 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ )
+ 
++// C-4947-registry-784: forcingOrdinal numbers each watcher New builds, in the order it builds
++// them, and forcingOnce runs the forcing once (forced-run.sh).
++var (
++	forcingMu      sync.Mutex
++	forcingBuilt   int
++	forcingOrdinal = map[*Watcher]int{}
++	forcingOnce    sync.Once
++)
++
+ // Cache is what a watcher feeds: one in-memory copy of a bucket, read again whole by every watcher
+ // a watch installs. Each hook is called with the watcher's own locks taken as its ordering needs
+ // and its state lock released, so a hook may take the cache's own mutex and, under it, call the
+@@ -340,6 +349,10 @@
+ 		w.idleAfter = w.after
+ 	}
+ 	w.bound = w.staleBound
++	forcingMu.Lock()
++	forcingBuilt++
++	forcingOrdinal[w] = forcingBuilt
++	forcingMu.Unlock()
+ 	return w
+ }
+ 

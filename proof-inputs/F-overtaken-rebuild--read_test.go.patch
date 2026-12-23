@@ -1,0 +1,14 @@
+--- a/internal/session/read_test.go
++++ b/internal/session/read_test.go
+@@ -515,9 +515,9 @@
+ 	}()
+ 	waitClosed(t, get.reached, "the bucket to answer the refresh's read")
+ 	apply := held.holdApply(t, "ses_a")
+-	if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
++	targetStart := time.Now(); if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
+ 		t.Fatalf("Rewatch: %v", err)
+-	}
++	}; t.Logf("FORCING TARGET: %s took %s", "the Rewatch", time.Since(targetStart))
+ 	waitClosed(t, apply.reached, "the new bucket's read to deliver ses_a")
+ 	if _, err := r.Get("ses_a"); !errors.Is(err, natsgo.ErrKeyNotFound) || r.watcher.Epoch() != 1 {
+ 		t.Fatalf("before the refresh answers: Get(ses_a) = %v in epoch %d, want not found yet in epoch 1", err, r.watcher.Epoch())

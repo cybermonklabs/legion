@@ -1,0 +1,11 @@
+--- a/internal/session/reaper_test.go
++++ b/internal/session/reaper_test.go
+@@ -446,7 +446,7 @@
+ 			lastSeen := stateClock.Now().UnixMilli()
+ 			stateClock.advance(3 * time.Minute)
+ 
+-			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
++			relay := testnats.StartUnansweredRelayOn(t, testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", Ordinal: 1}, 11*time.Second), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+ 			t.Cleanup(relay.Drop)
+ 			// The stored-message reads the pass makes carry the budget's own deadline, which the
+ 			// fake clock shows them, so no bound of the reader's ends them; the reader's bounds,
